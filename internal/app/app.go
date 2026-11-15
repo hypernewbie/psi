@@ -451,6 +451,8 @@ Pi-compatible options:
   --help, -h                 Show this help
   --version, -v              Show version
 
+Interactive credential setup: use /login [provider] for a masked API-key prompt or provider picker. Use /logout to remove a stored API key.
+
 Positional messages are sent in order after the terminal starts. Options can appear before or after messages.
 Use -- before a message that starts with a hyphen.
 Tool-selection flags affect read,bash,edit,write only.
@@ -622,7 +624,7 @@ func Run(args []string, version string) error {
 			}
 		}
 		if r.authErr != nil {
-			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error()+" (offline commands still work; /model to select, /session for status)", 80, noColorEnvironment(), r.theme) {
+			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error()+" (offline commands still work; /login [provider], /logout, /model to select, /session for status)", 80, noColorEnvironment(), r.theme) {
 				fmt.Fprintln(startupOut, line)
 			}
 		}
@@ -658,6 +660,7 @@ type runtime struct {
 	bridgeTried              bool
 	selector                 *Selector
 	settingsPicker           *terminal.SettingsPicker
+	login                    *loginPrompt
 	selectorDraft            string
 	selectorCursor           int
 	selectorRestoreOnSuccess bool
@@ -1462,6 +1465,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 	if r.lifecycle == nil {
 		r.lifecycle = &terminalLifecycle{tty: r.tty, console: console, signals: signals}
 	}
+	defer func() {
+		if r.login != nil {
+			console.DiscardSecret()
+			console.Status("")
+			r.login = nil
+			r.restoreAuthState()
+		}
+	}()
 	busy, exiting, compacting := false, false, false
 	var cancel context.CancelFunc
 	var activeLoop *agent.Loop
@@ -2483,7 +2494,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				pendingInputs = pendingInputs[1:]
 				pendingInputBytes -= len(input.Key)
 			}
-			if ok && !input.Paste && r.loops != nil && r.loops.Snapshot().Active {
+			if ok && r.login == nil && !input.Paste && r.loops != nil && r.loops.Snapshot().Active {
 				key := string(input.Key)
 				if key == "\x18" || key == "\x1b[88;6u" {
 					stopLoopCommand()
@@ -2495,12 +2506,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			if !ok {
 				inputs = nil
+				if r.login != nil {
+					r.cancelLogin(console)
+				}
 				if busy {
 					exiting = true
 					cancelActive()
 					continue
 				}
 				return nil
+			}
+			if input.Err != nil && r.login != nil {
+				r.cancelLogin(console)
+				return input.Err
 			}
 			if len(input.Reply) > 0 {
 				if r.handleTerminalReply(console, input.Reply) {
@@ -2513,6 +2531,24 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			if input.Resize {
 				requestResizeDraw()
+				continue
+			}
+			if r.login != nil {
+				submitted, cancelled, err := console.HandleSecret(input)
+				if err != nil {
+					notice(terminal.NoticeError, err.Error())
+					r.draw(console)
+					continue
+				}
+				if cancelled {
+					r.cancelLogin(console)
+					continue
+				}
+				if submitted {
+					r.finishLogin(console, out)
+					continue
+				}
+				r.draw(console)
 				continue
 			}
 			if !input.Paste && len(input.Key) == 1 && input.Key[0] == 26 {
@@ -2691,6 +2727,20 @@ func (r *runtime) repl(console *terminal.Console) error {
 								continue
 							}
 							closeSelector(r.selectorRestoreOnSuccess)
+							continue
+						}
+						if r.selector.AuthMode == AuthLogin {
+							spec, ok := providerregistry.Lookup(selected.ID)
+							if !ok || spec.Auth != providerregistry.AuthAPIKey {
+								notice(terminal.NoticeError, "unsupported login provider: "+selected.ID)
+								closeSelector(true)
+								continue
+							}
+							r.startLogin(selected.ID, spec.Name, console)
+							continue
+						}
+						if r.selector.AuthMode == AuthLogout {
+							r.finishLogout(selected.ID, console, out)
 							continue
 						}
 						if selected.ID == r.store.Header().ID {
@@ -2877,6 +2927,20 @@ func (r *runtime) repl(console *terminal.Console) error {
 				continue
 			}
 			if cmd, ok := terminal.ParseCommand(text); ok {
+				if cmd.Name == "login" {
+					if err := r.loginCommand(cmd.Arg, console); err != nil {
+						notice(terminal.NoticeError, err.Error())
+						r.draw(console)
+					}
+					continue
+				}
+				if cmd.Name == "logout" {
+					if err := r.logoutCommand(cmd.Arg, console, out); err != nil {
+						notice(terminal.NoticeError, err.Error())
+						r.draw(console)
+					}
+					continue
+				}
 				if cmd.Name == "loop" {
 					if err := r.store.WriteError(); err != nil {
 						notice(terminal.NoticeError, "Storage is blocked: "+err.Error())
@@ -2938,7 +3002,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 					query := strings.TrimSpace(cmd.Arg)
 					if query == "" || !r.modelArgumentKnown(query) {
 						r.refreshModelsForPicker(notice)
-						openSelector(modelSelector(r), submittedDraft, submittedCursor, query, false)
+						selector := modelSelector(r)
+						if len(selector.Items) == 0 {
+							notice(terminal.NoticeInfo, "No credentialed models. Run /login or set a provider API key.")
+							r.draw(console)
+							continue
+						}
+						openSelector(selector, submittedDraft, submittedCursor, query, false)
 						continue
 					}
 				}
@@ -3029,6 +3099,18 @@ func (r *runtime) command(cmd *terminal.Command, out io.Writer) (bool, error) {
 		return r.handleSessionCommand(cmd.Arg, out)
 	case "settings":
 		return r.handleSettingsCommand(cmd.Arg, out)
+	case "login":
+		var console *terminal.Console
+		if r.lifecycle != nil {
+			console = r.lifecycle.console
+		}
+		return false, r.loginCommand(cmd.Arg, console)
+	case "logout":
+		var console *terminal.Console
+		if r.lifecycle != nil {
+			console = r.lifecycle.console
+		}
+		return false, r.logoutCommand(cmd.Arg, console, out)
 	case "reload":
 		return r.handleReloadCommand(cmd.Arg, out)
 	case "new":
