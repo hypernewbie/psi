@@ -121,12 +121,15 @@ Psi natively ports the installed `pi-loop-minimal` and `pi-ac` behaviors; it doe
 
 | Change during a run | Native TUI | Phi bridge | RPC |
 |---|---|---|---|
-| Model or thinking | `/model` and `/thinking`; applies on the next provider request | Model and thinking setters; applies on the next provider request | Idle only |
-| Informational commands | `/session`, `/hotkeys`, and `/name` run immediately; no cancellation | Unchanged | Unchanged |
-| Unknown `/text` | `Enter` queues steering; `Alt+Enter` queues follow-up | Unchanged | Unchanged |
+| Model, thinking, `/settings` | Run immediately; request settings apply to the next request | Model and thinking setters; applies on the next provider request | `set_model`/`set_thinking_level` apply to the next request; other settings unchanged |
+| `/session`, `/hotkeys`, `/name` | Run immediately; no cancellation | Unchanged | Unchanged |
 | `/compact [focus]` | Cancels the active run once, waits for durable settlement, then summarizes; undelivered queued input returns to the draft | `pi.compact.v2` does the same through the endpoint; v1 stays idle-only; the browser button is unchanged | `compact` does the same; its terminal response follows settlement |
+| `/reload` | Cancels the run, reloads, then replays the interrupted work | Keeps the busy refusal | Unchanged |
+| `/loop ...`, `/ac compact` | Wait for the run to settle, then run | Unchanged | Unchanged |
+| Unknown `/text` | `Enter` queues steering; `Alt+Enter` queues follow-up | Unchanged | Unchanged |
 | `/quit` | Releases the terminal first, then settles and exits | No quit request | No quit command; use `abort` or stdin EOF |
-| Other supported `/settings` options | Display changes are immediate; request settings apply to the next request | No general settings control | No general settings control |
+| `/new`, `/clone`, `/resume`, `/trust` | Refused; restored to the draft | Unchanged | Unchanged |
+| `/b`, `/bump` | Discarded | Not exposed | Not exposed |
 
 ## Platform
 
