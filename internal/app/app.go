@@ -3007,7 +3007,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return 0, "pending"
 		}
 		desc := activeReloadDesc
-		if desc == nil || desc.mode != inputPrompt || desc.op == 0 || desc.op != activeWorkerToken {
+		if desc == nil || (desc.mode != inputPrompt && desc.mode != inputBump) || desc.op == 0 || desc.op != activeWorkerToken {
 			return 0, "busy"
 		}
 		if !busy || cancel == nil {
@@ -3654,7 +3654,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				// Finish the current run's accepted input before a startup prompt
 				// replaces the loop that owns it.
-				if !busy && lateQueueLoop != nil && settledState == StateIdle {
+				if !busy && lateQueueLoop != nil && settledState == StateIdle && len(initialMessages) == 0 && !exiting {
+					// A resumed loop is a new worker with no reload descriptor of
+					// its own, so the previous prompt cannot claim this run.
+					workerToken++
+					activeWorkerToken = workerToken
 					ctx, stop := context.WithCancel(context.Background())
 					cancel = stop
 					busy = true
