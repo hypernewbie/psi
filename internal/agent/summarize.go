@@ -123,6 +123,9 @@ func (l *Loop) ContinuePending(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer l.end()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	applyLiveSettings(&cfg, l)
 	delivered, err := l.deliverQueuedSteering()
 	if err != nil {
