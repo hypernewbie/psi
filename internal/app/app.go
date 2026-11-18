@@ -1428,6 +1428,7 @@ func (r *runtime) adoptConfiguration(candidate *runtime) {
 	}
 	r.ov, r.cfg, r.prov, r.authErr, r.reg = candidate.ov, candidate.cfg, candidate.prov, candidate.authErr, candidate.reg
 	r.codexQuotaAuthOverride = candidate.codexQuotaAuthOverride
+	r.publishLive()
 }
 
 // publishLive stores the mutable request configuration that a running loop
@@ -1436,7 +1437,25 @@ func (r *runtime) publishLive() {
 	if r.live == nil {
 		return
 	}
-	r.live.publish(r.requestSettings(), r.models)
+	r.live.publish(agent.LiveSettings{
+		Provider:         r.prov,
+		Overrides:        r.ov,
+		Model:            r.cfg.Model,
+		Thinking:         r.cfg.Thinking,
+		AutoCompact:      r.cfg.AutoCompact,
+		ReserveTokens:    r.cfg.ReserveTokens,
+		KeepRecentTokens: r.cfg.KeepRecentTokens,
+		AuthErr:          r.authErr,
+	}, r.models)
+}
+
+// liveSettings returns the current mutable request configuration.
+func (r *runtime) liveSettings() agent.LiveSettings {
+	if r.live == nil {
+		return agent.LiveSettings{}
+	}
+	live, _ := r.live.snapshot()
+	return live
 }
 
 func (r *runtime) requestSettings() agent.LiveSettings {
@@ -1525,15 +1544,6 @@ func (r *runtime) modelSelectionSync() func() error {
 		}
 		return err
 	}
-}
-
-// liveSettings returns the current mutable request configuration.
-func (r *runtime) liveSettings() agent.LiveSettings {
-	if r.live == nil {
-		return agent.LiveSettings{}
-	}
-	live, _ := r.live.snapshot()
-	return live
 }
 
 // footerThinkingLabel follows Pi's footer. The thinking level appears only for
@@ -1952,6 +1962,31 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}()
 	var suppressPaste bool
 	var pendingACCompactFocus *string
+	// One deferred FIFO for /ac compact and /loop, executed in order at
+	// settlement after prior input work. At most one of each kind is queued.
+	type deferredAction struct {
+		kind string
+		arg  string
+	}
+	var deferredFIFO []deferredAction
+	// One exclusive post-cancellation action for replace, compact, or
+	// reload/retry. Set during a run, executed after settlement.
+	type interruptAction struct {
+		kind  string
+		focus string
+	}
+	var pendingInterrupt *interruptAction
+	// Reload descriptor captures the active operation for /reload replay.
+	type reloadDescriptor struct {
+		sessionID  string
+		generation int64
+		mode       inputMode
+		input      agent.UserInput
+		focus      string
+		resume     bool
+		explicit   bool
+	}
+	var activeReloadDesc *reloadDescriptor
 	var outputErr error
 	var runOutcome string
 	var visibleRunText bool
@@ -2538,6 +2573,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}()
 	var compactionCountAtStart uint64
 	var resumeAfterCompaction bool
+	var compactExplicit bool
 	var activeConfig agent.Config
 	startInputMode := func(input agent.UserInput, focus string, mode inputMode, silent bool) (bool, string) {
 		if login != nil {
@@ -2549,8 +2585,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 		compact := mode == inputCompact
 		bump := mode == inputBump
 		resumeThisCompaction := compact && resumeAfterCompaction
+		explicitThisCompaction := compact && (compactExplicit || manualCompact != nil)
 		if compact {
 			resumeAfterCompaction = false
+			compactExplicit = false
 		}
 		cancelACEndTurn()
 		if err := r.store.WriteError(); err != nil {
@@ -2590,6 +2628,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 		runOutcome, visibleRunText = "", false
 		ctx, stop := context.WithCancel(context.Background())
 		cancel, busy, compacting = stop, true, compact
+		// Capture the active operation for /reload replay. Overwrites any
+		// prior descriptor; a new run owns the slot until it settles.
+		activeReloadDesc = &reloadDescriptor{
+			sessionID:  r.store.Header().ID,
+			generation: r.generation,
+			mode:       mode,
+			input:      input,
+			focus:      focus,
+			resume:     resumeThisCompaction,
+			explicit:   explicitThisCompaction,
+		}
 		compactionCountAtStart = r.ac.Snapshot().CompactionCount
 		// Sync the live snapshot with the starting configuration so turn
 		// boundaries see the provider this run actually uses. Tests replace
@@ -2890,6 +2939,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if r.reloadPending {
 			return errors.New("wait for the pending reload before compacting")
 		}
+		if pendingInterrupt != nil {
+			return errors.New("wait for the pending operation before compacting")
+		}
 		if writeErr := r.store.WriteError(); writeErr != nil {
 			return writeErr
 		}
@@ -2929,6 +2981,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// Pi starts the compaction and reports the outcome through the
 			// run: the preparation happens once, inside the run.
 			resumeAfterCompaction = resume
+			compactExplicit = true
 			start("", "", focus, "", "", true)
 			return
 		}
@@ -2943,6 +2996,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return
 		}
 		resumeAfterCompaction = resume
+		compactExplicit = false
 		start("", "", focus, "", "", true)
 	}
 	endTurnReady := func() bool {
@@ -3293,13 +3347,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// on cancellation or failure, restore it to the editor instead.
 			var undelivered []string
 			var lateQueueLoop *agent.Loop
-			if r.recoverInFlight() > 0 {
+			recoveredInFlight := r.recoverInFlight()
+			if recoveredInFlight > 0 {
 				notice(terminal.NoticeWarning, "An attachment prompt was not delivered. Phi keeps a saved copy you can restore.")
 			}
 			if activeLoop != nil {
 				pendingSteering := activeLoop.PendingSteering()
 				pendingFollowUp := activeLoop.PendingFollowUp()
-				if err == nil && !exiting && !outgoingManual && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
+				// An owned interrupt suppresses late-queue continuation even
+				// if the worker finished after cancellation was requested.
+				if err == nil && !exiting && !outgoingManual && pendingInterrupt == nil && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) && r.selector == nil && r.settingsPicker == nil {
 					lateQueueLoop = activeLoop
 				} else {
 					undelivered = append(r.takeSteering(activeLoop), activeLoop.ClearFollowUp()...)
@@ -3448,9 +3505,93 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 			}
 			if !manualStarted {
+				// A completed run without a reload interrupt has no original to
+				// replay. A ContinuePending launched below also starts with none.
+				if pendingInterrupt == nil || pendingInterrupt.kind != "reload" {
+					activeReloadDesc = nil
+				}
+				if pendingInterrupt != nil && !exiting {
+					action := pendingInterrupt
+					pendingInterrupt = nil
+					// History stays append-only; the cancelled partial remains.
+					// The new operation starts fresh without re-asking.
+					if action.kind == "reload" {
+						desc := activeReloadDesc
+						activeReloadDesc = nil
+						if desc != nil && (r.store.Header().ID != desc.sessionID || r.generation != desc.generation) {
+							notice(terminal.NoticeWarning, "Session changed during reload; skipped.")
+							r.draw(console)
+						} else if _, reloadErr := r.handleReloadCommand("", out); reloadErr != nil {
+							notice(terminal.NoticeError, reloadErr.Error())
+							if desc != nil && desc.mode == inputPrompt {
+								if desc.input.Structured() {
+									r.retainInFlight(desc.input)
+									if r.recoverInFlight() > 0 {
+										notice(terminal.NoticeWarning, "Reload failed; the prompt was kept for explicit restore.")
+									}
+								} else if text := strings.TrimSpace(desc.input.Text()); text != "" {
+									if current := console.Editor.Text(); strings.TrimSpace(current) != "" {
+										text += "\n\n" + current
+									}
+									console.Editor.RestoreDraft(text, len([]rune(text)))
+									console.RefreshCompletion()
+								}
+							} else if desc != nil {
+								notice(terminal.NoticeWarning, "Reload failed; retry the interrupted action.")
+							}
+							r.draw(console)
+						} else if desc == nil || recoveredInFlight > 0 || err == nil {
+							r.draw(console)
+						} else {
+							switch desc.mode {
+							case inputPrompt:
+								if admitted, reason := startInput(desc.input, "", false); !admitted {
+									if reason != "" {
+										notice(terminal.NoticeError, reason)
+									}
+									if desc.input.Structured() {
+										r.retainInFlight(desc.input)
+										if r.recoverInFlight() > 0 {
+											notice(terminal.NoticeWarning, "The prompt was kept for explicit restore.")
+										}
+									} else if text := strings.TrimSpace(desc.input.Text()); text != "" {
+										if current := console.Editor.Text(); strings.TrimSpace(current) != "" {
+											text += "\n\n" + current
+										}
+										console.Editor.RestoreDraft(text, len([]rune(text)))
+										console.RefreshCompletion()
+									}
+									r.draw(console)
+								}
+							case inputCompact:
+								if !desc.explicit {
+									r.draw(console)
+									break
+								}
+								if retryErr := startManualCompact(desc.focus); retryErr != nil {
+									notice(terminal.NoticeError, retryErr.Error())
+									notice(terminal.NoticeWarning, "Reload succeeded; run /compact again to retry.")
+									r.draw(console)
+								}
+							case inputBump:
+								if admitted, reason := startInputMode(agent.UserInput{}, "", inputBump, false); !admitted {
+									if reason != "" {
+										notice(terminal.NoticeError, reason)
+									}
+									notice(terminal.NoticeWarning, "Reload succeeded; the bump was not retried.")
+									r.draw(console)
+								}
+							default:
+								r.draw(console)
+							}
+						}
+						_, doneFramesAfter, _, _ := console.FrameStats()
+						r.eventFrames += doneFramesAfter - doneFramesBefore
+					}
+				}
 				// Finish the current run's accepted input before a startup prompt
 				// replaces the loop that owns it.
-				if lateQueueLoop != nil && settledState == StateIdle {
+				if !busy && lateQueueLoop != nil && settledState == StateIdle {
 					ctx, stop := context.WithCancel(context.Background())
 					cancel = stop
 					busy = true
@@ -3463,7 +3604,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					lateLoop, cfg := lateQueueLoop, activeConfig
 					go func() { done <- lateLoop.ContinuePending(ctx, cfg) }()
 					r.draw(console)
-				} else if settledState == StateIdle && len(initialMessages) > 0 {
+				} else if !busy && settledState == StateIdle && len(initialMessages) > 0 {
 					message := initialMessages[0]
 					initialMessages = initialMessages[1:]
 					start(message, message, "", "", "", false)
@@ -3473,9 +3614,45 @@ func (r *runtime) repl(console *terminal.Console) error {
 					pendingACCompactFocus = nil
 					checkAndStartCompact(focus, true, true)
 				}
+				for !busy && len(deferredFIFO) > 0 && len(initialMessages) == 0 && len(undelivered) == 0 && !exiting {
+					action := deferredFIFO[0]
+					deferredFIFO = deferredFIFO[1:]
+					switch action.kind {
+					case "accompact":
+						checkAndStartCompact(action.arg, true, true)
+					case "loop":
+						if writeErr := r.store.WriteError(); writeErr != nil {
+							notice(terminal.NoticeError, "Storage is blocked: "+writeErr.Error())
+							continue
+						}
+						if r.authErr != nil {
+							notice(terminal.NoticeError, r.authErr.Error())
+							continue
+						}
+						state, startErr := r.loops.Start(action.arg)
+						if startErr != nil {
+							notice(terminal.NoticeError, startErr.Error())
+							continue
+						}
+						prompt := loop.BuildPrompt(state)
+						console.SetLoopStatus(r.loops.StatusLine())
+						if admitted, reason := startInput(agent.UserInput{Content: prompt, Display: prompt}, "", false); !admitted {
+							if reason != "" {
+								notice(terminal.NoticeError, reason)
+							}
+							continue
+						}
+					default:
+						notice(terminal.NoticeError, "Unknown deferred action: "+action.kind)
+					}
+					if busy {
+						break
+					}
+				}
 				if err == nil && lateQueueLoop == nil && r.state == StateIdle && len(initialMessages) == 0 && len(undelivered) == 0 && !exiting && r.ac.Snapshot().CompactionCount == compactionCountAtStart {
 					scheduleEndTurn()
 				}
+
 			}
 			_, doneFramesAfter, _, _ := console.FrameStats()
 			r.eventFrames += doneFramesAfter - doneFramesBefore
@@ -4080,13 +4257,20 @@ func (r *runtime) repl(console *terminal.Console) error {
 					if cmd, ok := terminal.ParseCommand(text); ok && (cmd.Name == "ac" || cmd.Name == "autocompact") {
 						parts := strings.Fields(cmd.Arg)
 						if len(parts) > 0 && strings.EqualFold(parts[0], "compact") {
+							queued := false
+							for _, a := range deferredFIFO {
+								if a.kind == "accompact" {
+									queued = true
+									break
+								}
+							}
 							if compacting || manualCompact != nil {
 								notice(terminal.NoticeInfo, "Compaction is already running.")
-							} else if pendingACCompactFocus != nil {
+							} else if queued {
 								notice(terminal.NoticeInfo, "An /ac compact request is already queued.")
 							} else {
 								focus := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cmd.Arg), parts[0]))
-								pendingACCompactFocus = &focus
+								deferredFIFO = append(deferredFIFO, deferredAction{kind: "accompact", arg: focus})
 								notice(terminal.NoticeInfo, "Compaction queued until the active run settles; it will resume the task afterward.")
 							}
 							console.Editor.Clear()
@@ -4143,6 +4327,48 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.draw(console)
 						continue
 					}
+					// Busy /reload interrupts the run, reloads resources at
+					// settlement, then replays the original input as a new turn.
+					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "reload" {
+						if strings.TrimSpace(cmd.Arg) != "" {
+							notice(terminal.NoticeError, "use /reload")
+							console.Editor.RestoreDraft(submittedDraft, submittedCursor)
+							console.RefreshCompletion()
+							r.draw(console)
+							continue
+						}
+						if pendingInterrupt != nil || manualCompact != nil {
+							notice(terminal.NoticeInfo, "Another operation is already queued.")
+							r.draw(console)
+							continue
+						}
+						pendingInterrupt = &interruptAction{kind: "reload"}
+						console.Editor.Clear()
+						notice(terminal.NoticeInfo, "Cancelling the run for reload.")
+						cancelActive()
+						r.draw(console)
+						continue
+					}
+					// Busy /loop queues in the deferred FIFO; validation and Start
+					// run at idle after prior input work.
+					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "loop" {
+						queued := false
+						for _, a := range deferredFIFO {
+							if a.kind == "loop" {
+								queued = true
+								break
+							}
+						}
+						if queued {
+							notice(terminal.NoticeInfo, "A /loop request is already queued.")
+						} else {
+							deferredFIFO = append(deferredFIFO, deferredAction{kind: "loop", arg: cmd.Arg})
+							notice(terminal.NoticeInfo, "Loop queued until the active run settles.")
+						}
+						console.Editor.Clear()
+						r.draw(console)
+						continue
+					}
 					cmd, known := terminal.ParseCommand(text)
 					if known {
 						switch cmd.Name {
@@ -4163,6 +4389,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.draw(console)
 						continue
 					}
+					// Unknown slash (including /help, /history, /version): queue
+					// as ordinary prompt text via steering.
 				}
 				if activeLoop != nil {
 					if input.FollowUp {
