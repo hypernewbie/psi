@@ -222,6 +222,9 @@ func startReviewProcess(t *testing.T, home, work, agentDir, binary, searchPath s
 	return startReviewProcessEnv(t, home, work, agentDir, binary, searchPath, nil, args...)
 }
 
+// startReviewProcessEnv starts one app process with explicit child-only
+// variables. Only appTestEnv plus extraEnv reach the child; the parent
+// environment is never inherited.
 func startReviewProcessEnv(t *testing.T, home, work, agentDir, binary, searchPath string, extraEnv []string, args ...string) *reviewPTY {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestReviewAppProcess$")

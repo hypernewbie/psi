@@ -46,6 +46,7 @@ func (r *runtime) cycleModel(direction int) (string, error) {
 		if candidate.prov != nil {
 			candidate.prov.CloseIdle()
 		}
+		r.unlockSelection()
 		return "", err
 	}
 	if r.ac != nil {
