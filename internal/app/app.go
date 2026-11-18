@@ -1428,7 +1428,6 @@ func (r *runtime) adoptConfiguration(candidate *runtime) {
 	}
 	r.ov, r.cfg, r.prov, r.authErr, r.reg = candidate.ov, candidate.cfg, candidate.prov, candidate.authErr, candidate.reg
 	r.codexQuotaAuthOverride = candidate.codexQuotaAuthOverride
-	r.publishLive()
 }
 
 // publishLive stores the mutable request configuration that a running loop
@@ -1437,16 +1436,7 @@ func (r *runtime) publishLive() {
 	if r.live == nil {
 		return
 	}
-	r.live.publish(agent.LiveSettings{
-		Provider:         r.prov,
-		Overrides:        r.ov,
-		Model:            r.cfg.Model,
-		Thinking:         r.cfg.Thinking,
-		AutoCompact:      r.cfg.AutoCompact,
-		ReserveTokens:    r.cfg.ReserveTokens,
-		KeepRecentTokens: r.cfg.KeepRecentTokens,
-		AuthErr:          r.authErr,
-	}, r.models)
+	r.live.publish(r.requestSettings(), r.models)
 }
 
 // liveSettings returns the current mutable request configuration.
@@ -3564,6 +3554,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 									r.draw(console)
 								}
 							case inputCompact:
+								// A queued prompt may have run after the checkpoint. Its
+								// interruption does not make the compaction replayable.
+								if compactionCommitted {
+									notice(terminal.NoticeInfo, "Kept the saved compaction checkpoint.")
+									r.draw(console)
+									break
+								}
 								if !desc.explicit {
 									r.draw(console)
 									break
@@ -3652,7 +3649,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if err == nil && lateQueueLoop == nil && r.state == StateIdle && len(initialMessages) == 0 && len(undelivered) == 0 && !exiting && r.ac.Snapshot().CompactionCount == compactionCountAtStart {
 					scheduleEndTurn()
 				}
-
 			}
 			_, doneFramesAfter, _, _ := console.FrameStats()
 			r.eventFrames += doneFramesAfter - doneFramesBefore
