@@ -2970,9 +2970,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				_, doneFramesAfter, _, _ := console.FrameStats()
 				r.eventFrames += doneFramesAfter - doneFramesBefore
 			}
-			// An interrupt can already have started the next worker. Leave
-			// lower-priority work queued until that worker settles.
-			if !busy && len(initialMessages) > 0 {
+			// A retry owns the worker first; startup messages wait for it.
+			if pendingInterrupt == nil && !busy && len(initialMessages) > 0 {
 				message := initialMessages[0]
 				initialMessages = initialMessages[1:]
 				start(message, message, "", "", "", false)
