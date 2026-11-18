@@ -140,9 +140,11 @@ func (s *rpcRunner) emit(v any) {
 func (s *rpcRunner) runConfig() agent.Config {
 	r := s.r
 	cfg := r.cfg
-	cfg.SyncModelSelection = r.modelSelectionSync()
 	cfg.LiveSettings = func() agent.LiveSettings {
 		return r.liveSettings()
+	}
+	if r.live != nil {
+		cfg.SelectionMu = &r.live.selection
 	}
 	cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
 		definitions := append(tools.Definitions(r.settings.DefaultTools), r.webDefinitions()...)
@@ -622,15 +624,16 @@ func (s *rpcRunner) setThinking(cmd rpcCommand) *rpcResponse {
 		out := rpcOK(cmd.ID, "set_thinking_level", nil)
 		return &out
 	}
-	next := r.requestSettings()
-	next.Thinking = level
-	next.Overrides.Thinking = level
-	if err := r.commitThinking(next); err != nil {
+	r.lockSelection()
+	if _, err := r.store.AppendThinkingLevelChange(level); err != nil {
+		r.unlockSelection()
 		out := rpcErr(cmd.ID, "set_thinking_level", err.Error())
 		return &out
 	}
 	r.ov.Thinking = level
 	r.cfg.Thinking = level
+	r.publishLive()
+	r.unlockSelection()
 	out := rpcOK(cmd.ID, "set_thinking_level", nil)
 	return &out
 }

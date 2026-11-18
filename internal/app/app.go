@@ -662,6 +662,12 @@ var newlineRun = regexp.MustCompile(`[\r\n]+`)
 type liveConfig struct {
 	mu   sync.RWMutex
 	live agent.LiveSettings
+	// selection orders the durable model/thinking metadata append with the
+	// publication of the live selection. The agent holds it while it records
+	// a selection or an assistant response, so an older request snapshot
+	// cannot overwrite a newer committed choice. It is held by pointer
+	// because the runtime is copied by value.
+	selection sync.Mutex
 }
 
 func newLiveConfig() *liveConfig { return &liveConfig{} }
@@ -676,6 +682,20 @@ func (c *liveConfig) snapshot() agent.LiveSettings {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.live
+}
+
+// lockSelection serializes selection metadata writes with publication. A
+// runtime without a live holder keeps the original agent behavior.
+func (r *runtime) lockSelection() {
+	if r.live != nil {
+		r.live.selection.Lock()
+	}
+}
+
+func (r *runtime) unlockSelection() {
+	if r.live != nil {
+		r.live.selection.Unlock()
+	}
 }
 
 type runtime struct {
@@ -1223,6 +1243,13 @@ func (r *runtime) adoptConfiguration(candidate *runtime) {
 	r.ov, r.cfg, r.prov, r.authErr, r.reg = candidate.ov, candidate.cfg, candidate.prov, candidate.authErr, candidate.reg
 }
 
+// installConfiguration adopts a prepared candidate and publishes it, so a
+// running loop picks it up at its next turn boundary.
+func (r *runtime) installConfiguration(candidate *runtime) {
+	r.adoptConfiguration(candidate)
+	r.publishLive()
+}
+
 // publishLive stores the mutable request configuration that a running loop
 // reads at its next turn boundary.
 func (r *runtime) publishLive() {
@@ -1245,63 +1272,29 @@ func (r *runtime) requestSettings() agent.LiveSettings {
 	}
 }
 
-// commitSelection orders a durable selection change and its publication with
-// the agent's metadata sync. Keep provider preparation and retirement outside
-// this lock; the worker only needs the published request settings.
-func (r *runtime) commitSelection(next agent.LiveSettings, persist func() error) error {
-	if r.live == nil {
-		return persist()
-	}
-	r.live.mu.Lock()
-	defer r.live.mu.Unlock()
-	if err := persist(); err != nil {
+// selectModel persists a model change and publishes the installed candidate
+// under the host selection lock. Preparation and retirement happen outside
+// the lock; the worker only needs the published request settings.
+func (r *runtime) selectModel(candidate *runtime) error {
+	r.lockSelection()
+	defer r.unlockSelection()
+	if _, err := r.store.AppendModelChange(candidate.ov.Provider, candidate.ov.Model); err != nil {
 		return err
 	}
-	r.live.live = next
+	r.installConfiguration(candidate)
 	return nil
 }
 
-func (r *runtime) selectModel(candidate *runtime) error {
-	err := r.commitSelection(candidate.requestSettings(), func() error {
-		_, err := r.store.AppendModelChange(candidate.ov.Provider, candidate.ov.Model)
-		return err
-	})
-	if err == nil {
-		r.adoptConfiguration(candidate)
-	}
-	return err
-}
-
-func (r *runtime) commitThinking(next agent.LiveSettings) error {
-	return r.commitSelection(next, func() error {
-		_, err := r.store.AppendThinkingLevelChange(next.Thinking)
-		return err
-	})
-}
-
-func (r *runtime) modelSelectionSync() func() error {
-	if r.live == nil {
-		return nil
-	}
-	live, store := r.live, r.store
-	return func() error {
-		live.mu.Lock()
-		defer live.mu.Unlock()
-		state, err := store.ModelState()
-		if err != nil {
-			return err
-		}
-		selected := live.live
-		if state.Provider != selected.Model.ProviderID() || state.ModelID != selected.Model.ID {
-			if _, err := store.AppendModelChange(selected.Model.ProviderID(), selected.Model.ID); err != nil {
-				return err
-			}
-		}
-		if state.ThinkingLevel != selected.Thinking {
-			_, err = store.AppendThinkingLevelChange(selected.Thinking)
-		}
+// commitThinking persists the candidate's thinking level and publishes it
+// under the same lock.
+func (r *runtime) commitThinking(candidate *runtime) error {
+	r.lockSelection()
+	defer r.unlockSelection()
+	if _, err := r.store.AppendThinkingLevelChange(candidate.ov.Thinking); err != nil {
 		return err
 	}
+	r.installConfiguration(candidate)
+	return nil
 }
 
 // liveSettings returns the current mutable request configuration.
@@ -1694,8 +1687,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 		focus      string
 		resume     bool
 		explicit   bool
+		// op is the local worker token that owns this interruption. It never
+		// travels on the wire.
+		op uint64
 	}
 	var activeReloadDesc *reloadDescriptor
+	// workerToken identifies one launched worker. A new worker always takes
+	// a new token, so a descriptor cannot outlive the run that created it.
+	var workerToken, activeWorkerToken uint64
 	var outputErr error
 	var runOutcome string
 	var visibleRunText bool
@@ -2197,6 +2196,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cancel, busy, compacting = stop, true, compact
 		// Capture the active operation for /reload replay. Overwrites any
 		// prior descriptor; a new run owns the slot until it settles.
+		workerToken++
+		activeWorkerToken = workerToken
 		activeReloadDesc = &reloadDescriptor{
 			sessionID:  r.store.Header().ID,
 			generation: r.generation,
@@ -2205,6 +2206,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			focus:      focus,
 			resume:     resumeThisCompaction,
 			explicit:   explicitThisCompaction,
+			op:         activeWorkerToken,
 		}
 		compactionCountAtStart = r.ac.Snapshot().CompactionCount
 		// Sync the live snapshot with the starting configuration so turn
@@ -2219,7 +2221,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 		gen, seq := r.generation, int64(0)
 		cfg := r.cfg
 		cfg.ACPolicy = r.ac
-		cfg.SyncModelSelection = r.modelSelectionSync()
 		// Capture the settings, tool list, and selected web tools once so the
 		// run goroutine never reads r.settings while the settings picker
 		// writes it.
@@ -2243,6 +2244,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 				setRetryObserver(live.Provider)
 			}
 			return live
+		}
+		if r.live != nil {
+			cfg.SelectionMu = &r.live.selection
 		}
 		cfg.CompactionProvider = func() (provider.Provider, provider.ModelMeta, func(), error) {
 			return r.compactionProvider(r.ac.Snapshot().CompactorModel, compactionSettings)
@@ -2398,6 +2402,24 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		r.draw(console)
 		return err
+	}
+	// A busy reload shares the native interrupt slot and the native /reload
+	// settlement path. Only an owned, started prompt can be replayed.
+	bridge.reloadInterrupt = func() (uint64, string) {
+		if pendingInterrupt != nil {
+			return 0, "pending"
+		}
+		desc := activeReloadDesc
+		if desc == nil || desc.mode != inputPrompt || desc.op == 0 || desc.op != activeWorkerToken {
+			return 0, "busy"
+		}
+		if !busy || cancel == nil {
+			return 0, "busy"
+		}
+		pendingInterrupt = &interruptAction{kind: "reload"}
+		notice(terminal.NoticeInfo, "Cancelling the run for reload.")
+		cancelActive()
+		return desc.op, ""
 	}
 	checkAndStartCompact := func(focus string, explicit, resume bool) {
 		if writeErr := r.store.WriteError(); writeErr != nil {
@@ -2774,6 +2796,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			compacting = false
 			if exiting {
+				if activeReloadDesc != nil && activeReloadDesc.op == activeWorkerToken {
+					bridge.retireReload(activeReloadDesc.op)
+				}
 				_, doneFramesAfter, _, _ := console.FrameStats()
 				r.eventFrames += doneFramesAfter - doneFramesBefore
 				return outputErr
@@ -2804,6 +2829,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if pendingInterrupt != nil && !exiting {
 				action := pendingInterrupt
 				pendingInterrupt = nil
+				retireOp := uint64(0)
+				if activeReloadDesc != nil {
+					retireOp = activeReloadDesc.op
+				}
 				// History stays append-only; the cancelled partial remains.
 				// The new operation starts fresh without re-asking.
 				switch action.kind {
@@ -2844,7 +2873,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.draw(console)
 						break
 					}
-					if desc == nil || recoveredInFlight > 0 || err == nil {
+					if desc == nil || desc.op != activeWorkerToken || recoveredInFlight > 0 || !errors.Is(err, context.Canceled) {
 						r.draw(console)
 						break
 					}
@@ -2901,6 +2930,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.draw(console)
 					}
 				}
+				// Retire only this worker's latch, after the retry admission
+				// (or its refusal) is final.
+				bridge.retireReload(retireOp)
 				_, doneFramesAfter, _, _ := console.FrameStats()
 				r.eventFrames += doneFramesAfter - doneFramesBefore
 			}
@@ -3927,13 +3959,12 @@ func (r *runtime) handleThinkingCommand(arg string, out io.Writer) (bool, error)
 	if err := candidate.configure(next); err != nil {
 		return false, err
 	}
-	if err := r.commitThinking(candidate.requestSettings()); err != nil {
+	if err := r.commitThinking(&candidate); err != nil {
 		if candidate.prov != nil {
 			candidate.prov.CloseIdle()
 		}
 		return false, err
 	}
-	r.adoptConfiguration(&candidate)
 	printStatusText(out, "Thinking level: "+level)
 	return false, nil
 }
