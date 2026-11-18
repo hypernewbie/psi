@@ -109,6 +109,12 @@ History may include sensitive messages and tool output. The tool reads only
 this session and does not modify files or send data itself; returned text enters
 the model context just like other tool results.
 
+Interrupting a run never rewrites history: an aborted turn stays as a visible
+partial record, and a `/reload` retry appends the interrupted prompt again
+instead of editing it. Opening another session needs an idle terminal:
+`/resume`, `/new`, and `/clone` are refused during a run and return to the
+draft.
+
 ## Format
 
 psi writes Pi session version 3. Reading:

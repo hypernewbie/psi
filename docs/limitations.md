@@ -137,9 +137,12 @@ select `one-at-a-time` (Pi's default, one message per turn) or `all`; the
 `/ac`, `/autocompact`, `/compact`, `/loop-stop`, and `/skill:<name>` have busy-run handling.
 `/model`, `/thinking`, and `/settings` work during a run. Request settings apply to the next request.
 `/session`, `/hotkeys`, and `/name` run immediately without cancelling the run.
+`/reload` cancels the run, reloads resources, then retries the interrupted input.
+`/loop` and `/ac compact` wait for the run to settle, then run.
 `/quit` releases the terminal first, then the run settles behind it and the process exits.
 Unknown slash text queues as ordinary prompt text. Recognized commands without
-busy-run handling and a bare `/` return to the draft.
+busy-run handling (including `/new`, `/clone`, `/resume`, and `/trust`) and a
+bare `/` return to the draft.
 Phi can also change the model or thinking level during a run. Bridge reload
 still requires an idle pane. A `pi.compact.v2` bridge peer can compact an active
 run or queued input; a v1 peer keeps the idle-only rule. RPC model and thinking

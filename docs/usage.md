@@ -129,6 +129,8 @@ one message per turn) or `all`.
 - `/reload` re-reads instructions, skills, theme/display settings, and
   `steeringMode`/`followUpMode` and resources; new queue modes apply to the
   next run. Model, tool, shell, and network settings are not reloaded.
+  During a run, `/reload` cancels the run first, reloads, then retries the
+  interrupted input.
 
 Startup selection uses `--provider`, `--model`, and `--thinking`; see
 [Command line](cli.md). Model IDs come from the bundled catalog and Pi's local
