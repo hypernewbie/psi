@@ -560,7 +560,7 @@ func (s *rpcRunner) setModel(cmd rpcCommand) *rpcResponse {
 	// The install publishes the candidate, so a running loop picks it up
 	// at its next turn boundary. The loop stays put: replacing it would
 	// drop queued steering and follow-ups.
-	r.installConfiguration(&cand)
+	r.adoptConfiguration(&cand)
 	out := rpcOK(cmd.ID, "set_model", rpcModel{Provider: providerID, ID: modelID, Name: rpcModelName(r.models, providerID, modelID)})
 	return &out
 }
