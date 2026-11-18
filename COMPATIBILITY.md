@@ -121,15 +121,25 @@ Psi natively ports the installed `pi-loop-minimal` and `pi-ac` behaviors; it doe
 
 | Change during a run | Native TUI | Phi bridge | RPC |
 |---|---|---|---|
+<<<<<<< HEAD
 | Model, thinking, `/settings` | Run immediately; request settings apply to the next request | Model and thinking setters; applies on the next provider request | `set_model`/`set_thinking_level` apply to the next request; other settings unchanged |
 | `/session`, `/hotkeys`, `/name` | Run immediately; no cancellation | Unchanged | Unchanged |
 | `/compact [focus]` | Cancels the active run once, waits for durable settlement, then summarizes; undelivered queued input returns to the draft | `pi.compact.v2` does the same through the endpoint; v1 stays idle-only; the browser button is unchanged | `compact` does the same; its terminal response follows settlement |
 | `/reload` | Cancels the run, reloads, then replays the interrupted work | Keeps the busy refusal | Unchanged |
+=======
+| Model, thinking, `/settings` | Run immediately; request settings apply to the next request | Model and thinking setters apply on the next provider request; a newer valid request replaces pending work with one empty-reason refusal | `set_model`/`set_thinking_level` apply to the next request; other settings unchanged |
+| `/session`, `/hotkeys`, `/name` | Run immediately | Unchanged | Unchanged |
+| `/compact [focus]` | Cancels the run, waits, compacts settled history, then reports the outcome | Keeps the busy refusal and binds an accepted receipt to its worker | Cancels the run, waits, compacts, and answers when done |
+| `/reload` | Cancels the run, reloads, then replays the interrupted work | Admits an owned run after identity checks, sends `DISPATCHED` before cancelling, reloads at settlement, and replays a prompt, bump, or uncommitted manual compaction; a resumed loop or automatic compaction reloads only. `DISPATCHED` is entry-only. | Unchanged |
+>>>>>>> f1f7453 (feat(bridge): admit busy reloads during compactions and document them)
 | `/loop ...`, `/ac compact` | Wait for the run to settle, then run | Unchanged | Unchanged |
 | Unknown `/text` | `Enter` queues steering; `Alt+Enter` queues follow-up | Unchanged | Unchanged |
 | `/quit` | Releases the terminal first, then settles and exits | No quit request | No quit command; use `abort` or stdin EOF |
 | `/new`, `/clone`, `/resume`, `/trust` | Refused; restored to the draft | Unchanged | Unchanged |
 | `/b`, `/bump` | Discarded | Not exposed | Not exposed |
+
+Current Phi forwards model and thinking setters while busy, but its browser and
+server hold a busy Reload; no real-Phi busy Reload UI behavior is claimed.
 
 ## Platform
 
