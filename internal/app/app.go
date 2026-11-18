@@ -962,6 +962,9 @@ type manualCompactReservation struct {
 	focus     string
 	started   bool
 	cancelled bool
+	// op is the worker token that started for this reservation. It binds the
+	// bridge receipt to the run that actually summarizes.
+	op uint64
 }
 
 // checkBump reports whether an interactive bump may start. Sticky storage and
@@ -2004,6 +2007,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// op is the local worker token that owns this interruption. It never
 		// travels on the wire.
 		op uint64
+		// noReplay marks a resumed worker: it can be interrupted and
+		// reloaded, but it has no original prompt to replay.
+		noReplay bool
 	}
 	var activeReloadDesc *reloadDescriptor
 	// workerToken identifies one launched worker. A new worker always takes
@@ -2088,8 +2094,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		cancelRun()
 	}
-	finishManualCompact := func(err error) {
-		bridge.resolveCompactRun(err)
+	finishManualCompact := func(err error, committed bool) {
+		op := uint64(0)
+		if manualCompact != nil {
+			op = manualCompact.op
+		}
+		bridge.resolveCompactRun(err, op, committed)
 		manualCompact = nil
 		r.compactPending = false
 		r.syncBridge()
@@ -2945,6 +2955,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return fmt.Errorf("compaction could not start (%s)", reason)
 		}
 		res.started = true
+		res.op = activeWorkerToken
 		return nil
 	}
 	// startManualCompact admits the one manual compaction shared by /compact,
@@ -2982,7 +2993,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		r.syncBridge()
 		if !busy {
 			if err := startManualCompactWorker(); err != nil {
-				finishManualCompact(err)
+				finishManualCompact(err, false)
 				return err
 			}
 			return nil
@@ -2991,7 +3002,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cancelRun()
 		return nil
 	}
-	bridge.compactRun = startManualCompact
+	startCompact := func(focus string) (uint64, error) {
+		if err := startManualCompact(focus); err != nil {
+			return 0, err
+		}
+		if manualCompact == nil {
+			return 0, nil
+		}
+		return manualCompact.op, nil
+	}
+	bridge.compactRun = startCompact
 	bridge.reloadRun = func() error {
 		_, err := r.handleReloadCommand("", io.Discard)
 		if err != nil {
@@ -3386,7 +3406,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if manualCompleted {
 					compactErr = nil
 				}
-				finishManualCompact(compactErr)
+				finishManualCompact(compactErr, manualCompleted)
 			}
 			// Queued input can arrive after the run's last queue poll but before
 			// its settled event reaches this loop. Continue it after a clean run;
@@ -3508,7 +3528,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if manualCompact != nil {
 					// Quit wins over a reservation that has not started. Report the
 					// pre-start failure exactly once and never dispatch.
-					finishManualCompact(context.Canceled)
+					finishManualCompact(context.Canceled, manualCompact != nil && manualCompact.started && compactionCommitted)
 				}
 				if activeReloadDesc != nil && activeReloadDesc.op == activeWorkerToken {
 					bridge.retireReload(activeReloadDesc.op)
@@ -3540,14 +3560,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if manualCompact != nil {
 				if manualCompact.cancelled {
 					notice(terminal.NoticeInfo, "Compaction cancelled.")
-					finishManualCompact(context.Canceled)
+					finishManualCompact(context.Canceled, false)
 				} else if startErr := startManualCompactWorker(); startErr != nil {
 					notice(terminal.NoticeError, "Compaction could not start. "+startErr.Error())
 					if writeErr := r.store.WriteError(); writeErr != nil {
 						r.state = StateStorageBlocked
 						notice(terminal.NoticeError, "Storage is blocked: "+writeErr.Error()+" (open a checked copy or /new)")
 					}
-					finishManualCompact(startErr)
+					finishManualCompact(startErr, false)
 				} else {
 					manualStarted = true
 					r.draw(console)
@@ -3593,7 +3613,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 								notice(terminal.NoticeWarning, "Reload failed; retry the interrupted action.")
 							}
 							r.draw(console)
-						} else if desc == nil || desc.op != activeWorkerToken || recoveredInFlight > 0 || !errors.Is(err, context.Canceled) {
+						} else if desc == nil || desc.noReplay || desc.op != activeWorkerToken || recoveredInFlight > 0 || !errors.Is(err, context.Canceled) {
 							r.draw(console)
 						} else {
 							switch desc.mode {
@@ -3655,10 +3675,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// Finish the current run's accepted input before a startup prompt
 				// replaces the loop that owns it.
 				if !busy && lateQueueLoop != nil && settledState == StateIdle && len(initialMessages) == 0 && !exiting {
-					// A resumed loop is a new worker with no reload descriptor of
-					// its own, so the previous prompt cannot claim this run.
+					// A resumed loop is a new worker with no original to replay.
+					// Its own descriptor keeps a previous prompt from claiming it.
 					workerToken++
 					activeWorkerToken = workerToken
+					activeReloadDesc = &reloadDescriptor{
+						sessionID:  r.store.Header().ID,
+						generation: r.generation,
+						op:         activeWorkerToken,
+						noReplay:   true,
+					}
 					ctx, stop := context.WithCancel(context.Background())
 					cancel = stop
 					busy = true
