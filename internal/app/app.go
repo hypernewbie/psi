@@ -3698,6 +3698,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.eventFrames += doneFramesAfter - doneFramesBefore
 					}
 				}
+				// A retry owns the worker first; startup messages wait for it.
+				if pendingInterrupt == nil && !busy && len(initialMessages) > 0 {
+					message := initialMessages[0]
+					initialMessages = initialMessages[1:]
+					start(message, message, "", "", "", false)
+				}
 				// Finish the current run's accepted input before a startup prompt
 				// replaces the loop that owns it.
 				if !busy && lateQueueLoop != nil && settledState == StateIdle && len(initialMessages) == 0 && !exiting {
@@ -3724,10 +3730,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 					lateLoop, cfg := lateQueueLoop, activeConfig
 					go func() { done <- lateLoop.ContinuePending(ctx, cfg) }()
 					r.draw(console)
-				} else if !busy && settledState == StateIdle && len(initialMessages) > 0 {
-					message := initialMessages[0]
-					initialMessages = initialMessages[1:]
-					start(message, message, "", "", "", false)
 				}
 				if !busy && pendingACCompactFocus != nil && settledState == StateIdle && len(initialMessages) == 0 && len(undelivered) == 0 {
 					focus := *pendingACCompactFocus

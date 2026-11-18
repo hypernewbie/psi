@@ -35,6 +35,9 @@ type bridgePhi struct {
 	inject chan *pibridgepb.PhiToPi
 	notify chan struct{}
 	omitV2 bool
+	// cutRecv closes the current stream after this many more received
+	// frames. Zero leaves the stream alone.
+	cutRecv int
 }
 
 func (f *bridgePhi) acceptedCaps(offered []string) []string {
@@ -117,10 +120,18 @@ func (f *bridgePhi) Connect(stream pibridgepb.Integration_ConnectServer) error {
 		case frame := <-frames:
 			f.mu.Lock()
 			f.frames = append(f.frames, frame)
+			cutNow := false
+			if f.cutRecv > 0 {
+				f.cutRecv--
+				cutNow = f.cutRecv == 0
+			}
 			f.mu.Unlock()
 			select {
 			case f.notify <- struct{}{}:
 			default:
+			}
+			if cutNow {
+				return nil
 			}
 		case msg := <-f.inject:
 			msg.PaneId, msg.ProcessId = hello.GetPaneId(), hello.GetProcessId()
