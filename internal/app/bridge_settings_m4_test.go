@@ -23,6 +23,18 @@ func newSettingsBridge(t *testing.T) (*runtime, *bridgePhi, *bridgeHandler) {
 	return r, f, h
 }
 
+// nonCurrentThinkingLevel returns an advertised level that differs from the
+// live one, so a thinking request exercises the preparation worker instead of
+// the already-current fast path.
+func nonCurrentThinkingLevel(r *runtime) string {
+	for _, level := range provider.SupportedThinking(r.cfg.Model) {
+		if level != r.ov.Thinking {
+			return level
+		}
+	}
+	return "high"
+}
+
 func setModel(id, providerID, model string) *pibridgepb.PhiToPi {
 	return &pibridgepb.PhiToPi{Payload: &pibridgepb.PhiToPi_SetModelRequest{
 		SetModelRequest: &pibridgepb.SetModelRequest{RequestId: id, Provider: providerID, Model: model},
@@ -283,11 +295,11 @@ func TestBridgeSettingsPreservePreparationOwner(t *testing.T) {
 	})
 
 	t.Run("attachment cannot evict settings prep", func(t *testing.T) {
+		root := t.TempDir()
+		t.Setenv("PHI_PI_ATTACHMENT_ROOT", root)
 		r, f, h := newSettingsBridge(t)
 		r.cfg.Model.InputImage = true
-		root := t.TempDir()
 		data := writeAttachmentPNG(t, root)
-		t.Setenv("PHI_PI_ATTACHMENT_ROOT", root)
 
 		f.inject <- setModel("req-settings-owner", "anthropic", "m2")
 		h.handle(nextRequest(t, r.bridge), false)
@@ -331,10 +343,15 @@ func TestBridgeSettingsRejectStaleOrUnpersistedCandidate(t *testing.T) {
 	t.Run("defaults changed", func(t *testing.T) {
 		r, f, h := newSettingsBridge(t)
 		before := countEntries(t, r)
-		f.inject <- setThinking("req-defaults", "off", r.ov.Provider, r.ov.Model)
+		level := nonCurrentThinkingLevel(r)
+		f.inject <- setThinking("req-defaults", level, r.ov.Provider, r.ov.Model)
 		h.handle(nextRequest(t, r.bridge), false)
 		waitPreparation(t, h)
-		r.settings.DefaultThinking = "high"
+		if r.settings.DefaultThinking == "high" {
+			r.settings.DefaultThinking = "low"
+		} else {
+			r.settings.DefaultThinking = "high"
+		}
 		h.finishPreparation(false)
 		if ack := thinkingAck(t, f, "req-defaults"); ack.GetOk() {
 			t.Fatalf("stale defaults were installed: %+v", ack)
@@ -393,6 +410,11 @@ func TestBridgeSettingsRejectStaleOrUnpersistedCandidate(t *testing.T) {
 
 	t.Run("append failure", func(t *testing.T) {
 		r, f, h := newSettingsBridge(t)
+		// Flush a conversation boundary first. An empty session keeps its
+		// setup-only entries in memory, so a failing open would never run.
+		if _, err := r.store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: "synthetic prior input", Timestamp: 1}}); err != nil {
+			t.Fatal(err)
+		}
 		before := countEntries(t, r)
 		f.inject <- setModel("req-append", "anthropic", "m2")
 		h.handle(nextRequest(t, r.bridge), false)
@@ -425,7 +447,7 @@ func TestBridgeSettingsRejectStaleOrUnpersistedCandidate(t *testing.T) {
 
 	t.Run("thinking without auth", func(t *testing.T) {
 		r := testRuntime(t)
-		level := provider.SupportedThinking(r.cfg.Model)[0]
+		level := nonCurrentThinkingLevel(r)
 		f, h := startBridgeRuntime(t, r)
 		before := countEntries(t, r)
 		f.inject <- setThinking("req-noauth-thinking", level, r.ov.Provider, r.ov.Model)
