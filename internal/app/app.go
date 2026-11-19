@@ -4503,9 +4503,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 							if _, err := r.command(cmd, out); err != nil {
 								print("error: " + err.Error())
 							}
-							r.draw(console)
-							continue
+						case "quit", "new", "clone", "resume", "trust", "login", "logout":
+							console.Editor.RestoreDraft(text, len([]rune(text)))
+							console.RefreshCompletion()
 						}
+						r.draw(console)
+						continue
 					}
 					// Never send a recognized command with no busy handler to the
 					// provider. A bare slash stays in the draft for completion;
