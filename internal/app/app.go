@@ -638,7 +638,7 @@ func Run(args []string, version string) error {
 			}
 		}
 		if r.authErr != nil {
-			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error()+" (offline commands still work; /login [provider], /logout, /model to select, /session for status)", 80, noColorEnvironment(), r.theme) {
+			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.localized("notice.auth-offline-suffix", r.authErr.Error()), 80, noColorEnvironment(), r.theme) {
 				fmt.Fprintln(startupOut, line)
 			}
 		}
@@ -1978,7 +1978,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		themeChanges = watch.changes
 		defer watch.Close()
 	} else {
-		notice(terminal.NoticeWarning, "Theme file watching is unavailable; use /reload to apply theme changes.")
+		notice(terminal.NoticeWarning, r.localized("notice.theme-watch-unavailable"))
 	}
 	stream := terminal.NewStreamer(terminal.StreamOutput{Console: console}, true)
 	thinkingStream := terminal.NewStreamer(terminal.ThinkingOutput{Console: console}, true)
@@ -2321,9 +2321,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.codexLogin = nil
 			console.ClearPickerRows()
 		}
-		cancelledText := owned.label + " sign-in cancelled."
+		cancelledText := r.localized("notice.signin-cancelled", owned.label)
 		if owned.closeBrowser {
-			cancelledText += " Close the browser tab."
+			cancelledText += " " + r.localized("notice.close-browser-tab")
 		}
 		wasSecret := owned.secretActive
 		if owned.secretActive {
@@ -2338,7 +2338,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		switch {
 		case owned.cancelled && result.err == nil:
-			notice(terminal.NoticeWarning, owned.label+" sign-in saved, but model activation was skipped after cancel. Use /model to select a model.")
+			notice(terminal.NoticeWarning, r.localized("notice.signin-saved-activation-skipped", owned.label))
 		case owned.cancelled && errors.Is(result.err, context.Canceled):
 			notice(terminal.NoticeInfo, cancelledText)
 		case owned.cancelled:
@@ -2346,7 +2346,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			notice(terminal.NoticeError, result.err.Error())
 		case result.err == nil:
 			if r.store != owned.store {
-				notice(terminal.NoticeWarning, owned.label+" sign-in saved, but the session changed. Use /model to select a model.")
+				notice(terminal.NoticeWarning, r.localized("notice.signin-saved-session-changed", owned.label))
 			} else {
 				kind, text := owned.activate()
 				notice(kind, text)
@@ -2614,7 +2614,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.state = StateIdle
 		}
 	} else {
-		print("error: " + err.Error())
+		print(r.localized("notice.error-prefix") + err.Error())
 		r.state = StateIdle
 	}
 	recordEventFrames := func(update func()) {
@@ -2769,7 +2769,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// notice, because the retried response is already on screen.
 			retryCountdown = nil
 			if ev.Err != nil {
-				retryFailure = fmt.Sprintf("Retry failed after %d attempts: %s", ev.RetryAttempt, ev.Err.Error())
+				retryFailure = fmt.Sprintf(r.localized("notice.retry-failed"), ev.RetryAttempt, ev.Err.Error())
 			}
 		case event.SummarizationRetryScheduled:
 			notice(terminal.NoticeError, ev.Text)
@@ -2839,7 +2839,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if ev.Err != nil && r.state != StateCancelling && ev.State != event.CompactionManual && ev.State != event.CompactionOverflow {
 				// Pi reports a failed auto-compaction and keeps the session alive;
 				// manual and overflow failures surface through the run error path.
-				notice(terminal.NoticeWarning, "Auto-compaction failed: "+ev.Err.Error())
+				notice(terminal.NoticeWarning, r.localized("notice.auto-compaction-failed", ev.Err.Error()))
 			}
 			if r.state != StateCancelling {
 				r.state = StateWaiting
@@ -2893,7 +2893,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if login != nil {
 			if !silent {
-				notice(terminal.NoticeError, "Finish or cancel the "+login.label+" sign-in before submitting.")
+				notice(terminal.NoticeError, r.localized("notice.finish-signin-first", login.label))
 			}
 			return false, "login"
 		}
@@ -2903,7 +2903,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if err := r.store.WriteError(); err != nil {
 			r.state = StateStorageBlocked
 			if !silent {
-				notice(terminal.NoticeError, "Storage is blocked: "+err.Error()+" (open a checked copy or /new)")
+				notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", err.Error()))
 			}
 			return false, "storage"
 		}
@@ -3199,7 +3199,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		expanded, err := skills.Invoke(r.skills, name, cmd.Arg)
 		if err != nil {
-			print("error: " + err.Error())
+			print(r.localized("notice.error-prefix") + err.Error())
 			console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 			console.RefreshCompletion()
 			r.draw(console)
@@ -3289,7 +3289,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			return nil
 		}
-		notice(terminal.NoticeInfo, "Cancelling the run for compaction.")
+		notice(terminal.NoticeInfo, r.localized("notice.cancelling-for-compaction"))
 		cancelRun()
 		return nil
 	}
@@ -3309,14 +3309,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 	bridge.reloadRun = func() error {
 		_, err := r.handleReloadCommand("", io.Discard)
 		if err != nil {
-			notice(terminal.NoticeWarning, "Resource reload failed. "+err.Error())
+			notice(terminal.NoticeWarning, r.localized("notice.resource-reload-failed", err.Error()))
 		}
 		r.draw(console)
 		return err
 	}
 	checkAndStartEndTurnCompact := func() {
 		if writeErr := r.store.WriteError(); writeErr != nil {
-			notice(terminal.NoticeError, "Storage is blocked: "+writeErr.Error()+" (open a checked copy or /new)")
+			notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", writeErr.Error()))
 			return
 		}
 		checker := agent.New(r.store, r.reg, r.prov, nil)
@@ -3378,11 +3378,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		state, stopped, err := r.loops.Stop("Stopped by user")
 		if err != nil {
-			notice(terminal.NoticeError, "Could not stop loop: "+err.Error())
+			notice(terminal.NoticeError, r.localized("notice.loop-stop-failed", err.Error()))
 		} else if !stopped {
-			notice(terminal.NoticeInfo, "No active loop")
+			notice(terminal.NoticeInfo, r.localized("notice.no-active-loop"))
 		} else {
-			notice(terminal.NoticeWarning, fmt.Sprintf("Loop stopped after %d iteration(s)", state.CurrentStep+1))
+			notice(terminal.NoticeWarning, r.localized("notice.loop-stopped", state.CurrentStep+1))
 		}
 		console.SetLoopStatus(r.loops.StatusLine())
 		r.draw(console)
@@ -3736,7 +3736,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		case <-themeChanges:
 			if err := r.reloadTheme(); err != nil {
 				if err.Error() != lastThemeWatchError {
-					notice(terminal.NoticeWarning, "Theme reload failed; the last valid theme remains active. "+err.Error())
+					notice(terminal.NoticeWarning, r.localized("notice.theme-reload-failed", err.Error()))
 					lastThemeWatchError = err.Error()
 				}
 				continue
@@ -3851,10 +3851,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 			} else {
 				if update.link != "" {
-					notice(terminal.NoticeInfo, "Complete "+login.label+" sign-in in your browser: "+update.link)
+					notice(terminal.NoticeInfo, r.localized("notice.signin-browser", login.label, update.link))
 				}
 				if update.manualOpen {
-					notice(terminal.NoticeInfo, "The browser did not open automatically. Open the sign-in link above on this machine.")
+					notice(terminal.NoticeInfo, r.localized("notice.signin-browser-manual"))
 				}
 			}
 			r.draw(console)
@@ -3978,7 +3978,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			var lateQueueLoop *agent.Loop
 			recoveredInFlight := r.recoverInFlight()
 			if recoveredInFlight > 0 {
-				notice(terminal.NoticeWarning, "An attachment prompt was not delivered. Phi keeps a saved copy you can restore.")
+				notice(terminal.NoticeWarning, r.localized("notice.attachment-undelivered"))
 			}
 			if activeLoop != nil {
 				pendingSteering := activeLoop.PendingSteering()
@@ -4036,16 +4036,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 			} else if errors.Is(err, context.Canceled) {
 				if runOutcome == event.OutcomeUnsaved {
 					r.state = StateStorageBlocked
-					notice(terminal.NoticeError, "UNSAVED output. Storage is blocked; do not continue this session. Open a checked copy or use /new.")
+					notice(terminal.NoticeError, r.localized("notice.unsaved-output"))
 				} else if retryFailure != "" {
 					// Pi reports an aborted retry as a failed one.
 					notice(terminal.NoticeError, retryFailure)
 				} else if visibleRunText && runOutcome == event.OutcomeInterrupted {
-					notice(terminal.NoticeWarning, "The run was interrupted. Any streamed partial response was saved with an interrupted outcome; review it before continuing.")
+					notice(terminal.NoticeWarning, r.localized("notice.run-interrupted"))
 				} else if visibleRunText {
-					notice(terminal.NoticeWarning, "Visible output was saved, but the operation was cancelled.")
+					notice(terminal.NoticeWarning, r.localized("notice.visible-saved-cancelled"))
 				} else {
-					notice(terminal.NoticeWarning, "Request cancelled.")
+					notice(terminal.NoticeWarning, r.localized("notice.request-cancelled"))
 				}
 			} else if err != nil {
 				var noWork *agent.CompactionNoWorkError
@@ -4057,12 +4057,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				switch {
 				case errors.As(err, &noWork):
-					message := "Nothing to compact yet. Recent conversation is already within the retained budget."
+					message := r.localized("notice.nothing-to-compact-recent")
 					switch noWork.Disposition {
 					case agent.CompactionEmpty:
-						message = "Nothing to compact yet. The session has no conversation history."
+						message = r.localized("notice.nothing-to-compact-empty")
 					case agent.CompactionAlreadyDone:
-						message = "Nothing to compact yet. This session is already compacted."
+						message = r.localized("notice.nothing-to-compact-done")
 					}
 					if acManual {
 						if proj, projErr := r.store.Projection(); projErr == nil && session.CanBump(proj.Flat) {
@@ -4072,11 +4072,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 					notice(terminal.NoticeInfo, message)
 				case runOutcome == event.OutcomeUnsaved:
 					r.state = StateStorageBlocked
-					notice(terminal.NoticeError, "UNSAVED output. Storage is blocked; do not continue this session. Open a checked copy or use /new. "+err.Error())
+					notice(terminal.NoticeError, r.localized("notice.unsaved-output-detail", err.Error()))
 				case runOutcome == event.OutcomeInterrupted && visibleRunText:
 					notice(terminal.NoticeError, failureText)
 				case visibleRunText && runOutcome == event.OutcomeDurable:
-					notice(terminal.NoticeWarning, "The visible response was saved, but the operation did not complete. "+err.Error())
+					notice(terminal.NoticeWarning, r.localized("notice.visible-saved-incomplete", err.Error()))
 				default:
 					notice(terminal.NoticeError, failureText)
 				}
@@ -4185,13 +4185,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 			manualStarted := false
 			if manualCompact != nil && !manualCompact.started {
 				if manualCompact.cancelled {
-					notice(terminal.NoticeInfo, "Compaction cancelled.")
+					notice(terminal.NoticeInfo, r.localized("notice.compaction-cancelled"))
 					finishManualCompact(context.Canceled)
 				} else if startErr := startManualCompactWorker(); startErr != nil {
-					notice(terminal.NoticeError, "Compaction could not start. "+startErr.Error())
+					notice(terminal.NoticeError, r.localized("notice.compaction-not-started", startErr.Error()))
 					if writeErr := r.store.WriteError(); writeErr != nil {
 						r.state = StateStorageBlocked
-						notice(terminal.NoticeError, "Storage is blocked: "+writeErr.Error()+" (open a checked copy or /new)")
+						notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", writeErr.Error()))
 					}
 					finishManualCompact(startErr)
 				} else {
@@ -4581,7 +4581,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.settingsPicker.Index = index
 					} else if path != nil {
 						if err := r.persistSettingsValue(path, value.Value); err != nil {
-							notice(terminal.NoticeError, "Saved for this session only: "+err.Error())
+							notice(terminal.NoticeError, r.localized("notice.saved-session-only", err.Error()))
+						} else if item.ID == "language" && r.options.Language != "" {
+							notice(terminal.NoticeInfo, r.localized("notice.language-default-stored"))
 						}
 					}
 					if err == nil {
@@ -4598,9 +4600,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							}
 						}
 						if item.ID == "theme" && r.options.UseTheme != "" {
-							notice(terminal.NoticeInfo, "Stored the default theme; --use-theme keeps the current display.")
-						} else if item.ID == "language" && r.options.Language != "" {
-							notice(terminal.NoticeInfo, "Stored the default language; --language keeps the current prompt language.")
+							notice(terminal.NoticeInfo, r.localized("notice.theme-default-stored"))
 						}
 					}
 					console.RequestFullRedraw()
@@ -4651,7 +4651,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							closeSelector(false)
 							continue
 						}
-						notice(terminal.NoticeInfo, "Saved default thinking level: "+selected.ID)
+						notice(terminal.NoticeInfo, r.localized("notice.thinking-default-saved", selected.ID))
 						closeSelector(false)
 						continue
 					case "\r":
@@ -4664,7 +4664,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							providerID, modelID, found := strings.Cut(target, "/")
 							providerID, modelID = strings.TrimSpace(providerID), strings.TrimSpace(modelID)
 							if !found || providerID == "" || modelID == "" {
-								notice(terminal.NoticeError, "invalid model "+target)
+								notice(terminal.NoticeError, r.localized("notice.invalid-model", target))
 								r.modelThinkingTarget = ""
 								closeSelector(false)
 								openSettings()
@@ -4714,7 +4714,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 						// Only model and thinking pickers can apply changes during a run.
 						if busy {
-							notice(terminal.NoticeInfo, "Finish or cancel the run before using this picker.")
+							notice(terminal.NoticeInfo, r.localized("notice.finish-run-first"))
 							continue
 						}
 						if r.selector.AuthMode == AuthCodexMethods {
@@ -4754,7 +4754,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							}
 							spec, ok := providerregistry.Lookup(selected.ID)
 							if !ok || spec.Auth != providerregistry.AuthAPIKey {
-								notice(terminal.NoticeError, "unsupported login provider: "+selected.ID)
+								notice(terminal.NoticeError, r.localized("notice.unsupported-login-provider", selected.ID))
 								closeSelector(true)
 								continue
 							}
@@ -4835,7 +4835,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// Ctrl+T toggles Pi's reasoning visibility, also during a run.
 				r.settings.HideThinkingBlock = !r.settings.HideThinkingBlock
 				if err := r.persistSettingsValue([]string{"hideThinkingBlock"}, r.settings.HideThinkingBlock); err != nil {
-					notice(terminal.NoticeError, "Saved for this session only: "+err.Error())
+					notice(terminal.NoticeError, r.localized("notice.saved-session-only", err.Error()))
 				}
 				r.footerKey = ""
 				console.RequestFullRedraw()
@@ -5027,7 +5027,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "settings" {
 						if strings.TrimSpace(cmd.Arg) != "" {
-							notice(terminal.NoticeError, "use /settings")
+							notice(terminal.NoticeError, r.localized("notice.use-settings"))
 						} else {
 							openSettings()
 						}
@@ -5048,7 +5048,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "loop-stop" {
 						if strings.TrimSpace(cmd.Arg) != "" {
-							notice(terminal.NoticeError, "use /loop-stop")
+							notice(terminal.NoticeError, r.localized("notice.use-loop-stop"))
 							r.draw(console)
 						} else {
 							stopLoopCommand()
@@ -5071,7 +5071,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						arg := strings.TrimSpace(cmd.Arg)
 						if arg != "" && r.modelArgumentKnown(arg) {
 							if _, err := r.command(cmd, out); err != nil {
-								print("error: " + err.Error())
+								print(r.localized("notice.error-prefix") + err.Error())
 							}
 							r.draw(console)
 							continue
@@ -5087,7 +5087,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							continue
 						}
 						if _, err := r.command(cmd, out); err != nil {
-							print("error: " + err.Error())
+							print(r.localized("notice.error-prefix") + err.Error())
 						}
 						r.draw(console)
 						continue
@@ -5125,7 +5125,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							}
 						case "session", "hotkeys", "name":
 							if _, err := r.command(cmd, out); err != nil {
-								print("error: " + err.Error())
+								print(r.localized("notice.error-prefix") + err.Error())
 							}
 							r.draw(console)
 							continue
@@ -5182,7 +5182,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "loop" {
 					if err := r.store.WriteError(); err != nil {
-						notice(terminal.NoticeError, "Storage is blocked: "+err.Error())
+						notice(terminal.NoticeError, r.localized("notice.storage-blocked", err.Error()))
 						console.Editor.RestoreDraft(text, len([]rune(text)))
 						console.RefreshCompletion()
 						r.draw(console)
@@ -5210,7 +5210,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "loop-stop" {
 					if strings.TrimSpace(cmd.Arg) != "" {
-						notice(terminal.NoticeError, "use /loop-stop")
+						notice(terminal.NoticeError, r.localized("notice.use-loop-stop"))
 						r.draw(console)
 					} else {
 						stopLoopCommand()
@@ -5246,7 +5246,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.refreshModelsForPicker(notice)
 						selector := modelSelector(r)
 						if len(selector.Items) == 0 {
-							notice(terminal.NoticeInfo, "No credentialed models. Run /login or set a provider API key.")
+							notice(terminal.NoticeInfo, r.localized("notice.no-credentialed-models"))
 							r.draw(console)
 							continue
 						}
@@ -5285,7 +5285,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "settings" {
 					if strings.TrimSpace(cmd.Arg) != "" {
-						notice(terminal.NoticeError, "use /settings")
+						notice(terminal.NoticeError, r.localized("notice.use-settings"))
 						r.draw(console)
 						continue
 					}
@@ -5299,7 +5299,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					watch.SetSelected(r.selectedUserThemePath())
 				}
 				if err != nil {
-					print("error: " + err.Error())
+					print(r.localized("notice.error-prefix") + err.Error())
 				}
 				if quit {
 					return nil
@@ -5375,7 +5375,7 @@ func (r *runtime) command(cmd *terminal.Command, out io.Writer) (bool, error) {
 	case "thinking":
 		return r.handleThinkingCommand(cmd.Arg, out)
 	default:
-		return false, fmt.Errorf("unknown command")
+		return false, r.localizedError("error.unknown-command")
 	}
 }
 
@@ -5445,7 +5445,7 @@ func (r *runtime) handleSessionCommand(arg string, out io.Writer) (bool, error) 
 
 func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) != "" {
-		return false, fmt.Errorf("use /reload")
+		return false, r.localizedError("error.use-reload")
 	}
 	if err := r.reloadTheme(); err != nil {
 		return false, err
@@ -5498,7 +5498,7 @@ func (r *runtime) handleNameCommand(arg string, out io.Writer) (bool, error) {
 		if current := r.store.SessionName(); current != "" {
 			printStatusText(out, "Session name: "+current)
 		} else {
-			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, "Usage: /name <name>", 80, noColorEnvironment(), r.theme) {
+			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.localized("notice.usage-name"), 80, noColorEnvironment(), r.theme) {
 				fmt.Fprintln(out, line)
 			}
 		}
@@ -5509,7 +5509,7 @@ func (r *runtime) handleNameCommand(arg string, out io.Writer) (bool, error) {
 		return false, err
 	}
 	if sanitized != arg {
-		for _, line := range terminal.FormatNotice(terminal.NoticeWarning, fmt.Sprintf("Session name was normalized from %q to %q", arg, sanitized), 80, noColorEnvironment(), r.theme) {
+		for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.localized("notice.session-name-normalized", arg, sanitized), 80, noColorEnvironment(), r.theme) {
 			fmt.Fprintln(out, line)
 		}
 	}
@@ -5519,7 +5519,7 @@ func (r *runtime) handleNameCommand(arg string, out io.Writer) (bool, error) {
 
 func (r *runtime) handleCloneCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) != "" {
-		return false, fmt.Errorf("use /clone")
+		return false, r.localizedError("error.use-clone")
 	}
 	// Pi's /clone forks at the current leaf into a new session file and
 	// reports the outcome as a status message.
@@ -5573,10 +5573,10 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 	} else if len(parts) == 2 {
 		next.Provider, next.Model = parts[0], parts[1]
 	} else {
-		return false, fmt.Errorf("use /model [provider/]model")
+		return false, r.localizedError("error.use-model")
 	}
 	if strings.TrimSpace(next.Model) == "" {
-		return false, fmt.Errorf("use /model [provider/]model")
+		return false, r.localizedError("error.use-model")
 	}
 	next.ThinkingExplicit = false
 	candidate := *r
@@ -5616,7 +5616,7 @@ func (r *runtime) handleThinkingCommand(arg string, out io.Writer) (bool, error)
 		}
 	}
 	if level == "" {
-		return false, fmt.Errorf("Unknown thinking level %q. Available levels: %s.", strings.TrimSpace(arg), strings.Join(levels, ", "))
+		return false, r.localizedError("error.unknown-thinking-level", strings.TrimSpace(arg), strings.Join(levels, ", "))
 	}
 	if level == r.ov.Thinking {
 		print("Thinking level: " + level)
