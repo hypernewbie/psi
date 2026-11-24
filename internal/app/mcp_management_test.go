@@ -1,0 +1,58 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/hypernewbie/psi/internal/mcp"
+)
+
+func TestMCPManagementCLIAddRemove(t *testing.T) {
+	dir := t.TempDir()
+	agentDir := filepath.Join(dir, "agent")
+	cwd := filepath.Join(dir, "project")
+	if err := os.Mkdir(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo", "--", "/fixture/server", "--literal", "two words"}
+	handled, err := runMCPManagementCLI(args, cwd, agentDir)
+	if !handled || err != nil {
+		t.Fatalf("add handled=%v err=%v", handled, err)
+	}
+	path := filepath.Join(agentDir, "mcp.json")
+	cfg, err := mcp.LoadConfig(path, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Servers) != 1 || cfg.Servers[0].Command != "/fixture/server" || len(cfg.Servers[0].Args) != 2 || cfg.Servers[0].Args[0] != "--literal" || cfg.Servers[0].Args[1] != "two words" {
+		t.Fatalf("saved server = %+v", cfg.Servers)
+	}
+	handled, err = runMCPManagementCLI([]string{"mcp", "remove", "--scope=user", "demo"}, cwd, agentDir)
+	if !handled || err != nil {
+		t.Fatalf("remove handled=%v err=%v", handled, err)
+	}
+	cfg, err = mcp.LoadConfig(path, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Servers) != 0 {
+		t.Fatalf("servers after remove = %+v", cfg.Servers)
+	}
+}
+
+func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
+	for _, args := range [][]string{
+		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo"},
+		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo", "--no-mcp"},
+		{"mcp", "remove", "--scope", "user", "demo", "--no-mcp"},
+	} {
+		handled, err := runMCPManagementCLI(args, t.TempDir(), filepath.Join(t.TempDir(), "agent"))
+		if !handled || err == nil {
+			t.Errorf("args %q: handled=%v err=%v", args, handled, err)
+		}
+	}
+	if handled, err := runMCPManagementCLI([]string{"--", "mcp", "add"}, t.TempDir(), t.TempDir()); handled || err != nil {
+		t.Fatalf("prompt escape handled=%v err=%v", handled, err)
+	}
+}

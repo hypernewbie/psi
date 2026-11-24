@@ -1,0 +1,190 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hypernewbie/psi/internal/tools"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestManagerHTTPManagementRemoval(t *testing.T) {
+	t.Run("pending-initialize", func(t *testing.T) {
+		initializeEntered := make(chan struct{})
+		initializeCanceled := make(chan struct{})
+		initializeRelease := make(chan struct{})
+		var enterOnce, cancelOnce sync.Once
+		server := httpFixture(t)
+		mcpHandler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil)
+		httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read MCP request: %v", err)
+				return
+			}
+			var request struct {
+				Method string `json:"method"`
+			}
+			if r.Method == http.MethodPost && json.Unmarshal(body, &request) == nil && request.Method == "initialize" {
+				enterOnce.Do(func() { close(initializeEntered) })
+				select {
+				case <-initializeRelease:
+				case <-r.Context().Done():
+					cancelOnce.Do(func() { close(initializeCanceled) })
+					return
+				}
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			mcpHandler.ServeHTTP(w, r)
+		}))
+		defer httpServer.Close()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "mcp.json")
+		input := Input{UserPath: path, Cwd: dir, ReadAvailable: true}
+		data, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+			"pending": map[string]any{"url": httpServer.URL, "exposure": "direct", "timeout": 10},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manager := NewManager(Options{Input: input})
+		manager.Start()
+		defer func() {
+			close(initializeRelease)
+			manager.Stop()
+			manager.Wait()
+		}()
+		select {
+		case <-initializeEntered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("MCP initialize request did not reach its event gate")
+		}
+		if err := RemoveServer(context.Background(), path, "pending"); err != nil {
+			t.Fatal(err)
+		}
+		manager.ReloadManagement(input)
+		awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
+			return len(snapshot.Servers) == 0 && len(snapshot.Tools) == 0
+		})
+		select {
+		case <-initializeCanceled:
+		case <-time.After(10 * time.Second):
+			t.Fatal("removal did not cancel the pending initialize request")
+		}
+		if snapshot := manager.Snapshot(); len(snapshot.Servers) != 0 || len(snapshot.Tools) != 0 {
+			t.Fatalf("late initialize reply republished the removed server: %+v", snapshot)
+		}
+	})
+
+	t.Run("stalled-delete", func(t *testing.T) {
+		deleteEntered := make(chan struct{})
+		deleteRelease := make(chan struct{})
+		var releaseOnce sync.Once
+		var deleteOnce sync.Once
+		var deletes atomic.Int32
+		server := httpFixture(t)
+		mcpHandler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil)
+		deleteServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				deletes.Add(1)
+				if r.Header.Get("Mcp-Session-Id") == "" {
+					http.Error(w, "missing session id", http.StatusBadRequest)
+					return
+				}
+				deleteOnce.Do(func() { close(deleteEntered) })
+				select {
+				case <-deleteRelease:
+				case <-r.Context().Done():
+				}
+				return
+			}
+			mcpHandler.ServeHTTP(w, r)
+		}))
+		defer deleteServer.Close()
+
+		healthyServer := sdk.NewServer(&sdk.Implementation{Name: "healthy", Version: "1"}, nil)
+		healthyServer.AddTool(sdkTool("echo", "Healthy sibling", map[string]any{"type": "object"}), func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "healthy"}}}, nil
+		})
+		healthyHTTP := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return healthyServer }, nil))
+		defer healthyHTTP.Close()
+
+		dir := t.TempDir()
+		path := filepath.Join(dir, "mcp.json")
+		input := Input{UserPath: path, Cwd: dir, ReadAvailable: true}
+		data, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+			"delete":  map[string]any{"url": deleteServer.URL, "exposure": "direct", "timeout": 10},
+			"healthy": map[string]any{"url": healthyHTTP.URL, "exposure": "direct", "timeout": 10},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manager := NewManager(Options{Input: input})
+		manager.Start()
+		defer func() {
+			releaseOnce.Do(func() { close(deleteRelease) })
+			manager.Stop()
+			manager.Wait()
+		}()
+		initial := awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
+			return hasReadyMCPTool(snapshot, "mcp__delete__echo") && hasReadyMCPTool(snapshot, "mcp__healthy__echo")
+		})
+		healthyTool, ok := initial.Find("mcp__healthy__echo")
+		if !ok {
+			t.Fatal("healthy sibling tool missing before removal")
+		}
+
+		if err := RemoveServer(context.Background(), path, "delete"); err != nil {
+			t.Fatal(err)
+		}
+		manager.ReloadManagement(input)
+		awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
+			_, badTool := snapshot.Find("mcp__delete__echo")
+			return !badTool && hasReadyMCPTool(snapshot, "mcp__healthy__echo")
+		})
+
+		select {
+		case <-deleteEntered:
+		case <-time.After(6 * time.Second):
+			t.Fatal("management removal did not send the session DELETE")
+		}
+		result := manager.Call(context.Background(), healthyTool, tools.Invocation{Name: healthyTool.Name, Arguments: map[string]any{"text": "still-available"}})
+		if result.IsError || len(result.Content) != 1 || result.Content[0].Text != "healthy" {
+			t.Fatalf("healthy sibling call during stalled DELETE = %+v", result)
+		}
+		releaseOnce.Do(func() { close(deleteRelease) })
+		manager.Stop()
+		manager.Wait()
+		if got := deletes.Load(); got != 1 {
+			t.Fatalf("session DELETE requests = %d, want exactly one", got)
+		}
+	})
+}
+
+func hasReadyMCPTool(snapshot *Snapshot, name string) bool {
+	if _, ok := snapshot.Find(name); !ok {
+		return false
+	}
+	for _, server := range snapshot.Servers {
+		if "mcp__"+server.Name+"__echo" == name {
+			return server.State == serverStateReady
+		}
+	}
+	return false
+}

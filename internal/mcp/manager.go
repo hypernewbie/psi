@@ -190,6 +190,9 @@ func (c *callState) retire() {
 type reloadRequest struct {
 	generation uint64
 	input      Input
+	// management marks a scoped file edit: unchanged siblings keep their
+	// routes instead of re-running setup or interpolation.
+	management bool
 }
 
 type reloadResolution struct {
@@ -260,7 +263,7 @@ func (m *Manager) Start() {
 		return
 	}
 	m.started = true
-	m.enqueueReloadLocked()
+	m.enqueueReloadLocked(false)
 	m.pending++
 	go m.reloadLoop()
 	m.mu.Unlock()
@@ -278,7 +281,7 @@ func (m *Manager) reloadLoop() {
 	}
 }
 
-func (m *Manager) enqueueReloadLocked() {
+func (m *Manager) enqueueReloadLocked(management bool) {
 	m.generation++
 	// Producers hold m.mu. The worker only drains the one-slot queue, so
 	// nothing can refill it between dropping the old request and sending.
@@ -286,7 +289,7 @@ func (m *Manager) enqueueReloadLocked() {
 	case <-m.reloads:
 	default:
 	}
-	m.reloads <- reloadRequest{generation: m.generation, input: m.input}
+	m.reloads <- reloadRequest{generation: m.generation, input: m.input, management: management}
 }
 
 // Reload schedules a fresh config read. It never waits for I/O.
@@ -297,14 +300,26 @@ func (m *Manager) Reload(input Input) {
 		return
 	}
 	m.input = input
-	m.enqueueReloadLocked()
+	m.enqueueReloadLocked(false)
+}
+
+// ReloadManagement applies a scoped MCP file edit. Unchanged siblings keep
+// their connections, so an edit does not repeat their setup or interpolation.
+func (m *Manager) ReloadManagement(input Input) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return
+	}
+	m.input = input
+	m.enqueueReloadLocked(true)
 }
 
 func (m *Manager) applyReload(req reloadRequest) {
 	cfg, err := LoadConfig(req.input.UserPath, req.input.ProjectPath, req.input.ProjectTrusted)
 	var resolutions map[string]reloadResolution
 	if err == nil {
-		resolutions = m.prepareReloadResolutions(cfg, req.input)
+		resolutions = m.prepareReloadResolutions(cfg, req.input, req.management)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -317,7 +332,7 @@ func (m *Manager) applyReload(req reloadRequest) {
 	} else {
 		m.reloadErr = ""
 		m.warnings = append(m.warnings[:0], cfg.Warnings...)
-		m.acceptConfigLocked(cfg, req.input, resolutions)
+		m.acceptConfigLockedMode(cfg, req.input, resolutions, req.management)
 	}
 	m.publishLocked()
 }
@@ -326,7 +341,7 @@ func (m *Manager) applyReload(req reloadRequest) {
 // env/header interpolation. Commands stay in setup so an explicit reload
 // still runs them exactly once. This work is outside the manager lock because
 // a command can take its full ten-second budget.
-func (m *Manager) prepareReloadResolutions(cfg *Config, input Input) map[string]reloadResolution {
+func (m *Manager) prepareReloadResolutions(cfg *Config, input Input, management bool) map[string]reloadResolution {
 	m.mu.Lock()
 	previous := make(map[string]Server, len(cfg.Servers))
 	for _, server := range cfg.Servers {
@@ -337,6 +352,9 @@ func (m *Manager) prepareReloadResolutions(cfg *Config, input Input) map[string]
 	m.mu.Unlock()
 	resolutions := make(map[string]reloadResolution)
 	for _, server := range cfg.Servers {
+		if management {
+			continue
+		}
 		old, ok := previous[server.Name]
 		if !ok || !old.Enabled || !server.Enabled || !sameConnectionConfig(old, server) {
 			continue
@@ -389,6 +407,10 @@ func (m *Manager) applyPolicyLossLocked(input Input) {
 }
 
 func (m *Manager) acceptConfigLocked(cfg *Config, input Input, resolutions map[string]reloadResolution) {
+	m.acceptConfigLockedMode(cfg, input, resolutions, false)
+}
+
+func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions map[string]reloadResolution, management bool) {
 	newServers := make(map[string]*serverState, len(cfg.Servers))
 	newOrder := make([]string, 0, len(cfg.Servers))
 	for _, server := range cfg.Servers {
@@ -413,7 +435,7 @@ func (m *Manager) acceptConfigLocked(cfg *Config, input Input, resolutions map[s
 			continue
 		}
 		hasCommand := serverUsesCommand(server)
-		changed := !sameConnectionConfig(old.cfg, server) || hasCommand || old.status == serverStateFailed ||
+		changed := !sameConnectionConfig(old.cfg, server) || ((hasCommand || old.status == serverStateFailed) && !management) ||
 			(!input.ProjectTrusted && old.cfg.Source == "project") ||
 			(!input.AllowProjectCommands && old.cfg.ProjectCommand)
 		if changed {

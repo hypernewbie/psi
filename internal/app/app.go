@@ -489,6 +489,9 @@ Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --mode
 }
 
 func Run(args []string, version string) error {
+	if handled, err := cliMCPManagement(args); handled {
+		return err
+	}
 	o, _, err := Parse(args)
 	if err != nil {
 		return err
@@ -837,6 +840,8 @@ type runtime struct {
 	projectTrust        projectTrustDecision
 	mcpAccount          *mcpAccount
 	mcpEnabled          bool
+	mcpEditResults      chan mcpManagementResult
+	mcpEditPending      bool
 	loops               *loop.Controller
 	ac                  *ac.Controller
 	cancelACEndTurn     func()
@@ -1971,6 +1976,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 	thinkingStream := terminal.NewStreamer(terminal.ThinkingOutput{Console: console}, true)
 	status := terminal.NewStatusWriter(out)
 	events := make(chan event.Event, 64)
+	mcpEditResults := make(chan mcpManagementResult, 1)
+	r.mcpEditResults = mcpEditResults
+	defer func() {
+		if r.mcpEditResults == mcpEditResults {
+			r.mcpEditResults = nil
+		}
+	}()
 	done := make(chan error, 1)
 	shellRun := r.shellRunner
 	if shellRun == nil {
@@ -3786,6 +3798,33 @@ func (r *runtime) repl(console *terminal.Console) error {
 				syncUsage()
 				showUsageTimeout(usage)
 			}
+		case result := <-mcpEditResults:
+			r.mcpEditPending = false
+			switch {
+			case result.err != nil:
+				notice(terminal.NoticeError, "MCP config edit failed ("+mcp.ErrorClass(result.err)+").")
+			case !result.saved:
+				notice(terminal.NoticeError, "MCP config edit did not complete.")
+			case result.session != r.store.Header().ID || result.cwd != r.store.Cwd() || result.manager != r.mcpManager():
+				notice(terminal.NoticeInfo, "Saved, not activated: the session changed before the edit completed.")
+			default:
+				remaining := r.mcpRemainingEntryScope(result.name)
+				if result.scope == "project" && !r.projectMCPTrusted() {
+					message := "Saved, not activated: this project is not trusted."
+					if remaining != "" {
+						message += " Effective " + remaining + " scope entry " + result.name + " remains."
+					}
+					notice(terminal.NoticeInfo, message)
+				} else {
+					result.manager.ReloadManagement(r.mcpInput())
+					message := "Saved. MCP live configuration is updating; use /mcp to check connection status."
+					if result.remove && remaining != "" {
+						message += " Effective " + remaining + " scope entry " + result.name + " remains."
+					}
+					notice(terminal.NoticeInfo, message)
+				}
+			}
+			r.draw(console)
 		case ev := <-events:
 			recordEventFrames(func() { applyEvent(ev) })
 		case err := <-done:
