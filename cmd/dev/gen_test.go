@@ -147,7 +147,7 @@ func TestStaleDetectsEditedBinding(t *testing.T) {
 	root := enterFakeCheckout(t)
 	appendToCheckoutFile(t, root, bridgeProtobufTarget.bindings[0], "// hand edit\n")
 
-	stale, err := bridgeProtobufTarget.stale()
+	stale, err := bridgeProtobufTarget.stale(root)
 	if err != nil || !stale {
 		t.Fatalf("stale() = %t, %v; want true, nil after editing a binding", stale, err)
 	}
@@ -159,7 +159,7 @@ func TestStaleDetectsMissingStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stale, err := bridgeProtobufTarget.stale()
+	stale, err := bridgeProtobufTarget.stale(root)
 	if err != nil || !stale {
 		t.Fatalf("stale() = %t, %v; want true, nil without a stamp", stale, err)
 	}
