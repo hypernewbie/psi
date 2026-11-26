@@ -56,17 +56,51 @@ func (target protobufTarget) stampedFiles() []string {
 }
 
 // stampText renders the digests of the files as they are on disk now.
-func (target protobufTarget) stampText() (string, error) {
+func (target protobufTarget) stampText(root string) (string, error) {
 	var text strings.Builder
-	text.WriteString("# Regenerate with: go tool dev gen\n")
+	text.WriteString(stampHeader)
 	for _, name := range target.stampedFiles() {
-		digest, err := fileDigest(name)
+		digest, err := fileDigest(filepath.Join(root, name))
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&text, "sha256 %s %s\n", filepath.ToSlash(name), digest)
+		// The recorded path stays slash-separated so a stamp written on
+		// Windows matches the same stamp written on macOS or Linux.
+		fmt.Fprintf(&text, "sha256 %s %s\n", name, digest)
 	}
 	return text.String(), nil
+}
+
+// writeStamp records the contract and binding digests produced by a
+// generation, so later builds can compare without needing protoc.
+func (target protobufTarget) writeStamp(root string) error {
+	text, err := target.stampText(root)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(root, target.stamp), []byte(text), 0o644)
+}
+
+// stale reports whether generation is required: a file the stamp records is
+// missing, or a recorded digest no longer matches. Timestamps are deliberately
+// ignored because a fresh checkout does not order the files reliably.
+func (target protobufTarget) stale(root string) (bool, error) {
+	recorded, err := os.ReadFile(filepath.Join(root, target.stamp))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", target.stamp, err)
+	}
+
+	current, err := target.stampText(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read a stamped file: %w", err)
+	}
+	return string(recorded) != current, nil
 }
 
 func fileDigest(name string) (string, error) {
@@ -79,39 +113,7 @@ func fileDigest(name string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// writeStamp records the contract and binding digests produced by a
-// generation, so later builds can compare without needing protoc.
-func (target protobufTarget) writeStamp() error {
-	text, err := target.stampText()
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(target.stamp, []byte(text), 0o644)
-}
-
-// stale reports whether generation is required: a file the stamp records is
-// missing, or a recorded digest no longer matches. Timestamps are deliberately
-// ignored because a fresh checkout does not order the files reliably.
-func (target protobufTarget) stale() (bool, error) {
-	recorded, err := os.ReadFile(target.stamp)
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read %s: %w", target.stamp, err)
-	}
-
-	current, err := target.stampText()
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read a stamped file: %w", err)
-	}
-	return string(recorded) != current, nil
-}
-
-func runGenTarget(target protobufTarget, stdout, stderr io.Writer, runner commandRunner) int {
+func runGenTarget(root string, target protobufTarget, stdout, stderr io.Writer, runner commandRunner) int {
 	fmt.Fprintf(stdout, "Generating %s bindings...\n", target.output)
 	if err := runner("protoc", target.protocArguments(), stdout); err != nil {
 		fmt.Fprintf(stderr, "dev: protoc failed: %v\n", err)
@@ -120,7 +122,7 @@ func runGenTarget(target protobufTarget, stdout, stderr io.Writer, runner comman
 		fmt.Fprintln(stderr, generationToolHint)
 		return commandExitCode(err)
 	}
-	if err := target.writeStamp(); err != nil {
+	if err := target.writeStamp(root); err != nil {
 		fmt.Fprintf(stderr, "dev: write %s failed: %v\n", target.stamp, err)
 		return 1
 	}
@@ -129,8 +131,8 @@ func runGenTarget(target protobufTarget, stdout, stderr io.Writer, runner comman
 
 // refreshBindings regenerates bindings that no longer match the committed
 // stamp, and does nothing when they still match.
-func refreshBindings(target protobufTarget, stdout, stderr io.Writer, runner commandRunner) int {
-	stale, err := target.stale()
+func refreshBindings(root string, target protobufTarget, stdout, stderr io.Writer, runner commandRunner) int {
+	stale, err := target.stale(root)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev: protobuf binding check failed: %v\n", err)
 		return 1
@@ -140,7 +142,26 @@ func refreshBindings(target protobufTarget, stdout, stderr io.Writer, runner com
 	}
 
 	fmt.Fprintf(stdout, "%s no longer matches %s; regenerating the bindings first.\n", target.contract, target.stamp)
-	return runGenTarget(target, stdout, stderr, runner)
+	return runGenTarget(root, target, stdout, stderr, runner)
 }
+
+// verifyBindings fails when the committed bindings no longer match the stamp.
+// It hashes files only, so the checker needs no protobuf toolchain.
+func verifyBindings(root string, target protobufTarget, stderr io.Writer) int {
+	stale, err := target.stale(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "dev: protobuf binding check failed: %v\n", err)
+		return 1
+	}
+	if !stale {
+		return 0
+	}
+
+	fmt.Fprintf(stderr, "dev: %s and its bindings do not match %s.\n", target.contract, target.stamp)
+	fmt.Fprintln(stderr, "dev: run go tool dev gen and commit the regenerated bindings with the stamp.")
+	return 1
+}
+
+const stampHeader = "# Regenerate with: go tool dev gen\n"
 
 const generationToolHint = "dev: protobuf generation requires protoc, protoc-gen-go, and protoc-gen-go-grpc on PATH; see docs/bridge.md."

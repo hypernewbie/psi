@@ -61,7 +61,9 @@ in [Catalog bake](docs/config.md#catalog-bake-developer). Go commands use Go's
 normal download and verification settings. A failure is reported without an
 automatic retry or stale-binary fallback.
 
-`check` runs the Git file gate, gofmt, vet, tests, race tests, and build.`--no-js-only` runs only the Git file gate. Race tests run by default. On Linux
+`check` runs the Git file gate, the protobuf binding check, gofmt, vet, tests,
+race tests, and build. The binding check hashes committed files, so it needs no
+protobuf toolchain. `--no-js-only` runs only the Git file gate. Race tests run by default. On Linux
 and Windows, race tests require cgo and a compatible C compiler. If the
 required toolchain is unavailable, use `--skip-race` to run the other checks.
 Windows CI uses `--skip-race`.

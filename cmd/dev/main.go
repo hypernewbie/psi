@@ -72,12 +72,12 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 
 	switch command {
 	case "build":
-		if code := refreshBindings(bridgeProtobufTarget, stdout, stderr, runner); code != 0 {
+		if code := refreshBindings(root, bridgeProtobufTarget, stdout, stderr, runner); code != 0 {
 			return code
 		}
 		return runChild(runner, "go", []string{"build", "."}, stdout, stderr, "go build .")
 	case "gen":
-		return runGenTarget(bridgeProtobufTarget, stdout, stderr, runner)
+		return runGenTarget(root, bridgeProtobufTarget, stdout, stderr, runner)
 	case "run":
 		goArguments := append([]string{"run", "."}, arguments...)
 		return runChild(runner, "go", goArguments, stdout, stderr, "go run .")
@@ -134,7 +134,7 @@ func printUsage(writer io.Writer) {
 
 func printCheckUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "Usage: go tool dev check [--no-js-only] [--skip-race]")
-	fmt.Fprintln(writer, "Run from the checkout root. Check the Git file gate, gofmt, vet, tests, race tests, and build.")
+	fmt.Fprintln(writer, "Run from the checkout root. Check the Git file gate, protobuf bindings, gofmt, vet, tests, race tests, and build.")
 	fmt.Fprintln(writer, "Requires Go 1.25 or later and Git on PATH.")
 	fmt.Fprintln(writer, "On Linux and Windows, the default race tests require cgo and a compatible C compiler.")
 	fmt.Fprintln(writer, "  --no-js-only  Run only the Git file gate.")
