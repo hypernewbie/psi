@@ -205,4 +205,9 @@ the variables to opt out of the native bridge.
 The wire contract, bounds, and status mappings live in Phi at
 `bonus/pi-phi/PROTOCOL.md`, pinned at revision `617fe132b6749b23e832b94cf06953f6d6667c5c`. The bindings under
 `internal/pibridge/pb` are generated from `internal/pibridge/proto/bridge.proto`
-and must be regenerated from that same Phi revision.
+and must be regenerated from that same Phi revision. Run `go tool dev gen` after
+copying the contract, and commit the regenerated bindings with the stamp in
+`internal/pibridge/proto/bridge.stamp`. `go tool dev build` regenerates them
+first when the contract or a binding no longer matches that stamp. Each binding
+header records the protoc version that produced it, so regenerating with a
+different protoc version changes only those version lines.
