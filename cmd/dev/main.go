@@ -70,11 +70,17 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 		return 1
 	}
 
+	// Every command that compiles refreshes stale bindings, so none of them
+	// can ship a binary built from an outdated contract.
 	switch command {
-	case "build":
+	case "build", "install", "run":
 		if code := refreshBindings(root, bridgeProtobufTarget, stdout, stderr, runner); code != 0 {
 			return code
 		}
+	}
+
+	switch command {
+	case "build":
 		return runChild(runner, "go", []string{"build", "."}, stdout, stderr, "go build .")
 	case "gen":
 		return runGenTarget(root, bridgeProtobufTarget, stdout, stderr, runner)
@@ -120,7 +126,7 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "Usage: go tool dev <command> [arguments]")
 	fmt.Fprintln(writer, "")
 	fmt.Fprintln(writer, "Commands:")
-	fmt.Fprintln(writer, "  build                 Build psi; regenerate stale protobuf bindings first.")
+	fmt.Fprintln(writer, "  build                 Build psi from this checkout.")
 	fmt.Fprintln(writer, "  run [args...]          Run psi with the given arguments.")
 	fmt.Fprintln(writer, "  install                Install psi from this checkout; respects GOBIN.")
 	fmt.Fprintln(writer, "  bake <new-directory>   Generate catalog files in a new directory (network required).")
@@ -128,6 +134,7 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  gen                    Regenerate the committed protobuf bindings.")
 	fmt.Fprintln(writer, "")
 	fmt.Fprintln(writer, "Run all commands from the psi checkout root. Go uses its normal download settings.")
+	fmt.Fprintln(writer, "build, run, and install regenerate stale protobuf bindings first.")
 	fmt.Fprintln(writer, "Run go tool dev check --help for checker flags.")
 	fmt.Fprintln(writer, "Regenerating bindings requires protoc, protoc-gen-go, and protoc-gen-go-grpc on PATH.")
 }
