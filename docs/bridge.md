@@ -207,8 +207,9 @@ The wire contract, bounds, and status mappings live in Phi at
 `internal/pibridge/pb` are generated from `internal/pibridge/proto/bridge.proto`
 and must be regenerated from that same Phi revision. Run `go tool dev gen` after
 copying the contract, and commit the regenerated bindings with the stamp in
-`internal/pibridge/proto/bridge.stamp`. `go tool dev build` regenerates them
-first when the contract or a binding no longer matches that stamp. `go tool dev
-check` compares the same stamp and fails before it formats or compiles. Each
-binding header records the protoc version that produced it, so regenerating
-with a different protoc version changes only those version lines.
+`internal/pibridge/proto/bridge.stamp`. The `build`, `run`, and `install`
+commands regenerate them first when the contract or a binding no longer matches
+that stamp. `go tool dev check` compares the same stamp and fails before it
+formats or compiles. Each binding header records the protoc version that
+produced it, so regenerating with a different protoc version changes only those
+version lines.

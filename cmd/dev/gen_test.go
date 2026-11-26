@@ -55,45 +55,71 @@ func TestGenRunsProtocWithSourceRelativeOutput(t *testing.T) {
 	}
 }
 
-func TestBuildRegeneratesBindingsWhenTheContractChanges(t *testing.T) {
-	root := enterFakeCheckout(t)
-	appendToCheckoutFile(t, root, bridgeProtobufTarget.contract, "\n// copied from a newer contract revision\n")
-
-	var stdout, stderr bytes.Buffer
-	var calls []recordedCall
-	code := run([]string{"build"}, &stdout, &stderr, recordingRunner(&calls, ""))
-	if code != 0 || stderr.Len() != 0 {
-		t.Fatalf("run(build) = %d, stderr %q", code, stderr.String())
-	}
-
-	if len(calls) != 2 {
-		t.Fatalf("child calls = %#v, want protoc then go build", calls)
-	}
-	if calls[0].executable != "protoc" {
-		t.Fatalf("first child = %q, want protoc", calls[0].executable)
-	}
-	wantBuild := recordedCall{executable: "go", arguments: []string{"build", "."}}
-	if !reflect.DeepEqual(calls[1], wantBuild) {
-		t.Fatalf("second child = %#v, want %#v", calls[1], wantBuild)
-	}
-	if !strings.Contains(stdout.String(), "regenerating") {
-		t.Fatalf("stdout = %q, want a regeneration notice", stdout.String())
+// compilingCommands lists the commands that refresh bindings before they
+// compile or run the app.
+func compilingCommands() []struct {
+	name  string
+	input []string
+	goArg []string
+} {
+	return []struct {
+		name  string
+		input []string
+		goArg []string
+	}{
+		{name: "build", input: []string{"build"}, goArg: []string{"build", "."}},
+		{name: "run", input: []string{"run", "--help"}, goArg: []string{"run", ".", "--help"}},
+		{name: "install", input: []string{"install"}, goArg: []string{"install", "."}},
 	}
 }
 
-func TestBuildLeavesMatchingBindingsAlone(t *testing.T) {
-	enterFakeCheckout(t)
+func TestCompilingCommandsRegenerateBindingsWhenTheContractChanges(t *testing.T) {
+	for _, test := range compilingCommands() {
+		t.Run(test.name, func(t *testing.T) {
+			root := enterFakeCheckout(t)
+			appendToCheckoutFile(t, root, bridgeProtobufTarget.contract, "\n// copied from a newer contract revision\n")
 
-	var stdout, stderr bytes.Buffer
-	var calls []recordedCall
-	code := run([]string{"build"}, &stdout, &stderr, recordingRunner(&calls, ""))
-	if code != 0 || stderr.Len() != 0 {
-		t.Fatalf("run(build) = %d, stderr %q", code, stderr.String())
+			var stdout, stderr bytes.Buffer
+			var calls []recordedCall
+			code := run(test.input, &stdout, &stderr, recordingRunner(&calls, ""))
+			if code != 0 || stderr.Len() != 0 {
+				t.Fatalf("run(%q) = %d, stderr %q", test.input, code, stderr.String())
+			}
+
+			if len(calls) != 2 {
+				t.Fatalf("child calls = %#v, want protoc then go", calls)
+			}
+			if calls[0].executable != "protoc" {
+				t.Fatalf("first child = %q, want protoc", calls[0].executable)
+			}
+			wantGo := recordedCall{executable: "go", arguments: test.goArg}
+			if !reflect.DeepEqual(calls[1], wantGo) {
+				t.Fatalf("second child = %#v, want %#v", calls[1], wantGo)
+			}
+			if !strings.Contains(stdout.String(), "regenerating") {
+				t.Fatalf("stdout = %q, want a regeneration notice", stdout.String())
+			}
+		})
 	}
+}
 
-	want := []recordedCall{{executable: "go", arguments: []string{"build", "."}}}
-	if !reflect.DeepEqual(calls, want) {
-		t.Fatalf("child calls = %#v, want %#v: matching bindings must not need protoc", calls, want)
+func TestCompilingCommandsLeaveMatchingBindingsAlone(t *testing.T) {
+	for _, test := range compilingCommands() {
+		t.Run(test.name, func(t *testing.T) {
+			enterFakeCheckout(t)
+
+			var stdout, stderr bytes.Buffer
+			var calls []recordedCall
+			code := run(test.input, &stdout, &stderr, recordingRunner(&calls, ""))
+			if code != 0 || stderr.Len() != 0 {
+				t.Fatalf("run(%q) = %d, stderr %q", test.input, code, stderr.String())
+			}
+
+			want := []recordedCall{{executable: "go", arguments: test.goArg}}
+			if !reflect.DeepEqual(calls, want) {
+				t.Fatalf("child calls = %#v, want %#v: matching bindings must not need protoc", calls, want)
+			}
+		})
 	}
 }
 
@@ -126,20 +152,24 @@ func TestGenReportsMissingProtobufTools(t *testing.T) {
 	}
 }
 
-func TestBuildStopsWhenStaleBindingsCannotBeRegenerated(t *testing.T) {
-	root := enterFakeCheckout(t)
-	appendToCheckoutFile(t, root, bridgeProtobufTarget.contract, "\n// copied from a newer contract revision\n")
+func TestCompilingCommandsStopWhenStaleBindingsCannotBeRegenerated(t *testing.T) {
+	for _, test := range compilingCommands() {
+		t.Run(test.name, func(t *testing.T) {
+			root := enterFakeCheckout(t)
+			appendToCheckoutFile(t, root, bridgeProtobufTarget.contract, "\n// copied from a newer contract revision\n")
 
-	var stdout, stderr bytes.Buffer
-	var calls []recordedCall
-	code := run([]string{"build"}, &stdout, &stderr, recordingRunner(&calls, "protoc"))
-	if code != 1 {
-		t.Fatalf("run(build) = %d, want 1", code)
-	}
-	for _, call := range calls {
-		if call.executable == "go" {
-			t.Fatalf("build compiled with stale bindings: %#v", calls)
-		}
+			var stdout, stderr bytes.Buffer
+			var calls []recordedCall
+			code := run(test.input, &stdout, &stderr, recordingRunner(&calls, "protoc"))
+			if code != 1 {
+				t.Fatalf("run(%q) = %d, want 1", test.input, code)
+			}
+			for _, call := range calls {
+				if call.executable == "go" {
+					t.Fatalf("%s continued with stale bindings: %#v", test.name, calls)
+				}
+			}
+		})
 	}
 }
 

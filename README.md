@@ -47,13 +47,15 @@ go tool dev check
 go tool dev gen
 ```
 
-`build` creates the native `psi` or `psi.exe` binary in the checkout. It also
-regenerates the committed protobuf bindings when they no longer match the
-bridge contract; see `gen` below. `install` installs psi from this checkout to
-`GOBIN`, or to Go's default install directory when `GOBIN` is empty. `run` and
-`install` wrap `go run .` and `go install .`; the direct Go forms remain
-available. The public `go install github.com/hypernewbie/psi@latest` command in
-the Install section installs a published version instead.
+`build` creates the native `psi` or `psi.exe` binary in the checkout. `install`
+installs psi from this checkout to `GOBIN`, or to Go's default install directory
+when `GOBIN` is empty. `run` and `install` wrap `go run .` and `go install .`;
+the direct Go forms remain available. The public
+`go install github.com/hypernewbie/psi@latest` command in the Install section
+installs a published version instead.
+
+`build`, `run`, and `install` regenerate the committed protobuf bindings when
+they no longer match the bridge contract; see `gen` below.
 
 `build`, `run`, and `install` do not bake catalogs. `bake` runs the existing
 catalog generator and needs network access; its destination and fetch limits are
