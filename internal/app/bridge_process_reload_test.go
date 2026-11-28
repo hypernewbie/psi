@@ -406,6 +406,7 @@ func TestBridgeProcessBusyReloadCompactionRetry(t *testing.T) {
 	}
 
 	f := startBridgePhi(t)
+	f.omitV2 = true
 	q := startReviewProcessEnv(t, home, ws, agentDir, *reviewBinary, "", bridgeChildEnv(t, f), "--deny-project", "--no-tools", "--session", store.File())
 	t.Cleanup(func() {
 		if output := q.raw.String(); strings.Contains(output, "WARNING: DATA RACE") {
@@ -497,6 +498,7 @@ func TestBridgeProcessBusyReloadOwnedCompactReceipt(t *testing.T) {
 	}
 
 	f := startBridgePhi(t)
+	f.omitV2 = true
 	q := startReviewProcessEnv(t, home, ws, agentDir, *reviewBinary, "", bridgeChildEnv(t, f), "--deny-project", "--no-tools", "--session", store.File())
 	t.Cleanup(func() {
 		if output := q.raw.String(); strings.Contains(output, "WARNING: DATA RACE") {

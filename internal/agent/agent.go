@@ -726,6 +726,14 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		if runErr != nil {
 			l.finalizeFailure(ctx, &cfg, &outcome, &runErr)
 		}
+		// A saved assistant response can restore its own model on replay.
+		// Reassert the host's selection even when there is no next turn.
+		if cfg.SyncModelSelection != nil && outcome != event.OutcomeUnsaved {
+			if err := cfg.SyncModelSelection(); err != nil {
+				outcome = event.OutcomeUnsaved
+				runErr = errors.Join(runErr, err)
+			}
+		}
 		l.sink(event.Event{Type: event.RunEnd, Outcome: outcome, Err: runErr})
 	}()
 	recovery := &Recovery{}
