@@ -56,12 +56,15 @@ func (c *shellCollector) Feed(p []byte) {
 	}
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
-	safe := c.sanitizer.Feed(text)
+	c.acceptChildOutput(c.sanitizer.Feed(text))
+	c.publish()
+}
+
+func (c *shellCollector) acceptChildOutput(safe string) {
 	if safe != "" && c.observe != nil {
 		c.observe(safe)
 	}
 	c.appendSafe(safe)
-	c.publish()
 }
 
 func (c *shellCollector) appendSafe(text string) {
@@ -106,7 +109,8 @@ func (c *shellCollector) Snapshot() (string, uint64) {
 // sequence cannot swallow it.
 func (c *shellCollector) finish(diagnostic string) (output string, truncated bool) {
 	if c.pendingCR {
-		c.appendSafe(c.sanitizer.Feed("\n"))
+		c.pendingCR = false
+		c.acceptChildOutput(c.sanitizer.Feed("\n"))
 	}
 	if safe := terminal.Sanitize(diagnostic); safe != "" {
 		if c.tail != "" && !strings.HasSuffix(c.tail, "\n") {

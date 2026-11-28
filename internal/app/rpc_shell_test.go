@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/hypernewbie/psi/internal/provider"
-	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
@@ -32,7 +31,7 @@ func TestRPCBashLifecycle(t *testing.T) {
 	t.Run("streams updates and appends once", func(t *testing.T) {
 		s, store, log := newRPCTestRunner(t, nil, nil)
 		s.shellRun = func(_ context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
-			onOutput([]byte("hello\n"))
+			onOutput([]byte("hello\r"))
 			code := 0
 			return tools.BashRunResult{Output: "hello\n", ExitCode: &code}
 		}
@@ -43,17 +42,22 @@ func TestRPCBashLifecycle(t *testing.T) {
 		objects := log.waitFor(t, "bash response", func(obj map[string]any) bool {
 			return obj["type"] == "response" && obj["command"] == "bash"
 		})
-		var update, response map[string]any
+		var streamed strings.Builder
+		var response map[string]any
 		for _, obj := range objects {
 			if obj["type"] == "bash_execution_update" {
-				update = obj
+				delta, ok := obj["delta"].(string)
+				if !ok || delta == "" || obj["id"] != "shell-1" {
+					t.Fatalf("invalid bash update: %+v", obj)
+				}
+				streamed.WriteString(delta)
 			}
 			if obj["type"] == "response" && obj["command"] == "bash" {
 				response = obj
 			}
 		}
-		if update == nil || update["delta"] != "hello\n" || update["id"] != "shell-1" {
-			t.Fatalf("bash update = %+v", update)
+		if streamed.String() != "hello\n" {
+			t.Fatalf("streamed output = %q, want normalized trailing carriage return", streamed.String())
 		}
 		data, _ := response["data"].(map[string]any)
 		if response["success"] != true || data["output"] != "hello\n" || data["exitCode"] != float64(0) || data["cancelled"] != false || data["truncated"] != false {
@@ -154,8 +158,12 @@ func TestRPCBashLifecycle(t *testing.T) {
 	t.Run("storage failure returns an error and no success frame", func(t *testing.T) {
 		s, store, log := newRPCTestRunner(t, nil, nil)
 		gate := make(chan struct{})
-		s.shellRun = func(_ context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
-			<-gate
+		s.shellRun = func(ctx context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
+			select {
+			case <-ctx.Done():
+				return tools.BashRunResult{Cancelled: true}
+			case <-gate:
+			}
 			onOutput([]byte("blocked\n"))
 			code := 0
 			return tools.BashRunResult{Output: "blocked\n", ExitCode: &code}
@@ -221,9 +229,7 @@ func TestRPCBashLifecycle(t *testing.T) {
 
 	t.Run("mutations refuse while shell owns the runner", func(t *testing.T) {
 		s, _, _ := newRPCTestRunner(t, nil, nil)
-		gate := make(chan struct{})
 		s.shellRun = func(ctx context.Context, _ *tools.BashTool, _ string, _ func([]byte)) tools.BashRunResult {
-			<-gate
 			<-ctx.Done()
 			return tools.BashRunResult{Cancelled: true}
 		}
@@ -244,21 +250,18 @@ func TestRPCBashLifecycle(t *testing.T) {
 			t.Fatalf("get_state was refused: %+v", resp)
 		}
 		s.cancelShells()
-		close(gate)
-		waitRPCShellDone(t, s)
+		awaitRPCWorkers(t, s)
 	})
 }
 
-func waitRPCShellDone(t *testing.T, s *rpcRunner) {
+func awaitRPCWorkers(t *testing.T, s *rpcRunner) {
 	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		if !s.shellActive() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("shell worker did not settle")
+	done := make(chan struct{})
+	go func() {
+		s.waitWorkers()
+		close(done)
+	}()
+	waitShellSignal(t, done, "RPC workers settle")
 }
 
 func TestRPCBashOverlap(t *testing.T) {
@@ -267,18 +270,20 @@ func TestRPCBashOverlap(t *testing.T) {
 		s, store, log := newRPCTestRunner(t, gateProvider, nil)
 		releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
 		started := make(chan string, 2)
-		s.shellRun = func(_ context.Context, _ *tools.BashTool, command string, onOutput func([]byte)) tools.BashRunResult {
+		s.shellRun = func(ctx context.Context, _ *tools.BashTool, command string, onOutput func([]byte)) tools.BashRunResult {
 			started <- command
+			release, marker := releaseSecond, "SECOND_DONE\n"
 			if command == "first" {
-				<-releaseFirst
-				onOutput([]byte("FIRST_DONE\n"))
-				code := 0
-				return tools.BashRunResult{Output: "FIRST_DONE\n", ExitCode: &code}
+				release, marker = releaseFirst, "FIRST_DONE\n"
 			}
-			<-releaseSecond
-			onOutput([]byte("SECOND_DONE\n"))
+			select {
+			case <-ctx.Done():
+				return tools.BashRunResult{Cancelled: true}
+			case <-release:
+			}
+			onOutput([]byte(marker))
 			code := 0
-			return tools.BashRunResult{Output: "SECOND_DONE\n", ExitCode: &code}
+			return tools.BashRunResult{Output: marker, ExitCode: &code}
 		}
 		if resp := s.handle(rpcCommand{Type: "prompt", Message: "hold the model"}); resp == nil || !resp.Success {
 			t.Fatalf("prompt admission = %+v", resp)
@@ -307,7 +312,7 @@ func TestRPCBashOverlap(t *testing.T) {
 			t.Fatal("second shell appended inside the model run")
 		}
 		close(gateProvider.release)
-		waitRPCMessages(t, store, 2)
+		awaitRPCWorkers(t, s)
 		if len(shellMessages(store)) != 2 {
 			t.Fatal("shell entries did not append at the model boundary")
 		}
@@ -321,8 +326,12 @@ func TestRPCBashOverlap(t *testing.T) {
 		gateProvider := &rpcGateProvider{started: make(chan struct{}), release: make(chan struct{})}
 		s, store, log := newRPCTestRunner(t, gateProvider, nil)
 		gate := make(chan struct{})
-		s.shellRun = func(_ context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
-			<-gate
+		s.shellRun = func(ctx context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
+			select {
+			case <-ctx.Done():
+				return tools.BashRunResult{Cancelled: true}
+			case <-gate:
+			}
 			onOutput([]byte("LOST\n"))
 			code := 0
 			return tools.BashRunResult{Output: "LOST\n", ExitCode: &code}
@@ -375,24 +384,12 @@ func (p *rpcGateProvider) Send(ctx context.Context, _ provider.Request, _ func(p
 
 func (p *rpcGateProvider) CloseIdle() {}
 
-func waitRPCMessages(t *testing.T, store *session.Store, want int) {
-	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(shellMessages(store)) >= want {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %d shell messages", want)
-}
-
 // TestRPCShutdownRefusesAdmission pins the invariant the shutdown close is
 // atomic with: once shutdown begins, every admitting command refuses and
 // registers no worker, so waitWorkers can never miss late admission.
 func TestRPCShutdownRefusesAdmission(t *testing.T) {
 	s, _, _ := newRPCTestRunner(t, nil, nil)
-	var shells, prompts int
+	var shells int
 	s.shellRun = func(context.Context, *tools.BashTool, string, func([]byte)) tools.BashRunResult {
 		shells++
 		return tools.BashRunResult{}
@@ -409,8 +406,8 @@ func TestRPCShutdownRefusesAdmission(t *testing.T) {
 	if resp := s.handle(rpcCommand{Type: "compact"}); resp == nil || resp.Success || resp.Error != "Server is shutting down." {
 		t.Fatalf("compact admission after shutdown = %+v", resp)
 	}
-	if shells != 0 || prompts != 0 {
-		t.Fatalf("shutdown admitted work: shells=%d prompts=%d", shells, prompts)
+	if shells != 0 {
+		t.Fatalf("shutdown admitted %d shell workers", shells)
 	}
 	s.mu.Lock()
 	workers := len(s.shells)

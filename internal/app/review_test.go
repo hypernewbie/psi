@@ -194,6 +194,9 @@ func TestReviewAppProcess(t *testing.T) {
 		os.Exit(1)
 	}
 	if err := Run(args, "review"); err != nil {
+		if err == ErrRPCInterrupted {
+			os.Exit(143)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

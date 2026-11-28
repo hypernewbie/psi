@@ -159,10 +159,24 @@ func (s *rpcRunner) failTransport(err error) {
 		s.outputErr = err
 	}
 	s.mu.Unlock()
-	if s.transport != nil {
-		s.transport.InterruptInput()
+	s.stopIntake()
+}
+
+// stopIntake is safe from any goroutine, including the encoder that detected
+// an output failure. Only the dispatcher joins workers and closes endpoints.
+func (s *rpcRunner) stopIntake() {
+	s.mu.Lock()
+	if s.shutdown != nil {
+		select {
+		case <-s.shutdown:
+		default:
+			close(s.shutdown)
+		}
 	}
+	s.mu.Unlock()
 	s.cancelActive()
+	s.cancelShells()
+	s.transport.InterruptInput()
 }
 
 func (s *rpcRunner) transportError() error {
@@ -431,6 +445,12 @@ func (s *rpcRunner) expandSkill(text string) (string, error) {
 // handle runs one command. Prompt is the one async exception: its response
 // is the preflight disposition, never completion.
 func (s *rpcRunner) handle(cmd rpcCommand) *rpcResponse {
+	select {
+	case <-s.shutdown:
+		out := rpcErr(cmd.ID, cmd.Type, "Server is shutting down.")
+		return &out
+	default:
+	}
 	switch cmd.Type {
 	case "prompt":
 		return s.prompt(cmd)
@@ -508,28 +528,25 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 		out := rpcOK(cmd.ID, "prompt", map[string]any{"disposition": "queued"})
 		return &out
 	}
-	// Compaction or an imported session can change the active projection.
-	// Only publish messages written by this new run.
-	proj, err := s.r.store.Projection()
-	if err != nil {
-		out := rpcErr(cmd.ID, "prompt", err.Error())
-		return &out
-	}
-	s.emitted = len(proj.Flat)
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg := s.runConfig()
 	worker := &rpcRunWorker{done: make(chan struct{}), cancel: cancel}
 	s.shellStateMu.Lock()
-	failures := s.drainShellQueueLocked()
 	if writeErr := s.r.store.WriteError(); writeErr != nil {
 		s.shellStateMu.Unlock()
-		for _, failed := range failures {
-			s.emitBashAppendFailure(failed)
-		}
 		cancel()
 		out := rpcErr(cmd.ID, "prompt", writeErr.Error())
 		return &out
 	}
+	// Project after the previous boundary append, under its admission fence.
+	proj, err := s.r.store.Projection()
+	if err != nil {
+		s.shellStateMu.Unlock()
+		cancel()
+		out := rpcErr(cmd.ID, "prompt", err.Error())
+		return &out
+	}
+	s.emitted = len(proj.Flat)
 	s.mu.Lock()
 	select {
 	case <-s.shutdown:
@@ -542,32 +559,28 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 	}
 	s.run, s.running = worker, true
 	s.mu.Unlock()
-	s.userMessage(text)
 	s.shellStateMu.Unlock()
-	for _, failed := range failures {
-		s.emitBashAppendFailure(failed)
-	}
+	s.userMessage(text)
 	go func() {
-		err := s.loop.Submit(ctx, text, cfg)
-		s.sweepDurable()
-		// The terminal frame goes out before ownership clears: a prompt
-		// admitted in between lands in the settling window above and is
-		// refused retryably instead of queueing into a spent run.
-		if err != nil && ctx.Err() == nil {
-			s.emit(map[string]any{"type": "extension_error", "error": err.Error()})
+		if ctx.Err() == nil {
+			err := s.loop.Submit(ctx, text, cfg)
+			s.sweepDurable()
+			if err != nil && ctx.Err() == nil {
+				s.emit(map[string]any{"type": "extension_error", "error": err.Error()})
+			}
 		}
 		s.emit(map[string]any{"type": "agent_settled", "aborted": ctx.Err() != nil})
-		s.mu.Lock()
-		if s.run == worker {
-			s.running = false
-		}
-		s.streamOpen, s.toolIndex = false, 0
-		s.mu.Unlock()
-		// The model boundary is the earliest safe append point for a shell
-		// result completed during this run.
-		s.flushShellQueue()
-		close(worker.done)
+		// Publish the terminal frame before allowing a new prompt. Hold the
+		// shell boundary fence until the deferred appends are decided.
+		s.shellStateMu.Lock()
+		s.drainShellQueueLocked()
 		cancel()
+		s.mu.Lock()
+		s.run, s.running = nil, false
+		s.streamOpen, s.toolIndex = false, 0
+		close(worker.done)
+		s.mu.Unlock()
+		s.shellStateMu.Unlock()
 	}()
 	out := rpcOK(cmd.ID, "prompt", map[string]any{"disposition": "started"})
 	return &out
@@ -881,6 +894,11 @@ func (s *rpcRunner) runLoop(stdin io.Reader) error {
 	for sc.Scan() {
 		if s.outputFailed.Load() {
 			return nil
+		}
+		select {
+		case <-s.shutdown:
+			return nil
+		default:
 		}
 		line := sc.Bytes()
 		if len(bytesTrimSpace(line)) == 0 {

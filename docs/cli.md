@@ -51,6 +51,11 @@ up to eight outstanding direct shells and lets them overlap a model run; a
 result that completes during a run is appended at the model boundary. A
 deferred append failure is reported as `extension_error`. `abort_bash` cancels
 all active direct shells and leaves the model running; `abort` stays model-only.
+RPC clients must keep draining stdout. On a supported stream, psi allows up
+to 10 seconds to write one JSONL frame. A failed or timed-out write stops
+command intake and cancels active work; psi still attempts to save partial
+results. Redirecting stdout to a regular file uses synchronous writes without
+this timeout.
 `compact` admits one manual operation; `customInstructions` is optional and at
 most 4096 UTF-8 bytes. During an active run it cancels the run once, waits for
 durable settlement, then summarizes without replaying the interrupted prompt.

@@ -32,10 +32,13 @@ func TestBangShellLiveAndReplay(t *testing.T) {
 		if !strings.Contains(expanded, "EARLY_MARKER") || !strings.Contains(expanded, "LATE_MARKER") {
 			t.Fatalf("expanded block lost retained lines:\n%s", expanded)
 		}
+		if strings.Contains(expanded, "Ctrl+O to expand") {
+			t.Fatalf("expanded block still claims lines are collapsed:\n%s", expanded)
+		}
 	})
 
 	t.Run("collapsed wrapping is capped at twenty rows at two widths", func(t *testing.T) {
-		line := strings.Repeat("wide ", 40)
+		line := "EARLY " + strings.Repeat("wide ", 460) + "LATE"
 		for _, width := range []int{40, 80} {
 			rows := FormatShellBlock(ShellDisplay{Command: "printf wrapped", Output: line, State: "done"}, width, true)
 			body := 0
@@ -47,8 +50,8 @@ func TestBangShellLiveAndReplay(t *testing.T) {
 					body++
 				}
 			}
-			if body > shellCollapsedWrappedRows {
-				t.Fatalf("width %d retained %d wrapped rows, want at most %d", width, body, shellCollapsedWrappedRows)
+			if body != shellCollapsedWrappedRows || strings.Contains(strings.Join(rows, "\n"), "EARLY") || !strings.Contains(rows[len(rows)-1], "LATE") {
+				t.Fatalf("width %d: did not retain the newest %d wrapped rows; got %d body rows", width, shellCollapsedWrappedRows, body)
 			}
 		}
 	})
@@ -99,7 +102,7 @@ func TestBangShellLiveAndReplay(t *testing.T) {
 			t.Fatalf("cancelled block = %q", cancelled)
 		}
 		running := strings.Join(FormatShellBlock(ShellDisplay{Command: "sleep 1", State: "running"}, 80, true), "\n")
-		if !strings.Contains(running, "Running... (Esc to cancel)") {
+		if !strings.Contains(running, "Running...") {
 			t.Fatalf("running block = %q", running)
 		}
 		truncated := strings.Join(FormatShellBlock(ShellDisplay{Command: "yes", Output: "tail", State: "done", Truncated: true, FullOutputPath: "/tmp/full output"}, 80, true), "\n")

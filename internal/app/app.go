@@ -481,7 +481,7 @@ A custom provider using openai-completions, openai-responses, or anthropic-messa
 Eligible built-in openai-codex, zai and opencode-go models show remaining quota in unused footer space. Codex shows primary ChatGPT quota; Go shows rolling (R), weekly (W), and monthly (M) percentages. Reads are best effort and back off after failures.
 MCP tools appear from $PI_AGENT_DIR/mcp.json and trusted .pi/mcp.json; this layer supports stdio and streamable HTTP. --no-mcp disables MCP.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
-RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding.
+RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
 `, version, config.DefaultToolsCSV())
 }
@@ -2184,6 +2184,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if busy || compacting || manualCompact != nil || len(pendingShells) == 0 {
 			return true
 		}
+		console.ClearShellPreview()
 		for len(pendingShells) > 0 {
 			pending := pendingShells[0]
 			pendingShells = pendingShells[1:]
@@ -3305,6 +3306,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// A scheduled frame may draw before the resize timer fires. Prepare
 		// picker rows now so that frame uses the new width and row budget.
 		r.refreshPickerRows(console)
+		if shell != nil || len(pendingShells) > 0 {
+			buildShellPreview()
+		}
 		console.RequestResizeDraw()
 		if !resizeTimer.Stop() {
 			select {
@@ -3543,6 +3547,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				continue
 			}
+			console.ClearShellPreview()
 			settleCompletedShell(pending)
 			r.shellActive = shell != nil || len(pendingShells) > 0
 			shellPreviewDirty = true
@@ -4373,13 +4378,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 				r.draw(console)
 				continue
 			}
-			if r.shellActive && strings.HasPrefix(strings.TrimSpace(text), "/") {
+			trimmed := strings.TrimSpace(text)
+			if r.shellActive && strings.HasPrefix(trimmed, "/") {
 				cmd, known := terminal.ParseCommand(text)
 				if known {
 					switch cmd.Name {
 					case "quit":
 						exiting = true
 						cancelAll()
+						continue
+					case "dequeue":
+						dequeueCommand()
+						r.draw(console)
 						continue
 					case "session", "hotkeys":
 						if _, err := r.command(cmd, out); err != nil {
@@ -4389,9 +4399,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 						continue
 					}
 				}
-				// Native skills are ordinary prompt input and stay available while
-				// a shell runs. Mutating slash commands wait for settlement.
-				if !known || !strings.HasPrefix(cmd.Name, "skill:") {
+				// Unknown slash text follows the normal prompt path. Native
+				// skills and queue editing do not mutate the session settings.
+				if trimmed == "/" || (known && !strings.HasPrefix(cmd.Name, "skill:")) {
 					notice(terminal.NoticeInfo, "Finish or cancel the shell command before changing the session.")
 					console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 					console.RefreshCompletion()

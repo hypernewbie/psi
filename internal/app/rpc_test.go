@@ -159,6 +159,7 @@ func newRPCTestRunner(t *testing.T, prov provider.Provider, skillList []skills.S
 // repeat, so a test can call this before its registered cleanup.
 func closeRPCTestRunner(s *rpcRunner, prov provider.Provider) {
 	s.cancelActive()
+	s.cancelShells()
 	s.waitWorkers()
 	if s.r.store != nil {
 		s.r.store.Unlock()

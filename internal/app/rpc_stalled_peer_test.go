@@ -5,11 +5,14 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/hypernewbie/psi/internal/session"
 )
 
 // TestRPCBashStalledPeerActualApp leaves stdout unread, so the first large
@@ -47,9 +50,16 @@ func TestRPCBashStalledPeerActualApp(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	joined := false
 	defer func() {
 		_ = stdin.Close()
 		_ = stdout.Close()
+		if !joined {
+			_ = cmd.Process.Kill()
+			<-done
+		}
 	}()
 	command := map[string]any{"id": "stalled-1", "type": "bash", "command": "i=0; while [ $i -lt 20000 ]; do printf '%064d\\n' 0; i=$((i+1)); done"}
 	line, _ := json.Marshal(command)
@@ -58,21 +68,23 @@ func TestRPCBashStalledPeerActualApp(t *testing.T) {
 	}
 	// Do not read stdout. The child must cancel the blocked frame, settle the
 	// shell, and exit on its own.
-	start := time.Now()
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
-		elapsed := time.Since(start)
-		if elapsed < 9*time.Second {
-			t.Fatalf("child exited after %s, before the frame watchdog: err=%v stderr=%s", elapsed, err, stderr.String())
-		}
-		if elapsed > 20*time.Second {
-			t.Fatalf("child exceeded the frame watchdog: %s", elapsed)
+		joined = true
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !bytes.Contains(stderr.Bytes(), []byte(os.ErrDeadlineExceeded.Error())) {
+			t.Fatalf("expected fatal write deadline, got %v; stderr=%s", err, stderr.String())
 		}
 	case <-time.After(25 * time.Second):
-		_ = cmd.Process.Kill()
-		<-done
-		t.Fatalf("child stayed blocked with unread stdout; stderr=%s", stderr.String())
+		t.Fatal("child stayed blocked with unread stdout")
+	}
+	path := filepath.Join(sessionDir, "stalled-peer.jsonl")
+	store, err := session.OpenFile(path, work, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := shellMessages(store)
+	if len(messages) != 1 || !messages[0].Cancelled || messages[0].Output == "" {
+		t.Fatal("timed-out connection did not save exactly one cancelled shell with partial output")
 	}
 }

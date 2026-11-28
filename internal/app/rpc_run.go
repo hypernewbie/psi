@@ -2,13 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -85,6 +85,9 @@ func activateSessionWithStore(o Options, cwd, agentDir string, st *config.Settin
 	}
 	return models, sk, diagnostics, prompt, sections, ov, store, nil
 }
+
+// ErrRPCInterrupted preserves the CLI's signal exit status after RPC cleanup.
+var ErrRPCInterrupted = errors.New("RPC interrupted by signal")
 
 // runRPC serves one headless JSONL session on stdin/stdout. There is no TTY,
 // no theme, and no picker: consent and workspace decisions use headless
@@ -208,68 +211,38 @@ func runRPC(o Options, version string) error {
 	// terminal loop uses.
 	s.loop = r.newLoop(s.sink)
 
-	// One shutdown path serves stdin EOF and termination signals: stop
-	// intake, cancel the owned workers, wait for their terminal frames,
-	// then release the store once. No timeout can unlock the store while
-	// a worker still owns it.
-	var shutdownOnce sync.Once
-	var signalled atomic.Bool
-	shutdown := func() {
-		shutdownOnce.Do(func() {
-			// Closing the channel under the runner lock makes the admission
-			// checks atomic with the close: a command that passed its check
-			// registered its worker before the close, so waitWorkers below
-			// cannot miss it.
-			s.mu.Lock()
-			close(s.shutdown)
-			s.mu.Unlock()
-			s.cancelActive()
-			s.cancelShells()
-			// Wake the scanner without closing the original stdin object.
-			transport.InterruptInput()
-			s.waitWorkers()
-			// Restore endpoint flags while the process still owns the original
-			// descriptors, then release the wrappers and the original stdin
-			// object. Restoring after closing stdin could retune a recycled
-			// descriptor number.
-			_ = transport.Close()
-			_ = os.Stdin.Close()
-			cleanupAll()
-		})
-	}
+	// The dispatcher owns teardown. A signal or failed write only stops
+	// intake and requests cancellation; it must not release the session
+	// while a synchronous command is still using it.
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigs)
 	signalDone := make(chan struct{})
-	signalFinished := make(chan struct{})
+	signalFinished := make(chan bool, 1)
 	go func() {
-		defer close(signalFinished)
 		select {
 		case <-sigs:
-			signalled.Store(true)
-			shutdown()
-			// A blocked stdin read is not guaranteed to wake on Close across
-			// platforms. The workers and store are already settled, so exit
-			// from the signal path instead of waiting for the scanner.
-			os.Exit(143)
+			s.stopIntake()
+			signalFinished <- true
 		case <-signalDone:
+			signalFinished <- false
 		}
 	}()
 
 	loopErr := s.runLoop(transport.in)
+	s.stopIntake()
+	s.waitWorkers()
 	close(signalDone)
-	shutdown()
-	<-signalFinished
-	if signalled.Load() {
-		os.Exit(143)
+	signalled := <-signalFinished
+	closeErr := transport.Close()
+	cleanupAll()
+	if signalled {
+		return ErrRPCInterrupted
 	}
 	if err := s.transportError(); err != nil {
-		return err
+		return errors.Join(err, store.WriteError())
 	}
-	if loopErr != nil {
-		return loopErr
-	}
-	return nil
+	return errors.Join(loopErr, closeErr)
 }
 
 // cancelActive aborts the in-flight run and the compact reservation, if

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/hypernewbie/psi/internal/session"
 )
 
@@ -71,6 +72,7 @@ func TestBangShellGateHelper(t *testing.T) {
 	}
 	defer conn.Close()
 	fmt.Println("PSI_SHELL_LIVE")
+	fmt.Println(strings.Repeat("x", 43) + "LIVE_RESIZE_TAIL")
 	_, _ = io.Copy(io.Discard, conn)
 }
 
@@ -115,6 +117,16 @@ func TestBangShellLiveActualApp(t *testing.T) {
 	q.prompt()
 	q.write("!" + shellCommand + "\r")
 	q.waitScreen("PSI_SHELL_LIVE")
+	q.waitScreen("LIVE_RESIZE_TAIL")
+	// No new shell output arrives after resizing: the app has to wrap the
+	// existing live snapshot at the new width to show the tail again.
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 24, Cols: 40}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(40, 24)
+	q.pending = ""
+	q.wait("\x1b[2J\x1b[H\x1b[3J")
+	q.waitScreen("LIVE_RESIZE_TAIL")
 	sessionPath := filepath.Join(sessionDir, id+".jsonl")
 	if data, err := os.ReadFile(sessionPath); err == nil && strings.Contains(string(data), `"role":"bashExecution"`) {
 		t.Fatal("shell entry was saved before the held command exited")
@@ -228,7 +240,11 @@ func TestBangShellOverlapActualApp(t *testing.T) {
 			fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"overlap-1\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
 			fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"overlap-read\",\"name\":\"read\",\"input\":{\"path\":\"fixture.txt\"}}}\n\n")
 			w.(http.Flusher).Flush()
-			<-releaseTool
+			select {
+			case <-releaseTool:
+			case <-r.Context().Done():
+				return
+			}
 			fmt.Fprint(w, "event: content_block_stop\ndata: {\"index\":0}\n\n")
 			fmt.Fprint(w, "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"tool_use\"}}\n\nevent: message_stop\ndata: {}\n\n")
 		case 2:
@@ -246,20 +262,25 @@ func TestBangShellOverlapActualApp(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	defer unblock()
 	reviewSettings(t, agentDir, server.URL)
 	id := "shell-overlap"
 	q := startReviewProcess(t, home, launch, agentDir, *reviewBinary, "",
 		"--deny-project", "--session-dir", sessionDir, "--session-id", id)
 	q.prompt()
 	q.write("hold tool\r")
-	first := <-requests
-	_ = first
-	q.write("!printf INCLUDED_OVERLAP\r")
+	<-requests
+	// The output marker is not present in the command header. The exit row
+	// appears only after the shell is no longer running, even while its
+	// append waits for the held model exchange.
+	included := "printf '%s%s\\n' INCLUDED_ OVERLAP; exit 7"
+	excluded := "printf '%s%s\\n' EXCLUDED_ OVERLAP; exit 8"
+	q.write("!" + included + "\r")
 	q.waitScreen("INCLUDED_OVERLAP")
-	q.waitScreenGone("Running... (Esc to cancel)")
-	q.write("!!printf EXCLUDED_OVERLAP\r")
+	q.waitScreen("(exit 7)")
+	q.write("!!" + excluded + "\r")
 	q.waitScreen("EXCLUDED_OVERLAP")
-	q.waitScreenGone("Running... (Esc to cancel)")
+	q.waitScreen("(exit 8)")
 	sessionPath := filepath.Join(sessionDir, id+".jsonl")
 	if data, err := os.ReadFile(sessionPath); err == nil && strings.Contains(string(data), `"role":"bashExecution"`) {
 		t.Fatal("a shell entry was saved inside the held tool exchange")
@@ -267,12 +288,16 @@ func TestBangShellOverlapActualApp(t *testing.T) {
 	unblock()
 	q.wait("OVERLAP_MODEL_DONE")
 	q.prompt()
-	_ = <-requests // the tool continuation must not see the pending shell yet
+	continuation := <-requests
+	encoded, _ := json.Marshal(continuation["messages"])
+	if strings.Contains(string(encoded), "INCLUDED_OVERLAP") || strings.Contains(string(encoded), "EXCLUDED_OVERLAP") {
+		t.Fatalf("tool continuation saw pending shell output: %s", encoded)
+	}
 	q.write("follow up\r")
 	q.wait("CONTEXT_DONE")
 	q.prompt()
 	third := <-requests
-	encoded, _ := json.Marshal(third["messages"])
+	encoded, _ = json.Marshal(third["messages"])
 	if !strings.Contains(string(encoded), "INCLUDED_OVERLAP") {
 		t.Fatalf("follow-up request lost included shell output: %s", encoded)
 	}
@@ -321,7 +346,7 @@ func TestBangShellOverlapActualApp(t *testing.T) {
 	if len(shells) != 2 {
 		t.Fatalf("shell entries = %d, want 2", len(shells))
 	}
-	if shells[0].Command != "printf INCLUDED_OVERLAP" || shells[1].Command != "printf EXCLUDED_OVERLAP" {
+	if shells[0].Command != included || shells[1].Command != excluded {
 		t.Fatalf("shell completion order = %q, %q", shells[0].Command, shells[1].Command)
 	}
 	if shells[1].ExcludeFromContext == nil || !*shells[1].ExcludeFromContext {

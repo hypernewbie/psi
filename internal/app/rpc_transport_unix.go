@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"io"
 	"os"
 	"sync/atomic"
@@ -11,132 +12,100 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// unixRPCReader makes inherited pipes, sockets, and terminals pollable without
-// changing the original descriptor's close ownership.
-type unixRPCReader struct {
-	fd        int
-	original  int
-	flags     int
-	regular   bool
-	file      *os.File
-	interrupt atomic.Bool
+// unixRPCPollInterval bounds the wait before a stalled read notices shutdown.
+const unixRPCPollInterval = 100 * time.Millisecond
+
+type unixRPCEndpoint struct {
+	file    *os.File
+	fd      int
+	flags   int
+	regular bool
 }
 
-func newUnixRPCReader(file *os.File) (*unixRPCReader, error) {
+func inspectUnixRPCEndpoint(file *os.File) (unixRPCEndpoint, error) {
 	fd := int(file.Fd())
 	var stat unix.Stat_t
 	if err := unix.Fstat(fd, &stat); err != nil {
-		return nil, err
+		return unixRPCEndpoint{}, err
 	}
-	if stat.Mode&unix.S_IFMT == unix.S_IFREG {
-		return &unixRPCReader{regular: true, file: file}, nil
+	regular := stat.Mode&unix.S_IFMT == unix.S_IFREG
+	var flags int
+	if !regular {
+		var err error
+		flags, err = unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+		if err != nil {
+			return unixRPCEndpoint{}, err
+		}
 	}
-	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	return unixRPCEndpoint{file: file, fd: fd, flags: flags, regular: regular}, nil
+}
+
+func (e unixRPCEndpoint) open() (int, error) {
+	if e.regular {
+		return e.fd, nil
+	}
+	// Set close-on-exec atomically: shell, tool and MCP children must not
+	// inherit the RPC connection, even if they start concurrently.
+	// Leave the three standard descriptors untouched, even if stderr is closed.
+	const firstNonStdioFD = 3
+	fd, err := unix.FcntlInt(uintptr(e.fd), unix.F_DUPFD_CLOEXEC, firstNonStdioFD)
 	if err != nil {
-		return nil, err
+		return -1, err
 	}
-	dup, err := unix.Dup(fd)
-	if err != nil {
-		return nil, err
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, e.flags|unix.O_NONBLOCK); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
 	}
-	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, flags|unix.O_NONBLOCK); err != nil {
-		_ = unix.Close(dup)
-		return nil, err
+	return fd, nil
+}
+
+func (e unixRPCEndpoint) restore(fd int) error {
+	if e.regular {
+		return nil
 	}
-	return &unixRPCReader{fd: dup, original: fd, flags: flags}, nil
+	// Duplicates share file status flags with the inherited descriptor.
+	_, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, e.flags)
+	return err
+}
+
+type unixRPCReader struct {
+	unixRPCEndpoint
+	fd          int
+	interrupted atomic.Bool
 }
 
 func (r *unixRPCReader) Read(p []byte) (int, error) {
+	if r.interrupted.Load() {
+		return 0, io.EOF
+	}
 	if r.regular {
 		return r.file.Read(p)
 	}
-	for {
-		if r.interrupt.Load() {
-			return 0, io.EOF
-		}
+	for !r.interrupted.Load() {
 		n, err := unix.Read(r.fd, p)
-		if n > 0 {
+		switch {
+		case n > 0:
 			return n, nil
-		}
-		if err == unix.EINTR {
+		case err == unix.EINTR:
 			continue
-		}
-		if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
-			_, pollErr := unix.Poll([]unix.PollFd{{Fd: int32(r.fd), Events: unix.POLLIN}}, 100)
-			if pollErr == unix.EINTR {
-				continue
+		case err == unix.EAGAIN || err == unix.EWOULDBLOCK:
+			if err := pollRPC(r.fd, unix.POLLIN, unixRPCPollInterval); err != nil {
+				return 0, err
 			}
-			if pollErr != nil {
-				return 0, pollErr
-			}
-			continue
-		}
-		if err == nil {
+		case err == nil:
 			return 0, io.EOF
-		}
-		return 0, err
-	}
-}
-
-func (r *unixRPCReader) Interrupt() {
-	r.interrupt.Store(true)
-}
-
-func (r *unixRPCReader) Close() error {
-	if r.regular {
-		return nil
-	}
-	var firstErr error
-	if r.original >= 0 {
-		if _, err := unix.FcntlInt(uintptr(r.original), unix.F_SETFL, r.flags); err != nil {
-			firstErr = err
-		}
-		if r.flags&unix.O_NONBLOCK == 0 {
-			if err := unix.SetNonblock(r.original, false); err != nil && firstErr == nil {
-				firstErr = err
-			}
+		default:
+			return 0, err
 		}
 	}
-	if err := unix.Close(r.fd); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	return firstErr
+	return 0, io.EOF
 }
 
-// unixRPCWriter uses nonblocking writes and a per-frame deadline so a stalled
-// reader cannot pin the RPC server inside one stdout write.
 type unixRPCWriter struct {
-	fd        int
-	original  int
-	flags     int
-	regular   bool
-	file      *os.File
-	deadline  atomic.Int64
-	interrupt atomic.Bool
-}
-
-func newUnixRPCWriter(file *os.File) (*unixRPCWriter, error) {
-	fd := int(file.Fd())
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil {
-		return nil, err
-	}
-	if stat.Mode&unix.S_IFMT == unix.S_IFREG {
-		return &unixRPCWriter{regular: true, file: file}, nil
-	}
-	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
-	if err != nil {
-		return nil, err
-	}
-	dup, err := unix.Dup(fd)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, flags|unix.O_NONBLOCK); err != nil {
-		_ = unix.Close(dup)
-		return nil, err
-	}
-	return &unixRPCWriter{fd: dup, original: fd, flags: flags}, nil
+	unixRPCEndpoint
+	fd int
+	// The encoder owns both the deadline and Write under its mutex.
+	deadline time.Time
 }
 
 func (w *unixRPCWriter) Write(p []byte) (int, error) {
@@ -145,112 +114,88 @@ func (w *unixRPCWriter) Write(p []byte) (int, error) {
 	}
 	total := 0
 	for len(p) > 0 {
-		if w.interrupt.Load() {
-			return total, os.ErrClosed
+		if !w.deadline.IsZero() && !time.Now().Before(w.deadline) {
+			return total, os.ErrDeadlineExceeded
 		}
 		n, err := unix.Write(w.fd, p)
-		if n > 0 {
+		switch {
+		case n > 0:
 			total += n
 			p = p[n:]
+		case err == unix.EINTR:
 			continue
-		}
-		if err == unix.EINTR {
-			continue
-		}
-		if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
-			timeout := 100 * time.Millisecond
-			if deadline := w.writeDeadline(); !deadline.IsZero() {
-				remaining := time.Until(deadline)
-				if remaining <= 0 {
-					return total, os.ErrDeadlineExceeded
-				}
-				if remaining < timeout {
-					timeout = remaining
+		case err == unix.EAGAIN || err == unix.EWOULDBLOCK:
+			wait := unixRPCPollInterval
+			if !w.deadline.IsZero() {
+				wait = min(wait, time.Until(w.deadline))
+			}
+			if wait > 0 {
+				if err := pollRPC(w.fd, unix.POLLOUT, wait); err != nil {
+					return total, err
 				}
 			}
-			_, pollErr := unix.Poll([]unix.PollFd{{Fd: int32(w.fd), Events: unix.POLLOUT}}, int(timeout/time.Millisecond)+1)
-			if pollErr == unix.EINTR {
-				continue
-			}
-			if pollErr != nil {
-				return total, pollErr
-			}
-			continue
-		}
-		if err == nil {
+		case err == nil:
 			return total, io.ErrShortWrite
+		default:
+			return total, err
 		}
-		return total, err
 	}
 	return total, nil
 }
 
 func (w *unixRPCWriter) SetWriteDeadline(deadline time.Time) error {
-	if w.regular {
-		// Regular files keep synchronous I/O and have no watchdog guarantee.
-		return nil
-	}
-	if deadline.IsZero() {
-		w.deadline.Store(0)
-	} else {
-		w.deadline.Store(deadline.UnixNano())
-	}
+	w.deadline = deadline
 	return nil
 }
 
-func (w *unixRPCWriter) writeDeadline() time.Time {
-	nanos := w.deadline.Load()
-	if nanos == 0 {
-		return time.Time{}
-	}
-	return time.Unix(0, nanos)
-}
-
-func (w *unixRPCWriter) Interrupt() {
-	w.interrupt.Store(true)
-}
-
-func (w *unixRPCWriter) Close() error {
-	if w.regular {
+func pollRPC(fd int, events int16, wait time.Duration) error {
+	// Poll takes whole milliseconds. Round up rather than spin at the deadline.
+	_, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: events}}, int((wait+time.Millisecond-1)/time.Millisecond))
+	if err == unix.EINTR {
 		return nil
 	}
-	var firstErr error
-	if w.original >= 0 {
-		if _, err := unix.FcntlInt(uintptr(w.original), unix.F_SETFL, w.flags); err != nil {
-			firstErr = err
-		}
-		if w.flags&unix.O_NONBLOCK == 0 {
-			if err := unix.SetNonblock(w.original, false); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
-	if err := unix.Close(w.fd); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	return firstErr
+	return err
 }
 
 func openRPCTransport() (*rpcTransport, error) {
-	in, err := newUnixRPCReader(os.Stdin)
+	return openUnixRPCTransport(os.Stdin, os.Stdout)
+}
+
+func openUnixRPCTransport(stdin, stdout *os.File) (*rpcTransport, error) {
+	// Stdin and stdout can share one open file description (e.g. a socket
+	// or PTY). Read both original flag sets before enabling O_NONBLOCK.
+	input, err := inspectUnixRPCEndpoint(stdin)
 	if err != nil {
 		return nil, err
 	}
-	out, err := newUnixRPCWriter(os.Stdout)
+	output, err := inspectUnixRPCEndpoint(stdout)
 	if err != nil {
-		_ = in.Close()
 		return nil, err
 	}
+	inFD, err := input.open()
+	if err != nil {
+		return nil, err
+	}
+	outFD, err := output.open()
+	if err != nil {
+		if !input.regular {
+			return nil, errors.Join(err, input.restore(inFD), unix.Close(inFD))
+		}
+		return nil, err
+	}
+	in := &unixRPCReader{unixRPCEndpoint: input, fd: inFD}
+	out := &unixRPCWriter{unixRPCEndpoint: output, fd: outFD}
 	return &rpcTransport{
-		in: in, out: out,
-		interruptIn: in.Interrupt, interruptOut: out.Interrupt,
+		in: in, out: out, interruptIn: func() { in.interrupted.Store(true) },
 		close: func() error {
-			inErr := in.Close()
-			outErr := out.Close()
-			if inErr != nil {
-				return inErr
+			err := errors.Join(input.restore(inFD), output.restore(outFD))
+			if !input.regular {
+				err = errors.Join(err, unix.Close(inFD))
 			}
-			return outErr
+			if !output.regular {
+				err = errors.Join(err, unix.Close(outFD))
+			}
+			return err
 		},
 	}, nil
 }

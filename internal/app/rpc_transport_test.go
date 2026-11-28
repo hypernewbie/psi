@@ -3,114 +3,73 @@
 package app
 
 import (
+	"errors"
 	"io"
 	"os"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-func TestRPCBashTransport(t *testing.T) {
-	t.Run("a full pipe write times out and restores flags", func(t *testing.T) {
-		reader, writer, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
+func TestRPCUnixTransportRestoresSharedFlagsAndClosesOnExec(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := os.NewFile(uintptr(fds[0]), "rpc socket")
+	t.Cleanup(func() { conn.Close(); unix.Close(fds[1]) })
+	fd := conn.Fd()
+	before, err := unix.FcntlInt(fd, unix.F_GETFL, 0)
+	if err != nil || before&unix.O_NONBLOCK != 0 {
+		t.Fatalf("fixture must start blocking: flags = %x, error = %v", before, err)
+	}
+	transport, err := openUnixRPCTransport(conn, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := transport.Close(); err != nil {
+			t.Error(err)
 		}
-		defer reader.Close()
-		defer writer.Close()
-		flagsBefore, err := unix.FcntlInt(writer.Fd(), unix.F_GETFL, 0)
-		if err != nil {
-			t.Fatal(err)
+		if after, err := unix.FcntlInt(fd, unix.F_GETFL, 0); err != nil || after != before {
+			t.Errorf("inherited flags after close = %x, %v; want %x", after, err, before)
 		}
-		pipe, err := newUnixRPCWriter(writer)
-		if err != nil {
-			t.Fatal(err)
+	}()
+	for _, owned := range []int{transport.in.(*unixRPCReader).fd, transport.out.(*unixRPCWriter).fd} {
+		flags, err := unix.FcntlInt(uintptr(owned), unix.F_GETFD, 0)
+		if err != nil || flags&unix.FD_CLOEXEC == 0 {
+			t.Errorf("owned descriptor %d can leak into a tool child: flags = %x, error = %v", owned, flags, err)
 		}
-		if err := pipe.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
-			t.Fatal(err)
-		}
-		start := time.Now()
-		n, err := pipe.Write([]byte(strings.Repeat("x", 1<<20)))
-		if n == 0 || err != os.ErrDeadlineExceeded {
-			t.Fatalf("full pipe write = %d, %v; want partial, deadline exceeded", n, err)
-		}
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
-			t.Fatalf("write deadline took %s", elapsed)
-		}
-		if err := pipe.Close(); err != nil {
-			t.Fatal(err)
-		}
-		flagsAfter, err := unix.FcntlInt(writer.Fd(), unix.F_GETFL, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if flagsAfter&unix.O_NONBLOCK != 0 {
-			t.Fatalf("descriptor flags = %#x, O_NONBLOCK was not cleared", flagsAfter)
-		}
-		if flagsBefore&unix.O_NONBLOCK != 0 {
-			t.Fatalf("test pipe started nonblocking: %#x", flagsBefore)
-		}
-	})
+	}
 
-	t.Run("input interrupt wakes a blocked read", func(t *testing.T) {
-		reader, writer, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer reader.Close()
-		defer writer.Close()
-		input, err := newUnixRPCReader(reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer input.Close()
-		result := make(chan error, 1)
-		go func() {
-			_, err := input.Read(make([]byte, 16))
-			result <- err
-		}()
-		time.Sleep(20 * time.Millisecond)
-		input.Interrupt()
-		select {
-		case err := <-result:
-			if err != io.EOF {
-				t.Fatalf("interrupted read = %v, want EOF", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("interrupted read stayed blocked")
-		}
-	})
-
-	t.Run("an encoder timeout fails once and never retries the frame", func(t *testing.T) {
-		writer := &failingDeadlineWriter{}
-		var failures atomic.Int32
-		encoder := newRPCEncoder(writer, func(error) { failures.Add(1) })
-		encoder.timeout = 10 * time.Millisecond
-		if err := encoder.Encode(map[string]any{"type": "response"}); err != os.ErrDeadlineExceeded {
-			t.Fatalf("encode error = %v", err)
-		}
-		if failures.Load() != 1 || writer.writes.Load() != 1 {
-			t.Fatalf("failures=%d writes=%d, want 1 and 1", failures.Load(), writer.writes.Load())
-		}
-		if err := encoder.Encode(map[string]any{"type": "response"}); err != os.ErrDeadlineExceeded {
-			t.Fatalf("second encode error = %v", err)
-		}
-		if writer.writes.Load() != 1 {
-			t.Fatalf("encoder retried a failed frame: %d writes", writer.writes.Load())
-		}
-	})
+	// An expired frame must not write even if the peer is ready.
+	writer := transport.out.(*unixRPCWriter)
+	if err := writer.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := writer.Write([]byte("late frame")); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("expired write = %d, %v; want no bytes and deadline exceeded", n, err)
+	}
 }
 
-type failingDeadlineWriter struct {
-	writes atomic.Int32
-}
-
-func (w *failingDeadlineWriter) SetWriteDeadline(time.Time) error { return nil }
-
-func (w *failingDeadlineWriter) Write([]byte) (int, error) {
-	w.writes.Add(1)
-	return 0, os.ErrDeadlineExceeded
+func TestRPCUnixInputInterruptIsPersistent(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	transport, err := openUnixRPCTransport(reader, writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.Close()
+	if _, err := writer.Write([]byte("queued after shutdown")); err != nil {
+		t.Fatal(err)
+	}
+	transport.InterruptInput()
+	if n, err := transport.in.Read(make([]byte, 32)); n != 0 || err != io.EOF {
+		t.Fatalf("interrupted read = %d, %v; want EOF without dispatching queued input", n, err)
+	}
 }

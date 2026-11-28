@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -249,18 +248,7 @@ func runShell(
 				return
 			default:
 			}
-			if capture.observerActive.Load() {
-				select {
-				case <-copyDone:
-					return
-				case <-runCtx.Done():
-					killGroup()
-					return
-				case <-tick.C:
-				}
-				continue
-			}
-			if capture.nowTime().Sub(capture.lastWrite()) > idleDrainGrace {
+			if capture.idle() {
 				// Quiet pipe: release with the leader status preserved.
 				killGroup()
 				return
@@ -402,11 +390,12 @@ type tailCapture struct {
 	err     error
 	cancel  context.CancelFunc
 	onWrite func([]byte)
-	last    atomic.Int64 // nanos of the most recent chunk (idle drain clock)
-	// observerActive prevents the idle drain from releasing the process while
-	// a slow observer still owns an accepted chunk.
-	observerActive atomic.Bool
-	now            func() time.Time
+	// Sample progress and observer ownership together. The drain must not
+	// mix an old timestamp with the state of a different accepted chunk.
+	progressMu sync.Mutex
+	last       time.Time
+	observing  bool
+	now        func() time.Time
 }
 
 // nowTime reports the drain clock instant. A nil clock means the wall clock.
@@ -417,10 +406,29 @@ func (c *tailCapture) nowTime() time.Time {
 	return time.Now()
 }
 
-// lastWrite reports the most recent output instant.
-func (c *tailCapture) touch() { c.last.Store(c.nowTime().UnixNano()) }
+func (c *tailCapture) touch() {
+	c.progressMu.Lock()
+	c.last = c.nowTime()
+	c.progressMu.Unlock()
+}
 
-func (c *tailCapture) lastWrite() time.Time { return time.Unix(0, c.last.Load()) }
+func (c *tailCapture) idle() bool {
+	c.progressMu.Lock()
+	defer c.progressMu.Unlock()
+	return !c.observing && c.nowTime().Sub(c.last) > idleDrainGrace
+}
+
+func (c *tailCapture) observe(p []byte) {
+	c.progressMu.Lock()
+	c.observing = true
+	c.progressMu.Unlock()
+	c.onWrite(p)
+	c.progressMu.Lock()
+	// Observer backpressure does not consume the post-exit grace.
+	c.last = c.nowTime()
+	c.observing = false
+	c.progressMu.Unlock()
+}
 
 func (c *tailCapture) Write(p []byte) (int, error) {
 	c.mu.Lock()
@@ -448,11 +456,7 @@ func (c *tailCapture) Write(p []byte) (int, error) {
 			c.tail = append(c.tail, p[:n]...)
 		}
 		if c.onWrite != nil {
-			c.observerActive.Store(true)
-			c.onWrite(p[:n])
-			// Restart the idle grace after observer delivery returns.
-			c.touch()
-			c.observerActive.Store(false)
+			c.observe(p[:n])
 		}
 	}
 	if err != nil {

@@ -23,13 +23,12 @@ type rpcShellWorker struct {
 // the model boundary; its durable append decision is published under the shell
 // state lock and the worker exits only after that decision.
 type rpcShellCompletion struct {
-	worker       *rpcShellWorker
-	command      string
-	exclude      bool
-	result       shellResult
-	appended     chan struct{}
-	appendErr    error
-	responseSent bool
+	worker    *rpcShellWorker
+	command   string
+	exclude   bool
+	result    shellResult
+	appended  chan struct{}
+	appendErr error
 }
 
 type rpcBashResult struct {
@@ -72,12 +71,6 @@ func (s *rpcRunner) shellActive() bool {
 	return len(s.shells) > 0
 }
 
-func (s *rpcRunner) shellCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.shells)
-}
-
 func (s *rpcRunner) cancelShells() {
 	s.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(s.shells))
@@ -108,13 +101,14 @@ func (s *rpcRunner) bash(cmd rpcCommand) *rpcResponse {
 		return &out
 	}
 	r := s.r
+	// Check the storage fence in the same critical section as admission,
+	// so a failed shell append cannot slip between the check and launch.
+	s.shellStateMu.Lock()
 	if writeErr := r.store.WriteError(); writeErr != nil {
+		s.shellStateMu.Unlock()
 		out := rpcErr(cmd.ID, "bash", writeErr.Error())
 		return &out
 	}
-	// The shell state lock makes admission, the model-boundary append, and a
-	// new prompt's optimistic user message one ordered decision.
-	s.shellStateMu.Lock()
 	s.mu.Lock()
 	select {
 	case <-s.shutdown:
@@ -149,8 +143,13 @@ func (s *rpcRunner) runBash(ctx context.Context, worker *rpcShellWorker, tool *t
 	completion := &rpcShellCompletion{
 		worker: worker, command: command, exclude: exclude, appended: make(chan struct{}),
 	}
-	defer close(worker.done)
-	defer worker.cancel()
+	defer func() {
+		worker.cancel()
+		s.mu.Lock()
+		delete(s.shells, worker.seq)
+		close(worker.done)
+		s.mu.Unlock()
+	}()
 	var collector shellCollector
 	collector.observe = func(delta string) {
 		if delta == "" {
@@ -189,66 +188,41 @@ func (s *rpcRunner) runBash(ctx context.Context, worker *rpcShellWorker, tool *t
 	s.mu.Lock()
 	modelOwned := s.running || s.reservation != nil
 	s.mu.Unlock()
-	// responseSent is published under shellStateMu together with the queue
-	// entry and never written after. A boundary flush on the reader goroutine
-	// then reads it through the same lock order without a data race.
-	completion.responseSent = modelOwned
 	s.shellQueue = append(s.shellQueue, completion)
-	var failures []*rpcShellCompletion
 	if !modelOwned {
-		failures = s.drainShellQueueLocked()
+		s.drainShellQueueLocked()
 	}
 	s.shellStateMu.Unlock()
 
-	// An execution result is not a durability acknowledgement. A result that
-	// completed inside a model run answers now and waits for the append
-	// decision at the model boundary.
-	s.emitBashExecution(completion)
+	// For a deferred result the worker owns both frames. A fast model
+	// boundary may decide the append first, but the storage error cannot
+	// overtake the execution response or block the model's settlement.
+	s.emitBashExecution(completion, modelOwned)
 	if modelOwned {
 		<-completion.appended
-	}
-	for _, failed := range failures {
-		if failed == completion {
-			continue
+		if completion.appendErr != nil {
+			frame := map[string]any{"type": "extension_error", "error": "Shell output could not be saved: " + completion.appendErr.Error()}
+			if worker.id != nil {
+				frame["id"] = *worker.id
+			}
+			s.emit(frame)
 		}
-		s.emitBashAppendFailure(failed)
 	}
-	s.retireBash(worker)
 }
 
 // drainShellQueueLocked appends every published completion in FIFO order. The
 // caller holds shellStateMu, so a prompt admission cannot slip its user message
 // ahead of a ready shell result.
-func (s *rpcRunner) drainShellQueueLocked() []*rpcShellCompletion {
-	var failures []*rpcShellCompletion
+func (s *rpcRunner) drainShellQueueLocked() {
 	for _, completion := range s.shellQueue {
-		if _, err := s.r.store.AppendMessage(bashExecutionMessage(completion.command, completion.result, completion.exclude)); err != nil {
-			completion.appendErr = err
-			failures = append(failures, completion)
-		}
+		_, completion.appendErr = s.r.store.AppendMessage(bashExecutionMessage(completion.command, completion.result, completion.exclude))
 		close(completion.appended)
 	}
 	s.shellQueue = nil
-	return failures
 }
 
-func (s *rpcRunner) flushShellQueue() {
-	s.shellStateMu.Lock()
-	s.mu.Lock()
-	modelOwned := s.running || s.reservation != nil
-	s.mu.Unlock()
-	var failures []*rpcShellCompletion
-	if !modelOwned {
-		failures = s.drainShellQueueLocked()
-	}
-	s.shellStateMu.Unlock()
-	for _, failed := range failures {
-		s.emitBashAppendFailure(failed)
-	}
-}
-
-func (s *rpcRunner) emitBashExecution(completion *rpcShellCompletion) {
-	if !completion.responseSent && completion.appendErr != nil {
+func (s *rpcRunner) emitBashExecution(completion *rpcShellCompletion, deferred bool) {
+	if !deferred && completion.appendErr != nil {
 		s.emit(rpcErr(completion.worker.id, "bash", "Shell output could not be saved: "+completion.appendErr.Error()))
 		return
 	}
@@ -261,25 +235,4 @@ func (s *rpcRunner) emitBashExecution(completion *rpcShellCompletion) {
 		Cancelled: completion.result.cancelled, Truncated: completion.result.truncated,
 		FullOutputPath: completion.result.fullOutputPath,
 	}))
-}
-
-func (s *rpcRunner) emitBashAppendFailure(completion *rpcShellCompletion) {
-	if completion.appendErr == nil {
-		return
-	}
-	if completion.responseSent {
-		frame := map[string]any{"type": "extension_error", "error": "Shell output could not be saved: " + completion.appendErr.Error()}
-		if completion.worker.id != nil {
-			frame["id"] = *completion.worker.id
-		}
-		s.emit(frame)
-		return
-	}
-	s.emit(rpcErr(completion.worker.id, "bash", "Shell output could not be saved: "+completion.appendErr.Error()))
-}
-
-func (s *rpcRunner) retireBash(worker *rpcShellWorker) {
-	s.mu.Lock()
-	delete(s.shells, worker.seq)
-	s.mu.Unlock()
 }

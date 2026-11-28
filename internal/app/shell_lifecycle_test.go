@@ -92,11 +92,20 @@ func startShellTestREPL(t *testing.T, r *runtime) (*os.File, *shellWriter, *term
 	console := terminal.NewConsole(in, out)
 	console.SizeFunc = func() (int, int) { return 80, 24 }
 	finished := make(chan error, 1)
-	go func() { finished <- r.repl(console) }()
-	t.Cleanup(func() {
+	go func() {
+		err := r.repl(console)
 		console.Close()
 		_ = in.Close()
+		finished <- err
+		close(finished)
+	}()
+	t.Cleanup(func() {
 		_ = input.Close()
+		select {
+		case <-finished:
+		case <-time.After(8 * time.Second):
+			t.Error("REPL did not release its console on fixture cleanup")
+		}
 	})
 	return input, out, console, finished
 }
@@ -228,6 +237,8 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 		started := make(chan struct{}, 1)
 		cancelled := make(chan struct{}, 1)
 		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
 		r.shellRunner = func(ctx context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
 			started <- struct{}{}
 			<-ctx.Done()
@@ -259,7 +270,7 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitShellSignal(t, cancelled, "shell cancellation")
-		close(release)
+		unblock()
 		out.waitContains(t, "(cancelled)")
 		if _, err := input.WriteString("\x03/quit\r"); err != nil {
 			t.Fatal(err)
@@ -309,6 +320,8 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 				started := make(chan struct{}, 1)
 				cancelled := make(chan struct{}, 1)
 				release := make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
 				var starts atomic.Int32
 				r.shellRunner = func(ctx context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
 					starts.Add(1)
@@ -335,7 +348,7 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 				if len(shellMessages(r.store)) != 0 {
 					t.Fatal("shell entry saved before settlement")
 				}
-				close(release)
+				unblock()
 				err := waitShellRepl(t, finished)
 				if tc.wantErr || tc.suspendErr {
 					if err == nil {
@@ -394,22 +407,17 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 		r.shellRunner = func(_ context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
 			starts.Add(1)
 			onOutput([]byte("SAVED_FIRST\n"))
-			return tools.BashRunResult{Output: "SAVED_FIRST\n", ExitCode: intPtr(0)}
+			return tools.BashRunResult{Output: "SAVED_FIRST\n", ExitCode: intPtr(7)}
 		}
 		input, out, _, finished := startShellTestREPL(t, r)
 		if _, err := input.WriteString("!first\r"); err != nil {
 			t.Fatal(err)
 		}
-		out.waitContains(t, "SAVED_FIRST")
+		// The live marker can arrive before the first append. Wait for the
+		// settled exit row, then inject a fault into the next real append.
+		out.waitContains(t, "(exit 7)")
 		leaf := r.store.LeafID()
-		file, err := os.OpenFile(r.store.File(), os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := file.WriteString("{}\n"); err != nil {
-			t.Fatal(err)
-		}
-		file.Close()
+		r.store.FailWritesForTest(errors.New("shell session write failed"))
 		if _, err := input.WriteString("!second\r"); err != nil {
 			t.Fatal(err)
 		}
@@ -507,7 +515,11 @@ func TestBangShellModelConcurrency(t *testing.T) {
 		shellStarted, releaseShell := make(chan struct{}, 1), make(chan struct{})
 		r.shellRunner = func(ctx context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
 			shellStarted <- struct{}{}
-			<-releaseShell
+			select {
+			case <-ctx.Done():
+				return tools.BashRunResult{Cancelled: true}
+			case <-releaseShell:
+			}
 			onOutput([]byte("SHELL_FIRST\n"))
 			return tools.BashRunResult{Output: "SHELL_FIRST\n", ExitCode: intPtr(0)}
 		}
@@ -516,10 +528,21 @@ func TestBangShellModelConcurrency(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitShellSignal(t, shellStarted, "shell start")
-		if _, err := input.WriteString("model while shell\r"); err != nil {
+		if _, err := input.WriteString("/not-a-command model while shell\r"); err != nil {
 			t.Fatal(err)
 		}
-		waitShellSignal(t, blocking.started, "provider start")
+		waitShellSignal(t, blocking.started, "unknown slash text reaches provider during shell")
+		if _, err := input.WriteString("QUEUE_FOR_DEQUEUE\r"); err != nil {
+			t.Fatal(err)
+		}
+		out.waitContains(t, "Steering: QUEUE_FOR_DEQUEUE")
+		if _, err := input.WriteString("/dequeue\r"); err != nil {
+			t.Fatal(err)
+		}
+		out.waitContains(t, "Restored 1 queued message to editor")
+		if _, err := input.WriteString("\x15"); err != nil {
+			t.Fatal(err)
+		}
 		close(releaseShell)
 		out.waitContains(t, "SHELL_FIRST")
 		if messages := shellMessages(r.store); len(messages) != 0 {

@@ -8,53 +8,73 @@ import (
 	"os"
 	goruntime "runtime"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
 
-var (
-	procCancelSynchronousIo = windows.NewLazySystemDLL("kernel32.dll").NewProc("CancelSynchronousIo")
-	procCancelIoEx          = windows.NewLazySystemDLL("kernel32.dll").NewProc("CancelIoEx")
-)
+var procCancelSynchronousIO = windows.NewLazySystemDLL("kernel32.dll").NewProc("CancelSynchronousIo")
 
-// cancelBlockedIO interrupts an inherited pipe or console operation. The
-// synchronous-thread cancellation covers WriteFile/ReadFile on inherited
-// handles; CancelIoEx covers handles the runtime put on the poller.
-func cancelBlockedIO(file *os.File, thread windows.Handle) {
-	if file != nil {
-		_, _, _ = procCancelIoEx.Call(file.Fd(), 0)
-	}
-	if thread != 0 {
-		_, _, _ = procCancelSynchronousIo.Call(uintptr(thread))
+// Cancellation only applies to I/O already in the kernel. Repeat until the
+// owning operation returns, including when the first request raced its start.
+// Both handles stay open until this function has returned.
+func cancelRPCIO(file, thread windows.Handle, done <-chan struct{}) {
+	const cancelInterval = 10 * time.Millisecond
+	ticker := time.NewTicker(cancelInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		_ = windows.CancelIoEx(file, nil)
+		_, _, _ = procCancelSynchronousIO.Call(uintptr(thread))
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
-type windowsRPCReadRequest struct {
+// startRPCIOThread returns an owned thread handle with the access required by
+// CancelSynchronousIo. The caller closes it after the loop and its canceller.
+func startRPCIOThread(loop func(windows.Handle)) (windows.Handle, error) {
+	type openedThread struct {
+		handle windows.Handle
+		err    error
+	}
+	ready := make(chan openedThread)
+	go func() {
+		goruntime.LockOSThread()
+		defer goruntime.UnlockOSThread()
+		thread, err := windows.OpenThread(windows.THREAD_TERMINATE, false, windows.GetCurrentThreadId())
+		ready <- openedThread{thread, err}
+		if err == nil {
+			loop(thread)
+		}
+	}()
+	opened := <-ready
+	return opened.handle, opened.err
+}
+
+type windowsRPCRequest struct {
 	p    []byte
 	n    int
 	err  error
 	done chan struct{}
 }
 
-type windowsRPCWriterRequest struct {
-	p        []byte
-	n        int
-	err      error
-	deadline time.Time
-	done     chan struct{}
-}
-
 type windowsRPCReader struct {
-	file      *os.File
-	regular   bool
-	thread    atomic.Uintptr
-	requests  chan *windowsRPCReadRequest
-	stop      chan struct{}
-	done      chan struct{}
-	closeOnce sync.Once
-	closed    atomic.Bool
+	file       *os.File
+	handle     windows.Handle
+	thread     windows.Handle
+	requests   chan *windowsRPCRequest
+	stop       chan struct{}
+	done       chan struct{}
+	cancelDone chan struct{}
+	stopOnce   sync.Once
 }
 
 func newWindowsRPCReader(file *os.File) (*windowsRPCReader, error) {
@@ -62,96 +82,95 @@ func newWindowsRPCReader(file *os.File) (*windowsRPCReader, error) {
 	if err != nil {
 		return nil, err
 	}
+	r := &windowsRPCReader{file: file, stop: make(chan struct{})}
 	if regular {
-		return &windowsRPCReader{file: file, regular: true}, nil
+		return r, nil
 	}
 	dup, err := duplicateWindowsHandle(file)
 	if err != nil {
 		return nil, err
 	}
-	r := &windowsRPCReader{
-		file:     os.NewFile(uintptr(dup), "psi-rpc-stdin"),
-		requests: make(chan *windowsRPCReadRequest), stop: make(chan struct{}), done: make(chan struct{}),
+	r.file, r.handle = os.NewFile(uintptr(dup), "psi-rpc-stdin"), dup
+	r.requests = make(chan *windowsRPCRequest)
+	r.done, r.cancelDone = make(chan struct{}), make(chan struct{})
+	r.thread, err = startRPCIOThread(func(windows.Handle) { r.loop() })
+	if err != nil {
+		_ = r.file.Close()
+		return nil, err
 	}
-	go r.loop()
 	return r, nil
 }
 
 func (r *windowsRPCReader) loop() {
-	goruntime.LockOSThread()
-	defer goruntime.UnlockOSThread()
-	thread, err := windows.OpenThread(windows.THREAD_TERMINATE, false, windows.GetCurrentThreadId())
-	if err == nil {
-		r.thread.Store(uintptr(thread))
-		defer windows.CloseHandle(thread)
-	}
-	defer close(r.done)
+	defer func() {
+		close(r.done)
+		// Keep this OS thread reserved until no canceller can target it.
+		<-r.cancelDone
+	}()
 	for {
 		select {
 		case <-r.stop:
 			return
 		case request := <-r.requests:
-			n, err := r.file.Read(request.p)
-			if err != nil && r.closed.Load() {
-				err = io.EOF
-			}
-			request.n, request.err = n, err
+			request.n, request.err = r.file.Read(request.p)
 			close(request.done)
 		}
 	}
 }
 
 func (r *windowsRPCReader) Read(p []byte) (int, error) {
-	if r.regular {
+	select {
+	case <-r.stop:
+		return 0, io.EOF
+	default:
+	}
+	if r.requests == nil {
 		return r.file.Read(p)
 	}
-	if r.closed.Load() {
-		return 0, io.EOF
-	}
-	request := &windowsRPCReadRequest{p: p, done: make(chan struct{})}
+	request := &windowsRPCRequest{p: p, done: make(chan struct{})}
 	select {
 	case r.requests <- request:
 	case <-r.stop:
 		return 0, io.EOF
 	}
 	<-request.done
-	return request.n, request.err
+	select {
+	case <-r.stop:
+		return 0, io.EOF
+	default:
+		return request.n, request.err
+	}
 }
 
 func (r *windowsRPCReader) Interrupt() {
-	if r.regular {
-		return
-	}
-	cancelBlockedIO(r.file, windows.Handle(r.thread.Load()))
+	r.stopOnce.Do(func() {
+		close(r.stop)
+		if r.cancelDone != nil {
+			go func() {
+				defer close(r.cancelDone)
+				cancelRPCIO(r.handle, r.thread, r.done)
+			}()
+		}
+	})
 }
 
 func (r *windowsRPCReader) Close() error {
-	if r.regular {
+	r.Interrupt()
+	if r.requests == nil {
 		return nil
 	}
-	var err error
-	r.closeOnce.Do(func() {
-		r.closed.Store(true)
-		close(r.stop)
-		r.Interrupt()
-		err = r.file.Close()
-		<-r.done
-	})
-	return err
+	<-r.cancelDone
+	return errors.Join(r.file.Close(), windows.CloseHandle(r.thread))
 }
 
 type windowsRPCWriter struct {
-	file        *os.File
-	regular     bool
-	thread      atomic.Uintptr
-	requests    chan *windowsRPCWriterRequest
-	stop        chan struct{}
-	done        chan struct{}
-	deadline    atomic.Int64
-	closeOnce   sync.Once
-	closed      atomic.Bool
-	interrupted atomic.Bool
-	deadlineHit atomic.Bool
+	file     *os.File
+	handle   windows.Handle
+	thread   windows.Handle
+	requests chan *windowsRPCRequest
+	done     chan struct{}
+	// Only the encoder touches the deadline and submits writes.
+	deadline time.Time
 }
 
 func newWindowsRPCWriter(file *os.File) (*windowsRPCWriter, error) {
@@ -159,128 +178,79 @@ func newWindowsRPCWriter(file *os.File) (*windowsRPCWriter, error) {
 	if err != nil {
 		return nil, err
 	}
+	w := &windowsRPCWriter{file: file}
 	if regular {
-		return &windowsRPCWriter{file: file, regular: true}, nil
+		return w, nil
 	}
 	dup, err := duplicateWindowsHandle(file)
 	if err != nil {
 		return nil, err
 	}
-	w := &windowsRPCWriter{
-		file:     os.NewFile(uintptr(dup), "psi-rpc-stdout"),
-		requests: make(chan *windowsRPCWriterRequest), stop: make(chan struct{}), done: make(chan struct{}),
+	w.file, w.handle = os.NewFile(uintptr(dup), "psi-rpc-stdout"), dup
+	w.requests = make(chan *windowsRPCRequest)
+	w.done = make(chan struct{})
+	w.thread, err = startRPCIOThread(w.loop)
+	if err != nil {
+		_ = w.file.Close()
+		return nil, err
 	}
-	go w.loop()
 	return w, nil
 }
 
-func (w *windowsRPCWriter) loop() {
-	goruntime.LockOSThread()
-	defer goruntime.UnlockOSThread()
-	thread, err := windows.OpenThread(windows.THREAD_TERMINATE, false, windows.GetCurrentThreadId())
-	if err == nil {
-		w.thread.Store(uintptr(thread))
-		defer windows.CloseHandle(thread)
-	}
+func (w *windowsRPCWriter) loop(thread windows.Handle) {
 	defer close(w.done)
-	for {
-		select {
-		case <-w.stop:
-			return
-		case request := <-w.requests:
-			if w.interrupted.Load() {
-				request.err = os.ErrClosed
-				close(request.done)
-				continue
-			}
-			var timer *time.Timer
-			if wait := time.Until(request.deadline); !request.deadline.IsZero() && wait <= 0 {
-				request.err = os.ErrDeadlineExceeded
-				close(request.done)
-				continue
-			} else if !request.deadline.IsZero() {
-				timer = time.AfterFunc(wait, func() {
-					w.deadlineHit.Store(true)
-					w.Interrupt()
-				})
-			}
-			n, err := w.file.Write(request.p)
-			if timer != nil {
-				timer.Stop()
-			}
-			if err != nil {
-				switch {
-				case w.deadlineHit.Load():
-					err = os.ErrDeadlineExceeded
-				case w.closed.Load() || w.interrupted.Load():
-					err = os.ErrClosed
-				}
-			}
-			request.n, request.err = n, err
-			close(request.done)
-		}
+	for request := range w.requests {
+		request.n, request.err = w.writeFrame(thread, request.p)
+		close(request.done)
 	}
 }
 
-func (w *windowsRPCWriter) Write(p []byte) (int, error) {
-	if w.regular {
+func (w *windowsRPCWriter) writeFrame(thread windows.Handle, p []byte) (int, error) {
+	if w.deadline.IsZero() {
 		return w.file.Write(p)
 	}
-	if w.closed.Load() {
-		return 0, os.ErrClosed
+	wait := time.Until(w.deadline)
+	if wait <= 0 {
+		return 0, os.ErrDeadlineExceeded
 	}
-	request := &windowsRPCWriterRequest{p: p, deadline: w.writeDeadline(), done: make(chan struct{})}
-	select {
-	case w.requests <- request:
-	case <-w.stop:
-		return 0, os.ErrClosed
+	writeDone, cancelDone := make(chan struct{}), make(chan struct{})
+	timer := time.AfterFunc(wait, func() {
+		defer close(cancelDone)
+		cancelRPCIO(w.handle, thread, writeDone)
+	})
+	n, err := w.file.Write(p)
+	if !timer.Stop() {
+		// Join the canceller before the next frame or endpoint shutdown.
+		close(writeDone)
+		<-cancelDone
+		return n, os.ErrDeadlineExceeded
 	}
+	return n, err
+}
+
+func (w *windowsRPCWriter) Write(p []byte) (int, error) {
+	if w.requests == nil {
+		// Regular files use synchronous writes without a watchdog.
+		return w.file.Write(p)
+	}
+	request := &windowsRPCRequest{p: p, done: make(chan struct{})}
+	w.requests <- request
 	<-request.done
 	return request.n, request.err
 }
 
 func (w *windowsRPCWriter) SetWriteDeadline(deadline time.Time) error {
-	if w.regular {
-		// Regular files keep synchronous I/O and have no watchdog guarantee.
-		return nil
-	}
-	if deadline.IsZero() {
-		w.deadline.Store(0)
-	} else {
-		w.deadline.Store(deadline.UnixNano())
-	}
+	w.deadline = deadline
 	return nil
 }
 
-func (w *windowsRPCWriter) writeDeadline() time.Time {
-	nanos := w.deadline.Load()
-	if nanos == 0 {
-		return time.Time{}
-	}
-	return time.Unix(0, nanos)
-}
-
-func (w *windowsRPCWriter) Interrupt() {
-	if w.regular {
-		return
-	}
-	w.interrupted.Store(true)
-	cancelBlockedIO(w.file, windows.Handle(w.thread.Load()))
-}
-
 func (w *windowsRPCWriter) Close() error {
-	if w.regular {
+	if w.requests == nil {
 		return nil
 	}
-	var err error
-	w.closeOnce.Do(func() {
-		w.closed.Store(true)
-		close(w.stop)
-		w.Interrupt()
-		err = w.file.Close()
-		<-w.done
-	})
-	return err
+	close(w.requests)
+	<-w.done
+	return errors.Join(w.file.Close(), windows.CloseHandle(w.thread))
 }
 
 func windowsFileIsRegular(file *os.File) (bool, error) {
@@ -294,13 +264,8 @@ func windowsFileIsRegular(file *os.File) (bool, error) {
 func duplicateWindowsHandle(file *os.File) (windows.Handle, error) {
 	process := windows.CurrentProcess()
 	var duplicate windows.Handle
-	if err := windows.DuplicateHandle(process, windows.Handle(file.Fd()), process, &duplicate, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
-		return 0, err
-	}
-	if duplicate == 0 {
-		return 0, errors.New("duplicate handle returned zero")
-	}
-	return duplicate, nil
+	err := windows.DuplicateHandle(process, windows.Handle(file.Fd()), process, &duplicate, 0, false, windows.DUPLICATE_SAME_ACCESS)
+	return duplicate, err
 }
 
 func openRPCTransport() (*rpcTransport, error) {
@@ -310,19 +275,10 @@ func openRPCTransport() (*rpcTransport, error) {
 	}
 	out, err := newWindowsRPCWriter(os.Stdout)
 	if err != nil {
-		_ = in.Close()
-		return nil, err
+		return nil, errors.Join(err, in.Close())
 	}
 	return &rpcTransport{
-		in: in, out: out,
-		interruptIn: in.Interrupt, interruptOut: out.Interrupt,
-		close: func() error {
-			inErr := in.Close()
-			outErr := out.Close()
-			if inErr != nil {
-				return inErr
-			}
-			return outErr
-		},
+		in: in, out: out, interruptIn: in.Interrupt,
+		close: func() error { return errors.Join(in.Close(), out.Close()) },
 	}, nil
 }

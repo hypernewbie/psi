@@ -55,13 +55,13 @@ func FormatShellBlock(display ShellDisplay, width int, noColor bool, palette ...
 	if strings.TrimSpace(output) == "" {
 		lines = nil
 	}
-	hidden := max(0, len(lines)-shellCollapsedLogicalLines)
 	if !display.Expanded {
+		hidden := max(0, len(lines)-shellCollapsedLogicalLines)
 		lines = lines[hidden:]
-	}
-	if hidden > 0 {
-		notice := "… " + itoa(hidden) + " earlier lines (Ctrl+O to expand)"
-		rows = append(rows, shellStyledRow(notice, TokenDim, width, noColor, palette...))
+		if hidden > 0 {
+			notice := "… " + itoa(hidden) + " earlier lines (Ctrl+O to expand)"
+			rows = append(rows, shellStyledRow(notice, TokenDim, width, noColor, palette...))
+		}
 	}
 	if len(lines) > 0 {
 		body := wrapShellLines(strings.Join(lines, "\n"), width)
@@ -75,7 +75,7 @@ func FormatShellBlock(display ShellDisplay, width int, noColor bool, palette ...
 
 	switch display.State {
 	case "running":
-		rows = append(rows, shellStyledRow("Running... (Esc to cancel)", TokenAccent, width, noColor, palette...))
+		rows = append(rows, shellStyledRow("Running...", TokenAccent, width, noColor, palette...))
 	case "cancelled":
 		rows = append(rows, shellStyledRow("(cancelled)", TokenMuted, width, noColor, palette...))
 	case "interrupted":

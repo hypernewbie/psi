@@ -16,22 +16,15 @@ const rpcFrameTimeout = 10 * time.Second
 // objects stay reachable but are not used for protocol I/O. Close restores
 // platform flags and releases only the wrappers.
 type rpcTransport struct {
-	in           io.Reader
-	out          io.Writer
-	interruptIn  func()
-	interruptOut func()
-	close        func() error
+	in          io.Reader
+	out         io.Writer
+	interruptIn func()
+	close       func() error
 }
 
 func (t *rpcTransport) InterruptInput() {
 	if t != nil && t.interruptIn != nil {
 		t.interruptIn()
-	}
-}
-
-func (t *rpcTransport) InterruptOutput() {
-	if t != nil && t.interruptOut != nil {
-		t.interruptOut()
 	}
 }
 
@@ -72,17 +65,22 @@ func (e *rpcEncoder) Encode(value any) error {
 	if err := enc.Encode(value); err != nil {
 		return err
 	}
-	payload := frame.Bytes()
-	var err error
-	if setter, ok := e.out.(rpcDeadlineWriter); ok {
+	setter, hasDeadline := e.out.(rpcDeadlineWriter)
+	if hasDeadline {
 		if err := setter.SetWriteDeadline(time.Now().Add(e.timeout)); err != nil {
 			e.failWrite(err)
 			return err
 		}
-		_, err = e.out.Write(payload)
-		_ = setter.SetWriteDeadline(time.Time{})
-	} else {
-		_, err = e.out.Write(payload)
+	}
+	payload := frame.Bytes()
+	n, err := e.out.Write(payload)
+	if err == nil && n != len(payload) {
+		err = io.ErrShortWrite
+	}
+	if hasDeadline {
+		if clearErr := setter.SetWriteDeadline(time.Time{}); err == nil {
+			err = clearErr
+		}
 	}
 	if err != nil {
 		e.failWrite(err)
