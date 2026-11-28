@@ -107,8 +107,9 @@ type rpcRunner struct {
 // rpcRunWorker tracks one prompt submission. done closes after durable
 // settlement and the terminal run frame, never before.
 type rpcRunWorker struct {
-	done   chan struct{}
-	cancel context.CancelFunc
+	done    chan struct{}
+	cancel  context.CancelFunc
+	started bool
 }
 
 // rpcCompactReservation owns the runner from compact admission until its
@@ -173,11 +174,38 @@ func (s *rpcRunner) pendingCount() int {
 	return len(s.loop.PendingSteering()) + len(s.loop.PendingFollowUp())
 }
 
+// hasLatePrompts reports whether an accepted prompt is still waiting after
+// the run's final queue poll. A pending compact owns the queue instead.
+func (s *rpcRunner) hasLatePrompts(ctx context.Context) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil || s.reservation != nil || s.pendingCount() == 0 {
+		return false
+	}
+	select {
+	case <-s.shutdown:
+		return false
+	default:
+		return true
+	}
+}
+
 // sink translates the agent event stream to pi-compatible JSONL events. It
 // runs on agent goroutines, so every write takes the encoder lock.
 func (s *rpcRunner) sink(ev event.Event) {
 	switch ev.Type {
 	case event.RunStart:
+		// ContinuePending can start another loop inside one RPC prompt
+		// worker. Keep its wire lifecycle paired with one agent_settled.
+		s.mu.Lock()
+		if s.running && s.run != nil {
+			if s.run.started {
+				s.mu.Unlock()
+				return
+			}
+			s.run.started = true
+		}
+		s.mu.Unlock()
 		s.emit(map[string]any{"type": "agent_start"})
 	case event.SteeringDelivered, event.FollowUpDelivered:
 		s.userMessage(ev.Text)
@@ -445,6 +473,9 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 	s.userMessage(text)
 	go func() {
 		err := s.loop.Submit(ctx, text, cfg)
+		for err == nil && s.hasLatePrompts(ctx) {
+			err = s.loop.ContinuePending(ctx, cfg)
+		}
 		s.sweepDurable()
 		// The terminal frame goes out before ownership clears: a prompt
 		// admitted in between lands in the settling window above and is

@@ -2979,7 +2979,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	// startManualCompact admits the one manual compaction shared by /compact,
 	// Bridge, and RPC's native equivalent. It reserves before cancelling; a
 	// second request is refused without disturbing the first.
-	startManualCompact := func(focus string) error {
+	startManualCompact := func(focus string, isRetry bool) error {
 		if r.store == nil {
 			return errors.New("no session")
 		}
@@ -2993,10 +2993,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if login != nil {
 			return errors.New("finish or cancel the " + login.label + " sign-in before compacting")
 		}
-		if r.reloadPending {
+		if r.reloadPending && !isRetry {
 			return errors.New("wait for the pending reload before compacting")
 		}
-		if pendingInterrupt != nil {
+		if pendingInterrupt != nil && !isRetry {
 			return errors.New("wait for the pending operation before compacting")
 		}
 		if writeErr := r.store.WriteError(); writeErr != nil {
@@ -3023,7 +3023,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	startCompact := func(focus string) (uint64, error) {
 		// A bridge Compact is a manual one: an interrupted summary restarts.
 		compactExplicit = true
-		if err := startManualCompact(focus); err != nil {
+		if err := startManualCompact(focus, false); err != nil {
 			return 0, err
 		}
 		if manualCompact == nil {
@@ -3680,7 +3680,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 									r.draw(console)
 									break
 								}
-								if retryErr := startManualCompact(desc.focus); retryErr != nil {
+								if retryErr := startManualCompact(desc.focus, true); retryErr != nil {
 									notice(terminal.NoticeError, retryErr.Error())
 									notice(terminal.NoticeWarning, "Reload succeeded; run /compact again to retry.")
 									r.draw(console)
@@ -4418,7 +4418,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						continue
 					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "compact" {
-						if err := startManualCompact(cmd.Arg); err != nil {
+						if err := startManualCompact(cmd.Arg, false); err != nil {
 							notice(terminal.NoticeError, err.Error())
 							console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 							console.RefreshCompletion()
@@ -4503,12 +4503,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 							if _, err := r.command(cmd, out); err != nil {
 								print("error: " + err.Error())
 							}
-						case "quit", "new", "clone", "resume", "trust", "login", "logout":
-							console.Editor.RestoreDraft(text, len([]rune(text)))
-							console.RefreshCompletion()
+							r.draw(console)
+							continue
 						}
-						r.draw(console)
-						continue
 					}
 					// Never send a recognized command with no busy handler to the
 					// provider. A bare slash stays in the draft for completion;
@@ -4606,7 +4603,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					continue
 				}
 				if cmd.Name == "compact" {
-					if err := startManualCompact(cmd.Arg); err != nil {
+					if err := startManualCompact(cmd.Arg, false); err != nil {
 						notice(terminal.NoticeError, err.Error())
 						console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 						console.RefreshCompletion()

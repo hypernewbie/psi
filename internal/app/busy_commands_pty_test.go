@@ -91,13 +91,14 @@ func TestActualAppBusyInformationalCommandsAndSlashSteering(t *testing.T) {
 	q.wait("Keys (fixed, no Kitty required):")
 	q.write("/name PR3-busy\r")
 	q.wait("Session name set: PR3-busy")
-	// Idle-only commands must not appear in provider context. Adding a
-	// character after submission proves the draft and its cursor survived,
-	// not just that the command was visible in a pre-submit frame.
+	// /reload and /loop are busy-aware and have their own PTY proofs.
+	// The remaining idle-only commands must not appear in provider context.
+	// Adding a character after submission proves the draft and its cursor
+	// survived, not just that the command was visible in a pre-submit frame.
 	const lineStart, lineEnd, enter, altEnter = "\x01", "\x05", "\r", "\x1b\r" // Ctrl+A, Ctrl+E, Enter, Alt+Enter.
-	for _, draft := range []string{"/reload", "/loop KEEP_LOOP", "/resume", "/"} {
+	for _, draft := range []string{"/resume", "/"} {
 		submit := enter
-		if draft == "/" || strings.HasPrefix(draft, "/loop ") {
+		if draft == "/" {
 			// Exercise the follow-up submission path too. Alt+Enter also
 			// submits the bare slash without applying a completion.
 			submit = altEnter
