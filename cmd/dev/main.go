@@ -70,8 +70,7 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 		return 1
 	}
 
-	// Every command that compiles refreshes stale bindings, so none of them
-	// can ship a binary built from an outdated contract.
+	// Refresh bindings before compiling psi.
 	switch command {
 	case "build", "install", "run":
 		if code := refreshBindings(root, bridgeProtobufTarget, stdout, stderr, runner); code != 0 {

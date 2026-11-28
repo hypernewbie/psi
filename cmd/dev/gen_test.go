@@ -5,204 +5,190 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
 
-type recordedCall struct {
-	executable string
-	arguments  []string
-}
+func TestGenRecreatesMissingBindingsDirectory(t *testing.T) {
+	root := enterFakeCheckout(t)
+	if err := os.RemoveAll(filepath.Join(root, bridgeProtobufTarget.output)); err != nil {
+		t.Fatal(err)
+	}
 
-// recordingRunner appends every child call and fails the named executable.
-func recordingRunner(calls *[]recordedCall, failingExecutable string) commandRunner {
-	return func(executable string, arguments []string, _ io.Writer) error {
-		*calls = append(*calls, recordedCall{executable: executable, arguments: arguments})
-		if executable == failingExecutable {
-			return errors.New("simulated failure")
+	var stderr bytes.Buffer
+	runner := func(executable string, args []string, _ io.Writer) error {
+		output := protocOutput(t, executable, args)
+		for _, path := range bridgeProtobufTarget.bindings {
+			// Like protoc, the fake requires the output directory to exist.
+			if err := os.WriteFile(filepath.Join(output, filepath.Base(path)), []byte(generatedFixtureBinding(path)), 0o644); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
-}
-
-func TestGenRunsProtocWithSourceRelativeOutput(t *testing.T) {
-	root := enterFakeCheckout(t)
-
-	var stdout, stderr bytes.Buffer
-	var calls []recordedCall
-	code := run([]string{"gen"}, &stdout, &stderr, recordingRunner(&calls, ""))
-	if code != 0 || stderr.Len() != 0 {
-		t.Fatalf("run(gen) = %d, stderr %q", code, stderr.String())
+	if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 0 {
+		t.Fatalf("gen exit = %d, stderr %q", code, stderr.String())
 	}
-
-	want := []recordedCall{{
-		executable: "protoc",
-		arguments: []string{
-			"-I", "internal/pibridge/proto",
-			"--go_out=paths=source_relative:internal/pibridge/pb",
-			"--go-grpc_out=paths=source_relative:internal/pibridge/pb",
-			"bridge.proto",
-		},
-	}}
-	if !reflect.DeepEqual(calls, want) {
-		t.Fatalf("child calls = %#v, want %#v", calls, want)
-	}
-	// A successful generation records the digests for the next build.
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(bridgeProtobufTarget.stamp))); err != nil {
-		t.Fatalf("gen did not write the stamp: %v", err)
-	}
-}
-
-// compilingCommands lists the commands that refresh bindings before they
-// compile or run the app.
-func compilingCommands() []struct {
-	name  string
-	input []string
-	goArg []string
-} {
-	return []struct {
-		name  string
-		input []string
-		goArg []string
-	}{
-		{name: "build", input: []string{"build"}, goArg: []string{"build", "."}},
-		{name: "run", input: []string{"run", "--help"}, goArg: []string{"run", ".", "--help"}},
-		{name: "install", input: []string{"install"}, goArg: []string{"install", "."}},
-	}
-}
-
-func TestCompilingCommandsRegenerateBindingsWhenTheContractChanges(t *testing.T) {
-	for _, test := range compilingCommands() {
-		t.Run(test.name, func(t *testing.T) {
-			root := enterFakeCheckout(t)
-			appendToCheckoutFile(t, root, bridgeProtobufTarget.contract, "\n// copied from a newer contract revision\n")
-
-			var stdout, stderr bytes.Buffer
-			var calls []recordedCall
-			code := run(test.input, &stdout, &stderr, recordingRunner(&calls, ""))
-			if code != 0 || stderr.Len() != 0 {
-				t.Fatalf("run(%q) = %d, stderr %q", test.input, code, stderr.String())
-			}
-
-			if len(calls) != 2 {
-				t.Fatalf("child calls = %#v, want protoc then go", calls)
-			}
-			if calls[0].executable != "protoc" {
-				t.Fatalf("first child = %q, want protoc", calls[0].executable)
-			}
-			wantGo := recordedCall{executable: "go", arguments: test.goArg}
-			if !reflect.DeepEqual(calls[1], wantGo) {
-				t.Fatalf("second child = %#v, want %#v", calls[1], wantGo)
-			}
-			if !strings.Contains(stdout.String(), "regenerating") {
-				t.Fatalf("stdout = %q, want a regeneration notice", stdout.String())
-			}
-		})
-	}
-}
-
-func TestCompilingCommandsLeaveMatchingBindingsAlone(t *testing.T) {
-	for _, test := range compilingCommands() {
-		t.Run(test.name, func(t *testing.T) {
-			enterFakeCheckout(t)
-
-			var stdout, stderr bytes.Buffer
-			var calls []recordedCall
-			code := run(test.input, &stdout, &stderr, recordingRunner(&calls, ""))
-			if code != 0 || stderr.Len() != 0 {
-				t.Fatalf("run(%q) = %d, stderr %q", test.input, code, stderr.String())
-			}
-
-			want := []recordedCall{{executable: "go", arguments: test.goArg}}
-			if !reflect.DeepEqual(calls, want) {
-				t.Fatalf("child calls = %#v, want %#v: matching bindings must not need protoc", calls, want)
-			}
-		})
-	}
-}
-
-func TestGenReportsMissingProtobufTools(t *testing.T) {
-	root := enterFakeCheckout(t)
-	stampPath := filepath.Join(root, filepath.FromSlash(bridgeProtobufTarget.stamp))
-	stampBefore, err := os.ReadFile(stampPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var stdout, stderr bytes.Buffer
-	var calls []recordedCall
-	code := run([]string{"gen"}, &stdout, &stderr, recordingRunner(&calls, "protoc"))
-	if code != 1 {
-		t.Fatalf("run(gen) = %d, want 1", code)
-	}
-	for _, tool := range []string{"protoc", "protoc-gen-go", "protoc-gen-go-grpc"} {
-		if !strings.Contains(stderr.String(), tool) {
-			t.Fatalf("stderr = %q, want %q named", stderr.String(), tool)
+	for _, path := range bridgeProtobufTarget.bindings {
+		if got := readCheckoutFile(t, root, path); got != generatedFixtureBinding(path) {
+			t.Errorf("gen did not publish %s: %q", path, got)
 		}
 	}
-	// A failed generation must not claim the old bindings are current.
-	stampAfter, err := os.ReadFile(stampPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(stampBefore, stampAfter) {
-		t.Fatalf("failed gen rewrote the stamp: %q, want %q", stampAfter, stampBefore)
+	if stale, err := bridgeProtobufTarget.stale(root); err != nil || stale {
+		t.Fatalf("regenerated bindings are not current: stale = %t, error = %v", stale, err)
 	}
 }
 
-func TestCompilingCommandsStopWhenStaleBindingsCannotBeRegenerated(t *testing.T) {
-	for _, test := range compilingCommands() {
+func TestGenPreservesBindingsAndStampWhenGenerationCannotFinish(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		wantError string
+		finish    func(*testing.T, string, string) error
+	}{
+		{"compiler failed", "protoc failed", func(_ *testing.T, _, _ string) error {
+			return errors.New("compiler failed after writing an output")
+		}},
+		{"output omitted", "bridge_grpc.pb.go", func(_ *testing.T, _, _ string) error {
+			return nil
+		}},
+		{"contract edited", "changed during generation", func(t *testing.T, root, output string) error {
+			path := bridgeProtobufTarget.bindings[1]
+			writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
+			writeCheckoutFile(t, root, bridgeProtobufTarget.contract, "syntax = \"proto3\";\n// changed during generation\n")
+			return nil
+		}},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := enterFakeCheckout(t)
-			appendToCheckoutFile(t, root, bridgeProtobufTarget.contract, "\n// copied from a newer contract revision\n")
-
-			var stdout, stderr bytes.Buffer
-			var calls []recordedCall
-			code := run(test.input, &stdout, &stderr, recordingRunner(&calls, "protoc"))
-			if code != 1 {
-				t.Fatalf("run(%q) = %d, want 1", test.input, code)
+			stamp := readCheckoutFile(t, root, bridgeProtobufTarget.stamp)
+			var stderr bytes.Buffer
+			runner := func(executable string, args []string, _ io.Writer) error {
+				output := protocOutput(t, executable, args)
+				path := bridgeProtobufTarget.bindings[0]
+				writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
+				return test.finish(t, root, output)
 			}
-			for _, call := range calls {
-				if call.executable == "go" {
-					t.Fatalf("%s continued with stale bindings: %#v", test.name, calls)
+			if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 1 || !strings.Contains(stderr.String(), test.wantError) {
+				t.Fatalf("gen exit = %d, stderr %q; want failure mentioning %q", code, stderr.String(), test.wantError)
+			}
+			for _, path := range bridgeProtobufTarget.bindings {
+				if got := readCheckoutFile(t, root, path); got != "package pibridgepb\n" {
+					t.Errorf("failed generation changed %s: %q", path, got)
 				}
+			}
+			if got := readCheckoutFile(t, root, bridgeProtobufTarget.stamp); got != stamp {
+				t.Error("failed generation changed the stamp")
 			}
 		})
 	}
 }
 
-func TestStaleDetectsEditedBinding(t *testing.T) {
+func TestGenLeavesStampUnchangedIfReplacingABindingFails(t *testing.T) {
 	root := enterFakeCheckout(t)
-	appendToCheckoutFile(t, root, bridgeProtobufTarget.bindings[0], "// hand edit\n")
-
-	stale, err := bridgeProtobufTarget.stale(root)
-	if err != nil || !stale {
-		t.Fatalf("stale() = %t, %v; want true, nil after editing a binding", stale, err)
-	}
-}
-
-func TestStaleDetectsMissingStamp(t *testing.T) {
-	root := enterFakeCheckout(t)
-	if err := os.Remove(filepath.Join(root, filepath.FromSlash(bridgeProtobufTarget.stamp))); err != nil {
+	stamp := readCheckoutFile(t, root, bridgeProtobufTarget.stamp)
+	blockedPath := filepath.Join(root, bridgeProtobufTarget.bindings[1])
+	if err := os.Remove(blockedPath); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(blockedPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := func(executable string, args []string, _ io.Writer) error {
+		output := protocOutput(t, executable, args)
+		for _, path := range bridgeProtobufTarget.bindings {
+			writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
+		}
+		return nil
+	}
 
-	stale, err := bridgeProtobufTarget.stale(root)
-	if err != nil || !stale {
-		t.Fatalf("stale() = %t, %v; want true, nil without a stamp", stale, err)
+	var stderr bytes.Buffer
+	if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 1 || !strings.Contains(stderr.String(), filepath.Base(blockedPath)) {
+		t.Fatalf("gen exit = %d, stderr %q; want replacement failure", code, stderr.String())
+	}
+	if got := readCheckoutFile(t, root, bridgeProtobufTarget.stamp); got != stamp {
+		t.Fatal("gen updated the stamp after a partial publication")
+	}
+	if err := os.Remove(blockedPath); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 0 {
+		t.Fatalf("gen could not recover after clearing the destination: exit = %d, stderr %q", code, stderr.String())
+	}
+	if stale, err := bridgeProtobufTarget.stale(root); err != nil || stale {
+		t.Fatalf("recovered bindings are not current: stale = %t, error = %v", stale, err)
 	}
 }
 
-func appendToCheckoutFile(t *testing.T, root, name, addition string) {
+func TestCompilingCommandsRefreshBindingsBeforeGo(t *testing.T) {
+	for _, command := range []string{"build", "run", "install"} {
+		for _, fail := range []bool{false, true} {
+			name := command + "/success"
+			if fail {
+				name = command + "/generator unavailable"
+			}
+			t.Run(name, func(t *testing.T) {
+				root := enterFakeCheckout(t)
+				writeCheckoutFile(t, root, bridgeProtobufTarget.contract, "syntax = \"proto3\";\n// changed before generation\n")
+
+				var stderr bytes.Buffer
+				var calls []string
+				runner := func(executable string, args []string, _ io.Writer) error {
+					calls = append(calls, executable)
+					if executable == "protoc" {
+						if fail {
+							return &exec.Error{Name: "protoc", Err: exec.ErrNotFound}
+						}
+						output := protocOutput(t, executable, args)
+						for _, path := range bridgeProtobufTarget.bindings {
+							writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
+						}
+					} else if executable == "go" {
+						if stale, err := bridgeProtobufTarget.stale(root); err != nil || stale {
+							t.Fatalf("Go started before generation was published: stale = %t, error = %v", stale, err)
+						}
+					}
+					return nil
+				}
+				code := run([]string{command}, io.Discard, &stderr, runner)
+				if fail {
+					if code != 1 || !reflect.DeepEqual(calls, []string{"protoc"}) || !strings.Contains(stderr.String(), "on PATH") {
+						t.Fatalf("%s exit = %d, calls %q, stderr %q; want tool hint and no Go invocation", command, code, calls, stderr.String())
+					}
+				} else if code != 0 || !reflect.DeepEqual(calls, []string{"protoc", "go"}) {
+					t.Fatalf("%s exit = %d, calls %q, stderr %q; want protoc before Go", command, code, calls, stderr.String())
+				}
+			})
+		}
+	}
+}
+
+func protocOutput(t *testing.T, executable string, args []string) string {
 	t.Helper()
-	path := filepath.Join(root, filepath.FromSlash(name))
-	contents, err := os.ReadFile(path)
+	const goOut = "--go_out=paths=source_relative:"
+	const grpcOut = "--go-grpc_out=paths=source_relative:"
+	if executable != "protoc" || len(args) != 5 || args[0] != "-I" || args[4] != "bridge.proto" {
+		t.Fatalf("unexpected generator command: %s %q", executable, args)
+	}
+	output, ok := strings.CutPrefix(args[2], goOut)
+	if !ok || args[3] != grpcOut+output {
+		t.Fatalf("expected both plugins to write source-relative output to the same directory, got %q", args)
+	}
+	return output
+}
+
+func generatedFixtureBinding(path string) string {
+	return "// generated " + filepath.Base(path) + "\npackage pibridgepb\n"
+}
+
+func readCheckoutFile(t *testing.T, root, name string) string {
+	t.Helper()
+	contents, err := os.ReadFile(filepath.Join(root, name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, append(contents, addition...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	return string(contents)
 }

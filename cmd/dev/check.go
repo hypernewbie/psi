@@ -26,8 +26,6 @@ func runCheck(root string, options checkOptions, stdout, stderr io.Writer, runne
 		return 1
 	}
 
-	// Committed bindings are the only way a stale contract reaches a build
-	// without protoc, so the gate compares them before compiling anything.
 	fmt.Fprintln(stdout, "Checking protobuf bindings...")
 	if code := verifyBindings(root, bridgeProtobufTarget, stderr); code != 0 {
 		return code

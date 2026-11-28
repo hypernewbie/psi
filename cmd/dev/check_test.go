@@ -248,6 +248,9 @@ func TestRunCheckNoJSOnlyRunsOnlyGit(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := makeCheckRoot(t, "main.go")
+			if err := os.Remove(filepath.Join(root, bridgeProtobufTarget.stamp)); err != nil {
+				t.Fatal(err)
+			}
 			var calls []recordedCommand
 			var stdout, stderr bytes.Buffer
 			runner := func(executable string, arguments []string, output io.Writer) error {
@@ -352,21 +355,15 @@ func makeCheckRoot(t *testing.T, rootGoFiles ...string) string {
 			t.Fatal(err)
 		}
 	}
-	// The fixture starts with a matching stamp, the way a checkout does.
-	writeCheckoutFile(t, root, bridgeProtobufTarget.contract, "syntax = \"proto3\";\n")
-	for _, binding := range bridgeProtobufTarget.bindings {
-		writeCheckoutFile(t, root, binding, "package pibridgepb\n")
-	}
-	if err := bridgeProtobufTarget.writeStamp(root); err != nil {
-		t.Fatalf("write fixture stamp: %v", err)
-	}
+	writeBridgeFixture(t, root)
 	return root
 }
 
 func TestRunCheckFailsWhenBindingsDoNotMatchTheStamp(t *testing.T) {
 	root := makeCheckRoot(t, "main.go")
-	// A contract copied in without regenerating the committed bindings.
-	writeCheckoutFile(t, root, bridgeProtobufTarget.contract, "syntax = \"proto3\";\n// copied from a newer revision\n")
+	// Change a generated binding without changing its size.
+	binding := bridgeProtobufTarget.bindings[0]
+	writeCheckoutFile(t, root, binding, "package pibridgepx\n")
 
 	var stdout, stderr bytes.Buffer
 	var calls []recordedCommand
@@ -383,5 +380,8 @@ func TestRunCheckFailsWhenBindingsDoNotMatchTheStamp(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "go tool dev gen") {
 		t.Fatalf("failure diagnostic %q does not name the fix", stderr.String())
+	}
+	if got := readCheckoutFile(t, root, binding); got != "package pibridgepx\n" {
+		t.Fatalf("check modified %s: %q", binding, got)
 	}
 }

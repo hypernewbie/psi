@@ -127,28 +127,22 @@ func enterFakeCheckout(t *testing.T) string {
 	} {
 		writeCheckoutFile(t, root, name, contents)
 	}
-	// The fixture starts with a committed stamp, the way a checkout does: the
-	// build dependency must not need a protobuf toolchain for untouched files.
+	writeBridgeFixture(t, root)
+	t.Chdir(root)
+	return root
+}
+
+func writeBridgeFixture(t *testing.T, root string) {
+	t.Helper()
 	writeCheckoutFile(t, root, bridgeProtobufTarget.contract, "syntax = \"proto3\";\n")
 	for _, binding := range bridgeProtobufTarget.bindings {
 		writeCheckoutFile(t, root, binding, "package pibridgepb\n")
 	}
-	originalDirectory, err := os.Getwd()
+	stamp, err := bridgeProtobufTarget.checkoutStamp(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := bridgeProtobufTarget.writeStamp(root); err != nil {
-		t.Fatalf("write fixture stamp: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chdir(originalDirectory); err != nil {
-			t.Errorf("restore working directory: %v", err)
-		}
-	})
-	return root
+	writeCheckoutFile(t, root, bridgeProtobufTarget.stamp, stamp)
 }
 
 func writeCheckoutFile(t *testing.T, root, name, contents string) {
