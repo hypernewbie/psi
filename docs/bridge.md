@@ -214,6 +214,7 @@ changing the bindings.
 
 To reproduce the committed bindings, put `protoc` 36.2, `protoc-gen-go`
 v1.36.12, and `protoc-gen-go-grpc` v1.6.2 on `PATH`. The generator runs locally
-and does not download tools. It stages the standalone schema and both outputs
-before replacing the bindings. If a replacement fails, run `go tool dev gen`
-again after resolving the file error. The stamp is replaced last.
+and does not download tools. It stages the standalone schema and requires two
+nonempty, regular output files before replacing the bindings. If a replacement
+fails, run `go tool dev gen` again after resolving the file error. The stamp is
+replaced last.
