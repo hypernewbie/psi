@@ -120,6 +120,21 @@ func runGenTarget(root string, target protobufTarget, stdout, stderr io.Writer, 
 }
 
 func (target protobufTarget) publish(root, stage string, contract []byte) error {
+	for _, name := range target.bindings {
+		path := filepath.Join(stage, filepath.Base(name))
+		info, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("inspect generated binding: %w", err)
+		}
+		// A generated binding must be a file we can move, not a link
+		// whose target may change when it leaves the staging directory.
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("generated binding %s is not a regular file", name)
+		}
+		if info.Size() == 0 {
+			return fmt.Errorf("generated binding %s is empty", name)
+		}
+	}
 	stamp, err := target.stampText(contract, stage)
 	if err != nil {
 		return fmt.Errorf("read generated bindings: %w", err)

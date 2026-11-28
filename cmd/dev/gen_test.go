@@ -54,6 +54,10 @@ func TestGenPreservesBindingsAndStampWhenGenerationCannotFinish(t *testing.T) {
 		{"output omitted", "bridge_grpc.pb.go", func(_ *testing.T, _, _ string) error {
 			return nil
 		}},
+		{"output empty", "bridge_grpc.pb.go is empty", func(t *testing.T, _, output string) error {
+			writeCheckoutFile(t, output, "bridge_grpc.pb.go", "")
+			return nil
+		}},
 		{"contract edited", "changed during generation", func(t *testing.T, root, output string) error {
 			path := bridgeProtobufTarget.bindings[1]
 			writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
