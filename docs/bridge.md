@@ -209,7 +209,11 @@ and must be regenerated from that same Phi revision. Run `go tool dev gen` after
 copying the contract, and commit the regenerated bindings with the stamp in
 `internal/pibridge/proto/bridge.stamp`. The `build`, `run`, and `install`
 commands regenerate them first when the contract or a binding no longer matches
-that stamp. `go tool dev check` compares the same stamp and fails before it
-formats or compiles. Each binding header records the protoc version that
-produced it, so regenerating with a different protoc version changes only those
-version lines.
+that stamp. `go tool dev check` compares the stamp without running `protoc` or
+changing the bindings.
+
+To reproduce the committed bindings, put `protoc` 36.2, `protoc-gen-go`
+v1.36.12, and `protoc-gen-go-grpc` v1.6.2 on `PATH`. The generator runs locally
+and does not download tools. It stages the standalone schema and both outputs
+before replacing the bindings. If a replacement fails, run `go tool dev gen`
+again after resolving the file error. The stamp is replaced last.
