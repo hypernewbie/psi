@@ -16,6 +16,10 @@ psi reads two files:
   there were no protected resources, `/reload` does not activate new project
   MCP entries. Approve the project and restart psi to use them.
 
+Project edits can save entries while a project is untrusted, but they do not
+activate those entries or grant trust. The existing project trust policy
+controls whether project servers can run.
+
 Both files use the same `mcpServers` shape:
 
 ```json
@@ -227,9 +231,33 @@ It reports when a server rejects the standalone listener and cannot push
 tool-list updates, plus bounded config warnings. It never shows URLs, headers,
 environment values, arguments, or raw stderr.
 
+`--no-tools` disables the tools listed under `--tools`. It does not disable MCP.
+
+Use the CLI to save a server without connecting to it:
+
+```sh
+psi mcp add --scope user --transport stdio demo -- /path/to/server --flag value
+psi mcp add --scope project --transport http demo https://example.test/mcp
+psi mcp remove --scope user demo
+```
+
+Choose `user` or `project` for every command. The project scope writes under
+the current working directory's `.pi` directory. Stdio arguments after `--`
+remain separate literal arguments; Psi does not invoke a shell to parse them.
+The HTTP form saves a Streamable HTTP URL. CLI success means the file was saved,
+not that the server is reachable or ready. Add rejects a name already used in
+the selected scope; remove deletes only that scope's entry. A same-name server
+in the other scope may remain effective.
+
+In the interactive app, use `/mcp add` or `/mcp remove`. Select the scope and
+follow the prompts. Enter one stdio argument per prompt or enter the HTTP URL.
+Remove requires confirmation. Saving applies the change to the live manager
+when policy permits. Untrusted project edits save without activation and do
+not grant trust. `/mcp` continues to show status; `/reload` remains available
+for manual file changes.
+
 `--no-mcp` skips MCP config reads, interpolation, process start, network
-requests, and tool declarations. `--no-tools` disables the tools listed under
-`--tools`. It does not disable MCP.
+requests, and tool declarations. MCP management is unavailable in that run.
 
 `/reload` re-reads MCP configuration in the background. A malformed file keeps
 the previous accepted config. An invalid entry is withdrawn, not silently run
@@ -315,8 +343,9 @@ reaping the launcher or closing the connection.
 
 - `codemode` tools are declared directly instead of becoming a script tool.
 - `deferred` tools and `tool_search` are not available.
-- `mcp_servers` prompt sections, resource tools, OAuth, `mcp.log`, and
-  `psi mcp` subcommands are not available.
+- `mcp_servers` prompt sections, resource tools, OAuth, and `mcp.log` are not
+  available. Server entries can be managed with `psi mcp add/remove` or the
+  `/mcp` panel; these are user actions, not model tools.
 - Startup never waits for servers. Pi waits up to 10 seconds for direct tools.
 - Duplicate JSON keys are strict errors instead of last-value-wins.
 - psi never replays an interrupted tool call. After an ambiguous side effect,

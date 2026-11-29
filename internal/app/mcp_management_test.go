@@ -3,10 +3,20 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/mcp"
 )
+
+func TestMCPManagementHelpIsVisible(t *testing.T) {
+	help := helpText("test")
+	for _, want := range []string{"psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp add and /mcp remove"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help text missing %q", want)
+		}
+	}
+}
 
 func TestMCPManagementCLIAddRemove(t *testing.T) {
 	dir := t.TempDir()

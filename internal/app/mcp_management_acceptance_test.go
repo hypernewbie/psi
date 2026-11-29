@@ -221,7 +221,7 @@ func TestActualAppMCPProjectManagementTrust(t *testing.T) {
 		t.Fatalf("untrusted project server launched: %v", err)
 	}
 	q.write("/reload\r")
-	q.waitScreen("Reloaded keybindings, extensions, skills, prompts, themes, and context files")
+	q.waitScreen("Reloaded themes, display settings")
 	managementTurnExpect(t, q, provider.requests, true, "MCP_MANAGEMENT_FIXTURE|user server")
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("/reload launched untrusted project server: %v", err)
@@ -252,6 +252,61 @@ func TestActualAppMCPProjectManagementTrust(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(agentDir, "trust.json")); !os.IsNotExist(err) {
 		t.Fatalf("CLI project edit changed trust: %v", err)
 	}
+}
+
+func TestActualAppMCPManagementHTTP(t *testing.T) {
+	if *reviewBinary == "" {
+		t.Skip("requires -psi-test-binary for the delivered executable")
+	}
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	agentDir := filepath.Join(base, "agent")
+	work := filepath.Join(base, "work")
+	tmp := filepath.Join(base, "tmp")
+	for _, dir := range []string{home, agentDir, work, tmp} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "management-http-fixture", Version: "1"}, nil)
+	mcpServer.AddTool(&sdk.Tool{Name: "echo", Description: "Return an HTTP fixture result", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "MCP_MANAGEMENT_HTTP|hello"}}}, nil
+	})
+	httpServer := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpServer }, nil))
+	t.Cleanup(httpServer.Close)
+
+	provider := newMCPManagementProvider()
+	providerServer := httptest.NewServer(provider)
+	t.Cleanup(providerServer.Close)
+	writeMCPManagementProfile(t, agentDir, providerServer.URL)
+	cliEnv := managementTestEnv(home, agentDir, tmp)
+	add := exec.Command(*reviewBinary, "mcp", "add", "--scope", "user", "--transport", "http", "demo", httpServer.URL)
+	add.Dir, add.Env = work, cliEnv
+	if output, err := add.CombinedOutput(); err != nil {
+		t.Fatalf("CLI HTTP add failed: %v: %s", err, output)
+	}
+
+	q := startManagementPTY(t, home, work, agentDir, tmp, "--deny-project", "--no-context-files", "--no-skills", "--no-themes", "--no-session")
+	q.prompt()
+	managementTurnExpect(t, q, provider.requests, true, "MCP_MANAGEMENT_HTTP|hello")
+	panelRemoveMCP(t, q, "user", "demo")
+	managementTurn(t, q, provider.requests, false)
+	panelAddHTTPMCP(t, q, "user", "demo", httpServer.URL, "Saved. MCP live configuration is updating")
+	managementTurnExpect(t, q, provider.requests, true, "MCP_MANAGEMENT_HTTP|hello")
+	q.write("/quit\r")
+	q.finish()
+
+	remove := exec.Command(*reviewBinary, "mcp", "remove", "--scope", "user", "demo")
+	remove.Dir, remove.Env = work, cliEnv
+	if output, err := remove.CombinedOutput(); err != nil {
+		t.Fatalf("CLI HTTP remove failed: %v: %s", err, output)
+	}
+	q = startManagementPTY(t, home, work, agentDir, tmp, "--deny-project", "--no-context-files", "--no-skills", "--no-themes", "--no-session")
+	q.prompt()
+	managementTurn(t, q, provider.requests, false)
+	q.write("/quit\r")
+	q.finish()
 }
 
 func writeMCPManagementProfile(t *testing.T, agentDir, providerURL string) {
@@ -324,6 +379,24 @@ func panelAddStdioMCP(t *testing.T, q *reviewPTY, scope, name, command string, a
 	}
 	q.waitScreen("Stdio arguments")
 	q.write("\r")
+	q.waitScreen(wait)
+}
+
+func panelAddHTTPMCP(t *testing.T, q *reviewPTY, scope, name, url, wait string) {
+	t.Helper()
+	q.write("/mcp add\r")
+	q.waitScreen("MCP configuration scope")
+	if scope == "project" {
+		q.write("\x1b[B\r")
+	} else {
+		q.write("\r")
+	}
+	q.waitScreen("MCP server name")
+	q.write(name + "\r")
+	q.waitScreen("MCP transport")
+	q.write("\x1b[B\r")
+	q.waitScreen("Streamable HTTP URL")
+	q.write(url + "\r")
 	q.waitScreen(wait)
 }
 

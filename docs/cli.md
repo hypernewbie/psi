@@ -1,7 +1,8 @@
 # Command line
 
 psi runs interactively in a terminal by default. `--mode rpc` selects the
-headless interface. There are no subcommands. Run `psi --help` for the exact
+headless interface. It has no general subcommand interface; MCP server
+management is available as `psi mcp add/remove`. Run `psi --help` for the exact
 flags of the installed binary.
 
 ```sh
@@ -246,7 +247,9 @@ load only after project consent. Context files such as `AGENTS.md` load without
 consent. psi has no extension runtime, skill-file flag, or prompt templates,
 so the Pi flags that load them do not exist. MCP servers use
 `<agentDir>/mcp.json` and trusted `.pi/mcp.json`; `--no-mcp` disables the
-client for one run. See [MCP servers](mcp.md).
+client for one run. Use `psi mcp add/remove` to edit a selected scope without
+connecting from the CLI. `/mcp add` and `/mcp remove` edit and apply entries in
+the interactive session. Project edits do not grant trust. See [MCP servers](mcp.md).
 
 ## Prompts and process
 
