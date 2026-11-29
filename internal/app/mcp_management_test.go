@@ -52,14 +52,25 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 }
 
 func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
+	const privateArgument = "fixture-private-value"
 	for _, args := range [][]string{
 		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo"},
 		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo", "--no-mcp"},
 		{"mcp", "remove", "--scope", "user", "demo", "--no-mcp"},
+		{"mcp", "remove", "--scope", "user", "demo", "--headers=" + privateArgument},
+		{"mcp", "remove", "--scope", "user", "demo", "--transport="},
+		{"mcp", "add", "--scope=", "--scope=user", "--transport", "stdio", "demo", "--", "fixture"},
 	} {
-		handled, err := runMCPManagementCLI(args, t.TempDir(), filepath.Join(t.TempDir(), "agent"))
-		if !handled || err == nil {
-			t.Errorf("args %q: handled=%v err=%v", args, handled, err)
+		agentDir := filepath.Join(t.TempDir(), "agent")
+		handled, err := runMCPManagementCLI(args, t.TempDir(), agentDir)
+		if !handled || err == nil || !strings.Contains(err.Error(), mcpManagementUsage) {
+			t.Errorf("args %q: handled=%v err=%v, want usage error", args, handled, err)
+		}
+		if err != nil && strings.Contains(err.Error(), privateArgument) {
+			t.Error("usage error exposed an unrecognized option's value")
+		}
+		if _, err := os.Stat(agentDir); !os.IsNotExist(err) {
+			t.Errorf("invalid invocation touched the agent directory: %v", err)
 		}
 	}
 	if handled, err := runMCPManagementCLI([]string{"--", "mcp", "add"}, t.TempDir(), t.TempDir()); handled || err != nil {

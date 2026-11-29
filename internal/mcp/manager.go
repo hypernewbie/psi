@@ -213,12 +213,15 @@ type Manager struct {
 	order      []string
 	generation uint64
 	lastEpoch  uint64
-	reloadErr  string
-	warnings   []string
-	input      Input
-	started    bool
-	stopped    bool
-	stopOnce   sync.Once
+	// Keep a full reload pending through coalescing, even after the worker
+	// has dequeued it. An edit still supplies the newest input.
+	fullReloadPending bool
+	reloadErr         string
+	warnings          []string
+	input             Input
+	started           bool
+	stopped           bool
+	stopOnce          sync.Once
 
 	snapshot       atomic.Pointer[Snapshot]
 	snapshotChange chan struct{}
@@ -283,49 +286,49 @@ func (m *Manager) reloadLoop() {
 
 func (m *Manager) enqueueReloadLocked(management bool) {
 	m.generation++
+	m.fullReloadPending = m.fullReloadPending || !management
 	// Producers hold m.mu. The worker only drains the one-slot queue, so
 	// nothing can refill it between dropping the old request and sending.
 	select {
 	case <-m.reloads:
 	default:
 	}
-	m.reloads <- reloadRequest{generation: m.generation, input: m.input, management: management}
+	m.reloads <- reloadRequest{generation: m.generation, input: m.input, management: !m.fullReloadPending}
 }
 
 // Reload schedules a fresh config read. It never waits for I/O.
 func (m *Manager) Reload(input Input) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.stopped {
-		return
-	}
-	m.input = input
-	m.enqueueReloadLocked(false)
+	m.reload(input, false)
 }
 
 // ReloadManagement applies a scoped MCP file edit. Unchanged siblings keep
-// their connections, so an edit does not repeat their setup or interpolation.
+// their connections and retry budgets unless a full reload is already pending.
 func (m *Manager) ReloadManagement(input Input) {
+	m.reload(input, true)
+}
+
+func (m *Manager) reload(input Input, management bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
 		return
 	}
 	m.input = input
-	m.enqueueReloadLocked(true)
+	m.enqueueReloadLocked(management)
 }
 
 func (m *Manager) applyReload(req reloadRequest) {
 	cfg, err := LoadConfig(req.input.UserPath, req.input.ProjectPath, req.input.ProjectTrusted)
 	var resolutions map[string]reloadResolution
-	if err == nil {
-		resolutions = m.prepareReloadResolutions(cfg, req.input, req.management)
+	if err == nil && !req.management {
+		resolutions = m.prepareReloadResolutions(cfg, req.input)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if req.generation != m.generation || m.stopped {
 		return
 	}
+	m.fullReloadPending = false
 	if err != nil {
 		m.reloadErr = ErrorClass(err)
 		m.applyPolicyLossLocked(req.input)
@@ -341,7 +344,7 @@ func (m *Manager) applyReload(req reloadRequest) {
 // env/header interpolation. Commands stay in setup so an explicit reload
 // still runs them exactly once. This work is outside the manager lock because
 // a command can take its full ten-second budget.
-func (m *Manager) prepareReloadResolutions(cfg *Config, input Input, management bool) map[string]reloadResolution {
+func (m *Manager) prepareReloadResolutions(cfg *Config, input Input) map[string]reloadResolution {
 	m.mu.Lock()
 	previous := make(map[string]Server, len(cfg.Servers))
 	for _, server := range cfg.Servers {
@@ -352,9 +355,6 @@ func (m *Manager) prepareReloadResolutions(cfg *Config, input Input, management 
 	m.mu.Unlock()
 	resolutions := make(map[string]reloadResolution)
 	for _, server := range cfg.Servers {
-		if management {
-			continue
-		}
 		old, ok := previous[server.Name]
 		if !ok || !old.Enabled || !server.Enabled || !sameConnectionConfig(old, server) {
 			continue
@@ -481,10 +481,12 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 			}
 			old.resolved = resolution.resolved
 		}
-		// Unchanged connection: keep its epoch and notification callbacks,
-		// apply the newest exposure policy, and start a fresh reload allowance.
+		// Keep the connection epoch and callbacks while applying new exposure.
+		// Only a full reload replenishes the automatic reconnect budget.
 		old.cfg = server
-		old.reconnects = 0
+		if !management {
+			old.reconnects = 0
+		}
 		old.catalog = recomputeExposure(old.catalog, server)
 		if old.conn != nil {
 			old.conn.catalog = old.catalog

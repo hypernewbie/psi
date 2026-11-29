@@ -3807,12 +3807,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			switch {
 			case result.err != nil:
 				notice(terminal.NoticeError, "MCP config edit failed ("+mcp.ErrorClass(result.err)+").")
-			case !result.saved:
-				notice(terminal.NoticeError, "MCP config edit did not complete.")
 			case result.session != r.store.Header().ID || result.cwd != r.store.Cwd() || result.manager != r.mcpManager():
 				notice(terminal.NoticeInfo, "Saved, not activated: the session changed before the edit completed.")
 			default:
-				remaining := r.mcpRemainingEntryScope(result.name)
+				remaining := result.remainingScope
 				if result.scope == "project" && !r.projectMCPTrusted() {
 					message := "Saved, not activated: this project is not trusted."
 					if remaining != "" {

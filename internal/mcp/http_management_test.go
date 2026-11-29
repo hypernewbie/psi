@@ -177,6 +177,23 @@ func TestManagerHTTPManagementRemoval(t *testing.T) {
 	})
 }
 
+func awaitMCPTestSnapshot(t *testing.T, manager *Manager, ready func(*Snapshot) bool) *Snapshot {
+	t.Helper()
+	watchdog := time.NewTimer(15 * time.Second)
+	defer watchdog.Stop()
+	for {
+		snapshot := manager.Snapshot()
+		if ready(snapshot) {
+			return snapshot
+		}
+		select {
+		case <-manager.snapshotChange:
+		case <-watchdog.C:
+			t.Fatalf("manager snapshot condition not reached: %+v", snapshot.Servers)
+		}
+	}
+}
+
 func hasReadyMCPTool(snapshot *Snapshot, name string) bool {
 	if _, ok := snapshot.Find(name); !ok {
 		return false

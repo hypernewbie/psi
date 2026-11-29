@@ -245,16 +245,20 @@ Choose `user` or `project` for every command. The project scope writes under
 the current working directory's `.pi` directory. Stdio arguments after `--`
 remain separate literal arguments; Psi does not invoke a shell to parse them.
 The HTTP form saves a Streamable HTTP URL. CLI success means the file was saved,
-not that the server is reachable or ready. Add rejects a name already used in
-the selected scope; remove deletes only that scope's entry. A same-name server
-in the other scope may remain effective.
+not that the server is reachable or ready. Add rejects exact or tool-namespace
+name collisions in the selected scope, such as `local-api` and `local_api`.
+Remove deletes only that scope's entry. A same-name server in the other scope
+may remain effective. Management refuses to read or edit a symlinked config
+file.
 
 In the interactive app, use `/mcp add` or `/mcp remove`. Select the scope and
 follow the prompts. Enter one stdio argument per prompt or enter the HTTP URL.
 Remove requires confirmation. Saving applies the change to the live manager
 when policy permits. Untrusted project edits save without activation and do
-not grant trust. `/mcp` continues to show status; `/reload` remains available
-for manual file changes.
+not grant trust. A panel edit keeps unchanged servers' routes and retry
+budgets. If a `/reload` is already pending, the full reload still applies to
+the latest config. `/mcp` continues to show status; use `/reload` for manual
+file changes.
 
 `--no-mcp` skips MCP config reads, interpolation, process start, network
 requests, and tool declarations. MCP management is unavailable in that run.

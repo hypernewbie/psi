@@ -15,9 +15,9 @@ import (
 func TestManagerManagementReloadPreservesUnchangedSibling(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "mcp.json")
-	marker := filepath.ToSlash(filepath.Join(dir, "interpolation-marker"))
-	interpolation := "!printf x >> " + marker
-	config := `{"mcpServers":{"fixture":{"command":` + jsonQuote(os.Args[0]) + `,"args":["-test.run=^TestMCPHelperProcess$"],"env":{"PSI_MCP_HELPER":"1","PSI_MCP_FIXTURE":"basic","TOKEN":` + jsonQuote(interpolation) + `},"timeout":5}}}`
+	const variable = "PSI_MCP_MANAGEMENT_TEST_TOKEN"
+	t.Setenv(variable, "initial")
+	config := `{"mcpServers":{"fixture":{"command":` + jsonQuote(os.Args[0]) + `,"args":["-test.run=^TestMCPHelperProcess$"],"env":{"PSI_MCP_HELPER":"1","PSI_MCP_FIXTURE":"basic","TOKEN":"${` + variable + `}"},"timeout":5}}}`
 	writeTestFile(t, dir, "mcp.json", config)
 
 	server := sdk.NewServer(&sdk.Implementation{Name: "management-sibling", Version: "1"}, nil)
@@ -30,15 +30,21 @@ func TestManagerManagementReloadPreservesUnchangedSibling(t *testing.T) {
 	input := Input{UserPath: path, Cwd: dir, ReadAvailable: true}
 	manager := NewManager(Options{Input: input})
 	manager.Start()
-	t.Cleanup(func() { manager.Stop(); manager.Wait() })
-	initial := waitServerState(t, manager, "fixture", serverStateReady)
+	defer func() { manager.Stop(); manager.Wait() }()
+	initial := awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
+		return hasReadyMCPTool(snapshot, "mcp__fixture__echo")
+	})
 	fixtureTool, ok := initial.Find("mcp__fixture__echo")
 	if !ok {
 		t.Fatal("sibling tool missing before management edit")
 	}
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "x" {
-		t.Fatalf("sibling interpolation after initial setup = %q, %v", data, err)
-	}
+	// An explicit reload would pick up the new value and replace the route.
+	// A management edit keeps the sibling's resolved environment and the
+	// automatic reconnects it has already used.
+	t.Setenv(variable, "changed")
+	manager.mu.Lock()
+	manager.servers["fixture"].reconnects = maxReconnects
+	manager.mu.Unlock()
 
 	if err := AddServer(context.Background(), path, Server{Name: "added", Transport: TransportHTTP, URL: httpServer.URL}); err != nil {
 		t.Fatal(err)
@@ -54,11 +60,50 @@ func TestManagerManagementReloadPreservesUnchangedSibling(t *testing.T) {
 		tool, ok := snapshot.Find(fixtureTool.Name)
 		return found && ok && tool.Epoch == fixtureTool.Epoch
 	})
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "x" {
-		t.Fatalf("management reload repeated unchanged sibling interpolation: %q, %v", data, err)
+	manager.mu.Lock()
+	reconnects := manager.servers["fixture"].reconnects
+	manager.mu.Unlock()
+	if reconnects != maxReconnects {
+		t.Fatalf("management edit reset the sibling's reconnect budget: used %d, want %d", reconnects, maxReconnects)
 	}
 	if result := manager.Call(context.Background(), fixtureTool, tools.Invocation{Name: fixtureTool.Name, Arguments: map[string]any{"text": "still-live"}}); result.IsError || len(result.Content) != 1 || result.Content[0].Text != "still-live" {
 		t.Fatalf("unchanged sibling route after management edit = %+v", result)
+	}
+}
+
+func TestManagerManagementReloadKeepsPendingExplicitReload(t *testing.T) {
+	for _, phase := range []string{"queued", "in flight"} {
+		t.Run(phase, func(t *testing.T) {
+			manager := NewManager(Options{})
+			defer manager.Stop()
+			manager.Reload(Input{})
+			if phase == "in flight" {
+				// The worker took the request but has not applied it.
+				dequeueManagementTestReload(t, manager)
+			}
+			latest := Input{Cwd: t.TempDir()}
+			manager.ReloadManagement(latest)
+			request := dequeueManagementTestReload(t, manager)
+			if request.input != latest || request.management {
+				t.Fatalf("coalesced request = %+v, want a full reload of the latest input", request)
+			}
+			manager.applyReload(request)
+			manager.ReloadManagement(latest)
+			if !dequeueManagementTestReload(t, manager).management {
+				t.Fatal("a settled explicit reload affected the next management edit")
+			}
+		})
+	}
+}
+
+func dequeueManagementTestReload(t *testing.T, manager *Manager) reloadRequest {
+	t.Helper()
+	select {
+	case request := <-manager.reloads:
+		return request
+	default:
+		t.Fatal("no reload queued")
+		return reloadRequest{}
 	}
 }
 

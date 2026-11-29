@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -16,7 +14,7 @@ import (
 // AddServer writes one validated server definition to a single mcp.json file.
 // It does not resolve interpolations or start the server.
 func AddServer(ctx context.Context, path string, server Server) error {
-	entry, err := serverEntryJSON(server)
+	entry, err := editableServerEntry(server)
 	if err != nil {
 		return err
 	}
@@ -32,7 +30,7 @@ func RemoveServer(ctx context.Context, path, name string) error {
 	return editServerConfig(ctx, path, name, nil, true)
 }
 
-func serverEntryJSON(server Server) ([]byte, error) {
+func editableServerEntry(server Server) (*jsonValue, error) {
 	if !serverNamePattern.MatchString(server.Name) {
 		return nil, configErr("config", "server name must match ^[A-Za-z0-9_-]+$")
 	}
@@ -70,14 +68,14 @@ func serverEntryJSON(server Server) ([]byte, error) {
 	if _, err := parseTransportEntry(raw); err != nil {
 		return nil, err
 	}
-	return data, nil
+	return parsed, nil
 }
 
-func editServerConfig(ctx context.Context, path, name string, entry []byte, remove bool) error {
+func editServerConfig(ctx context.Context, path, name string, entry *jsonValue, remove bool) error {
 	return editServerConfigWithOptions(ctx, path, name, entry, remove, lockfile.Options{})
 }
 
-func editServerConfigWithOptions(ctx context.Context, path, name string, entry []byte, remove bool, lockOptions lockfile.Options) error {
+func editServerConfigWithOptions(ctx context.Context, path, name string, entry *jsonValue, remove bool, lockOptions lockfile.Options) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -112,23 +110,17 @@ func editServerConfigWithOptions(ctx context.Context, path, name string, entry [
 	if !exists && remove {
 		return configErr("missing", "MCP server entry does not exist")
 	}
-	if len(before) > maxConfigBytes {
-		return errLimit("MCP config file")
-	}
 	root := &jsonValue{kind: jsonObject}
 	if exists {
-		root, err = parseJSON(bytes.TrimPrefix(before, []byte("\xef\xbb\xbf")))
-		if err != nil || root.kind != jsonObject || root.dup || hasDuplicateJSONValue(root) {
-			return configErr("json", "MCP config is malformed or has duplicate root keys")
+		root, err = parseEditableConfig(before)
+		if err != nil {
+			return err
 		}
 	}
 	serversIndex := memberIndex(root, "mcpServers")
 	var servers *jsonValue
 	if serversIndex >= 0 {
 		servers = root.members[serversIndex].value
-		if servers.kind != jsonObject || servers.dup {
-			return configErr("json", "mcpServers must be an object with unique server names")
-		}
 	} else {
 		servers = &jsonValue{kind: jsonObject}
 	}
@@ -141,24 +133,15 @@ func editServerConfigWithOptions(ctx context.Context, path, name string, entry [
 	}
 
 	if !remove {
-		newEntry, parseErr := parseJSON(entry)
-		if parseErr != nil {
-			return configErr("config", "invalid MCP server definition")
-		}
-		if _, parseErr = parseServerEntry(name, newEntry, "user"); parseErr != nil {
-			return parseErr
-		}
-		servers.members = append(servers.members, jsonMember{key: name, value: newEntry})
-		entries, _, parseErr := parseServers(encodeJSON(serversRoot(servers)), "user")
-		if parseErr != nil {
-			return parseErr
-		}
-		_, warnings := resolveNamespaces(entries)
-		for _, warning := range warnings {
-			if warningMentionsName(warning, name) {
+		namespace := serverNamespace(name)
+		// An entry can be a partial project overlay. Compare the saved names
+		// without interpreting their transport definitions in isolation.
+		for _, member := range servers.members {
+			if serverNamespace(member.key) == namespace {
 				return configErr("collision", "MCP server name conflicts with another tool namespace")
 			}
 		}
+		servers.members = append(servers.members, jsonMember{key: name, value: entry})
 	} else {
 		servers.members = append(servers.members[:serverIndex], servers.members[serverIndex+1:]...)
 	}
@@ -178,8 +161,16 @@ func editServerConfigWithOptions(ctx context.Context, path, name string, entry [
 	return nil
 }
 
-func warningMentionsName(warning, name string) bool {
-	return bytes.Contains([]byte(warning), []byte(fmt.Sprintf("server %q:", name)))
+func parseEditableConfig(data []byte) (*jsonValue, error) {
+	// Accept a UTF-8 byte order mark, as the runtime loader does.
+	root, err := parseJSON(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if err != nil || root.kind != jsonObject || hasDuplicateJSONValue(root) {
+		return nil, configErr("json", "MCP config is malformed or has duplicate JSON keys")
+	}
+	if index := memberIndex(root, "mcpServers"); index >= 0 && root.members[index].value.kind != jsonObject {
+		return nil, configErr("json", "mcpServers must be an object")
+	}
+	return root, nil
 }
 
 func memberIndex(value *jsonValue, name string) int {
@@ -189,10 +180,6 @@ func memberIndex(value *jsonValue, name string) int {
 		}
 	}
 	return -1
-}
-
-func serversRoot(servers *jsonValue) *jsonValue {
-	return &jsonValue{kind: jsonObject, members: []jsonMember{{key: "mcpServers", value: servers}}}
 }
 
 func encodeJSON(value *jsonValue) []byte {
@@ -274,9 +261,12 @@ func readEditTarget(path string) ([]byte, os.FileMode, os.FileInfo, bool, error)
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, 0, nil, false, configErr("io", "MCP config target changed while opening")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(maxConfigBytes)+1))
-	if err != nil || len(data) > maxConfigBytes {
-		return nil, 0, nil, false, errLimit("MCP config file")
+	data, err := readBounded(file, maxConfigBytes)
+	if err != nil {
+		if ErrorClass(err) == "limit" {
+			return nil, 0, nil, false, err
+		}
+		return nil, 0, nil, false, configErr("io", "cannot read MCP config")
 	}
 	if len(data) == 0 {
 		return nil, 0, nil, false, configErr("json", "MCP config is empty")
@@ -306,8 +296,9 @@ func writeEditedConfig(path, parent string, parentInfo, targetInfo os.FileInfo, 
 	if !valid() {
 		return configErr("lock", "MCP config lock changed; refusing to write")
 	}
-	if mode == 0 {
-		mode = 0o600
+	stageMode := mode
+	if !existed {
+		stageMode = 0o600
 	}
 	temp, err := os.CreateTemp(parent, ".psi-mcp-*")
 	if err != nil {
@@ -315,7 +306,7 @@ func writeEditedConfig(path, parent string, parentInfo, targetInfo os.FileInfo, 
 	}
 	tempName := temp.Name()
 	defer os.Remove(tempName)
-	if err := temp.Chmod(mode); err != nil {
+	if err := temp.Chmod(stageMode); err != nil {
 		temp.Close()
 		return configErr("io", "cannot set MCP config permissions")
 	}
@@ -335,7 +326,7 @@ func writeEditedConfig(path, parent string, parentInfo, targetInfo os.FileInfo, 
 		return configErr("io", "MCP config directory changed; refusing to write")
 	}
 	current, currentMode, currentInfo, currentExists, err = readEditTarget(path)
-	if err != nil || currentExists != existed || currentMode != mode && existed || !sameFileIdentity(targetInfo, currentInfo, existed) || !bytes.Equal(current, before) {
+	if err != nil || currentExists != existed || currentMode != mode || !sameFileIdentity(targetInfo, currentInfo, existed) || !bytes.Equal(current, before) {
 		return configErr("changed", "MCP config changed; refusing to write")
 	}
 	if !valid() {

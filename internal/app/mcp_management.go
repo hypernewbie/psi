@@ -28,20 +28,24 @@ type mcpManagementFlags struct {
 }
 
 type mcpManagementResult struct {
-	manager *mcp.Manager
-	session string
-	cwd     string
-	scope   string
-	name    string
-	remove  bool
-	saved   bool
-	err     error
+	manager        *mcp.Manager
+	session        string
+	cwd            string
+	scope          string
+	name           string
+	remove         bool
+	remainingScope string
+	err            error
+}
+
+func isMCPManagementCommand(args []string) bool {
+	return len(args) >= 2 && args[0] == "mcp" && (args[1] == "add" || args[1] == "remove")
 }
 
 // runMCPManagementCLI handles standalone management before session and provider
 // startup. Values are written as configuration only; no server is started.
 func runMCPManagementCLI(args []string, cwd, agentDir string) (bool, error) {
-	if len(args) < 2 || args[0] != "mcp" || (args[1] != "add" && args[1] != "remove") {
+	if !isMCPManagementCommand(args) {
 		return false, nil
 	}
 	subcommand := args[1]
@@ -114,50 +118,39 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			if parsed.hasDash {
-				return parsed, fmt.Errorf("unexpected repeated --")
-			}
 			parsed.hasDash = true
-			parsed.command = append(parsed.command, args[i+1:]...)
+			parsed.command = args[i+1:]
 			return parsed, nil
 		}
-		if strings.HasPrefix(arg, "--scope=") {
-			if parsed.scope != "" {
-				return parsed, fmt.Errorf("--scope specified more than once")
-			}
-			parsed.scope = strings.TrimPrefix(arg, "--scope=")
+		if !strings.HasPrefix(arg, "-") {
+			parsed.position = append(parsed.position, arg)
 			continue
 		}
-		if strings.HasPrefix(arg, "--transport=") {
-			if parsed.transport != "" {
-				return parsed, fmt.Errorf("--transport specified more than once")
-			}
-			parsed.transport = strings.TrimPrefix(arg, "--transport=")
-			continue
+		flag, value, inline := strings.Cut(arg, "=")
+		var destination *string
+		switch flag {
+		case "--scope":
+			destination = &parsed.scope
+		case "--transport":
+			destination = &parsed.transport
+		default:
+			// Do not print an unrecognized token: it may contain a value.
+			return parsed, fmt.Errorf("unknown MCP management option")
 		}
-		if arg == "--scope" || arg == "--transport" {
+		if *destination != "" {
+			return parsed, fmt.Errorf("%s specified more than once", flag)
+		}
+		if !inline {
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
-				return parsed, fmt.Errorf("%s needs a value", arg)
+				return parsed, fmt.Errorf("%s needs a value", flag)
 			}
-			value := args[i+1]
 			i++
-			if arg == "--scope" {
-				if parsed.scope != "" {
-					return parsed, fmt.Errorf("--scope specified more than once")
-				}
-				parsed.scope = value
-			} else {
-				if parsed.transport != "" {
-					return parsed, fmt.Errorf("--transport specified more than once")
-				}
-				parsed.transport = value
-			}
-			continue
+			value = args[i]
 		}
-		if strings.HasPrefix(arg, "-") {
-			return parsed, fmt.Errorf("unknown management option %q", arg)
+		if value == "" {
+			return parsed, fmt.Errorf("%s needs a value", flag)
 		}
-		parsed.position = append(parsed.position, arg)
+		*destination = value
 	}
 	return parsed, nil
 }
@@ -194,6 +187,9 @@ func ensureMCPManagementParent(scope, cwd, agentDir string) error {
 }
 
 func cliMCPManagement(args []string) (bool, error) {
+	if !isMCPManagementCommand(args) {
+		return false, nil
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return true, err
@@ -357,6 +353,7 @@ func (r *runtime) startMCPManagementEdit(scope, name string, server mcp.Server, 
 		return fmt.Errorf("MCP is not available in this session")
 	}
 	result := mcpManagementResult{manager: manager, session: r.store.Header().ID, cwd: r.store.Cwd(), scope: scope, name: name, remove: remove}
+	input := r.mcpInput()
 	results := r.mcpEditResults
 	r.mcpEditPending = true
 	go func() {
@@ -365,14 +362,17 @@ func (r *runtime) startMCPManagementEdit(scope, name string, server mcp.Server, 
 		} else {
 			result.err = mcp.AddServer(context.Background(), path, server)
 		}
-		result.saved = result.err == nil
+		// Resolve any fallback on the worker too. Config reads must not
+		// delay the REPL's input and event processing.
+		if result.err == nil && (remove || scope == "project" && !input.ProjectTrusted) {
+			result.remainingScope = remainingMCPEntryScope(input, name)
+		}
 		results <- result
 	}()
 	return nil
 }
 
-func (r *runtime) mcpRemainingEntryScope(name string) string {
-	input := r.mcpInput()
+func remainingMCPEntryScope(input mcp.Input, name string) string {
 	config, err := mcp.LoadConfig(input.UserPath, input.ProjectPath, input.ProjectTrusted)
 	if err != nil || config == nil {
 		return ""

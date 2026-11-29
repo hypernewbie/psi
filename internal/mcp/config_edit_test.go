@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hypernewbie/psi/internal/lockfile"
@@ -37,11 +38,6 @@ func TestMCPConfigEditPreservesScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	userBefore, err := os.ReadFile(userPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	if err := AddServer(context.Background(), userPath, Server{Name: "extra", Transport: TransportStdio, Command: "fixture", Args: []string{"literal arg"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +51,7 @@ func TestMCPConfigEditPreservesScope(t *testing.T) {
 	if !strings.Contains(string(userAfter), `"unknownSibling":{"keep":true}`) || !strings.Contains(string(userAfter), `"other":{"command":"other-server"}`) {
 		t.Fatalf("user sibling data was not preserved: %s", userAfter)
 	}
-	if bytesEqual, _ := sameBytes(projectPath, projectBefore); !bytesEqual {
-		t.Fatal("user edit changed project file")
-	}
+	assertFileBytes(t, projectPath, projectBefore)
 
 	cfg, err := LoadConfig(userPath, projectPath, true)
 	if err != nil {
@@ -76,24 +70,9 @@ func TestMCPConfigEditPreservesScope(t *testing.T) {
 	if got := configServer(t, cfg, "demo").Command; got != "user-server" {
 		t.Fatalf("effective user definition after project removal = %q", got)
 	}
-	if bytesEqual, _ := sameBytes(projectPath, projectBefore); bytesEqual {
-		t.Fatal("project removal did not change project file")
-	}
-	userFinal, err := os.ReadFile(userPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(userFinal), `"extra":{"args":["literal arg"],"command":"fixture","type":"stdio"}`) {
-		t.Fatalf("added stdio definition missing: %s", userFinal)
-	}
-	if _, err := os.Stat(userPath); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(projectPath); err != nil {
-		t.Fatal(err)
-	}
-	if len(userBefore) == 0 {
-		t.Fatal("test setup did not create the user config")
+	assertFileBytes(t, userPath, userAfter)
+	if got := configServer(t, cfg, "extra"); got.Command != "fixture" || len(got.Args) != 1 || got.Args[0] != "literal arg" {
+		t.Fatalf("added stdio definition = %+v", got)
 	}
 }
 
@@ -128,6 +107,17 @@ func TestMCPConfigEditFailurePreservesFile(t *testing.T) {
 		assertFileBytes(t, path, before)
 	})
 
+	t.Run("colliding partial project entry", func(t *testing.T) {
+		// An overlay can be valid only after merging with its user entry.
+		const before = `{"mcpServers":{"local-api":{"enabled":false}}}`
+		path := writeTestFile(t, t.TempDir(), "mcp.json", before)
+		err := AddServer(t.Context(), path, Server{Name: "local_api", Transport: TransportStdio, Command: "fixture"})
+		if ErrorClass(err) != "collision" {
+			t.Fatalf("colliding add returned %v, want collision", err)
+		}
+		assertFileBytes(t, path, []byte(before))
+	})
+
 	t.Run("overlapping writer lease", func(t *testing.T) {
 		path := writeTestFile(t, t.TempDir(), "mcp.json", `{"mcpServers":{}}`)
 		before, _ := os.ReadFile(path)
@@ -135,17 +125,25 @@ func TestMCPConfigEditFailurePreservesFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = editServerConfigWithLockOptions(context.Background(), path, "new", []byte(`{"type":"stdio","command":"fixture","args":[]}`), false, lockfile.Options{Wait: time.Nanosecond})
-		unlock()
-		if err == nil || ErrorClass(err) != "busy" {
-			t.Fatalf("edit error = %v, want busy lock", err)
+		defer unlock()
+		entry, err := editableServerEntry(Server{Name: "new", Transport: TransportStdio, Command: "fixture"})
+		if err != nil {
+			t.Fatal(err)
 		}
+		synctest.Test(t, func(t *testing.T) {
+			// Advance the lease wait on the fake clock only after an attempt
+			// to take the directory held by the competing writer.
+			err := editServerConfigWithOptions(t.Context(), path, "new", entry, false, lockfile.Options{Wait: time.Millisecond})
+			if ErrorClass(err) != "busy" {
+				t.Fatalf("edit error = %v, want busy lock", err)
+			}
+		})
 		assertFileBytes(t, path, before)
 	})
 
 	t.Run("unsafe target", func(t *testing.T) {
 		dir := t.TempDir()
-		target := writeTestFile(t, dir, "actual.json", `{"mcpServers":{}}`)
+		target := writeTestFile(t, dir, "actual.json", `{"mcpServers":{"fixture":{"command":"fixture"}}}`)
 		link := filepath.Join(dir, "mcp.json")
 		if err := os.Symlink(target, link); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
@@ -156,6 +154,9 @@ func TestMCPConfigEditFailurePreservesFile(t *testing.T) {
 			t.Fatal("symlinked target accepted")
 		}
 		assertFileBytes(t, target, before)
+		if names, err := ConfigServerNames(link); err == nil || len(names) != 0 {
+			t.Fatalf("removal picker read a symlinked file: names=%v err=%v", names, err)
+		}
 	})
 
 	t.Run("cancel before commit", func(t *testing.T) {
@@ -189,18 +190,6 @@ func assertFileBytes(t *testing.T, path string, want []byte) {
 		t.Fatal(err)
 	}
 	if string(got) != string(want) {
-		t.Fatalf("file bytes changed on failed edit:\n got %q\nwant %q", got, want)
+		t.Fatalf("file bytes changed:\n got %q\nwant %q", got, want)
 	}
-}
-
-func sameBytes(path string, want []byte) (bool, error) {
-	got, err := os.ReadFile(path)
-	if err != nil {
-		return false, err
-	}
-	return string(got) == string(want), nil
-}
-
-func editServerConfigWithLockOptions(ctx context.Context, path, name string, entry []byte, remove bool, lockOptions lockfile.Options) error {
-	return editServerConfigWithOptions(ctx, path, name, entry, remove, lockOptions)
 }
