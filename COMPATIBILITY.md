@@ -78,8 +78,10 @@ Unknown harmless UI prefs need no per-key warning.
 psi reads `~/.pi/agent/mcp.json` and, for a trusted project, `.pi/mcp.json`.
 It supports stdio and streamable HTTP, Pi tool names and schemas, direct
 `codemode` declaration, `direct`/`deferred`/`hidden` exposure, `toolExposure`,
-`${NAME}` and whole-value `!command` interpolation in `env`/`headers`, and a
-status-only `/mcp` command. `--no-mcp` disables the client for one run.
+`${NAME}` and whole-value `!command` interpolation in `env`/`headers`. It
+supports `psi mcp add/remove` for user and project scopes and `/mcp add/remove`
+in the interactive panel; project edits do not grant trust. `--no-mcp` disables
+the client for one run.
 
 This is not a full MCP host. Legacy SSE, OAuth, prompts, resources, resource
 subscriptions, sampling, elicitation, roots, tasks, MCP Apps, codemode, and

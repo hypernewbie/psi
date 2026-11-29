@@ -13,7 +13,10 @@ import (
 
 // terminalLifecycle is the one owner of raw mode, the input reader, and the
 // application signal stream from bootstrap through the interactive loop.
-var errStartupCancelled = errors.New("session selection cancelled")
+var (
+	errStartupCancelled = errors.New("session selection cancelled")
+	errTerminalShutdown = errors.New("startup interrupted")
+)
 
 type terminalLifecycle struct {
 	tty     *terminal.Term
@@ -101,7 +104,7 @@ func handleBootstrapSignal(lifecycle *terminalLifecycle, sig os.Signal, redraw f
 	case sig == os.Interrupt:
 		return true, nil
 	case isShutdown(sig):
-		return true, fmt.Errorf("startup interrupted by %s", sig)
+		return true, fmt.Errorf("%w by %s", errTerminalShutdown, sig)
 	}
 	return false, nil
 }
@@ -109,9 +112,22 @@ func handleBootstrapSignal(lifecycle *terminalLifecycle, sig os.Signal, redraw f
 // runChoicePicker displays a fixed decision in the picker region. Cancellation
 // returns no selection; callers must apply their explicit deny/default policy.
 func runChoicePicker(console *terminal.Console, lifecycle *terminalLifecycle, picker *terminal.ChoicePicker) (index int, cancelled bool, err error) {
+	return runChoicePickerWithViewport(console, lifecycle, picker, false)
+}
+
+func runChoicePickerWithViewport(console *terminal.Console, lifecycle *terminalLifecycle, picker *terminal.ChoicePicker, bounded bool) (index int, cancelled bool, err error) {
+	selectable := true
 	draw := func() {
 		snapshot := console.GetPresentation()
-		lifecycle.redrawPicker(func(width int) []string { return picker.Rows(width, snapshot.NoColor, snapshot.Theme) })
+		lifecycle.redrawPicker(func(width int) []string {
+			if !bounded {
+				return picker.Rows(width, snapshot.NoColor, snapshot.Theme)
+			}
+			_, budget := console.PickerSize()
+			var rows []string
+			rows, selectable = picker.RowsWithin(width, budget, snapshot.NoColor, snapshot.Theme)
+			return rows
+		})
 	}
 	console.Editor.Clear()
 	resizeWait := newResizeRedrawWait(console)
@@ -172,6 +188,17 @@ func runChoicePicker(console *terminal.Console, lifecycle *terminalLifecycle, pi
 				picker.Move(5)
 				draw()
 			case "\r":
+				if bounded {
+					// A resize can arrive before its deferred redraw. Do not
+					// accept a choice until it fits the current viewport.
+					draw()
+					if err := console.Err(); err != nil {
+						return -1, true, err
+					}
+					if !selectable {
+						continue
+					}
+				}
 				return picker.Selected, false, nil
 			}
 			if err := console.Err(); err != nil {

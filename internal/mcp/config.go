@@ -690,6 +690,9 @@ func containsString(values []string, want string) bool {
 	return false
 }
 
+// A hyphen becomes an underscore in provider-facing tool names.
+func serverNamespace(name string) string { return strings.ReplaceAll(name, "-", "_") }
+
 func resolveNamespaces(entries []rawServer) ([]Server, []string) {
 	var servers []Server
 	var warnings []string
@@ -702,7 +705,7 @@ func resolveNamespaces(entries []rawServer) ([]Server, []string) {
 		}
 		// A full project replacement already validated above; validate again
 		// for user entries and partial results.
-		namespace := strings.ReplaceAll(server.Name, "-", "_")
+		namespace := serverNamespace(server.Name)
 		if owner, ok := owners[namespace]; ok && owner != server.Name {
 			warnings = append(warnings, fmt.Sprintf("mcp server %q: namespace conflicts with %q", server.Name, owner))
 			continue

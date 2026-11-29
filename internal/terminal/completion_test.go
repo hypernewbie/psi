@@ -17,6 +17,13 @@ func completionConsole() (*Console, *testutil.VTModel) {
 	return c, vt
 }
 
+func TestMCPCompletionDescribesManagement(t *testing.T) {
+	description := CommandDescriptions()["/mcp"]
+	if !strings.Contains(description, "[add|remove]") || !strings.Contains(description, "manage MCP servers") {
+		t.Fatalf("/mcp completion description = %q", description)
+	}
+}
+
 func TestSlashCompletionLivesInFiveRowEditorTail(t *testing.T) {
 	c, vt := completionConsole()
 	if _, _, _, _ = c.Handle(Input{Key: []byte("/")}, false); c.Editor.Text() != "/" {

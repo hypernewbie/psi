@@ -93,13 +93,23 @@ func (r *runtime) mcpInput() mcp.Input {
 	return mcp.Input{
 		UserPath:             filepath.Join(r.agentDir, "mcp.json"),
 		ProjectPath:          filepath.Join(r.store.Cwd(), ".pi", "mcp.json"),
-		ProjectTrusted:       r.projectTrust == projectTrusted,
+		ProjectTrusted:       r.projectMCPTrusted(),
 		AllowProjectCommands: r.settings.MCPAllowProjectCommands,
 		Cwd:                  r.store.Cwd(),
 		ReadAvailable:        readAvailable,
 	}
 }
 
+// projectMCPTrusted reports whether this session may activate MCP servers from
+// the project file. resolveProjectTrust records projectPromptSkipped when it
+// skipped the prompt only because the folder had no trust-gated resources;
+// that shortcut is not consent for an MCP file added later.
+func (r *runtime) projectMCPTrusted() bool {
+	return r != nil && r.projectTrust == projectTrusted
+}
+
+// startMCP begins background loading only after the session and trust policy
+// are resolved.
 func (r *runtime) startMCP() {
 	r.mcpEnabled = true
 	if r.options.NoMCP {
@@ -212,11 +222,10 @@ func (r *runtime) mcpSections(sections []config.PromptSection, toolsAtRequest []
 }
 
 func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
-	print := func(s string) { fmt.Fprintln(out, terminal.Sanitize(s)) }
 	if arg != "" {
-		print("usage: /mcp")
-		return false, nil
+		return r.runMCPPanel(arg, out)
 	}
+	print := func(s string) { fmt.Fprintln(out, terminal.Sanitize(s)) }
 	if r.options.NoMCP {
 		print("mcp: disabled by --no-mcp")
 		return false, nil
