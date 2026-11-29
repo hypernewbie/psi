@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -82,6 +83,7 @@ func TestUsageTransport(t *testing.T) {
 		name, media, body, retry string
 		status                   int
 		stop                     bool
+		readErr                  error
 	}{
 		{name: "redirect not followed", status: http.StatusFound},
 		{name: "rate limit without reading the body", status: http.StatusTooManyRequests, retry: "120"},
@@ -90,6 +92,7 @@ func TestUsageTransport(t *testing.T) {
 		{name: "duplicate key", status: http.StatusOK, media: "application/json", body: `{"is_available":true,"is_available":false}`},
 		{name: "trailing JSON", status: http.StatusOK, media: "application/json", body: `{"is_available":false} null`},
 		{name: "body limit", status: http.StatusOK, media: "application/json", body: `{"is_available":false}` + strings.Repeat(" ", quotaBodyLimit)},
+		{name: "interrupted valid prefix", status: http.StatusOK, media: "application/json", body: `{"is_available":false}`, readErr: io.ErrUnexpectedEOF},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -100,7 +103,11 @@ func TestUsageTransport(t *testing.T) {
 				}
 				body := io.ReadCloser(unreadUsageBody{t})
 				if tc.body != "" {
-					body = io.NopCloser(strings.NewReader(tc.body))
+					var reader io.Reader = strings.NewReader(tc.body)
+					if tc.readErr != nil {
+						reader = io.MultiReader(reader, iotest.ErrReader(tc.readErr))
+					}
+					body = io.NopCloser(reader)
 				}
 				return &http.Response{StatusCode: tc.status, Header: http.Header{"Location": {"https://other.example"}, "Content-Type": {tc.media}, "Retry-After": {tc.retry}}, Body: body}, nil
 			}))
@@ -108,6 +115,9 @@ func TestUsageTransport(t *testing.T) {
 			wantRetryAt := tc.retry != "" && !tc.stop
 			if calls != 1 || got.Status != tc.status || got.Sample || got.StopPolling != tc.stop || !got.RetryAt.IsZero() != wantRetryAt {
 				t.Fatalf("calls=%d result=%+v", calls, got)
+			}
+			if tc.readErr != nil && (got.Outcome != QuotaUsageTemporarilyUnavailable || got.Balance != nil) {
+				t.Fatalf("interrupted response should be a transient failure without a balance: %+v", got)
 			}
 			if wantRetryAt && got.RetryAt.Before(got.StartedAt.Add(2*time.Minute)) {
 				t.Fatal("Retry-After moved the next request earlier")

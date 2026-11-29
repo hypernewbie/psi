@@ -169,6 +169,8 @@ func (v *usageView) view(width, budget int, noColor bool, palette *theme.Theme) 
 		// BoundedRows always keeps the selection in the remaining space.
 		choices := v.picker.BoundedRows(width, max(1, budget-2), noColor, palette)
 		if len(choices) >= budget {
+			// Paging switches this one row from choices back to detail.
+			v.limit = 1
 			return choices
 		}
 		return append(v.usagePanel.view(width, budget-len(choices), noColor, palette), choices...)

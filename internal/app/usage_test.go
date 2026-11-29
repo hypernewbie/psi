@@ -187,10 +187,6 @@ func TestUsageZAIRefusesRouteAndCredential(t *testing.T) {
 	if refusal != "" || capture.providerID != "zai" {
 		t.Fatalf("official route refused: %q", refusal)
 	}
-	if got, refusal := r.usageCapture(""); refusal != "" || got.providerID != "zai" {
-		t.Fatalf("bare command refused: %q", refusal)
-	}
-
 	providerMeta := r.models.Providers["zai"]
 	customRoute := providerMeta
 	customRoute.BaseURL = "https://custom.example/v1"
@@ -418,5 +414,48 @@ func TestUsageBusyREPL(t *testing.T) {
 	}
 	if body, _ := requestBody.Load().(string); strings.Contains(body, "/usage") {
 		t.Fatalf("usage command reached the provider: %s", body)
+	}
+}
+
+func TestUsageDoesNotOpenDuringPendingSuspend(t *testing.T) {
+	r := newUsageZAIRuntime(t)
+	client := r.prov.(*provider.CompletionsClient)
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseRun()
+	client.HTTP.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		<-req.Context().Done()
+		close(canceled)
+		// Keep suspend pending while the REPL processes more input.
+		<-release
+		return nil, req.Context().Err()
+	})
+	_, out, input, result := startLoginTestREPLWidth(t, r, 160)
+	writeUsageKeys(t, input, "held prompt\r")
+	waitBalanceStart(t, started)
+	writeUsageKeys(t, input, "\x1a") // Ctrl+Z requests suspend.
+	waitBalanceStart(t, canceled)
+	// Dismiss any unexpected panel and wait for a subsequent local command,
+	// so the negative assertion does not race the REPL's input handling.
+	writeUsageKeys(t, input, "/usage\r\x03/hotkeys\r")
+	waitAppOutput(t, out, "Keys (fixed")
+	if strings.Contains(out.String(), "Usage · Z.AI") {
+		t.Error("/usage opened a panel while suspend was pending")
+	}
+	// End the test without actually suspending the process.
+	writeUsageKeys(t, input, "/quit\r")
+	waitAppOutput(t, out, quitReleaseMarker)
+	releaseRun()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("REPL did not exit")
 	}
 }

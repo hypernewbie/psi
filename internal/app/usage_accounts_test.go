@@ -189,12 +189,15 @@ func TestUsageEnterRequiresVisibleAccountChoice(t *testing.T) {
 	view.showReport(usageReport{providerID: "zai", plan: zaiPlanSample(27.5, 40).Plan})
 	view.showAccounts([]string{"zai", "deepseek"})
 	view.moveAccount(1)
+	view.view(80, 12, true, nil)
 	view.view(80, 1, true, nil)
 	if got := view.selectedAccount(); got != "deepseek" {
 		t.Fatalf("visible choice = %q, want deepseek", got)
 	}
 	view.pageDetail(1)
-	view.view(80, 1, true, nil)
+	if rows := view.view(80, 1, true, nil); len(rows) != 1 || !strings.Contains(rows[0], "5 hour") {
+		t.Errorf("Page Down after shrinking to one row skipped the first reading: %q", rows)
+	}
 	if got := view.selectedAccount(); got != "" {
 		t.Errorf("Enter would load hidden choice %q", got)
 	}

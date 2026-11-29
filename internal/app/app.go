@@ -3334,6 +3334,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	defer retireUsage()
 	startUsage := func(arg string, fromPicker bool) {
+		// The settling run can still take input after a suspend or shutdown
+		// request, but the usage worker has already been retired.
+		if suspendPending || exiting {
+			return
+		}
 		view := r.usagePanel
 		if !fromPicker {
 			view = &usageView{}

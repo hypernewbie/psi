@@ -28,6 +28,7 @@ func TestParsePlanUsage(t *testing.T) {
 		{"zai five-hour tokens", "zai", zaiFiveHourTokensFixture, [3]float64{12.25}, true},
 		{"go", "opencode-go", goUsageFixture, [3]float64{12.5, 40, 99.5}, true},
 		{"zai unsuccessful", "zai", `{"success":false,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":5}]}}`, [3]float64{}, false},
+		{"zai unsuccessful with case variant", "zai", `{"success":false,"Success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":5}]}}`, [3]float64{}, false},
 		{"zai missing duration", "zai", `{"data":{"limits":[{"type":"TOKENS_LIMIT","percentage":5}]}}`, [3]float64{}, false},
 		{"zai weekly only", "zai", `{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":5}]}}`, [3]float64{}, false},
 		{"zai ambiguous", "zai", `{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":5},{"type":"CREDIT_LIMIT","unit":3,"number":5,"percentage":6}]}}`, [3]float64{}, false},
@@ -93,6 +94,12 @@ func TestParseZaiPlanWindows(t *testing.T) {
 			name:   "duplicate five hours does not hide weekly",
 			body:   `{"data":{"limits":[{"type":"CREDIT_LIMIT","unit":6,"number":1,"percentage":40},{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":1},{"type":"CREDIT_LIMIT","unit":3,"number":5,"percentage":2}]}}`,
 			weekly: percent(40),
+		},
+		{
+			name:           "only exact window fields are used",
+			body:           `{"data":{"limits":[{"type":"CREDIT_LIMIT","unit":3,"number":5,"percentage":27.5,"Percentage":90},{"type":"CREDIT_LIMIT","UNIT":3,"number":5,"percentage":5},{"type":"CREDIT_LIMIT","unit":6,"number":1,"Percentage":40}]}}`,
+			fiveHour:       percent(27.5),
+			fiveHourSample: true,
 		},
 		{
 			name: "token weekly and other lengths are ignored",

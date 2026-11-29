@@ -91,26 +91,47 @@ func parseZaiPlanWindows(body []byte) quotaSample {
 	if !quotaBodyIsOneJSONValue(body) {
 		return quotaSample{}
 	}
-	var payload struct {
-		Success *bool `json:"success"`
-		Data    *struct {
-			Limits []json.RawMessage `json:"limits"`
-		} `json:"data"`
+	// Use exact keys: struct decoding would let a case variant of a field
+	// override its canonical spelling despite the duplicate-key check.
+	var envelope map[string]json.RawMessage
+	defer func() { releaseRawEntries(envelope) }()
+	if json.Unmarshal(body, &envelope) != nil {
+		return quotaSample{}
 	}
-	defer func() {
-		if payload.Data != nil {
-			wipeQuotaRows(payload.Data.Limits)
+	if raw, present := envelope["success"]; present {
+		var success *bool
+		if json.Unmarshal(raw, &success) != nil || (success != nil && !*success) {
+			return quotaSample{}
 		}
-	}()
-	if json.Unmarshal(body, &payload) != nil || payload.Data == nil || (payload.Success != nil && !*payload.Success) {
+	}
+	var data map[string]json.RawMessage
+	defer func() { releaseRawEntries(data) }()
+	if json.Unmarshal(envelope["data"], &data) != nil || data == nil {
+		return quotaSample{}
+	}
+	var limits []json.RawMessage
+	defer func() { wipeQuotaRows(limits) }()
+	if raw, present := data["limits"]; present && json.Unmarshal(raw, &limits) != nil {
 		return quotaSample{}
 	}
 	plan := &PlanWindows{}
-	if raw, ok := zaiPlanLimit(payload.Data.Limits, zaiFiveHourUnit, zaiFiveHourLength, zaiCreditLimit, zaiTokensLimit); ok {
-		plan.FiveHour = zaiPlanPercent(raw)
+	var fiveHourMatches, weeklyMatches int
+	for _, raw := range limits {
+		unit, used := parseZaiPlanLimit(raw)
+		switch unit {
+		case zaiFiveHourUnit:
+			fiveHourMatches++
+			plan.FiveHour = used
+		case zaiWeeklyUnit:
+			weeklyMatches++
+			plan.Weekly = used
+		}
 	}
-	if raw, ok := zaiPlanLimit(payload.Data.Limits, zaiWeeklyUnit, zaiWeeklyLength, zaiCreditLimit); ok {
-		plan.Weekly = zaiPlanPercent(raw)
+	if fiveHourMatches != 1 {
+		plan.FiveHour = nil
+	}
+	if weeklyMatches != 1 {
+		plan.Weekly = nil
 	}
 	sample := quotaSample{plan: plan}
 	if plan.FiveHour != nil {
@@ -120,51 +141,37 @@ func parseZaiPlanWindows(body []byte) quotaSample {
 	return sample
 }
 
-// zaiPlanLimit returns the one row that declares the window. Each row is
-// decoded on its own so a wrong-typed field in an unrelated window cannot hide
-// a match. Two matches are ambiguous even when one lacks a percentage.
-func zaiPlanLimit(limits []json.RawMessage, unit, number int, types ...string) (json.RawMessage, bool) {
-	var selected json.RawMessage
-	matches := 0
-	for _, raw := range limits {
-		var window struct {
-			Type   string `json:"type"`
-			Unit   *int   `json:"unit"`
-			Number *int   `json:"number"`
-		}
-		if json.Unmarshal(raw, &window) != nil {
-			continue
-		}
-		if window.Unit == nil || *window.Unit != unit || window.Number == nil || *window.Number != number {
-			continue
-		}
-		matched := false
-		for _, want := range types {
-			if window.Type == want {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		matches++
-		selected = raw
+// parseZaiPlanLimit returns zero for an unrelated or unidentifiable row.
+// A recognized unit counts as a match even if its percentage is unusable.
+func parseZaiPlanLimit(raw json.RawMessage) (int, *float64) {
+	var row map[string]json.RawMessage
+	defer func() { releaseRawEntries(row) }()
+	if json.Unmarshal(raw, &row) != nil {
+		return 0, nil
 	}
-	return selected, matches == 1
-}
-
-// zaiPlanPercent decodes the selected row's used percentage. Nil means the
-// value is missing or invalid; it is never zero.
-func zaiPlanPercent(raw json.RawMessage) *float64 {
-	var row struct {
-		Percentage *float64 `json:"percentage"`
+	var unit, number int
+	var limitType string
+	if json.Unmarshal(row["unit"], &unit) != nil || json.Unmarshal(row["number"], &number) != nil ||
+		json.Unmarshal(row["type"], &limitType) != nil {
+		return 0, nil
 	}
-	if json.Unmarshal(raw, &row) != nil || row.Percentage == nil || !validUsagePercent(*row.Percentage) {
-		return nil
+	switch unit {
+	case zaiFiveHourUnit:
+		if number != zaiFiveHourLength || (limitType != zaiCreditLimit && limitType != zaiTokensLimit) {
+			return 0, nil
+		}
+	case zaiWeeklyUnit:
+		if number != zaiWeeklyLength || limitType != zaiCreditLimit {
+			return 0, nil
+		}
+	default:
+		return 0, nil
 	}
-	used := *row.Percentage
-	return &used
+	var used *float64
+	if json.Unmarshal(row["percentage"], &used) != nil || used == nil || !validUsagePercent(*used) {
+		return unit, nil
+	}
+	return unit, used
 }
 
 func parseOpenCodeGoWindows(body []byte) ([3]float64, bool) {
