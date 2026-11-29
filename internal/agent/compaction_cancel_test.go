@@ -179,7 +179,8 @@ func TestCompactionWithSteeringArrivingConcurrently(t *testing.T) {
 		appendAssistantText(t, store, strings.Repeat(fmt.Sprintf("large step %d ", i), 3000))
 	}
 
-	enteredSummary := make(chan struct{})
+	// Keep the provider's non-blocking signal if it arrives before the test waits.
+	enteredSummary := make(chan struct{}, 1)
 	releaseSummary := make(chan struct{})
 
 	blocking := &blockingProvider{
