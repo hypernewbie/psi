@@ -1785,13 +1785,15 @@ func TestManagerHTTPSSEEventCapIsPerEvent(t *testing.T) {
 func TestManagerHTTPSession404JSONBody(t *testing.T) {
 	server := httpFixture(t)
 	mcpHandler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil)
-	var loseSession atomic.Bool
+	var sent404 atomic.Bool
 	var initializes atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rpcMethod(r) == "initialize" {
+		method := rpcMethod(r)
+		if method == "initialize" {
 			initializes.Add(1)
 		}
-		if r.Method == http.MethodPost && loseSession.Load() && r.Header.Get("Mcp-Session-Id") != "" {
+		// Reject the tool call once, even if replacement setup starts before Call returns.
+		if r.Method == http.MethodPost && method == "tools/call" && r.Header.Get("Mcp-Session-Id") != "" && sent404.CompareAndSwap(false, true) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32001,"message":"session gone"}}`))
@@ -1814,22 +1816,41 @@ func TestManagerHTTPSession404JSONBody(t *testing.T) {
 	if !ok {
 		t.Fatal("echo tool missing")
 	}
-	loseSession.Store(true)
 	result := manager.Call(context.Background(), tool, tools.Invocation{Name: tool.Name, Arguments: map[string]any{"text": "lost"}})
-	loseSession.Store(false)
-	if !result.IsError || !strings.Contains(result.Content[0].Text, "session-lost") {
+	if !result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, "session-lost") {
 		t.Fatalf("JSON 404 result = %+v", result)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		for _, status := range manager.Snapshot().Servers {
-			if status.State == serverStateReady && initializes.Load() == 2 {
+	watchdog := time.NewTimer(5 * time.Second)
+	defer watchdog.Stop()
+	expired := false
+	for {
+		snapshot := manager.Snapshot()
+		for _, status := range snapshot.Servers {
+			if status.Name != tool.Server {
+				continue
+			}
+			if status.State == serverStateFailed {
+				t.Fatalf("JSON 404 reconnect failed: initializes=%d status=%+v", initializes.Load(), status)
+			}
+			if status.State != serverStateReady {
+				continue
+			}
+			if replacement, ok := snapshot.Find(tool.Name); ok && replacement.Epoch != tool.Epoch {
+				if count := initializes.Load(); count != 2 {
+					t.Fatalf("JSON 404 recovery initialized %d times, want 2", count)
+				}
 				return
 			}
 		}
-		waitForHTTPSnapshotChange(t, manager, deadline)
+		if expired {
+			t.Fatalf("JSON 404 did not publish a replacement: initializes=%d status=%+v", initializes.Load(), snapshot.Servers)
+		}
+		select {
+		case <-manager.snapshotChange:
+		case <-watchdog.C:
+			expired = true // Recheck the snapshot if publication coincided with the watchdog.
+		}
 	}
-	t.Fatalf("JSON 404 did not reconnect exactly once: initializes=%d status=%+v", initializes.Load(), manager.Snapshot().Servers)
 }
 
 func TestManagerHTTPLive429RetriesInPlace(t *testing.T) {
