@@ -916,7 +916,7 @@ func TestMutationQueueRandomizedMixModelChecked(t *testing.T) {
 	}
 }
 
-// TestTailCaptureConcurrentWritesAndReads (T-TL-12): concurrent Write, lastWrite,
+// TestTailCaptureConcurrentWritesAndReads (T-TL-12): concurrent Write, idle,
 // and touch operations on tailCapture run race-free under -race.
 func TestTailCaptureConcurrentWritesAndReads(t *testing.T) {
 	leakcheck.Verify(t)
@@ -952,7 +952,7 @@ func TestTailCaptureConcurrentWritesAndReads(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				_ = cap.lastWrite()
+				_ = cap.idle()
 			}
 		}()
 	}

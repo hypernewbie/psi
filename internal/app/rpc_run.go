@@ -2,14 +2,13 @@ package app
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -86,6 +85,9 @@ func activateSessionWithStore(o Options, cwd, agentDir string, st *config.Settin
 	}
 	return models, sk, diagnostics, prompt, sections, ov, store, nil
 }
+
+// ErrRPCInterrupted preserves the CLI's signal exit status after RPC cleanup.
+var ErrRPCInterrupted = errors.New("RPC interrupted by signal")
 
 // runRPC serves one headless JSONL session on stdin/stdout. There is no TTY,
 // no theme, and no picker: consent and workspace decisions use headless
@@ -187,14 +189,19 @@ func runRPC(o Options, version string) error {
 			return fmt.Errorf("set session name: %w", err)
 		}
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetEscapeHTML(false)
-	s := &rpcRunner{r: r, out: enc, shutdown: make(chan struct{})}
+	transport, err := openRPCTransport()
+	if err != nil {
+		cleanup()
+		return err
+	}
+	s := &rpcRunner{r: r, transport: transport, shutdown: make(chan struct{})}
+	s.encoder = newRPCEncoder(transport.out, s.failTransport)
 	// External clients hydrate resumed sessions separately. Never replay
 	// their old messages as new live events after the next prompt.
 	if proj, err := store.Projection(); err == nil {
 		s.emitted = len(proj.Flat)
 	} else {
+		_ = transport.Close()
 		cleanupAll()
 		return err
 	}
@@ -204,43 +211,38 @@ func runRPC(o Options, version string) error {
 	// terminal loop uses.
 	s.loop = r.newLoop(s.sink)
 
-	// One shutdown path serves stdin EOF and termination signals: stop
-	// intake, cancel the owned workers, wait for their terminal frames,
-	// then release the store once. No timeout can unlock the store while
-	// a worker still owns it.
-	var shutdownOnce sync.Once
-	var signalled atomic.Bool
-	shutdown := func() {
-		shutdownOnce.Do(func() {
-			close(s.shutdown)
-			s.cancelActive()
-			s.waitWorkers()
-			// Release the scanner goroutine from its stdin read. The
-			// shutdown channel already stopped intake; this only ends
-			// the blocked read so no goroutine outlives the session.
-			_ = os.Stdin.Close()
-			cleanupAll()
-		})
-	}
+	// The dispatcher owns teardown. A signal or failed write only stops
+	// intake and requests cancellation; it must not release the session
+	// while a synchronous command is still using it.
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigs)
+	signalDone := make(chan struct{})
+	signalFinished := make(chan bool, 1)
 	go func() {
-		<-sigs
-		signalled.Store(true)
-		shutdown()
-		// A blocked stdin read is not guaranteed to wake on Close across
-		// platforms. The workers and store are already settled, so exit
-		// from the signal path instead of waiting for the scanner.
-		os.Exit(143)
+		select {
+		case <-sigs:
+			s.stopIntake()
+			signalFinished <- true
+		case <-signalDone:
+			signalFinished <- false
+		}
 	}()
 
-	s.runLoop(os.Stdin)
-	shutdown()
-	if signalled.Load() {
-		os.Exit(143)
+	loopErr := s.runLoop(transport.in)
+	s.stopIntake()
+	s.waitWorkers()
+	close(signalDone)
+	signalled := <-signalFinished
+	closeErr := transport.Close()
+	cleanupAll()
+	if signalled {
+		return ErrRPCInterrupted
 	}
-	return nil
+	if err := s.transportError(); err != nil {
+		return errors.Join(err, store.WriteError())
+	}
+	return errors.Join(loopErr, closeErr)
 }
 
 // cancelActive aborts the in-flight run and the compact reservation, if
@@ -271,6 +273,9 @@ func (s *rpcRunner) waitWorkers() {
 	}
 	if s.reservation != nil {
 		waits = append(waits, s.reservation.done)
+	}
+	for _, worker := range s.shells {
+		waits = append(waits, worker.done)
 	}
 	s.mu.Unlock()
 	for _, wait := range waits {

@@ -7,11 +7,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/hypernewbie/psi/internal/agent"
@@ -146,9 +149,8 @@ func newRPCTestRunner(t *testing.T, prov provider.Provider, skillList []skills.S
 		ov: ov, cfg: cfg, prov: prov, reg: tools.NewRegistry(ws),
 	}
 	log := &rpcLog{}
-	enc := json.NewEncoder(log)
-	enc.SetEscapeHTML(false)
-	s := &rpcRunner{r: r, out: enc}
+	s := &rpcRunner{r: r}
+	s.encoder = newRPCEncoder(log, nil)
 	s.loop = r.newLoop(s.sink)
 	t.Cleanup(func() { closeRPCTestRunner(s, prov) })
 	return s, store, log
@@ -160,6 +162,7 @@ func newRPCTestRunner(t *testing.T, prov provider.Provider, skillList []skills.S
 // repeat, so a test can call this before its registered cleanup.
 func closeRPCTestRunner(s *rpcRunner, prov provider.Provider) {
 	s.cancelActive()
+	s.cancelShells()
 	s.waitWorkers()
 	if s.r.store != nil {
 		s.r.store.Unlock()
@@ -231,6 +234,40 @@ func TestRPCRunLoopSkipsBlanksAndReportsParseErrors(t *testing.T) {
 	}
 	if _, present := objs[0]["id"]; present {
 		t.Fatalf("id-less parse error echoed an id: %v", objs[0])
+	}
+}
+
+func TestRPCRunLoopFinalFrameNeedsCleanEOF(t *testing.T) {
+	readErr := errors.New("stdin read failed")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"clean EOF", nil},
+		{"read failure", readErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, log := newRPCTestRunner(t, nil, nil)
+			var input io.Reader = strings.NewReader("{\"id\":\"complete\",\"type\":\"get_state\"}\n" +
+				`{"id":"final","type":"get_state"}`)
+			if tc.err != nil {
+				input = io.MultiReader(input, iotest.ErrReader(tc.err))
+			}
+			if err := s.runLoop(input); !errors.Is(err, tc.err) {
+				t.Fatalf("runLoop error = %v, want %v", err, tc.err)
+			}
+			frames := log.objects(t)
+			if resp := responseByID(frames, "complete"); resp == nil || resp["success"] != true {
+				t.Fatalf("completed frame was lost: %v", frames)
+			}
+			resp := responseByID(frames, "final")
+			if tc.err != nil && resp != nil {
+				t.Fatalf("dispatched an unterminated frame after a read error: %v", resp)
+			}
+			if tc.err == nil && (resp == nil || resp["success"] != true) {
+				t.Fatalf("clean EOF lost the final frame: %v", frames)
+			}
+		})
 	}
 }
 

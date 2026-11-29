@@ -194,6 +194,9 @@ func TestReviewAppProcess(t *testing.T) {
 		os.Exit(1)
 	}
 	if err := Run(args, "review"); err != nil {
+		if err == ErrRPCInterrupted {
+			os.Exit(143)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -224,6 +227,9 @@ func startReviewProcess(t *testing.T, home, work, agentDir, binary, searchPath s
 
 func startReviewProcessEnv(t *testing.T, home, work, agentDir, binary, searchPath string, extraEnv []string, args ...string) *reviewPTY {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Join(home, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestReviewAppProcess$")
 	if binary != "" {
 		executable, err := filepath.Abs(binary)

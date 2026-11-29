@@ -4,11 +4,12 @@ package app
 // backend. One child with piped stdio speaks pi's line protocol: commands in
 // on stdin, responses and events out on stdout.
 //
-// Only the run-and-control subset is implemented: prompt, abort, get_state,
-// get_available_models, set_model, get_available_thinking_levels,
-// set_thinking_level, compact, and get_session_stats. Conversation management
-// (new sessions, display names, skill menus) is chat chrome and answers pi's
-// standard unknown error, like any other unimplemented command.
+// Only the run-and-control subset is implemented: prompt, abort, bash,
+// abort_bash, get_state, get_available_models, set_model,
+// get_available_thinking_levels, set_thinking_level, compact, and
+// get_session_stats. Conversation management (new sessions, display names,
+// skill menus) is chat chrome and answers pi's standard unknown error, like
+// any other unimplemented command.
 // Diagnostics go to stderr; stdout carries protocol only.
 
 import (
@@ -19,6 +20,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hypernewbie/psi/internal/agent"
@@ -37,14 +39,16 @@ const rpcScannerBuffer = 10 * 1024 * 1024
 // rpcCommand is one stdin line. Only implemented fields are decoded; the
 // rest of pi's command surface falls through to the unknown-command error.
 type rpcCommand struct {
-	ID                 *string `json:"id"`
-	Type               string  `json:"type"`
-	Message            string  `json:"message"`
-	StreamingBehavior  string  `json:"streamingBehavior"`
-	Provider           string  `json:"provider"`
-	ModelID            string  `json:"modelId"`
-	Level              string  `json:"level"`
-	CustomInstructions string  `json:"customInstructions"`
+	ID                 *string         `json:"id"`
+	Type               string          `json:"type"`
+	Message            string          `json:"message"`
+	StreamingBehavior  string          `json:"streamingBehavior"`
+	Provider           string          `json:"provider"`
+	ModelID            string          `json:"modelId"`
+	Command            json.RawMessage `json:"command"`
+	ExcludeFromContext json.RawMessage `json:"excludeFromContext"`
+	Level              string          `json:"level"`
+	CustomInstructions string          `json:"customInstructions"`
 }
 
 // rpcResponse is one stdout answer. The id echoes the command's when present;
@@ -92,8 +96,16 @@ type rpcRunner struct {
 	loop *agent.Loop
 
 	mu            sync.Mutex
-	out           *json.Encoder
+	encoder       *rpcEncoder
+	transport     *rpcTransport
+	outputFailed  atomic.Bool
+	outputErr     error
 	run           *rpcRunWorker
+	shells        map[uint64]*rpcShellWorker
+	shellQueue    []*rpcShellCompletion
+	shellStateMu  sync.Mutex
+	shellSeq      uint64
+	shellRun      rpcShellRunFunc
 	reservation   *rpcCompactReservation
 	running       bool
 	compactActive bool
@@ -129,9 +141,49 @@ type rpcCompactReservation struct {
 }
 
 func (s *rpcRunner) emit(v any) {
+	if s.encoder == nil {
+		return
+	}
+	_ = s.encoder.Encode(v)
+}
+
+// failTransport records a fatal stdout failure, stops intake, and cancels
+// owned work. It never waits for a worker: the encoder may call it from the
+// goroutine that would have to settle.
+func (s *rpcRunner) failTransport(err error) {
+	if err == nil {
+		return
+	}
+	s.outputFailed.Store(true)
+	s.mu.Lock()
+	if s.outputErr == nil {
+		s.outputErr = err
+	}
+	s.mu.Unlock()
+	s.stopIntake()
+}
+
+// stopIntake is safe from any goroutine, including the encoder that detected
+// an output failure. Only the dispatcher joins workers and closes endpoints.
+func (s *rpcRunner) stopIntake() {
+	s.mu.Lock()
+	if s.shutdown != nil {
+		select {
+		case <-s.shutdown:
+		default:
+			close(s.shutdown)
+		}
+	}
+	s.mu.Unlock()
+	s.cancelActive()
+	s.cancelShells()
+	s.transport.InterruptInput()
+}
+
+func (s *rpcRunner) transportError() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_ = s.out.Encode(v)
+	return s.outputErr
 }
 
 // runConfig copies the live configuration for one agent run. Dynamic content
@@ -394,9 +446,19 @@ func (s *rpcRunner) expandSkill(text string) (string, error) {
 // handle runs one command. Prompt is the one async exception: its response
 // is the preflight disposition, never completion.
 func (s *rpcRunner) handle(cmd rpcCommand) *rpcResponse {
+	select {
+	case <-s.shutdown:
+		out := rpcErr(cmd.ID, cmd.Type, "Server is shutting down.")
+		return &out
+	default:
+	}
 	switch cmd.Type {
 	case "prompt":
 		return s.prompt(cmd)
+	case "bash":
+		return s.bash(cmd)
+	case "abort_bash":
+		return s.abortBash(cmd)
 	case "abort":
 		s.cancelActive()
 		out := rpcOK(cmd.ID, "abort", nil)
@@ -467,21 +529,30 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 		out := rpcOK(cmd.ID, "prompt", map[string]any{"disposition": "queued"})
 		return &out
 	}
-	// Compaction or an imported session can change the active projection.
-	// Only publish messages written by this new run.
+	ctx, cancel := context.WithCancel(context.Background())
+	cfg := s.runConfig()
+	worker := &rpcRunWorker{done: make(chan struct{}), cancel: cancel}
+	s.shellStateMu.Lock()
+	if writeErr := s.r.store.WriteError(); writeErr != nil {
+		s.shellStateMu.Unlock()
+		cancel()
+		out := rpcErr(cmd.ID, "prompt", writeErr.Error())
+		return &out
+	}
+	// Project after the previous boundary append, under its admission fence.
 	proj, err := s.r.store.Projection()
 	if err != nil {
+		s.shellStateMu.Unlock()
+		cancel()
 		out := rpcErr(cmd.ID, "prompt", err.Error())
 		return &out
 	}
 	s.emitted = len(proj.Flat)
-	ctx, cancel := context.WithCancel(context.Background())
-	cfg := s.runConfig()
-	worker := &rpcRunWorker{done: make(chan struct{}), cancel: cancel}
 	s.mu.Lock()
 	select {
 	case <-s.shutdown:
 		s.mu.Unlock()
+		s.shellStateMu.Unlock()
 		cancel()
 		out := rpcErr(cmd.ID, "prompt", "Server is shutting down.")
 		return &out
@@ -489,25 +560,28 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 	}
 	s.run, s.running = worker, true
 	s.mu.Unlock()
+	s.shellStateMu.Unlock()
 	s.userMessage(text)
 	go func() {
-		err := s.loop.Submit(ctx, text, cfg)
-		s.sweepDurable()
-		// The terminal frame goes out before ownership clears: a prompt
-		// admitted in between lands in the settling window above and is
-		// refused retryably instead of queueing into a spent run.
-		if err != nil && ctx.Err() == nil {
-			s.emit(map[string]any{"type": "extension_error", "error": err.Error()})
+		if ctx.Err() == nil {
+			err := s.loop.Submit(ctx, text, cfg)
+			s.sweepDurable()
+			if err != nil && ctx.Err() == nil {
+				s.emit(map[string]any{"type": "extension_error", "error": err.Error()})
+			}
 		}
 		s.emit(map[string]any{"type": "agent_settled", "aborted": ctx.Err() != nil})
-		s.mu.Lock()
-		if s.run == worker {
-			s.running = false
-		}
-		s.streamOpen, s.toolIndex = false, 0
-		s.mu.Unlock()
-		close(worker.done)
+		// Publish the terminal frame before allowing a new prompt. Hold the
+		// shell boundary fence until the deferred appends are decided.
+		s.shellStateMu.Lock()
+		s.drainShellQueueLocked()
 		cancel()
+		s.mu.Lock()
+		s.run, s.running = nil, false
+		s.streamOpen, s.toolIndex = false, 0
+		close(worker.done)
+		s.mu.Unlock()
+		s.shellStateMu.Unlock()
 	}()
 	out := rpcOK(cmd.ID, "prompt", map[string]any{"disposition": "started"})
 	return &out
@@ -575,6 +649,12 @@ func rpcAvailableModels(r *runtime) []rpcModel {
 // setModel switches the provider configuration synchronously: the command
 // loop is already serialized, so no preparation worker is needed.
 func (s *rpcRunner) setModel(cmd rpcCommand) *rpcResponse {
+	s.shellStateMu.Lock()
+	defer s.shellStateMu.Unlock()
+	if s.shellActive() {
+		out := rpcErr(cmd.ID, "set_model", "Cannot change model while a shell command is unsettled.")
+		return &out
+	}
 	if s.isRunning() || s.isCompacting() || s.pendingCount() > 0 {
 		out := rpcErr(cmd.ID, "set_model", "Cannot change model while a run is active or queued")
 		return &out
@@ -624,6 +704,12 @@ func (s *rpcRunner) setModel(cmd rpcCommand) *rpcResponse {
 // setThinking changes the level for the live model. Thinking is per-request
 // state, so no provider rebuild is needed.
 func (s *rpcRunner) setThinking(cmd rpcCommand) *rpcResponse {
+	s.shellStateMu.Lock()
+	defer s.shellStateMu.Unlock()
+	if s.shellActive() {
+		out := rpcErr(cmd.ID, "set_thinking_level", "Cannot change thinking level while a shell command is unsettled.")
+		return &out
+	}
 	if s.isRunning() || s.isCompacting() {
 		out := rpcErr(cmd.ID, "set_thinking_level", "Cannot change thinking level while a run is active")
 		return &out
@@ -659,6 +745,12 @@ func (s *rpcRunner) setThinking(cmd rpcCommand) *rpcResponse {
 // before it. A compact admitted mid-run cancels that run first and the
 // worker waits for it; the interrupted prompt is not replayed.
 func (s *rpcRunner) compact(cmd rpcCommand) *rpcResponse {
+	s.shellStateMu.Lock()
+	defer s.shellStateMu.Unlock()
+	if s.shellActive() {
+		out := rpcErr(cmd.ID, "compact", "Cannot compact while a shell command is unsettled.")
+		return &out
+	}
 	// Capture the response ID and the starting configuration before the
 	// worker launches; the command value does not outlive admission.
 	var id *string
@@ -777,7 +869,7 @@ func (s *rpcRunner) sessionStats(cmd rpcCommand) *rpcResponse {
 
 // runRPCLoop reads commands until stdin ends. Commands run sequentially;
 // malformed input answers pi's parse error and never kills the session.
-func (s *rpcRunner) runLoop(stdin io.Reader) {
+func (s *rpcRunner) runLoop(stdin io.Reader) error {
 	sc := bufio.NewScanner(stdin)
 	sc.Buffer(make([]byte, 64*1024), rpcScannerBuffer)
 	split := func(data []byte, atEOF bool) (int, []byte, error) {
@@ -790,7 +882,9 @@ func (s *rpcRunner) runLoop(stdin io.Reader) {
 				return i + 1, line, nil
 			}
 		}
-		if atEOF && len(data) > 0 {
+		// Scanner sets atEOF on read failures too. Only clean EOF may
+		// terminate a command that has no newline delimiter.
+		if atEOF && len(data) > 0 && sc.Err() == nil {
 			line := data
 			if len(line) > 0 && line[len(line)-1] == '\r' {
 				line = line[:len(line)-1]
@@ -801,6 +895,14 @@ func (s *rpcRunner) runLoop(stdin io.Reader) {
 	}
 	sc.Split(split)
 	for sc.Scan() {
+		if s.outputFailed.Load() {
+			return nil
+		}
+		select {
+		case <-s.shutdown:
+			return nil
+		default:
+		}
 		line := sc.Bytes()
 		if len(bytesTrimSpace(line)) == 0 {
 			continue
@@ -814,6 +916,10 @@ func (s *rpcRunner) runLoop(stdin io.Reader) {
 			s.emit(resp)
 		}
 	}
+	if err := sc.Err(); err != nil && !s.outputFailed.Load() {
+		return err
+	}
+	return nil
 }
 
 func bytesTrimSpace(b []byte) []byte {
