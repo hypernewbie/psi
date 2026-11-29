@@ -485,6 +485,7 @@ MCP tools appear from $PI_AGENT_DIR/mcp.json and trusted .pi/mcp.json; this laye
 MCP management: psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
                 psi mcp add --scope user|project --transport http <name> <url>
                 psi mcp remove --scope user|project <name>
+Use --name=<name> in place of the positional name if it begins with a hyphen.
 /mcp add and /mcp remove manage servers in the interactive panel.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
@@ -3810,20 +3811,15 @@ func (r *runtime) repl(console *terminal.Console) error {
 			case result.session != r.store.Header().ID || result.cwd != r.store.Cwd() || result.manager != r.mcpManager():
 				notice(terminal.NoticeInfo, "Saved, not activated: the session changed before the edit completed.")
 			default:
-				remaining := result.remainingScope
 				if result.scope == "project" && !r.projectMCPTrusted() {
-					message := "Saved, not activated: this project is not trusted."
-					if remaining != "" {
-						message += " Effective " + remaining + " scope entry " + result.name + " remains."
-					}
-					notice(terminal.NoticeInfo, message)
+					notice(terminal.NoticeInfo, "Saved, not activated: this project is not trusted.")
 				} else {
-					result.manager.ReloadManagement(r.mcpInput())
-					message := "Saved. MCP live configuration is updating; use /mcp to check connection status."
-					if result.remove && remaining != "" {
-						message += " Effective " + remaining + " scope entry " + result.name + " remains."
+					if result.remove {
+						result.manager.ReloadAfterRemoval(r.mcpInput(), result.scope, result.name)
+					} else {
+						result.manager.ReloadManagement(r.mcpInput())
 					}
-					notice(terminal.NoticeInfo, message)
+					notice(terminal.NoticeInfo, "Saved. MCP live configuration is updating; use /mcp to check connection status.")
 				}
 			}
 			r.draw(console)

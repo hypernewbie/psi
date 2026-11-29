@@ -110,9 +110,9 @@ func dequeueManagementTestReload(t *testing.T, manager *Manager) reloadRequest {
 func TestMCPConfigEditRejectsReplacedTarget(t *testing.T) {
 	dir := t.TempDir()
 	path := writeTestFile(t, dir, "mcp.json", `{"mcpServers":{}}`)
-	before, mode, targetInfo, exists, err := readEditTarget(path)
-	if err != nil || !exists {
-		t.Fatalf("read target = exists %v, err %v", exists, err)
+	before, err := readEditTarget(path, true)
+	if err != nil || before.info == nil {
+		t.Fatalf("read target = exists %v, err %v", before.info != nil, err)
 	}
 	parentInfo, err := os.Lstat(dir)
 	if err != nil {
@@ -122,12 +122,12 @@ func TestMCPConfigEditRejectsReplacedTarget(t *testing.T) {
 	if err := os.Rename(path, backup); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, before, mode); err != nil {
+	if err := os.WriteFile(path, before.data, before.info.Mode().Perm()); err != nil {
 		t.Fatal(err)
 	}
-	err = writeEditedConfig(path, dir, parentInfo, targetInfo, before, true, mode, []byte(`{"mcpServers":{"new":{"command":"fixture"}}}`), func() bool { return true })
+	err = writeEditedConfig(path, dir, parentInfo, before, []byte(`{"mcpServers":{"new":{"command":"fixture"}}}`), func() bool { return true })
 	if err == nil {
 		t.Fatal("replacement with identical bytes was accepted")
 	}
-	assertFileBytes(t, path, before)
+	assertFileBytes(t, path, before.data)
 }

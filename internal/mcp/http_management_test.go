@@ -75,7 +75,7 @@ func TestManagerHTTPManagementRemoval(t *testing.T) {
 		if err := RemoveServer(context.Background(), path, "pending"); err != nil {
 			t.Fatal(err)
 		}
-		manager.ReloadManagement(input)
+		manager.ReloadAfterRemoval(input, "user", "pending")
 		awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
 			return len(snapshot.Servers) == 0 && len(snapshot.Tools) == 0
 		})
@@ -124,7 +124,8 @@ func TestManagerHTTPManagementRemoval(t *testing.T) {
 
 		dir := t.TempDir()
 		path := filepath.Join(dir, "mcp.json")
-		input := Input{UserPath: path, Cwd: dir, ReadAvailable: true}
+		projectPath := filepath.Join(dir, "project-mcp.json")
+		input := Input{UserPath: path, ProjectPath: projectPath, ProjectTrusted: true, Cwd: dir, ReadAvailable: true}
 		data, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
 			"delete":  map[string]any{"url": deleteServer.URL, "exposure": "direct", "timeout": 10},
 			"healthy": map[string]any{"url": healthyHTTP.URL, "exposure": "direct", "timeout": 10},
@@ -150,14 +151,25 @@ func TestManagerHTTPManagementRemoval(t *testing.T) {
 			t.Fatal("healthy sibling tool missing before removal")
 		}
 
+		removedTool, ok := initial.Find("mcp__delete__echo")
+		if !ok {
+			t.Fatal("tool missing before removal")
+		}
+		// An unrelated malformed config must not keep this route callable.
+		writeTestFile(t, dir, "project-mcp.json", `{"mcpServers":`)
 		if err := RemoveServer(context.Background(), path, "delete"); err != nil {
 			t.Fatal(err)
 		}
-		manager.ReloadManagement(input)
-		awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
-			_, badTool := snapshot.Find("mcp__delete__echo")
-			return !badTool && hasReadyMCPTool(snapshot, "mcp__healthy__echo")
+		manager.ReloadAfterRemoval(input, "user", "delete")
+		snapshot := awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
+			return snapshot.ReloadError != ""
 		})
+		if _, found := snapshot.Find(removedTool.Name); found || snapshot.ReloadError != "json" {
+			t.Fatalf("malformed reload left the removed route or lost the diagnostic: %+v", snapshot)
+		}
+		if result := manager.Call(t.Context(), removedTool, tools.Invocation{Name: removedTool.Name}); !result.IsError || len(result.Content) != 1 || result.Content[0].Text != "MCP tool delete/echo is unavailable (stale)" {
+			t.Fatalf("removed route after malformed reload = %+v", result)
+		}
 
 		select {
 		case <-deleteEntered:

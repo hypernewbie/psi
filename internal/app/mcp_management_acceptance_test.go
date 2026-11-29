@@ -309,6 +309,58 @@ func TestActualAppMCPManagementHTTP(t *testing.T) {
 	q.finish()
 }
 
+func TestActualAppMCPManagementRemovalOnReloadError(t *testing.T) {
+	if *reviewBinary == "" {
+		t.Skip("requires -psi-test-binary for the delivered executable")
+	}
+	base := t.TempDir()
+	home, agentDir, work, tmp := filepath.Join(base, "home"), filepath.Join(base, "agent"), filepath.Join(base, "work"), filepath.Join(base, "tmp")
+	for _, dir := range []string{home, agentDir, filepath.Join(work, ".pi"), tmp} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider := newMCPManagementProvider()
+	providerServer := httptest.NewServer(provider)
+	t.Cleanup(providerServer.Close)
+	writeMCPManagementProfile(t, agentDir, providerServer.URL)
+	fixture, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := exec.Command(*reviewBinary, "mcp", "add", "--scope", "user", "--transport", "stdio", "demo", "--", fixture,
+		"-test.run=^TestMCPManagementStdioFixture$", "--", mcpManagementFixtureArgument)
+	add.Dir, add.Env = work, managementTestEnv(home, agentDir, tmp)
+	if output, err := add.CombinedOutput(); err != nil {
+		t.Fatalf("CLI add failed: %v: %s", err, output)
+	}
+	projectConfig := filepath.Join(work, ".pi", "mcp.json")
+	writeAppFile(t, projectConfig, `{"mcpServers":{}}`)
+	q := startManagementPTY(t, home, work, agentDir, tmp, "--allow-project", "--no-context-files", "--no-skills", "--no-themes", "--no-session")
+	q.prompt()
+	managementTurn(t, q, provider.requests, true)
+	writeAppFile(t, projectConfig, `{"mcpServers":`)
+	panelRemoveMCP(t, q, "user", "demo")
+	managementTurn(t, q, provider.requests, false)
+
+	// Status is a query, not a notification. Observe successive queries until
+	// the worker settles; do not assume it ran before the save notice.
+	watchdog := time.NewTimer(8 * time.Second)
+	defer watchdog.Stop()
+	for !strings.Contains(q.screen.Text(), "mcp: reload error (json)") {
+		select {
+		case <-watchdog.C:
+			t.Fatalf("expected MCP reload diagnostic: %s", q.screen.Text())
+		default:
+		}
+		q.write("/mcp\r")
+		q.wait("mcp: no servers configured")
+		q.prompt()
+	}
+	q.write("/quit\r")
+	q.finish()
+}
+
 func writeMCPManagementProfile(t *testing.T, agentDir, providerURL string) {
 	t.Helper()
 	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","compaction":{"enabled":false}}`)
@@ -430,12 +482,19 @@ func managementTurnExpect(t *testing.T, q *reviewPTY, requests <-chan mcpManagem
 	if wantTool {
 		attempts = 20 // bounded acceptance-only readiness polling
 	}
+	watchdog := time.NewTimer(15 * time.Second)
+	defer watchdog.Stop()
 	for attempt := 0; attempt < attempts; attempt++ {
 		q.write("run MCP management check\r")
 		var declared bool
 		var result string
 		for {
-			request := <-requests
+			var request mcpManagementRequest
+			select {
+			case request = <-requests:
+			case <-watchdog.C:
+				t.Fatal("provider did not complete the MCP management turn")
+			}
 			if request.result != "" {
 				result = request.result
 				break

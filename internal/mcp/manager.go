@@ -307,6 +307,25 @@ func (m *Manager) ReloadManagement(input Input) {
 	m.reload(input, true)
 }
 
+// ReloadAfterRemoval retires the removed definition before reading either scope.
+// A malformed sibling file must not keep that definition alive. A valid reload
+// can still discover a same-name definition from the other scope.
+func (m *Manager) ReloadAfterRemoval(input Input, scope, name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return
+	}
+	m.input = input
+	if state := m.servers[name]; state != nil && state.cfg.Source == scope {
+		m.withdrawLocked(state, "")
+		delete(m.servers, name)
+		m.order = slices.DeleteFunc(m.order, func(candidate string) bool { return candidate == name })
+		m.publishLocked()
+	}
+	m.enqueueReloadLocked(true)
+}
+
 func (m *Manager) reload(input Input, management bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

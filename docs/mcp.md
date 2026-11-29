@@ -247,24 +247,29 @@ remain separate literal arguments; Psi does not invoke a shell to parse them.
 The HTTP form saves a Streamable HTTP URL. CLI success means the file was saved,
 not that the server is reachable or ready. Add rejects exact or tool-namespace
 name collisions in the selected scope, such as `local-api` and `local_api`.
-Remove deletes only that scope's entry. A same-name server in the other scope
-may remain effective. Management refuses to read or edit a symlinked config
-file.
+For a name that begins with a hyphen, use `--name=-demo` instead of the
+positional name. Remove deletes only the entry in the selected scope. A
+same-name server in the other scope may remain effective. Management refuses
+to read or edit a symlinked config file. It refuses to replace an existing
+file if it cannot verify that the replacement preserves its access controls.
 
 In the interactive app, use `/mcp add` or `/mcp remove`. Select the scope and
 follow the prompts. Enter one stdio argument per prompt or enter the HTTP URL.
-Remove requires confirmation. Saving applies the change to the live manager
-when policy permits. Untrusted project edits save without activation and do
-not grant trust. A panel edit keeps unchanged servers' routes and retry
-budgets. If a `/reload` is already pending, the full reload still applies to
-the latest config. `/mcp` continues to show status; use `/reload` for manual
-file changes.
+Remove requires confirmation. Enlarge the terminal if the picker cannot
+show a selection. Untrusted project edits save without activation and do not
+grant trust. In the current session, removal withdraws the selected scope's
+live server before the background reload. A reload error does not restore
+that server. Check `/mcp` for the error or for a same-name server from the
+other scope. A panel edit keeps unchanged servers' routes and retry budgets.
+If a full `/reload` is already pending, it still applies to the latest config.
+Use `/reload` for manual file changes.
 
 `--no-mcp` skips MCP config reads, interpolation, process start, network
 requests, and tool declarations. MCP management is unavailable in that run.
 
 `/reload` re-reads MCP configuration in the background. A malformed file keeps
-the previous accepted config. An invalid entry is withdrawn, not silently run
+the previous accepted config, except for a server already withdrawn by an
+interactive removal. An invalid entry is withdrawn, not silently run
 with its old definition. A failed re-list keeps the last good catalog and
 reports a refresh warning. Tool-list notifications received during discovery
 remain queued. Refresh attempts are coalesced and rate-limited to one per

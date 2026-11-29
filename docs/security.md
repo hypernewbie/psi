@@ -43,10 +43,13 @@ MCP servers are separate programs or network endpoints. psi does not sandbox
 them. A stdio server receives only its resolved configured `env` values; it
 does not inherit psi's environment. On Windows, Go may add psi's `SYSTEMROOT`
 when the configured environment omits it. A trusted project can still start a
-server that reads any files available to the psi process. The interactive panel masks typed fields and does not add them to
-chat or session history. CLI arguments are not masked and may appear in shell
-history or process listings. Saved commands, arguments, and URLs remain in the
-selected JSON config file; use file permissions appropriate for those values.
+server that reads any files available to the psi process. The interactive
+panel masks typed fields and does not add them to chat or session history.
+CLI arguments are not masked and may appear in shell history or process
+listings. Saved commands, arguments, and URLs remain in the selected JSON
+config file. Use file permissions appropriate for those values. When editing
+an existing file, management refuses the replacement if it cannot verify
+that ownership, permissions, and supported access controls match.
 Saving a project MCP file does not grant trust. It can activate the server only
 when the existing project trust policy permits it.
 

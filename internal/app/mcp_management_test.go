@@ -1,17 +1,21 @@
 package app
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hypernewbie/psi/internal/mcp"
 )
 
 func TestMCPManagementHelpIsVisible(t *testing.T) {
 	help := helpText("test")
-	for _, want := range []string{"psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp add and /mcp remove"} {
+	for _, want := range []string{"psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp add and /mcp remove", "Use --name=<name>"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help text missing %q", want)
 		}
@@ -25,7 +29,7 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	if err := os.Mkdir(cwd, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo", "--", "/fixture/server", "--literal", "two words"}
+	args := []string{"mcp", "add", "--scope", "user", "--transport", "stdio", "--name=-demo", "--", "/fixture/server", "--literal", "two words"}
 	handled, err := runMCPManagementCLI(args, cwd, agentDir)
 	if !handled || err != nil {
 		t.Fatalf("add handled=%v err=%v", handled, err)
@@ -35,10 +39,10 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Servers) != 1 || cfg.Servers[0].Command != "/fixture/server" || len(cfg.Servers[0].Args) != 2 || cfg.Servers[0].Args[0] != "--literal" || cfg.Servers[0].Args[1] != "two words" {
+	if len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-demo" || cfg.Servers[0].Command != "/fixture/server" || len(cfg.Servers[0].Args) != 2 || cfg.Servers[0].Args[0] != "--literal" || cfg.Servers[0].Args[1] != "two words" {
 		t.Fatalf("saved server = %+v", cfg.Servers)
 	}
-	handled, err = runMCPManagementCLI([]string{"mcp", "remove", "--scope=user", "demo"}, cwd, agentDir)
+	handled, err = runMCPManagementCLI([]string{"mcp", "remove", "--scope=user", "--name=-demo"}, cwd, agentDir)
 	if !handled || err != nil {
 		t.Fatalf("remove handled=%v err=%v", handled, err)
 	}
@@ -48,6 +52,15 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	}
 	if len(cfg.Servers) != 0 {
 		t.Fatalf("servers after remove = %+v", cfg.Servers)
+	}
+	const endpoint = "https://example.test/mcp"
+	handled, err = runMCPManagementCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--name=-http", endpoint}, cwd, agentDir)
+	if !handled || err != nil {
+		t.Fatalf("HTTP add handled=%v err=%v", handled, err)
+	}
+	cfg, err = mcp.LoadConfig(path, "", false)
+	if err != nil || len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-http" || cfg.Servers[0].URL != endpoint {
+		t.Fatalf("saved HTTP config = %+v, err = %v", cfg, err)
 	}
 }
 
@@ -59,6 +72,7 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 		{"mcp", "remove", "--scope", "user", "demo", "--no-mcp"},
 		{"mcp", "remove", "--scope", "user", "demo", "--headers=" + privateArgument},
 		{"mcp", "remove", "--scope", "user", "demo", "--transport="},
+		{"mcp", "remove", "--scope", "user", "--name=demo", "other"},
 		{"mcp", "add", "--scope=", "--scope=user", "--transport", "stdio", "demo", "--", "fixture"},
 	} {
 		agentDir := filepath.Join(t.TempDir(), "agent")
@@ -76,4 +90,40 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 	if handled, err := runMCPManagementCLI([]string{"--", "mcp", "add"}, t.TempDir(), t.TempDir()); handled || err != nil {
 		t.Fatalf("prompt escape handled=%v err=%v", handled, err)
 	}
+}
+
+func TestMCPRemovalPickerShowsTheSelectedServer(t *testing.T) {
+	r := testRuntime(t)
+	path := filepath.Join(r.agentDir, "mcp.json")
+	// More entries than the fixed-height console can display. Disable the
+	// fixtures so the test needs no servers or network activity.
+	const entries = 32
+	servers := make(map[string]any, entries)
+	for i := range entries {
+		servers[fmt.Sprintf("demo-%02d", i)] = map[string]any{"command": "fixture", "enabled": false}
+	}
+	data, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, path, string(data))
+	r.startMCP()
+	t.Cleanup(func() { r.waitMCP(5 * time.Second) })
+	_, out, send, finish := startBumpREPL(t, r)
+	send("/mcp remove\r")
+	waitAppOutput(t, out, "MCP configuration scope")
+	send("\r")
+	waitAppOutput(t, out, "Remove MCP server from user scope")
+	send(strings.Repeat("\x1b[6~", 7)) // Page Down, clamped at the last entry.
+	waitAppOutput(t, out, "demo-31")
+	send("\r")
+	waitAppOutput(t, out, "Remove demo-31?")
+	send("\x1b[A\r")
+	waitAppOutput(t, out, "Saved. MCP live configuration is updating")
+	names, err := mcp.ConfigServerNames(path)
+	if err != nil || len(names) != entries-1 || slices.Contains(names, "demo-31") {
+		t.Fatalf("remove after navigating the clipped list: names=%v err=%v", names, err)
+	}
+	send("/quit\r")
+	finish()
 }

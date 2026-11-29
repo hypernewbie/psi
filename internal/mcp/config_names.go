@@ -4,16 +4,19 @@ import (
 	"fmt"
 	"os"
 	"sort"
+
+	"github.com/hypernewbie/psi/internal/secretmem"
 )
 
 // ConfigServerNames reads only server names for a management picker. It does
 // not expose stored transport values or apply project trust policy.
 func ConfigServerNames(path string) ([]string, error) {
-	data, _, _, exists, err := readEditTarget(path)
-	if err != nil || !exists {
+	target, err := readEditTarget(path, false)
+	if err != nil || target.info == nil {
 		return nil, err
 	}
-	root, err := parseEditableConfig(data)
+	defer secretmem.Wipe(target.data)
+	root, err := parseEditableConfig(target.data)
 	if err != nil {
 		return nil, err
 	}

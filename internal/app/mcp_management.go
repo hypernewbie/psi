@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,25 +18,26 @@ import (
 const mcpManagementUsage = `usage:
   psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
   psi mcp add --scope user|project --transport http <name> <url>
-  psi mcp remove --scope user|project <name>`
+  psi mcp remove --scope user|project <name>
+Use --name=<name> in place of the positional name if it begins with a hyphen.`
 
 type mcpManagementFlags struct {
 	scope     string
 	transport string
+	name      string
 	position  []string
 	command   []string
 	hasDash   bool
 }
 
 type mcpManagementResult struct {
-	manager        *mcp.Manager
-	session        string
-	cwd            string
-	scope          string
-	name           string
-	remove         bool
-	remainingScope string
-	err            error
+	manager *mcp.Manager
+	session string
+	cwd     string
+	scope   string
+	name    string
+	remove  bool
+	err     error
 }
 
 func isMCPManagementCommand(args []string) bool {
@@ -55,6 +57,9 @@ func runMCPManagementCLI(args []string, cwd, agentDir string) (bool, error) {
 	}
 	if parsed.scope != "user" && parsed.scope != "project" {
 		return true, fmt.Errorf("--scope must be user or project\n%s", mcpManagementUsage)
+	}
+	if parsed.name != "" {
+		parsed.position = append([]string{parsed.name}, parsed.position...)
 	}
 	if err := validateMCPManagementArgs(subcommand, parsed); err != nil {
 		return true, err
@@ -133,6 +138,8 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 			destination = &parsed.scope
 		case "--transport":
 			destination = &parsed.transport
+		case "--name":
+			destination = &parsed.name
 		default:
 			// Do not print an unrecognized token: it may contain a value.
 			return parsed, fmt.Errorf("unknown MCP management option")
@@ -217,10 +224,20 @@ func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
 		fmt.Fprintln(out, "MCP management edit already in progress.")
 		return false, nil
 	}
+	var err error
 	if parts[0] == "add" {
-		return false, r.addMCPFromPanel(out)
+		err = r.addMCPFromPanel(out)
+	} else {
+		err = r.removeMCPFromPanel(out)
 	}
-	return false, r.removeMCPFromPanel(out)
+	if errors.Is(err, errTerminalShutdown) {
+		return true, nil
+	}
+	return false, err
+}
+
+func (r *runtime) chooseMCPOption(picker *terminal.ChoicePicker) (int, bool, error) {
+	return runChoicePickerWithViewport(r.lifecycle.console, r.lifecycle, picker, true)
 }
 
 func (r *runtime) chooseMCPScope() (string, bool, error) {
@@ -228,7 +245,7 @@ func (r *runtime) chooseMCPScope() (string, bool, error) {
 		{Label: "user — available in all projects"},
 		{Label: "project — saved in this project's .pi directory"},
 	}}
-	selected, cancelled, err := runChoicePicker(r.lifecycle.console, r.lifecycle, picker)
+	selected, cancelled, err := r.chooseMCPOption(picker)
 	if err != nil || cancelled {
 		return "", false, err
 	}
@@ -254,7 +271,7 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 		return nil
 	}
 	transportPicker := &terminal.ChoicePicker{Title: "MCP transport", Options: []terminal.ChoiceOption{{Label: "stdio"}, {Label: "HTTP"}}}
-	selected, cancelled, err := runChoicePicker(r.lifecycle.console, r.lifecycle, transportPicker)
+	selected, cancelled, err := r.chooseMCPOption(transportPicker)
 	if err != nil || cancelled {
 		return err
 	}
@@ -274,7 +291,7 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 		}
 		for {
 			picker := &terminal.ChoicePicker{Title: "Stdio arguments", Options: []terminal.ChoiceOption{{Label: "Add one argument"}, {Label: "Finish and save"}}, Selected: 1}
-			choice, cancelled, err := runChoicePicker(r.lifecycle.console, r.lifecycle, picker)
+			choice, cancelled, err := r.chooseMCPOption(picker)
 			if err != nil || cancelled {
 				return err
 			}
@@ -322,13 +339,13 @@ func (r *runtime) removeMCPFromPanel(out io.Writer) error {
 		options[i] = terminal.ChoiceOption{Label: terminal.Sanitize(name)}
 	}
 	picker := &terminal.ChoicePicker{Title: "Remove MCP server from " + scope + " scope", Options: options}
-	selected, cancelled, err := runChoicePicker(r.lifecycle.console, r.lifecycle, picker)
+	selected, cancelled, err := r.chooseMCPOption(picker)
 	if err != nil || cancelled || selected < 0 || selected >= len(names) {
 		return err
 	}
 	name := names[selected]
 	confirm := &terminal.ChoicePicker{Title: "Remove " + terminal.Sanitize(name) + "?", Options: []terminal.ChoiceOption{{Label: "Remove"}, {Label: "Cancel", Current: true}}, Selected: 1}
-	choice, cancelled, err := runChoicePicker(r.lifecycle.console, r.lifecycle, confirm)
+	choice, cancelled, err := r.chooseMCPOption(confirm)
 	if err != nil || cancelled || choice != 0 {
 		return err
 	}
@@ -353,7 +370,6 @@ func (r *runtime) startMCPManagementEdit(scope, name string, server mcp.Server, 
 		return fmt.Errorf("MCP is not available in this session")
 	}
 	result := mcpManagementResult{manager: manager, session: r.store.Header().ID, cwd: r.store.Cwd(), scope: scope, name: name, remove: remove}
-	input := r.mcpInput()
 	results := r.mcpEditResults
 	r.mcpEditPending = true
 	go func() {
@@ -362,27 +378,9 @@ func (r *runtime) startMCPManagementEdit(scope, name string, server mcp.Server, 
 		} else {
 			result.err = mcp.AddServer(context.Background(), path, server)
 		}
-		// Resolve any fallback on the worker too. Config reads must not
-		// delay the REPL's input and event processing.
-		if result.err == nil && (remove || scope == "project" && !input.ProjectTrusted) {
-			result.remainingScope = remainingMCPEntryScope(input, name)
-		}
 		results <- result
 	}()
 	return nil
-}
-
-func remainingMCPEntryScope(input mcp.Input, name string) string {
-	config, err := mcp.LoadConfig(input.UserPath, input.ProjectPath, input.ProjectTrusted)
-	if err != nil || config == nil {
-		return ""
-	}
-	for _, server := range config.Servers {
-		if server.Name == name {
-			return server.Source
-		}
-	}
-	return ""
 }
 
 func readMCPSecretField(console *terminal.Console, lifecycle *terminalLifecycle, title string) ([]byte, bool, error) {
@@ -395,6 +393,9 @@ func readMCPSecretField(console *terminal.Console, lifecycle *terminalLifecycle,
 		console.Draw()
 	}()
 	for {
+		if err := console.Err(); err != nil {
+			return nil, false, err
+		}
 		select {
 		case input, ok := <-console.Inputs:
 			if !ok {

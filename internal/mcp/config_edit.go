@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/hypernewbie/psi/internal/lockfile"
+	"github.com/hypernewbie/psi/internal/secretmem"
 )
 
 // AddServer writes one validated server definition to a single mcp.json file.
@@ -103,16 +104,17 @@ func editServerConfigWithOptions(ctx context.Context, path, name string, entry *
 	}
 	defer unlock()
 
-	before, mode, targetInfo, exists, err := readEditTarget(absolute)
+	before, err := readEditTarget(absolute, true)
 	if err != nil {
 		return err
 	}
-	if !exists && remove {
+	defer secretmem.Wipe(before.data)
+	if before.info == nil && remove {
 		return configErr("missing", "MCP server entry does not exist")
 	}
 	root := &jsonValue{kind: jsonObject}
-	if exists {
-		root, err = parseEditableConfig(before)
+	if before.info != nil {
+		root, err = parseEditableConfig(before.data)
 		if err != nil {
 			return err
 		}
@@ -148,17 +150,15 @@ func editServerConfigWithOptions(ctx context.Context, path, name string, entry *
 	if serversIndex < 0 {
 		root.members = append(root.members, jsonMember{key: "mcpServers", value: servers})
 	}
-	output := append(encodeJSON(root), '\n')
+	output := encodeJSON(root)
+	defer secretmem.Wipe(output)
 	if len(output) > maxConfigBytes {
 		return errLimit("MCP config file")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := writeEditedConfig(absolute, parent, parentInfo, targetInfo, before, exists, mode, output, valid); err != nil {
-		return err
-	}
-	return nil
+	return writeEditedConfig(absolute, parent, parentInfo, before, output, valid)
 }
 
 func parseEditableConfig(data []byte) (*jsonValue, error) {
@@ -185,6 +185,7 @@ func memberIndex(value *jsonValue, name string) int {
 func encodeJSON(value *jsonValue) []byte {
 	var out bytes.Buffer
 	writeJSONValue(&out, value)
+	out.WriteByte('\n')
 	return out.Bytes()
 }
 
@@ -244,61 +245,118 @@ func hasDuplicateJSONValue(value *jsonValue) bool {
 	return false
 }
 
-func readEditTarget(path string) ([]byte, os.FileMode, os.FileInfo, bool, error) {
+type configEditTarget struct {
+	info   os.FileInfo
+	access string
+	data   []byte
+}
+
+func openEditTarget(path string) (*os.File, os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil, false, nil
+		return nil, nil, nil
 	}
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, 0, nil, false, configErr("io", "MCP config target is not a regular file")
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, nil, configErr("io", "MCP config target is not a regular file")
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, 0, nil, false, configErr("io", "cannot read MCP config")
+		return nil, nil, configErr("io", "cannot read MCP config")
+	}
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		file.Close()
+		return nil, nil, configErr("io", "MCP config target changed while opening")
+	}
+	return file, opened, nil
+}
+
+// readEditTarget transfers ownership of its data buffer to the caller.
+func readEditTarget(path string, inspectAccess bool) (configEditTarget, error) {
+	file, info, err := openEditTarget(path)
+	if err != nil || file == nil {
+		return configEditTarget{}, err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return nil, 0, nil, false, configErr("io", "MCP config target changed while opening")
+	target := configEditTarget{info: info}
+	if inspectAccess {
+		target.access, err = configAccessMetadata(file, info)
+		if err != nil {
+			return configEditTarget{}, configAccessError()
+		}
 	}
-	data, err := readBounded(file, maxConfigBytes)
+	target.data, err = readBounded(file, maxConfigBytes)
 	if err != nil {
 		if ErrorClass(err) == "limit" {
-			return nil, 0, nil, false, err
+			return configEditTarget{}, err
 		}
-		return nil, 0, nil, false, configErr("io", "cannot read MCP config")
+		return configEditTarget{}, configErr("io", "cannot read MCP config")
 	}
-	if len(data) == 0 {
-		return nil, 0, nil, false, configErr("json", "MCP config is empty")
+	if len(target.data) == 0 {
+		return configEditTarget{}, configErr("json", "MCP config is empty")
 	}
-	return data, info.Mode().Perm(), info, true, nil
+	return target, nil
 }
 
-func sameFileIdentity(expected, actual os.FileInfo, existed bool) bool {
-	if !existed {
-		return actual == nil
-	}
-	return expected != nil && actual != nil && os.SameFile(expected, actual)
+func configAccessError() error {
+	return configErr("access", "cannot preserve MCP config access controls; refusing to write")
 }
 
-// writeEditedConfig stages beside the target and checks the lease, parent, file
-// identity, and bytes before replacement. A non-cooperating writer can still
-// race after the final path check; the lock does not make that check atomic.
-func writeEditedConfig(path, parent string, parentInfo, targetInfo os.FileInfo, before []byte, existed bool, mode os.FileMode, output []byte, valid func() bool) error {
-	currentParent, err := os.Lstat(parent)
-	if err != nil || currentParent.Mode()&os.ModeSymlink != 0 || !os.SameFile(parentInfo, currentParent) {
+func (before configEditTarget) recheck(path string) error {
+	current, err := readEditTarget(path, true)
+	defer secretmem.Wipe(current.data)
+	if ErrorClass(err) == "access" {
+		return err
+	}
+	if err != nil || (before.info == nil) != (current.info == nil) {
+		return configErr("changed", "MCP config changed; refusing to write")
+	}
+	if before.info != nil {
+		if !os.SameFile(before.info, current.info) || !bytes.Equal(current.data, before.data) {
+			return configErr("changed", "MCP config changed; refusing to write")
+		}
+		if current.info.Mode() != before.info.Mode() || current.access != before.access {
+			return configAccessError()
+		}
+	}
+	return nil
+}
+
+func (before configEditTarget) checkStage(file *os.File, info os.FileInfo) error {
+	if before.info == nil {
+		return nil
+	}
+	access, err := configAccessMetadata(file, info)
+	if err != nil || before.info.Mode() != info.Mode() || before.access != access {
+		return configAccessError()
+	}
+	return nil
+}
+
+func checkEditParent(path string, expected os.FileInfo) error {
+	current, err := os.Lstat(path)
+	if err != nil || !current.IsDir() || !os.SameFile(expected, current) {
 		return configErr("io", "MCP config directory changed; refusing to write")
 	}
-	current, currentMode, currentInfo, currentExists, err := readEditTarget(path)
-	if err != nil || currentExists != existed || currentMode != mode || !sameFileIdentity(targetInfo, currentInfo, existed) || !bytes.Equal(current, before) {
-		return configErr("changed", "MCP config changed; refusing to write")
+	return nil
+}
+
+// writeEditedConfig checks access before the stage receives any bytes, then
+// rechecks access, the lease, and file identities before replacement. The lock
+// does not make these checks atomic against non-cooperating writers.
+func writeEditedConfig(path, parent string, parentInfo os.FileInfo, before configEditTarget, output []byte, valid func() bool) error {
+	if err := checkEditParent(parent, parentInfo); err != nil {
+		return err
+	}
+	if err := before.recheck(path); err != nil {
+		return err
 	}
 	if !valid() {
 		return configErr("lock", "MCP config lock changed; refusing to write")
 	}
-	stageMode := mode
-	if !existed {
-		stageMode = 0o600
+	stageMode := os.FileMode(0o600)
+	if before.info != nil {
+		stageMode = before.info.Mode().Perm()
 	}
 	temp, err := os.CreateTemp(parent, ".psi-mcp-*")
 	if err != nil {
@@ -306,28 +364,43 @@ func writeEditedConfig(path, parent string, parentInfo, targetInfo os.FileInfo, 
 	}
 	tempName := temp.Name()
 	defer os.Remove(tempName)
+	defer temp.Close()
 	if err := temp.Chmod(stageMode); err != nil {
-		temp.Close()
 		return configErr("io", "cannot set MCP config permissions")
 	}
+	stageInfo, err := temp.Stat()
+	if err != nil {
+		return configErr("io", "cannot inspect staged MCP config")
+	}
+	if err := before.checkStage(temp, stageInfo); err != nil {
+		return err
+	}
 	if _, err := temp.Write(output); err != nil {
-		temp.Close()
 		return configErr("io", "cannot write MCP config")
 	}
 	if err := temp.Sync(); err != nil {
-		temp.Close()
 		return configErr("io", "cannot sync MCP config")
 	}
 	if err := temp.Close(); err != nil {
 		return configErr("io", "cannot close staged MCP config")
 	}
-	currentParent, err = os.Lstat(parent)
-	if err != nil || currentParent.Mode()&os.ModeSymlink != 0 || !os.SameFile(parentInfo, currentParent) {
-		return configErr("io", "MCP config directory changed; refusing to write")
+	if err := checkEditParent(parent, parentInfo); err != nil {
+		return err
 	}
-	current, currentMode, currentInfo, currentExists, err = readEditTarget(path)
-	if err != nil || currentExists != existed || currentMode != mode || !sameFileIdentity(targetInfo, currentInfo, existed) || !bytes.Equal(current, before) {
-		return configErr("changed", "MCP config changed; refusing to write")
+	stage, currentStage, err := openEditTarget(tempName)
+	if err != nil || stage == nil {
+		return configErr("changed", "staged MCP config changed; refusing to write")
+	}
+	stageErr := before.checkStage(stage, currentStage)
+	stage.Close()
+	if !os.SameFile(stageInfo, currentStage) {
+		return configErr("changed", "staged MCP config changed; refusing to write")
+	}
+	if stageErr != nil {
+		return stageErr
+	}
+	if err := before.recheck(path); err != nil {
+		return err
 	}
 	if !valid() {
 		return configErr("lock", "MCP config lock changed; refusing to write")

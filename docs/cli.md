@@ -248,8 +248,10 @@ consent. psi has no extension runtime, skill-file flag, or prompt templates,
 so the Pi flags that load them do not exist. MCP servers use
 `<agentDir>/mcp.json` and trusted `.pi/mcp.json`; `--no-mcp` disables the
 client for one run. Use `psi mcp add/remove` to edit a selected scope without
-connecting from the CLI. `/mcp add` and `/mcp remove` edit and apply entries in
-the interactive session. Project edits do not grant trust. See [MCP servers](mcp.md).
+connecting from the CLI. Use `--name=-demo` in place of the positional name
+for names that begin with a hyphen. `/mcp add` and `/mcp remove` edit and apply
+entries in the interactive session. Project edits do not grant trust. See
+[MCP servers](mcp.md).
 
 ## Prompts and process
 
