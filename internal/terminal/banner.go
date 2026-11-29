@@ -4,32 +4,27 @@ import (
 	"github.com/hypernewbie/psi/internal/theme"
 )
 
-// Pi's startup logo (pi-logo.ts) is a two-line half-block pixel mark, four
-// cells wide: the first line carries the dim version beside it, the second
-// line the key hints. psi keeps that anatomy with its own letter, a Psi drawn
-// on a 5x4 pixel grid:
-//
-//	X . . . X   arms rise above the stem
-//	X . X . X   stem starts below the arm tops
-//	. X X X .   arms curve in and merge with the stem
-//	. . X . .   bare stem to the baseline
-//
-// Packed into half blocks that is "█ ▄ █" over " ▀█▀ ". Pi paints its mark in
-// fixed brand colors that stay constant across themes and only follow the
-// terminal color mode (pi-logo.ts); psi's mark does the same with its own
-// trio: violet left arm, amber stem, teal right arm.
-var (
-	psiViolet = theme.RGBColor(172, 140, 250)
-	psiAmber  = theme.RGBColor(240, 190, 105)
-	psiTeal   = theme.RGBColor(84, 196, 176)
-)
+// psiViolet is the fixed brand color of the startup mark. Like Pi's logo
+// (pi-logo.ts), it stays constant across themes and only follows the terminal
+// color mode.
+var psiViolet = theme.RGBColor(172, 140, 250)
 
-// PsiBanner renders the two startup header lines. Narrow terminals get the
-// plain fallback instead, like Pi's wordmark swap for terminals that cannot
-// draw the logo: the version line first, key hints below.
+// The startup mark is psi's namesake letter: one Ψ glyph beside the dim
+// version, with the key hints on the line below (Pi's header anatomy in
+// pi-logo.ts: logo with version beside it, hints underneath).
+//
+// A single glyph is deliberate. The previous mark packed a Ψ out of half
+// blocks ("█ ▄ █" over " ▀█▀ "), which only reads as one letter while its two
+// rows stay pixel-adjacent. Any gap between the rows — Apple Terminal draws
+// one and misaligns the halves, which is why Pi gates its half-block logo
+// behind supportsPiLogo — splits the letter apart. One glyph has no
+// inter-row alignment to break, in any terminal.
 func PsiBanner(version, hints string, width int, tm *theme.Theme, noColor bool) []string {
-	versionText := "v" + Sanitize(version)
-	if width < 5+1+max(len(versionText), len(hints)) {
+	// Single-row values: a newline in either field must never become extra
+	// physical rows in the header.
+	versionText := "v" + SanitizeStatusRow(version)
+	hints = SanitizeStatusRow(hints)
+	if width < 2+max(CellWidth(versionText), CellWidth(hints)) {
 		// Pi's wordmark fallback: the version line first, key hints below.
 		return []string{Sanitize("psi v" + version), hints}
 	}
@@ -37,19 +32,14 @@ func PsiBanner(version, hints string, width int, tm *theme.Theme, noColor bool) 
 	if tm != nil && tm.Mode != "" {
 		mode = tm.Mode
 	}
-	brand := func(cell string, color theme.Color) string {
-		if noColor {
-			return cell
+	mark := "Ψ"
+	if !noColor {
+		if seq, err := theme.ForegroundANSI(psiViolet, mode); err == nil {
+			mark = seq + mark + "\x1b[39m"
 		}
-		seq, err := theme.ForegroundANSI(color, mode)
-		if err != nil {
-			return cell
-		}
-		return seq + cell + "\x1b[39m"
 	}
-	top := brand("█", psiViolet) + " " + brand("▄", psiAmber) + " " + brand("█", psiTeal) + " " + bannerStyle(versionText, "dim", tm, noColor)
-	bottom := " " + brand("▀", psiViolet) + brand("█", psiAmber) + brand("▀", psiTeal) + " " + " " + hints
-	return []string{top, bottom}
+	top := mark + " " + bannerStyle(versionText, "dim", tm, noColor)
+	return []string{top, hints}
 }
 
 func bannerStyle(text, token string, tm *theme.Theme, noColor bool) string {
