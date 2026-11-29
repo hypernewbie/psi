@@ -10,11 +10,15 @@ package tools
 // leader status instead of failing the command.
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -36,31 +40,98 @@ func TestBashTimeoutReportsExitedShellWithInheritedPipe(t *testing.T) {
 }
 
 func TestF07ActiveDescendantOutputCompletes(t *testing.T) {
-	if testing.Short() {
-		t.Skip("shell drain timing")
-	}
 	dir := t.TempDir()
-	reg := NewRegistry(dir)
-	start := time.Now()
-	res := reg.Dispatch(Invocation{ID: "b1", Name: "bash", Arguments: map[string]any{
-		// 10ms gaps leave ample margin under the 100ms idle grace on
-		// loaded CI hosts. 40ms gaps proved too tight on shared runners.
-		"command": "for i in $(seq 1 16); do echo chunk-$i; sleep 0.01; done &",
-	}})
-	elapsed := time.Since(start)
-	if res.IsError {
-		t.Fatalf("active drain failed: %s", res.Content[0].Text)
-	}
-	text := res.Content[0].Text
-	for i := 1; i <= 16; i++ {
-		if !strings.Contains(text, "chunk-"+itoaF07(i)) {
-			t.Fatalf("missing chunk-%d in %q", i, text)
+	const chunks = 16
+	// Each simulated gap is inside the grace period, but the total exceeds it.
+	const gap = 3 * idleDrainGrace / 4
+	var clock atomic.Int64
+	sampled := make(chan int64)
+	tool := BashTool{Cwd: dir, now: func() time.Time {
+		at := clock.Load()
+		select {
+		case sampled <- at:
+		default:
+		}
+		return time.Unix(0, at)
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	observed := make(chan struct{}, chunks)
+	done := make(chan struct{})
+	var run BashRunResult
+	go func() {
+		defer close(done)
+		// Only the descendant writes. The sleep backs off gate polling; it
+		// does not control the interval between writes in the idle clock.
+		run = tool.Run(ctx, `(i=1; while [ "$i" -le `+strconv.Itoa(chunks)+` ]; do
+			while [ ! -e "chunk-$i" ] && [ ! -e stop ]; do sleep 0.01; done
+			[ ! -e stop ] || exit
+			printf 'chunk-%s\n' "$i"
+			i=$((i + 1))
+		done) & exit 0`, 0, func(p []byte) {
+			for range bytes.Count(p, []byte("\n")) {
+				select {
+				case observed <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		})
+	}()
+	defer func() {
+		_ = os.WriteFile(filepath.Join(dir, "stop"), nil, 0o600)
+		cancel()
+		<-done
+	}()
+
+	awaitClock := func(at int64, count int, phase string) {
+		t.Helper()
+		for count > 0 {
+			select {
+			case got := <-sampled:
+				if got == at {
+					count--
+				}
+			case <-done:
+				t.Fatalf("drain ended %s: %+v", phase, run)
+			case <-ctx.Done():
+				t.Fatalf("waiting for idle clock %s: %v", phase, ctx.Err())
+			}
 		}
 	}
-	if strings.Contains(text, "WaitDelay") {
-		t.Fatalf("fixed-deadline error leaked: %q", text)
+	// Without output, only startup and leader exit can sample the clock
+	// outside the idle loop. A third sample confirms that drain has started.
+	awaitClock(0, 3, "before the first clock advance")
+	want := make([]string, 0, chunks)
+	for i := 1; i <= chunks; i++ {
+		marker := "chunk-" + strconv.Itoa(i)
+		want = append(want, marker)
+		at := int64(time.Duration(i) * gap)
+		clock.Store(at)
+		// The second idle sample proves the previous check at this time
+		// kept the pipe open. Only then may the descendant write again.
+		awaitClock(at, 2, "before "+marker)
+		if err := os.WriteFile(filepath.Join(dir, marker), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if i < chunks {
+			select {
+			case <-observed:
+			case <-done:
+				t.Fatalf("drain ended waiting for %s: %+v", marker, run)
+			case <-ctx.Done():
+				t.Fatalf("waiting for %s: %v", marker, ctx.Err())
+			}
+			// The observer's final clock read must use this chunk's time,
+			// even if the test receives the output before the observer returns.
+			awaitClock(at, 1, "after "+marker)
+		}
 	}
-	t.Logf("16 chunks drained in %v", elapsed)
+	<-done
+	res := formatShellResult("bash", run)
+	if res.IsError || !slices.Equal(strings.Fields(res.Content[0].Text), want) {
+		t.Fatalf("want all %d chunks and successful exit, got %+v", chunks, res)
+	}
 }
 
 func TestF07QuietPipeReleasesWithLeaderStatus(t *testing.T) {
@@ -156,18 +227,6 @@ func TestF07TimeoutDuringDrain(t *testing.T) {
 	if !res.IsError || !strings.Contains(strings.ToLower(res.Content[0].Text), "timed out") {
 		t.Fatalf("expected timeout: %+v", res)
 	}
-}
-
-func itoaF07(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	var b []byte
-	for i > 0 {
-		b = append([]byte{byte('0' + i%10)}, b...)
-		i /= 10
-	}
-	return string(b)
 }
 
 // TestF53SpoolFailure injects a capture-descriptor failure: the error is

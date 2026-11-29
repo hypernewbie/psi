@@ -1,7 +1,10 @@
 package shellutil
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -123,7 +126,7 @@ func TestWindowsShellResolutionFallsBackToPathAndErrorsWhenMissing(t *testing.T)
 	}
 }
 
-func TestWindowsStoreAliasesAndUnixChecks(t *testing.T) {
+func TestWindowsStoreAliases(t *testing.T) {
 	// Transcribed from Pi's test/shell-path-exists.test.ts.
 	aliasesDir := `D:\Users\test\AppData\Local\Microsoft\WindowsApps`
 
@@ -185,34 +188,6 @@ func TestWindowsStoreAliasesAndUnixChecks(t *testing.T) {
 	}
 	if cfg, err := rReject.getPowerShellConfig(); err != nil || cfg.Shell != windowsPS {
 		t.Fatalf("rejected pwsh alias fallback = (%+v, %v), want %q", cfg, err, windowsPS)
-	}
-
-	// Unix resolution: /bin/bash -> bash on PATH -> sh, and missing explicit path fails.
-	rUnix := resolver{
-		goos:       "linux",
-		getenv:     func(string) string { return "" },
-		pathExists: func(p string) bool { return p == "/bin/bash" },
-		lookPath:   func(string) string { return "" },
-	}
-	if cfg, err := rUnix.getShellConfig(""); err != nil || cfg.Shell != "/bin/bash" {
-		t.Fatalf("unix /bin/bash = (%+v, %v)", cfg, err)
-	}
-	rUnix.pathExists = func(string) bool { return false }
-	rUnix.lookPath = func(name string) string {
-		if name == "bash" {
-			return "/usr/local/bin/bash"
-		}
-		return ""
-	}
-	if cfg, err := rUnix.getShellConfig(""); err != nil || cfg.Shell != "/usr/local/bin/bash" {
-		t.Fatalf("unix PATH bash = (%+v, %v)", cfg, err)
-	}
-	rUnix.lookPath = func(string) string { return "" }
-	if cfg, err := rUnix.getShellConfig(""); err != nil || cfg.Shell != "sh" {
-		t.Fatalf("unix sh fallback = (%+v, %v)", cfg, err)
-	}
-	if _, err := rUnix.getShellConfig("/missing/bash"); err == nil || !strings.Contains(err.Error(), "Custom shell path not found: /missing/bash") {
-		t.Fatalf("missing custom shell error = %v", err)
 	}
 }
 
@@ -342,5 +317,192 @@ func TestNativeWindowsPrefersGitBashWhenInstalled(t *testing.T) {
 	}
 	if cfg.CommandTransport == TransportStdin {
 		t.Fatalf("Git Bash should use argv transport, got %+v", cfg)
+	}
+}
+
+func TestUnixShellDiscoveryFollowsInheritedShell(t *testing.T) {
+	base := func() resolver {
+		return resolver{
+			goos: "linux",
+			cwd:  "/work",
+			getenv: func(key string) string {
+				if key == "SHELL" {
+					return "/usr/bin/fish"
+				}
+				return ""
+			},
+			lookPath: func(name string) string {
+				switch name {
+				case "sh":
+					return "/bin/sh"
+				case "/usr/bin/fish", "/bin/zsh":
+					return name
+				default:
+					return ""
+				}
+			},
+		}
+	}
+
+	t.Run("fish", func(t *testing.T) {
+		cfg, err := base().getShellConfig("")
+		if err != nil || cfg.Shell != "/usr/bin/fish" || !reflect.DeepEqual(cfg.Args, []string{"-c"}) {
+			t.Fatalf("fish = (%+v, %v)", cfg, err)
+		}
+	})
+
+	t.Run("zsh", func(t *testing.T) {
+		r := base()
+		r.getenv = func(key string) string {
+			if key == "SHELL" {
+				return "/bin/zsh"
+			}
+			return ""
+		}
+		cfg, err := r.getShellConfig("")
+		if err != nil || cfg.Shell != "/bin/zsh" {
+			t.Fatalf("zsh = (%+v, %v)", cfg, err)
+		}
+	})
+
+	t.Run("unusable SHELL falls to sh", func(t *testing.T) {
+		r := base()
+		r.getenv = func(key string) string {
+			if key == "SHELL" {
+				return "/missing/fish"
+			}
+			return ""
+		}
+		cfg, err := r.getShellConfig("")
+		if err != nil || cfg.Shell != "/bin/sh" {
+			t.Fatalf("fallback = (%+v, %v)", cfg, err)
+		}
+	})
+
+	t.Run("missing sh fails", func(t *testing.T) {
+		r := base()
+		r.getenv = func(string) string { return "" }
+		r.lookPath = func(name string) string {
+			if name == "/bin/bash" || name == "bash" {
+				return "/bin/bash"
+			}
+			return ""
+		}
+		if cfg, err := r.getShellConfig(""); err == nil {
+			t.Fatalf("missing sh with bash available = %+v, want failure", cfg)
+		}
+	})
+}
+
+func TestUnixShellDiscoveryChecksExecutablePaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable permissions")
+	}
+	dir := t.TempDir()
+	fallback := filepath.Join(dir, "sh")
+	if err := os.WriteFile(fallback, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	notExecutable := filepath.Join(dir, "not-executable")
+	if err := os.WriteFile(notExecutable, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for name, path := range map[string]string{"non-executable file": notExecutable, "directory": dir} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SHELL", path)
+			if cfg, err := GetShellConfig(""); err != nil || cfg.Shell != fallback {
+				t.Fatalf("unusable inherited shell resolved as (%+v, %v), want %q", cfg, err, fallback)
+			}
+			if cfg, err := GetShellConfig(path); err == nil {
+				t.Fatalf("unusable explicit shell resolved as %+v", cfg)
+			}
+		})
+	}
+}
+
+func TestShellConfigCwdRelativeSelectors(t *testing.T) {
+	cwd := "/stored/session"
+	for _, tc := range []struct {
+		selector string
+		want     string
+	}{
+		{"./helper", cwd + "/./helper"},
+		{"../bin/fish", cwd + "/../bin/fish"},
+		{"link/../helper", cwd + "/link/../helper"},
+		{"/opt/shell", "/opt/shell"},
+	} {
+		r := resolver{
+			goos:   "linux",
+			cwd:    cwd,
+			getenv: func(string) string { return "" },
+			lookPath: func(path string) string {
+				if path == tc.want {
+					return path
+				}
+				return ""
+			},
+		}
+		cfg, err := r.getShellConfig(tc.selector)
+		if err != nil || cfg.Shell != tc.want {
+			t.Fatalf("selector %q = (%+v, %v), want %q", tc.selector, cfg, err, tc.want)
+		}
+	}
+}
+
+func TestShellConfigWindowsNativeSelectors(t *testing.T) {
+	cwd := `C:\work`
+	r := resolver{
+		goos:   "windows",
+		cwd:    cwd,
+		getenv: func(string) string { return "" },
+		pathExists: func(p string) bool {
+			return p == cwd+`\.\helper.exe` || p == `C:\tools\bash.exe`
+		},
+		lookPath: func(string) string { return "" },
+	}
+	if cfg, err := r.getShellConfig(`.\helper.exe`); err != nil || cfg.Shell != cwd+`\.\helper.exe` {
+		t.Fatalf("relative helper = (%+v, %v)", cfg, err)
+	}
+	if cfg, err := r.getShellConfig(`C:\tools\bash.exe`); err != nil || cfg.Shell != `C:\tools\bash.exe` {
+		t.Fatalf("absolute = (%+v, %v)", cfg, err)
+	}
+	for _, selector := range []string{`\tools\bash.exe`, `C:tools\bash.exe`} {
+		if cfg, err := r.getShellConfig(selector); err != nil || cfg.Shell != selector {
+			t.Fatalf("native selector %q = (%+v, %v)", selector, cfg, err)
+		}
+	}
+}
+
+func TestShellConfigRejectsErrDotLookups(t *testing.T) {
+	r := resolver{
+		goos:       "linux",
+		cwd:        "/work",
+		pathExists: func(string) bool { return false },
+		getenv: func(key string) string {
+			if key == "SHELL" {
+				return "tool"
+			}
+			return ""
+		},
+		lookupErr: func(name string) (string, error) {
+			switch name {
+			case "tool":
+				return "", fmt.Errorf("cannot run executable found relative to current directory: %w", exec.ErrDot)
+			case "sh":
+				return "/bin/sh", nil
+			default:
+				return "", exec.ErrNotFound
+			}
+		},
+	}
+	// An unusable inherited SHELL falls back to sh, whose lookup must work.
+	cfg, err := r.getShellConfig("")
+	if err != nil || cfg.Shell != "/bin/sh" {
+		t.Fatalf("SHELL ErrDot fallback = (%+v, %v)", cfg, err)
+	}
+	// An explicit ErrDot lookup is a failure, never an implicit cwd shell.
+	if _, err := r.getShellConfig("tool"); !errors.Is(err, exec.ErrDot) {
+		t.Fatalf("explicit ErrDot = %v", err)
 	}
 }
