@@ -340,6 +340,9 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 				writer := out
 				tc.action(t, input, r.signals, writer)
 				waitShellSignal(t, cancelled, "shell cancellation")
+				if tc.name == "quit" && !strings.Contains(out.String(), quitReleaseMarker) {
+					t.Fatal("/quit cancelled the shell before restoring the terminal")
+				}
 				select {
 				case err := <-finished:
 					t.Fatalf("REPL returned before settlement: %v", err)
@@ -366,6 +369,11 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 				}
 				if userMessages(r.store) != 0 {
 					t.Fatal("cancellation wrote a user message")
+				}
+				if tc.name == "quit" {
+					if _, tail, _ := strings.Cut(out.String(), quitReleaseMarker); tail != "" {
+						t.Errorf("writes after terminal release: %q", tail)
+					}
 				}
 			})
 		}
@@ -673,10 +681,11 @@ func TestBangShellModelConcurrency(t *testing.T) {
 		if _, err := input.WriteString("/quit\r"); err != nil {
 			t.Fatal(err)
 		}
-		out.waitContains(t, "(cancelled)")
 		if err := waitShellRepl(t, finished); err != nil {
 			t.Fatal(err)
 		}
+		if messages := shellMessages(r.store); len(messages) != 1 || !messages[0].Cancelled {
+			t.Fatalf("quit did not save the cancelled shell: %+v", messages)
+		}
 	})
-
 }

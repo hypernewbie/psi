@@ -4384,6 +4384,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if known {
 					switch cmd.Name {
 					case "quit":
+						releaseTerminal()
 						exiting = true
 						cancelAll()
 						continue
