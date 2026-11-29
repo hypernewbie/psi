@@ -470,6 +470,9 @@ func (w *shellWriter) Fail() { w.fail.Store(true) }
 
 func TestBangShellModelConcurrency(t *testing.T) {
 	t.Run("overlaps a model run and saves once at the boundary", func(t *testing.T) {
+		// The editor echoes the command, so the output marker must not appear in it.
+		const command = `printf '%s_%s\n' OVERLAP MARKER`
+		const marker = "OVERLAP_MARKER"
 		r := testRuntime(t)
 		blocking := &shellBlockingProvider{started: make(chan struct{})}
 		r.prov = blocking
@@ -477,18 +480,18 @@ func TestBangShellModelConcurrency(t *testing.T) {
 		var starts atomic.Int32
 		r.shellRunner = func(_ context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
 			starts.Add(1)
-			onOutput([]byte("OVERLAP_MARKER\n"))
-			return tools.BashRunResult{Output: "OVERLAP_MARKER\n", ExitCode: intPtr(0)}
+			onOutput([]byte(marker + "\n"))
+			return tools.BashRunResult{Output: marker + "\n", ExitCode: intPtr(0)}
 		}
 		input, out, _, finished := startShellTestREPL(t, r)
 		if _, err := input.WriteString("hold the run\r"); err != nil {
 			t.Fatal(err)
 		}
 		waitShellSignal(t, blocking.started, "provider start")
-		if _, err := input.WriteString("!printf OVERLAP_MARKER\r"); err != nil {
+		if _, err := input.WriteString("!" + command + "\r"); err != nil {
 			t.Fatal(err)
 		}
-		out.waitContains(t, "OVERLAP_MARKER")
+		out.waitContains(t, marker)
 		if starts.Load() != 1 {
 			t.Fatalf("shell starts = %d, want 1", starts.Load())
 		}
@@ -507,7 +510,7 @@ func TestBangShellModelConcurrency(t *testing.T) {
 			t.Fatal(err)
 		}
 		messages := shellMessages(r.store)
-		if len(messages) != 1 || messages[0].Command != "printf OVERLAP_MARKER" || messages[0].Output != "OVERLAP_MARKER\n" {
+		if len(messages) != 1 || messages[0].Command != command || messages[0].Output != marker+"\n" {
 			t.Fatalf("saved shell messages = %+v", messages)
 		}
 		if userMessages(r.store) != 1 {
