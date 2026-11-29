@@ -482,6 +482,11 @@ OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API ke
 A custom provider using openai-completions, openai-responses, or anthropic-messages may omit the API key; built-in openai and anthropic may omit it only on an explicit non-default baseUrl override. An omitted key sends no generated auth header. authHeader: true still requires a key; explicit headers still apply.
 Eligible built-in openai-codex, zai and opencode-go models show remaining quota in unused footer space. Codex shows primary ChatGPT quota; Go shows rolling (R), weekly (W), and monthly (M) percentages. Reads are best effort and back off after failures.
 MCP tools appear from $PI_AGENT_DIR/mcp.json and trusted .pi/mcp.json; this layer supports stdio and streamable HTTP. --no-mcp disables MCP.
+MCP management: psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
+                psi mcp add --scope user|project --transport http <name> <url>
+                psi mcp remove --scope user|project <name>
+Use --name=<name> in place of the positional name if it begins with a hyphen.
+/mcp add and /mcp remove manage servers in the interactive panel.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
@@ -489,6 +494,9 @@ Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --mode
 }
 
 func Run(args []string, version string) error {
+	if handled, err := cliMCPManagement(args); handled {
+		return err
+	}
 	o, _, err := Parse(args)
 	if err != nil {
 		return err
@@ -837,6 +845,8 @@ type runtime struct {
 	projectTrust        projectTrustDecision
 	mcpAccount          *mcpAccount
 	mcpEnabled          bool
+	mcpEditResults      chan mcpManagementResult
+	mcpEditPending      bool
 	loops               *loop.Controller
 	ac                  *ac.Controller
 	cancelACEndTurn     func()
@@ -1971,6 +1981,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 	thinkingStream := terminal.NewStreamer(terminal.ThinkingOutput{Console: console}, true)
 	status := terminal.NewStatusWriter(out)
 	events := make(chan event.Event, 64)
+	mcpEditResults := make(chan mcpManagementResult, 1)
+	r.mcpEditResults = mcpEditResults
+	defer func() {
+		if r.mcpEditResults == mcpEditResults {
+			r.mcpEditResults = nil
+		}
+	}()
 	done := make(chan error, 1)
 	shellRun := r.shellRunner
 	if shellRun == nil {
@@ -3786,6 +3803,26 @@ func (r *runtime) repl(console *terminal.Console) error {
 				syncUsage()
 				showUsageTimeout(usage)
 			}
+		case result := <-mcpEditResults:
+			r.mcpEditPending = false
+			switch {
+			case result.err != nil:
+				notice(terminal.NoticeError, "MCP config edit failed ("+mcp.ErrorClass(result.err)+").")
+			case result.session != r.store.Header().ID || result.cwd != r.store.Cwd() || result.manager != r.mcpManager():
+				notice(terminal.NoticeInfo, "Saved, not activated: the session changed before the edit completed.")
+			default:
+				if result.scope == "project" && !r.projectMCPTrusted() {
+					notice(terminal.NoticeInfo, "Saved, not activated: this project is not trusted.")
+				} else {
+					if result.remove {
+						result.manager.ReloadAfterRemoval(r.mcpInput(), result.scope, result.name)
+					} else {
+						result.manager.ReloadManagement(r.mcpInput())
+					}
+					notice(terminal.NoticeInfo, "Saved. MCP live configuration is updating; use /mcp to check connection status.")
+				}
+			}
+			r.draw(console)
 		case ev := <-events:
 			recordEventFrames(func() { applyEvent(ev) })
 		case err := <-done:

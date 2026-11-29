@@ -281,9 +281,13 @@ configuration, limits, and the network guard.
 
 MCP servers are configured in `<agentDir>/mcp.json` and, for a trusted
 project, `.pi/mcp.json`. psi starts them in the background, so the first
-request can proceed before they are ready. Use `/mcp` to check server state and
-discovered or exposed tool counts. `/reload` re-reads the configuration.
-`--no-mcp` disables the client for one run. See [MCP servers](mcp.md).
+request can proceed before they are ready. Use `/mcp` to check status, or
+`/mcp add` and `/mcp remove` to manage entries in the user or project scope.
+Stdio arguments are entered separately; HTTP entries use a URL. Saving applies
+the change without requiring `/reload`. An untrusted project edit saves but
+does not activate the server or grant trust. The CLI forms `psi mcp add` and
+`psi mcp remove` edit files without connecting to a server. `--no-mcp` disables
+the client for one run. See [MCP servers](mcp.md).
 
 ## Adjust the terminal
 

@@ -190,6 +190,9 @@ func (c *callState) retire() {
 type reloadRequest struct {
 	generation uint64
 	input      Input
+	// management marks a scoped file edit: unchanged siblings keep their
+	// routes instead of re-running setup or interpolation.
+	management bool
 }
 
 type reloadResolution struct {
@@ -210,12 +213,15 @@ type Manager struct {
 	order      []string
 	generation uint64
 	lastEpoch  uint64
-	reloadErr  string
-	warnings   []string
-	input      Input
-	started    bool
-	stopped    bool
-	stopOnce   sync.Once
+	// Keep a full reload pending through coalescing, even after the worker
+	// has dequeued it. An edit still supplies the newest input.
+	fullReloadPending bool
+	reloadErr         string
+	warnings          []string
+	input             Input
+	started           bool
+	stopped           bool
+	stopOnce          sync.Once
 
 	snapshot       atomic.Pointer[Snapshot]
 	snapshotChange chan struct{}
@@ -260,7 +266,7 @@ func (m *Manager) Start() {
 		return
 	}
 	m.started = true
-	m.enqueueReloadLocked()
+	m.enqueueReloadLocked(false)
 	m.pending++
 	go m.reloadLoop()
 	m.mu.Unlock()
@@ -278,32 +284,62 @@ func (m *Manager) reloadLoop() {
 	}
 }
 
-func (m *Manager) enqueueReloadLocked() {
+func (m *Manager) enqueueReloadLocked(management bool) {
 	m.generation++
+	m.fullReloadPending = m.fullReloadPending || !management
 	// Producers hold m.mu. The worker only drains the one-slot queue, so
 	// nothing can refill it between dropping the old request and sending.
 	select {
 	case <-m.reloads:
 	default:
 	}
-	m.reloads <- reloadRequest{generation: m.generation, input: m.input}
+	m.reloads <- reloadRequest{generation: m.generation, input: m.input, management: !m.fullReloadPending}
 }
 
 // Reload schedules a fresh config read. It never waits for I/O.
 func (m *Manager) Reload(input Input) {
+	m.reload(input, false)
+}
+
+// ReloadManagement applies a scoped MCP file edit. Unchanged siblings keep
+// their connections and retry budgets unless a full reload is already pending.
+func (m *Manager) ReloadManagement(input Input) {
+	m.reload(input, true)
+}
+
+// ReloadAfterRemoval retires the removed definition before reading either scope.
+// A malformed sibling file must not keep that definition alive. A valid reload
+// can still discover a same-name definition from the other scope.
+func (m *Manager) ReloadAfterRemoval(input Input, scope, name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
 		return
 	}
 	m.input = input
-	m.enqueueReloadLocked()
+	if state := m.servers[name]; state != nil && state.cfg.Source == scope {
+		m.withdrawLocked(state, "")
+		delete(m.servers, name)
+		m.order = slices.DeleteFunc(m.order, func(candidate string) bool { return candidate == name })
+		m.publishLocked()
+	}
+	m.enqueueReloadLocked(true)
+}
+
+func (m *Manager) reload(input Input, management bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return
+	}
+	m.input = input
+	m.enqueueReloadLocked(management)
 }
 
 func (m *Manager) applyReload(req reloadRequest) {
 	cfg, err := LoadConfig(req.input.UserPath, req.input.ProjectPath, req.input.ProjectTrusted)
 	var resolutions map[string]reloadResolution
-	if err == nil {
+	if err == nil && !req.management {
 		resolutions = m.prepareReloadResolutions(cfg, req.input)
 	}
 	m.mu.Lock()
@@ -311,13 +347,14 @@ func (m *Manager) applyReload(req reloadRequest) {
 	if req.generation != m.generation || m.stopped {
 		return
 	}
+	m.fullReloadPending = false
 	if err != nil {
 		m.reloadErr = ErrorClass(err)
 		m.applyPolicyLossLocked(req.input)
 	} else {
 		m.reloadErr = ""
 		m.warnings = append(m.warnings[:0], cfg.Warnings...)
-		m.acceptConfigLocked(cfg, req.input, resolutions)
+		m.acceptConfigLockedMode(cfg, req.input, resolutions, req.management)
 	}
 	m.publishLocked()
 }
@@ -389,6 +426,10 @@ func (m *Manager) applyPolicyLossLocked(input Input) {
 }
 
 func (m *Manager) acceptConfigLocked(cfg *Config, input Input, resolutions map[string]reloadResolution) {
+	m.acceptConfigLockedMode(cfg, input, resolutions, false)
+}
+
+func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions map[string]reloadResolution, management bool) {
 	newServers := make(map[string]*serverState, len(cfg.Servers))
 	newOrder := make([]string, 0, len(cfg.Servers))
 	for _, server := range cfg.Servers {
@@ -413,7 +454,7 @@ func (m *Manager) acceptConfigLocked(cfg *Config, input Input, resolutions map[s
 			continue
 		}
 		hasCommand := serverUsesCommand(server)
-		changed := !sameConnectionConfig(old.cfg, server) || hasCommand || old.status == serverStateFailed ||
+		changed := !sameConnectionConfig(old.cfg, server) || ((hasCommand || old.status == serverStateFailed) && !management) ||
 			(!input.ProjectTrusted && old.cfg.Source == "project") ||
 			(!input.AllowProjectCommands && old.cfg.ProjectCommand)
 		if changed {
@@ -459,10 +500,12 @@ func (m *Manager) acceptConfigLocked(cfg *Config, input Input, resolutions map[s
 			}
 			old.resolved = resolution.resolved
 		}
-		// Unchanged connection: keep its epoch and notification callbacks,
-		// apply the newest exposure policy, and start a fresh reload allowance.
+		// Keep the connection epoch and callbacks while applying new exposure.
+		// Only a full reload replenishes the automatic reconnect budget.
 		old.cfg = server
-		old.reconnects = 0
+		if !management {
+			old.reconnects = 0
+		}
 		old.catalog = recomputeExposure(old.catalog, server)
 		if old.conn != nil {
 			old.conn.catalog = old.catalog

@@ -65,6 +65,28 @@ func (p *ChoicePicker) SelectedOption() (ChoiceOption, bool) {
 	return p.Options[p.Selected], true
 }
 
+// RowsWithin renders a window of choices and reports whether the focused
+// option is visible. Keep its row even when the footer hint does not fit.
+func (p *ChoicePicker) RowsWithin(width, budget int, noColor bool, palette ...*pitheme.Theme) ([]string, bool) {
+	if _, ok := p.SelectedOption(); !ok || budget < 2 || width-1 <= CellWidth("→   ") {
+		return []string{"Enlarge terminal to select · Esc cancels"}, false
+	}
+	view := *p
+	contextRows := 0
+	if view.Context != "" {
+		lines := strings.Split(view.Context, "\n")
+		contextRows = min(len(lines), budget-2)
+		view.Context = strings.Join(lines[:contextRows], "\n")
+	}
+	// Reserve one row each for the title and hint when space permits.
+	count := min(len(view.Options), max(1, budget-contextRows-2))
+	start := max(0, p.Selected-count+1)
+	view.Options = p.Options[start : start+count]
+	view.Selected -= start
+	rows := view.Rows(width, noColor, palette...)
+	return rows[:min(len(rows), budget)], true
+}
+
 func (p *ChoicePicker) Rows(width int, noColor bool, palette ...*pitheme.Theme) []string {
 	var selectedTheme *pitheme.Theme
 	if len(palette) > 0 {
