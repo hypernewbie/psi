@@ -4,11 +4,12 @@ package app
 // backend. One child with piped stdio speaks pi's line protocol: commands in
 // on stdin, responses and events out on stdout.
 //
-// Only the run-and-control subset is implemented: prompt, abort, get_state,
-// get_available_models, set_model, get_available_thinking_levels,
-// set_thinking_level, compact, and get_session_stats. Conversation management
-// (new sessions, display names, skill menus) is chat chrome and answers pi's
-// standard unknown error, like any other unimplemented command.
+// Only the run-and-control subset is implemented: prompt, abort, bash,
+// abort_bash, get_state, get_available_models, set_model,
+// get_available_thinking_levels, set_thinking_level, compact, and
+// get_session_stats. Conversation management (new sessions, display names,
+// skill menus) is chat chrome and answers pi's standard unknown error, like
+// any other unimplemented command.
 // Diagnostics go to stderr; stdout carries protocol only.
 
 import (
@@ -881,7 +882,9 @@ func (s *rpcRunner) runLoop(stdin io.Reader) error {
 				return i + 1, line, nil
 			}
 		}
-		if atEOF && len(data) > 0 {
+		// Scanner sets atEOF on read failures too. Only clean EOF may
+		// terminate a command that has no newline delimiter.
+		if atEOF && len(data) > 0 && sc.Err() == nil {
 			line := data
 			if len(line) > 0 && line[len(line)-1] == '\r' {
 				line = line[:len(line)-1]

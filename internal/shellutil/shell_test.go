@@ -126,7 +126,7 @@ func TestWindowsShellResolutionFallsBackToPathAndErrorsWhenMissing(t *testing.T)
 	}
 }
 
-func TestWindowsStoreAliasesAndUnixChecks(t *testing.T) {
+func TestWindowsStoreAliases(t *testing.T) {
 	// Transcribed from Pi's test/shell-path-exists.test.ts.
 	aliasesDir := `D:\Users\test\AppData\Local\Microsoft\WindowsApps`
 
@@ -188,43 +188,6 @@ func TestWindowsStoreAliasesAndUnixChecks(t *testing.T) {
 	}
 	if cfg, err := rReject.getPowerShellConfig(); err != nil || cfg.Shell != windowsPS {
 		t.Fatalf("rejected pwsh alias fallback = (%+v, %v), want %q", cfg, err, windowsPS)
-	}
-
-	// Unix resolution: inherited SHELL -> sh. Bash is never preferred, and a
-	// missing explicit path fails without fallback.
-	rUnix := resolver{
-		goos: "linux",
-		getenv: func(key string) string {
-			if key == "SHELL" {
-				return "/usr/bin/fish"
-			}
-			return ""
-		},
-		pathExists: func(p string) bool { return p == "/usr/bin/fish" },
-		lookPath:   func(string) string { return "" },
-	}
-	if cfg, err := rUnix.getShellConfig(""); err != nil || cfg.Shell != "/usr/bin/fish" {
-		t.Fatalf("unix SHELL = (%+v, %v)", cfg, err)
-	}
-	rUnix.getenv = func(string) string { return "" }
-	rUnix.lookPath = func(name string) string {
-		if name == "sh" {
-			return "/bin/sh"
-		}
-		return ""
-	}
-	if cfg, err := rUnix.getShellConfig(""); err != nil || cfg.Shell != "/bin/sh" {
-		t.Fatalf("unix sh fallback = (%+v, %v)", cfg, err)
-	}
-	// No implicit Bash preference: with only /bin/bash present and no sh,
-	// automatic resolution fails.
-	rUnix.lookPath = func(string) string { return "" }
-	rUnix.pathExists = func(p string) bool { return p == "/bin/bash" }
-	if cfg, err := rUnix.getShellConfig(""); err == nil {
-		t.Fatalf("unix implicit bash = %+v, want failure", cfg)
-	}
-	if _, err := rUnix.getShellConfig("/missing/bash"); err == nil || !strings.Contains(err.Error(), "Custom shell path not found: /missing/bash") {
-		t.Fatalf("missing custom shell error = %v", err)
 	}
 }
 
@@ -368,12 +331,15 @@ func TestUnixShellDiscoveryFollowsInheritedShell(t *testing.T) {
 				}
 				return ""
 			},
-			pathExists: func(p string) bool { return p == "/usr/bin/fish" || p == "/bin/zsh" },
 			lookPath: func(name string) string {
-				if name == "sh" {
+				switch name {
+				case "sh":
 					return "/bin/sh"
+				case "/usr/bin/fish", "/bin/zsh":
+					return name
+				default:
+					return ""
 				}
-				return ""
 			},
 		}
 	}
@@ -416,11 +382,43 @@ func TestUnixShellDiscoveryFollowsInheritedShell(t *testing.T) {
 	t.Run("missing sh fails", func(t *testing.T) {
 		r := base()
 		r.getenv = func(string) string { return "" }
-		r.lookPath = func(string) string { return "" }
+		r.lookPath = func(name string) string {
+			if name == "/bin/bash" || name == "bash" {
+				return "/bin/bash"
+			}
+			return ""
+		}
 		if cfg, err := r.getShellConfig(""); err == nil {
-			t.Fatalf("missing sh = %+v, want failure", cfg)
+			t.Fatalf("missing sh with bash available = %+v, want failure", cfg)
 		}
 	})
+}
+
+func TestUnixShellDiscoveryChecksExecutablePaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable permissions")
+	}
+	dir := t.TempDir()
+	fallback := filepath.Join(dir, "sh")
+	if err := os.WriteFile(fallback, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	notExecutable := filepath.Join(dir, "not-executable")
+	if err := os.WriteFile(notExecutable, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for name, path := range map[string]string{"non-executable file": notExecutable, "directory": dir} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SHELL", path)
+			if cfg, err := GetShellConfig(""); err != nil || cfg.Shell != fallback {
+				t.Fatalf("unusable inherited shell resolved as (%+v, %v), want %q", cfg, err, fallback)
+			}
+			if cfg, err := GetShellConfig(path); err == nil {
+				t.Fatalf("unusable explicit shell resolved as %+v", cfg)
+			}
+		})
+	}
 }
 
 func TestShellConfigCwdRelativeSelectors(t *testing.T) {
@@ -435,11 +433,15 @@ func TestShellConfigCwdRelativeSelectors(t *testing.T) {
 		{"/opt/shell", "/opt/shell"},
 	} {
 		r := resolver{
-			goos:       "linux",
-			cwd:        cwd,
-			getenv:     func(string) string { return "" },
-			pathExists: func(p string) bool { return p == tc.want },
-			lookPath:   func(string) string { return "" },
+			goos:   "linux",
+			cwd:    cwd,
+			getenv: func(string) string { return "" },
+			lookPath: func(path string) string {
+				if path == tc.want {
+					return path
+				}
+				return ""
+			},
 		}
 		cfg, err := r.getShellConfig(tc.selector)
 		if err != nil || cfg.Shell != tc.want {

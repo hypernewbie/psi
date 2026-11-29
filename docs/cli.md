@@ -55,7 +55,8 @@ RPC clients must keep draining stdout. On a supported stream, psi allows up
 to 10 seconds to write one JSONL frame. A failed or timed-out write stops
 command intake and cancels active work; psi still attempts to save partial
 results. Redirecting stdout to a regular file uses synchronous writes without
-this timeout.
+this timeout. End the last command with a newline or close stdin cleanly. If
+an input error occurs, psi does not dispatch an unterminated command.
 `compact` admits one manual operation; `customInstructions` is optional and at
 most 4096 UTF-8 bytes. During an active run it cancels the run once, waits for
 durable settlement, then summarizes without replaying the interrupted prompt.

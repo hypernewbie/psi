@@ -41,9 +41,8 @@ type resolver struct {
 	getenv     func(string) string
 	pathExists func(string) bool
 	lookPath   func(string) string
-	// lookupErr is the error-aware lookup used for explicit selectors. Nil
-	// falls back to lookPath; production uses exec.LookPath on Unix so
-	// exec.ErrDot stays a failed lookup.
+	// lookupErr checks executable paths and names on Unix with exec.LookPath.
+	// It rejects exec.ErrDot and preserves the reason a lookup failed.
 	lookupErr func(string) (string, error)
 }
 
@@ -221,17 +220,13 @@ func (r resolver) resolveExplicit(selector string) (string, error) {
 			}
 			path = r.cwd + "/" + selector
 		}
-		if !r.pathExists(path) {
-			return "", fmt.Errorf("%s does not exist", path)
-		}
-		return path, nil
+		return r.findExecutableChecked(path)
 	}
 	return r.findExecutableChecked(selector)
 }
 
-// findExecutableChecked resolves a bare executable name on PATH. Any lookup
-// error, including exec.ErrDot, is a failed lookup; the current directory is
-// never admitted implicitly.
+// findExecutableChecked validates an executable path or resolves a bare name
+// on PATH. On Unix a relative PATH hit (exec.ErrDot) fails lookup.
 func (r resolver) findExecutableChecked(name string) (string, error) {
 	var found string
 	if r.lookupErr != nil {
