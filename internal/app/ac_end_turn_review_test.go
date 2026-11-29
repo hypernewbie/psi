@@ -319,12 +319,16 @@ func TestACEndTurnTimerCancelledOnInput(t *testing.T) {
 		}
 		mu.Lock()
 		kinds = append(kinds, kind)
+		n := len(kinds)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
-		if kind == "answer" {
-			writeAnthropicTestResponseWithUsage(w, "cancel", "CANCEL_ANSWER", 60_000, 10)
-		} else {
+		switch {
+		case kind == "summary":
 			writeAnthropicTestResponse(w, "cancel-sum", "CANCEL_SUMMARY")
+		case n == 1:
+			writeAnthropicTestResponseWithUsage(w, "cancel-1", "CANCEL_FIRST_ANSWER", 60_000, 10)
+		default:
+			writeAnthropicTestResponseWithUsage(w, "cancel-2", "CANCEL_SECOND_ANSWER", 60_000, 10)
 		}
 	}))
 	defer server.Close()
@@ -348,9 +352,10 @@ func TestACEndTurnTimerCancelledOnInput(t *testing.T) {
 	q.write("/ac end-turn-delay 10\r")
 	q.wait("delay set to 10")
 	q.write("FIRST_CANCEL\r")
-	q.wait("CANCEL_ANSWER")
+	q.wait("CANCEL_FIRST_ANSWER")
 	q.write("SECOND_CANCEL\r")
-	q.wait("CANCEL_ANSWER")
+	// A redraw can repeat the first answer, but it cannot show the second marker.
+	q.wait("CANCEL_SECOND_ANSWER")
 	q.write("/ac status\r")
 	q.wait("pi-ac: automatic compaction enabled")
 	q.write("/quit\r")
