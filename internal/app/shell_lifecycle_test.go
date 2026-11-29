@@ -200,13 +200,15 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 		r.shellRunner = func(_ context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
 			starts.Add(1)
 			onOutput([]byte("M1_MARKER\n"))
-			return tools.BashRunResult{Output: "M1_MARKER\n", ExitCode: intPtr(0)}
+			return tools.BashRunResult{Output: "M1_MARKER\n", ExitCode: intPtr(3)}
 		}
 		input, out, _, finished := startShellTestREPL(t, r)
-		if _, err := input.WriteString("!printf M1_MARKER\r"); err != nil {
+		const command = "printf M1_MARKER; exit 3"
+		if _, err := input.WriteString("!" + command + "\r"); err != nil {
 			t.Fatal(err)
 		}
-		out.waitContains(t, "M1_MARKER")
+		// Wait for settlement, not for the command echo or live output.
+		out.waitContains(t, "(exit 3)")
 		if _, err := input.WriteString("/quit\r"); err != nil {
 			t.Fatal(err)
 		}
@@ -220,7 +222,7 @@ func TestBangShellMVPLifecycle(t *testing.T) {
 		if len(messages) != 1 {
 			t.Fatalf("shell messages = %d", len(messages))
 		}
-		if messages[0].Command != "printf M1_MARKER" || messages[0].Output != "M1_MARKER\n" || messages[0].ExitCode == nil || *messages[0].ExitCode != 0 {
+		if messages[0].Command != command || messages[0].Output != "M1_MARKER\n" || messages[0].ExitCode == nil || *messages[0].ExitCode != 3 || messages[0].Cancelled {
 			t.Fatalf("saved message = %+v", messages[0])
 		}
 	})
@@ -617,17 +619,22 @@ func TestBangShellModelConcurrency(t *testing.T) {
 		r.shellRunner = func(_ context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
 			starts.Add(1)
 			onOutput([]byte("PENDING_FAIL\n"))
-			return tools.BashRunResult{Output: "PENDING_FAIL\n", ExitCode: intPtr(0)}
+			return tools.BashRunResult{Output: "PENDING_FAIL\n", ExitCode: intPtr(7)}
 		}
 		input, out, _, finished := startShellTestREPL(t, r)
 		if _, err := input.WriteString("hold the run\r"); err != nil {
 			t.Fatal(err)
 		}
 		waitShellSignal(t, blocking.started, "provider start")
-		if _, err := input.WriteString("!printf PENDING_FAIL\r"); err != nil {
+		if _, err := input.WriteString("!printf PENDING_FAIL; exit 7\r"); err != nil {
 			t.Fatal(err)
 		}
-		out.waitContains(t, "PENDING_FAIL")
+		// Only the completed result shows an exit code; input echo and live
+		// output can appear before the result enters the pending queue.
+		out.waitContains(t, "(exit 7)")
+		if messages := shellMessages(r.store); len(messages) != 0 {
+			t.Fatalf("shell result was saved before the model settled: %+v", messages[0])
+		}
 		r.store.FailWritesForTest(errors.New("blocked pending append"))
 		if _, err := input.WriteString("\x1b"); err != nil {
 			t.Fatal(err)
