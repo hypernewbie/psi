@@ -41,6 +41,7 @@ var commandSpecs = []CommandSpec{
 	{Name: "logout", Description: "Remove a stored API key or OAuth credential"},
 	{Name: "new", Description: "Start a new session"},
 	{Name: "compact", Description: "Manually compact the session context"},
+	{Name: "minicompact", Description: "Halve the session context, keeping the newest half"},
 	{Name: "b", Description: "Request another response without a new prompt"},
 	{Name: "bump", Description: "Request another response without a new prompt"},
 	{Name: "dequeue", Description: "Restore queued messages to the editor"},
@@ -165,7 +166,7 @@ func ParseCommand(line string) (*Command, bool) {
 // handler reads an argument; every other spelling is ordinary user text.
 func CommandTakesArgument(name string) bool {
 	switch name {
-	case "model", "thinking", "name", "compact", "ac", "autocompact", "loop", "login", "mcp", "usage":
+	case "model", "thinking", "name", "compact", "minicompact", "ac", "autocompact", "loop", "login", "mcp", "usage":
 		return true
 	}
 	return false

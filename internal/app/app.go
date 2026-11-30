@@ -995,6 +995,7 @@ const (
 type manualCompactReservation struct {
 	focus            string
 	resumeUnfinished bool
+	mini             bool
 	started          bool
 	cancelled        bool
 }
@@ -2918,6 +2919,25 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			return live
 		}
+		if compact && manualCompact != nil && manualCompact.mini &&
+			(mode == inputCompact || mode == inputCompactResume) {
+			// /minicompact keeps the newest half of the projected context
+			// verbatim. The budget overrides the retained-token setting for
+			// this operation only, through the same live-settings path the
+			// compactor reads, and is never persisted.
+			miniKeep := r.cfg.KeepRecentTokens
+			if proj, err := r.store.Projection(); err == nil {
+				usage, usageID, hasUsage := r.store.LastContextUsage()
+				estimated := agent.ProjectedContextTokens(proj, r.cfg, usage, usageID, hasUsage)
+				miniKeep = agent.MiniKeepBudget(estimated, r.cfg.Model.ContextWindow, r.cfg.ReserveTokens, miniKeep)
+			}
+			base := cfg.LiveSettings
+			cfg.LiveSettings = func() agent.LiveSettings {
+				live := base()
+				live.KeepRecentTokens = miniKeep
+				return live
+			}
+		}
 		cfg.CompactionProvider = func() (provider.Provider, provider.ModelMeta, func(), error) {
 			return r.compactionProvider(r.ac.Snapshot().CompactorModel, compactionSettings)
 		}
@@ -3180,7 +3200,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	// /compact, /ac compact, and Bridge share one reservation. Only the AC
 	// variant may resume an unfinished task after the checkpoint.
-	startManualCompact := func(focus string, resumeUnfinished bool) error {
+	startManualCompact := func(focus string, resumeUnfinished, mini bool) error {
 		if r.store == nil {
 			return errors.New("no session")
 		}
@@ -3202,7 +3222,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if r.selector != nil || r.settingsPicker != nil {
 			return errors.New("close the open picker before compacting")
 		}
-		manualCompact = &manualCompactReservation{focus: focus, resumeUnfinished: resumeUnfinished}
+		manualCompact = &manualCompactReservation{focus: focus, resumeUnfinished: resumeUnfinished, mini: mini}
 		r.compactPending = true
 		r.syncBridge()
 		if !busy {
@@ -3216,7 +3236,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cancelRun()
 		return nil
 	}
-	bridge.compactRun = func(focus string) error { return startManualCompact(focus, false) }
+	bridge.compactRun = func(focus string) error { return startManualCompact(focus, false, false) }
 	bridge.reloadRun = func() error {
 		_, err := r.handleReloadCommand("", io.Discard)
 		if err != nil {
@@ -3269,7 +3289,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	acCommand := func(args string) {
 		r.handleACCommand(args, out, func(focus string) {
-			if err := startManualCompact(focus, true); err != nil {
+			if err := startManualCompact(focus, true, false); err != nil {
 				if errors.Is(err, compactionInProgress) {
 					notice(terminal.NoticeInfo, "Compaction is already running.")
 				} else {
@@ -4816,8 +4836,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 						continue
 					}
-					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "compact" {
-						if err := startManualCompact(cmd.Arg, false); err != nil {
+					if cmd, ok := terminal.ParseCommand(text); ok && (cmd.Name == "compact" || cmd.Name == "minicompact") {
+						if err := startManualCompact(cmd.Arg, false, cmd.Name == "minicompact"); err != nil {
 							notice(terminal.NoticeError, err.Error())
 							console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 							console.RefreshCompletion()
@@ -4962,8 +4982,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 					continue
 				}
-				if cmd.Name == "compact" {
-					if err := startManualCompact(cmd.Arg, false); err != nil {
+				if cmd.Name == "compact" || cmd.Name == "minicompact" {
+					if err := startManualCompact(cmd.Arg, false, cmd.Name == "minicompact"); err != nil {
 						notice(terminal.NoticeError, err.Error())
 						console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 						console.RefreshCompletion()
