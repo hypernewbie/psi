@@ -581,6 +581,34 @@ func ShouldCompact(estimated, contextWindow, reserve int, enabled bool) bool {
 	return estimated > contextWindow-reserve
 }
 
+// miniCompactHeadroom is the slack a mini compaction leaves below the
+// threshold so the summarized older half plus its checkpoint summary cannot
+// immediately re-trigger automatic compaction.
+const miniCompactHeadroom = 8192
+
+// MiniKeepBudget is the verbatim tail budget for /minicompact: half the
+// projected context, so the operation keeps the newest half verbatim and
+// summarizes only the older half. Small sessions degrade to the normal
+// retained budget instead of compacting harder than /compact would, and a
+// degenerate window (reserve eating the window) falls back to it as well.
+func MiniKeepBudget(estimated, contextWindow, reserve, keep int) int {
+	if keep < 0 {
+		keep = 0
+	}
+	if reserve < 0 {
+		reserve = 0
+	}
+	budget := max(estimated/2, keep)
+	if contextWindow <= 0 {
+		return budget
+	}
+	cap := contextWindow - reserve - miniCompactHeadroom
+	if cap < keep {
+		return keep
+	}
+	return min(budget, cap)
+}
+
 // Recoverable limits compact-and-retry to a single attempt per run.
 type Recovery struct {
 	Attempts int

@@ -60,6 +60,20 @@ owns the operation. Manual compact does not interrupt an active summary. A
 successful operation saves one checkpoint. Cancelling a turn that delivers
 queued input after that checkpoint does not undo the compaction.
 
+```text
+/minicompact              # halve the context, keeping the newest half
+/minicompact focus on the API changes
+```
+
+`/minicompact` is the lighter-weight manual compaction: same reservation,
+cancellation, cut-point policy, summary format, and checkpoint as `/compact`,
+but the verbatim tail budget is half the projected context instead of
+`keepRecentTokens`. Only the older half is summarized; the newest half stays
+verbatim. Small sessions degrade to the normal retained budget, and the
+budget never leaves less headroom than the threshold needs, so a mini
+compact cannot immediately re-trigger automatic compaction. Like `/compact`,
+it never resumes the task afterward.
+
 `/ac compact [focus]` shares the same reservation, cancellation, and input
 recovery rules, but after a successful checkpoint it sends one continuation on
 the active model if the settled task is unfinished. This also works when an
