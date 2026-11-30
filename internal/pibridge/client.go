@@ -8,9 +8,8 @@ import (
 	"fmt"
 	"io"
 	mrand "math/rand/v2"
+	"net"
 	"os"
-	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -217,7 +216,8 @@ type Client struct {
 }
 
 // FromEnv builds a client when Phi provisioned this process. It returns nil
-// when the environment is absent, partial, or not a local unix endpoint.
+// when the environment is absent, partial, or not an endpoint Phi created:
+// a Unix socket path, or a local phi-pi- named pipe on Windows.
 // All five keys are cleared before returning; the attachment root is retained
 // only when it opens safely.
 func FromEnv(initial Snapshot) *Client {
@@ -229,17 +229,12 @@ func FromEnv(initial Snapshot) *Client {
 	for _, key := range []string{envEndpoint, envPaneID, envProcessID, envToken, envAttachmentRoot} {
 		_ = os.Unsetenv(key)
 	}
-	if runtime.GOOS == "windows" {
-		// Phi provisions a Windows named pipe; this client has no pipe
-		// dialer, so it stays plain instead of retrying forever.
-		return nil
-	}
 	if endpoint == "" || paneID == "" || processID == "" || token == "" {
 		return nil
 	}
-	// Only the local IPC socket Phi creates is legitimate. Refuse any
-	// other target so a stray value cannot send the token off-host.
-	if !strings.HasPrefix(endpoint, "unix:/") {
+	// Only endpoints Phi itself creates are legitimate, so a stray value can
+	// never send the token off-host.
+	if _, _, ok := parseEndpoint(endpoint); !ok {
 		return nil
 	}
 	c := &Client{
@@ -483,7 +478,14 @@ func (c *Client) runOnce(parent context.Context) (served bool, err error) {
 	if !ok {
 		return false, errNotReady
 	}
-	conn, err := grpc.NewClient(c.endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// The target string is opaque once a custom dialer owns the transport:
+	// passthrough keeps it honest while dialEndpoint routes the provisioned
+	// endpoint to a Unix socket or, on Windows, a local named pipe.
+	conn, err := grpc.NewClient("passthrough:///bridge",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return dialEndpoint(ctx, c.endpoint)
+		}))
 	if err != nil {
 		return false, err
 	}
