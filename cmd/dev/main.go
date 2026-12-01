@@ -44,7 +44,7 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 			printCheckUsage(stdout)
 			return 0
 		}
-	case "build", "install":
+	case "build", "install", "gen":
 		if len(arguments) != 0 {
 			fmt.Fprintf(stderr, "dev: %s accepts no arguments\n", command)
 			printUsage(stderr)
@@ -70,9 +70,19 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 		return 1
 	}
 
+	// Refresh bindings before compiling psi.
+	switch command {
+	case "build", "install", "run":
+		if code := refreshBindings(root, bridgeProtobufTarget, stdout, stderr, runner); code != 0 {
+			return code
+		}
+	}
+
 	switch command {
 	case "build":
 		return runChild(runner, "go", []string{"build", "."}, stdout, stderr, "go build .")
+	case "gen":
+		return runGenTarget(root, bridgeProtobufTarget, stdout, stderr, runner)
 	case "run":
 		goArguments := append([]string{"run", "."}, arguments...)
 		return runChild(runner, "go", goArguments, stdout, stderr, "go run .")
@@ -120,14 +130,17 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  install                Install psi from this checkout; respects GOBIN.")
 	fmt.Fprintln(writer, "  bake <new-directory>   Generate catalog files in a new directory (network required).")
 	fmt.Fprintln(writer, "  check [flags]          Run the repository checks.")
+	fmt.Fprintln(writer, "  gen                    Regenerate the committed protobuf bindings.")
 	fmt.Fprintln(writer, "")
 	fmt.Fprintln(writer, "Run all commands from the psi checkout root. Go uses its normal download settings.")
+	fmt.Fprintln(writer, "build, run, and install regenerate stale protobuf bindings first.")
 	fmt.Fprintln(writer, "Run go tool dev check --help for checker flags.")
+	fmt.Fprintln(writer, "Regenerating bindings requires protoc, protoc-gen-go, and protoc-gen-go-grpc on PATH.")
 }
 
 func printCheckUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "Usage: go tool dev check [--no-js-only] [--skip-race]")
-	fmt.Fprintln(writer, "Run from the checkout root. Check the Git file gate, gofmt, vet, tests, race tests, and build.")
+	fmt.Fprintln(writer, "Run from the checkout root. Check the Git file gate, protobuf bindings, gofmt, vet, tests, race tests, and build.")
 	fmt.Fprintln(writer, "Requires Go 1.25 or later and Git on PATH.")
 	fmt.Fprintln(writer, "On Linux and Windows, the default race tests require cgo and a compatible C compiler.")
 	fmt.Fprintln(writer, "  --no-js-only  Run only the Git file gate.")
