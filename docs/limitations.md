@@ -83,6 +83,16 @@ Interactive `/login` supports OpenAI ChatGPT sign-in, OpenAI Codex browser or de
 
 psi does not support Anthropic OAuth or execute `!command` credentials. OpenAI Codex sign-in is native, but device-code availability depends on the account. An OS-assigned callback port is best-effort because OpenAI can reject its redirect; use 1455/1457 or device code when possible. psi does not substitute a billed OpenAI API key for Codex OAuth. Partial streams do not permit an invisible request replay.
 
+## Provider usage
+
+`/usage` works only in the interactive editor. It does not show account
+identity, reset times, or unsupported regional endpoints. It does not use
+browser cookies, scrape Anthropic or Google subscriptions, or read Qwen,
+Xiaomi, or Zhipu plans. It does not show Kimi booster balances, query the
+OpenRouter `/api/v1/credits` endpoint, or read Codex per-model limits,
+spending controls, or reset credits. See [Usage](usage.md#check-provider-usage)
+for supported accounts and rows.
+
 ## Documentation topics
 
 `psi --docs` serves the topics that describe psi: `index`, `quickstart`,

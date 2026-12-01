@@ -112,6 +112,78 @@ func fetchCodexUsage(ctx context.Context, authPath string, credential CodexUsage
 	return result
 }
 
+// FetchCodexUsageDetail borrows a fresh OAuth snapshot for one manual read.
+// Authorization requires a string copy; HTTP may also retain header copies.
+// The caller rechecks the local snapshot after a usable response.
+func FetchCodexUsageDetail(ctx context.Context, credential CodexUsageCredential, notBefore time.Time, transport http.RoundTripper) QuotaUsageResult {
+	if !safeQuotaHeaderValue(credential.Access, quotaBodyLimit) ||
+		!safeQuotaHeaderValue(credential.AccountID, codexQuotaAccountMax) ||
+		!time.Now().Before(credential.Expires) {
+		return QuotaUsageResult{Outcome: QuotaUsageNoCredential}
+	}
+	headers := http.Header{
+		"Authorization":      {"Bearer " + credential.Access},
+		"Chatgpt-Account-Id": {credential.AccountID},
+	}
+	return fetchUsageDetail(ctx, codexQuotaEndpoint, codexQuotaUserAgent, headers, notBefore, transport, parseCodexUsageDetail)
+}
+
+func parseCodexUsageDetail(body []byte) *UsageDetail {
+	fields := usageDetailObject(body)
+	if fields == nil {
+		return nil
+	}
+	defer releaseRawEntries(fields)
+	detail := &UsageDetail{}
+	limits := usageObject(fields["rate_limit"])
+	defer releaseRawEntries(limits)
+	if primary, ok := codexDetailWindow(limits["primary_window"], UsageWindowPrimary); ok {
+		detail.Windows = append(detail.Windows, primary)
+	}
+	if secondary, ok := codexDetailWindow(limits["secondary_window"], UsageWindowSecondary); ok {
+		if len(detail.Windows) > 0 && detail.Windows[0].Kind == secondary.Kind {
+			secondary.Kind = UsageWindowSecondary
+		}
+		detail.Windows = append(detail.Windows, secondary)
+	}
+	detail.LimitReached = usageBoolIs(limits["allowed"], false) || usageBoolIs(limits["limit_reached"], true)
+	credits := usageObject(fields["credits"])
+	defer releaseRawEntries(credits)
+	if usageBoolIs(credits["unlimited"], true) {
+		detail.Money = []UsageMoney{{Kind: UsageMoneyCredits, Unlimited: true}}
+	} else if amount := formatUsageMoney(usageDecimalToken(credits["balance"])); amount != "" {
+		detail.Money = []UsageMoney{{Kind: UsageMoneyCredits, Amount: amount}}
+	}
+	if !detail.Usable() {
+		return nil
+	}
+	return detail
+}
+
+func usageBoolIs(raw json.RawMessage, want bool) bool {
+	var value *bool
+	return json.Unmarshal(raw, &value) == nil && value != nil && *value == want
+}
+
+func codexDetailWindow(raw json.RawMessage, fallback UsageWindowKind) (UsageWindow, bool) {
+	fields := usageObject(raw)
+	if fields == nil {
+		return UsageWindow{}, false
+	}
+	defer releaseRawEntries(fields)
+	kind := fallback
+	var seconds int64
+	if json.Unmarshal(fields["limit_window_seconds"], &seconds) == nil {
+		switch seconds {
+		case int64(5 * time.Hour / time.Second):
+			kind = UsageWindowFiveHour
+		case int64(7 * 24 * time.Hour / time.Second):
+			kind = UsageWindowWeekly
+		}
+	}
+	return UsageWindow{Kind: kind, Used: parseUsagePercent(fields["used_percent"])}, true
+}
+
 func parseCodexPrimaryUsedPercent(data []byte) (float64, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	duplicate, err := duplicateJSONObjectKeys(decoder)

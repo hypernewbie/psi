@@ -21,8 +21,7 @@ import (
 const usageLookupTimeout = 10 * time.Second
 
 // usageProviders lists the supported lookups in Accounts order.
-// OpenCode Go has a footer indicator only.
-var usageProviders = []string{"zai", "deepseek"}
+var usageProviders = []string{"zai", "deepseek", "opencode-go", "openai-codex", "minimax", "kimi-coding", "openrouter"}
 
 func usageSupported(providerID string) bool {
 	for _, id := range usageProviders {
@@ -70,8 +69,12 @@ type usageCapture struct {
 	keyInput     provider.APIKeyInput
 	allowMissing bool
 	installed    quotaInstallation
+	codexModel   string // active Codex uses OAuth rather than a keyed installation
 	checkPlan    func(context.Context, string, string, time.Time) provider.QuotaUsageResult
 	checkBalance quotaCheck
+	// detailTransport is a test seam for the fixed detail endpoints. Production
+	// leaves it nil so newUsageHTTPClient builds its bounded HTTP/1 policy.
+	detailTransport http.RoundTripper
 }
 
 // usageRow is one panel line before width-dependent formatting. Callers
@@ -89,12 +92,14 @@ type usageReport struct {
 	providerID string
 	plan       *provider.PlanWindows
 	balance    *provider.DeepSeekBalance
+	detail     *provider.UsageDetail
 	reason     usageReason
 }
 
 // usable reports whether the provider returned any validated account data.
 func (report usageReport) usable() bool {
-	return report.balance != nil || report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
+	return report.balance != nil || report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil) ||
+		report.detail != nil && report.detail.Usable()
 }
 
 // panelRows renders one sanitized reading. Only the registry provider name and
@@ -104,6 +109,9 @@ func (report usageReport) panelRows() []usageRow {
 	if !report.usable() {
 		return []usageRow{title, {text: string(report.reason) + ".", token: terminal.TokenError}}
 	}
+	if report.detail != nil && report.detail.LowestModel {
+		title.text += " (lowest model)"
+	}
 	rows := []usageRow{title}
 	switch report.providerID {
 	case "zai":
@@ -111,7 +119,11 @@ func (report usageReport) panelRows() []usageRow {
 	case "deepseek":
 		rows = append(rows, deepSeekBalanceRows(report.balance)...)
 	default:
-		rows = append(rows, usageRow{text: string(usageReasonUnsupported) + ".", token: terminal.TokenError})
+		if report.detail == nil {
+			rows = append(rows, usageRow{text: string(usageReasonUnsupported) + ".", token: terminal.TokenError})
+			break
+		}
+		rows = append(rows, usageDetailRows(report.detail)...)
 	}
 	return rows
 }
@@ -151,6 +163,77 @@ func usageWindowRow(label string, used *float64) usageRow {
 		return usageRow{text: fmt.Sprintf("%-8s unavailable", label), token: terminal.TokenMuted}
 	}
 	return usageRow{text: fmt.Sprintf("%-8s %s left", label, quotaRemaining(*used)), token: terminal.TokenText}
+}
+
+// usageDetailRows renders the fixed detail rows in provider order. A limit
+// note follows the data and never replaces a window row.
+func usageDetailRows(detail *provider.UsageDetail) []usageRow {
+	rows := make([]usageRow, 0, len(detail.Windows)+1)
+	for _, window := range detail.Windows {
+		label := usageWindowLabel(window.Kind)
+		if window.Unlimited {
+			rows = append(rows, usageRow{text: label + " unlimited", token: terminal.TokenText})
+			continue
+		}
+		rows = append(rows, usageWindowRow(label, window.Used))
+	}
+	for _, money := range detail.Money {
+		rows = append(rows, usageMoneyRow(money))
+	}
+	if free := detail.FreeRequests; free != nil {
+		token := terminal.TokenText
+		if free.Remaining == 0 {
+			token = terminal.TokenError
+		}
+		rows = append(rows, usageRow{text: fmt.Sprintf("Free requests: %d/%d left", free.Remaining, free.Limit), token: token})
+	}
+	if detail.LimitReached {
+		rows = append(rows, usageRow{text: "Limit reached", token: terminal.TokenError})
+	}
+	return rows
+}
+
+func usageMoneyRow(money provider.UsageMoney) usageRow {
+	if money.Kind == provider.UsageMoneyCredits {
+		if money.Unlimited {
+			return usageRow{text: "Credits: unlimited", token: terminal.TokenText}
+		}
+		return usageRow{text: "Credits: " + money.Amount, token: usageMoneyToken(money.Amount)}
+	}
+	token := terminal.TokenText
+	var label string
+	switch money.Kind {
+	case provider.UsageMoneyBudget:
+		label, token = "Budget", usageMoneyToken(money.Amount)
+	case provider.UsageMoneyKeyLimit:
+		label, token = "Key limit", usageMoneyToken(money.Amount)
+	case provider.UsageMoneyDailySpend:
+		label = "Spend (day)"
+	case provider.UsageMoneyWeeklySpend:
+		label = "Spend (week)"
+	case provider.UsageMoneyMonthlySpend:
+		label = "Spend (month)"
+	default:
+		return usageRow{}
+	}
+	return usageRow{text: label + ": USD " + money.Amount, token: token}
+}
+
+func usageWindowLabel(kind provider.UsageWindowKind) string {
+	switch kind {
+	case provider.UsageWindowFiveHour:
+		return "5 hour"
+	case provider.UsageWindowWeekly:
+		return "Weekly"
+	case provider.UsageWindowMonthly:
+		return "Monthly"
+	case provider.UsageWindowPrimary:
+		return "Primary"
+	case provider.UsageWindowSecondary:
+		return "Secondary"
+	default:
+		return "Window"
+	}
 }
 
 // usageLoadingRows shows the provider being queried before its reply arrives.
@@ -325,19 +408,57 @@ func (r *runtime) usageActiveCapture(providerID string) (usageCapture, usageReas
 	if r.ov.Provider != providerID {
 		return usageCapture{}, usageReasonInactive, false
 	}
+	if providerID == "openai-codex" {
+		identity, eligible := quotaIdentityFor(r)
+		meta, direct := r.activeUsageModel(providerID)
+		if !eligible || !direct || meta.APIKey != "" || usageAuthHeader(identity.client.Headers) {
+			return usageCapture{}, usageReasonIneligible, false
+		}
+		return usageCapture{
+			providerID: providerID, authPath: identity.authPath, codexModel: meta.ID,
+			detailTransport: r.usageDetailTransport,
+		}, "", true
+	}
 	keyInput, allowMissing, ok := r.activeUsagePolicy(providerID)
 	if !ok {
 		return usageCapture{}, usageReasonIneligible, false
 	}
-	identity, eligible := quotaIdentityFor(r)
-	if !eligible || identity.kind != providerID {
-		return usageCapture{}, usageReasonIneligible, false
+	switch providerID {
+	case "minimax", "kimi-coding", "openrouter":
+		if !r.installedDetailRoute(providerID) {
+			return usageCapture{}, usageReasonIneligible, false
+		}
+	default:
+		identity, eligible := quotaIdentityFor(r)
+		if !eligible || identity.kind != providerID {
+			return usageCapture{}, usageReasonIneligible, false
+		}
 	}
 	return usageCapture{
 		providerID: providerID, authPath: filepath.Join(r.agentDir, "auth.json"),
 		keyInput: keyInput, allowMissing: allowMissing, installed: r.quotaInstall,
 		checkPlan: r.manualUsagePlanCheck(), checkBalance: r.usageBalanceCheck,
+		detailTransport: r.usageDetailTransport,
 	}, "", true
+}
+
+// installedDetailRoute covers keyed providers without a footer identity.
+func (r *runtime) installedDetailRoute(providerID string) bool {
+	if r.cfg.Model.Custom || r.quotaAuthOverride || r.authErr != nil ||
+		r.cfg.Model.ID != r.quotaInstall.model || r.cfg.Model.API != r.quotaInstall.api {
+		return false
+	}
+	var client *provider.Client
+	switch providerID {
+	case "minimax":
+		client, _ = r.prov.(*provider.Client)
+	case "kimi-coding", "openrouter":
+		if completions, ok := r.prov.(*provider.CompletionsClient); ok && completions != nil {
+			client = completions.Client
+		}
+	}
+	return client != nil && usageDirectRoute(providerID, r.quotaInstall.api, client.BaseURL) &&
+		strings.TrimSuffix(client.BaseURL, "/") == r.quotaInstall.base && !usageAuthHeader(client.Headers)
 }
 
 func (r *runtime) manualUsagePlanCheck() func(context.Context, string, string, time.Time) provider.QuotaUsageResult {
@@ -347,29 +468,31 @@ func (r *runtime) manualUsagePlanCheck() func(context.Context, string, string, t
 	return r.planQuotaCheck
 }
 
-// activeUsagePolicy compares the current catalog route against the installed
-// client, including when the model picker has reloaded the catalog alone.
-func (r *runtime) activeUsagePolicy(providerID string) (provider.APIKeyInput, bool, bool) {
+// activeUsageModel validates the current catalog, which can be reloaded
+// without replacing the installed client.
+func (r *runtime) activeUsageModel(providerID string) (config.ModelMeta, bool) {
 	if r.models == nil {
-		return provider.APIKeyInput{}, false, false
+		return config.ModelMeta{}, false
 	}
 	meta, err := r.models.SelectModel(providerID, r.ov.Model)
 	if err != nil {
-		return provider.APIKeyInput{}, false, false
+		return config.ModelMeta{}, false
 	}
-	configured := r.models.Providers[providerID]
 	// SelectModel merges request headers but not the provider-level authHeader.
-	if meta.Custom || meta.AuthHeader || configured.AuthHeader || usageAuthHeader(meta.Headers) {
-		return provider.APIKeyInput{}, false, false
-	}
+	return meta, !meta.Custom && !meta.AuthHeader && !r.models.Providers[providerID].AuthHeader &&
+		!usageAuthHeader(meta.Headers) && usageDirectRoute(providerID, meta.API, meta.BaseURL)
+}
+
+// activeUsagePolicy ties the direct catalog route to the installed API key.
+func (r *runtime) activeUsagePolicy(providerID string) (provider.APIKeyInput, bool, bool) {
+	meta, direct := r.activeUsageModel(providerID)
 	base := strings.TrimSuffix(meta.BaseURL, "/")
 	installed := r.quotaInstall
-	if !usageDirectRoute(providerID, meta.API, meta.BaseURL) ||
-		!installed.hasKey || installed.provider != providerID || installed.model != r.ov.Model ||
+	if !direct || !installed.hasKey || installed.provider != providerID || installed.model != r.ov.Model ||
 		installed.api != meta.API || installed.base != base {
 		return provider.APIKeyInput{}, false, false
 	}
-	keyInput, allowMissing := apiKeyPolicy(providerID, meta, configured)
+	keyInput, allowMissing := apiKeyPolicy(providerID, meta, r.models.Providers[providerID])
 	if providerID == "deepseek" && installed.configuredKeySHA != sha256.Sum256([]byte(keyInput.Value)) {
 		return provider.APIKeyInput{}, false, false
 	}
@@ -389,15 +512,24 @@ func (r *runtime) usageStillCurrent(capture usageCapture) bool {
 	}
 	return current.installed == capture.installed &&
 		current.authPath == capture.authPath &&
+		current.codexModel == capture.codexModel &&
 		current.keyInput == capture.keyInput &&
 		current.allowMissing == capture.allowMissing
 }
 
-// usageDirectRoute only accepts the registered API and endpoint, allowing a
-// single trailing slash where clients join the request path.
+// usageDirectRoute only accepts a registered API with its exact endpoint, or
+// one of the trusted cached Go base paths. A single trailing slash is ignored.
+// Query and fragment delimiters are refused even when empty: the parsed-value
+// check in TrustedCachedEndpoint cannot see a bare delimiter.
 func usageDirectRoute(providerID, api, base string) bool {
-	endpoint := providerregistry.DefaultEndpoint(providerID, api)
-	return api == providerregistry.DefaultAPI(providerID) && endpoint != "" && strings.TrimSuffix(base, "/") == endpoint
+	base = strings.TrimSuffix(base, "/")
+	if base == "" || strings.ContainsAny(base, "?#") {
+		return false
+	}
+	if endpoint := providerregistry.DefaultEndpoint(providerID, api); endpoint != "" && base == endpoint {
+		return true
+	}
+	return providerregistry.TrustedCachedEndpoint(providerID, api, base)
 }
 
 // usageAuthHeader reports any case-insensitive authentication header entry,
@@ -423,39 +555,73 @@ func fetchUsageReport(ctx context.Context, capture usageCapture) usageReport {
 	if reason != "" {
 		return usageReport{providerID: capture.providerID, reason: reason}
 	}
-	if capture.providerID == "deepseek" {
+	switch capture.providerID {
+	case "deepseek":
 		return usageReport{providerID: capture.providerID, balance: result.Balance}
+	case "zai":
+		sample := result.Plan
+		if sample == nil && result.Sample {
+			// A legacy injection only carries the footer percentage; the panel
+			// shows it as the five-hour reading.
+			used := result.UsedPercent
+			sample = &provider.PlanWindows{FiveHour: &used}
+		}
+		return usageReport{providerID: capture.providerID, plan: sample}
+	default:
+		return usageReport{providerID: capture.providerID, detail: result.Detail}
 	}
-	sample := result.Plan
-	if sample == nil && result.Sample {
-		// A legacy injection only carries the footer percentage; the panel
-		// shows it as the five-hour reading.
-		used := result.UsedPercent
-		sample = &provider.PlanWindows{FiveHour: &used}
+}
+
+// usageResultUsable keeps the legacy footer fields and the detail path
+// separate. A new provider must never pass the credential recheck through a
+// legacy Sample field it did not set.
+func usageResultUsable(providerID string, result provider.QuotaUsageResult) bool {
+	switch providerID {
+	case "zai":
+		return result.Sample || result.Plan != nil && (result.Plan.FiveHour != nil || result.Plan.Weekly != nil)
+	case "deepseek":
+		return result.Balance != nil
+	default:
+		return result.Detail != nil && result.Detail.Usable()
 	}
-	return usageReport{providerID: capture.providerID, plan: sample}
 }
 
 // lookupUsage shares the credential checks between manual reports and
 // account balance polls. Rejected samples keep bounded HTTP metadata.
 func lookupUsage(ctx context.Context, capture usageCapture, notBefore time.Time) (provider.QuotaUsageResult, usageReason) {
+	if capture.providerID == "openai-codex" {
+		return lookupCodexUsage(ctx, capture, notBefore)
+	}
 	key, keySHA, reason := checkedUsageKey(ctx, capture)
 	if reason != "" {
 		return provider.QuotaUsageResult{Outcome: provider.QuotaUsageNoCredential}, reason
 	}
 	var result provider.QuotaUsageResult
-	if capture.providerID == "deepseek" {
+	switch capture.providerID {
+	case "deepseek":
 		check := capture.checkBalance
 		if check == nil {
 			check = provider.FetchDeepSeekBalance
 		}
 		result = check(ctx, key, notBefore)
-	} else if capture.checkPlan != nil {
-		result = capture.checkPlan(ctx, capture.providerID, key, notBefore)
-	} else {
-		result = provider.FetchZaiUsage(ctx, key, notBefore)
+	case "zai":
+		if capture.checkPlan != nil {
+			result = capture.checkPlan(ctx, capture.providerID, key, notBefore)
+		} else {
+			result = provider.FetchZaiUsage(ctx, key, notBefore)
+		}
+	case "opencode-go":
+		result = provider.FetchOpenCodeGoUsage(ctx, key, notBefore, capture.detailTransport)
+	case "minimax":
+		result = provider.FetchMiniMaxUsage(ctx, key, notBefore, capture.detailTransport)
+	case "kimi-coding":
+		result = provider.FetchKimiUsage(ctx, key, notBefore, capture.detailTransport)
+	case "openrouter":
+		result = provider.FetchOpenRouterKeyUsage(ctx, key, notBefore, capture.detailTransport)
+	default:
+		return provider.QuotaUsageResult{Outcome: provider.QuotaUsageUnsupported}, usageReasonUnsupported
 	}
-	if !result.Sample && result.Balance == nil && (result.Plan == nil || result.Plan.FiveHour == nil && result.Plan.Weekly == nil) {
+	if !usageResultUsable(capture.providerID, result) {
 		return result, usageFailureReason(result, ctx)
 	}
 	_, currentSHA, reason := checkedUsageKey(ctx, capture)
@@ -463,11 +629,45 @@ func lookupUsage(ctx context.Context, capture usageCapture, notBefore time.Time)
 		reason = usageReasonChangedKey
 	}
 	if reason != "" {
-		result.Sample, result.Plan, result.Balance = false, nil, nil
+		result.Sample, result.Plan, result.Balance, result.Detail = false, nil, nil, nil
 		result.Outcome = provider.QuotaUsageNoCredential
 		return result, reason
 	}
 	return result, ""
+}
+
+func lookupCodexUsage(ctx context.Context, capture usageCapture, notBefore time.Time) (provider.QuotaUsageResult, usageReason) {
+	credential, reason := checkedCodexUsageCredential(ctx, capture.authPath)
+	if reason != "" {
+		return provider.QuotaUsageResult{Outcome: provider.QuotaUsageNoCredential}, reason
+	}
+	result := provider.FetchCodexUsageDetail(ctx, credential, notBefore, capture.detailTransport)
+	if !result.Detail.Usable() {
+		return result, usageFailureReason(result, ctx)
+	}
+	current, reason := checkedCodexUsageCredential(ctx, capture.authPath)
+	if reason == "" && current.EntryHash != credential.EntryHash {
+		reason = usageReasonChangedKey
+	}
+	if reason != "" {
+		result.Detail = nil
+		result.Outcome = provider.QuotaUsageNoCredential
+	}
+	return result, reason
+}
+
+func checkedCodexUsageCredential(ctx context.Context, path string) (provider.CodexUsageCredential, usageReason) {
+	if ctx.Err() != nil {
+		return provider.CodexUsageCredential{}, usageReasonTimeout
+	}
+	credential, ok := provider.ReadCodexUsageCredential(path, time.Now())
+	if ctx.Err() != nil {
+		return provider.CodexUsageCredential{}, usageReasonTimeout
+	}
+	if !ok {
+		return provider.CodexUsageCredential{}, usageReasonNoCredential
+	}
+	return credential, ""
 }
 
 // checkedUsageKey resolves current auth without storing the key in the job.

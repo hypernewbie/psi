@@ -135,14 +135,28 @@ psi. A 2xx response does not prove that the issuer will reject a refresh token
 or that already-issued access tokens have expired.
 
 Interactive quota indicators make periodic best-effort requests to fixed
-provider endpoints: ChatGPT for `openai-codex`, Z.AI for `zai`, and OpenCode
-for `opencode-go`. Codex reads its selected OAuth entry locally, never
-refreshes or writes credentials, and never uses direct-use OpenAI credentials
-or an API-key fallback. Z.AI and OpenCode use the API key installed in the
-active built-in inference client, without reading a separate OpenCode auth
-file. These requests bypass proxies, refuse redirects, and send no conversation
-content. Header strings and copies inside the HTTP stack cannot be wiped by
-psi; no response body or credential is logged.
+provider endpoints for ChatGPT/Codex, Z.AI, OpenCode Go, and DeepSeek. Codex
+reads its selected OAuth entry locally. The other indicators use the active
+built-in client's API key. The indicators do not refresh or write credentials
+or read OpenCode's separate auth file.
+
+The manual `/usage` panel uses the fixed HTTPS endpoints in
+[Providers](providers.md#manual-usage-detail). The hosts are `api.z.ai`,
+`api.deepseek.com`, `opencode.ai`, `chatgpt.com`, `api.minimax.io`,
+`api.kimi.com`, and `openrouter.ai`. A custom inference route or an
+authorization or API-key header override makes an account ineligible.
+The panel uses the normal local API-key sources, except that Codex requires a
+fresh local Codex OAuth entry. There is no credential refresh, write, or
+credential-kind fallback.
+
+Account discovery and highlighting use no network. Each manual load uses at
+most one GET with a 10-second HTTP deadline and a 64 KiB decoded body limit.
+The read uses one extra byte to detect overflow. Usage requests bypass proxies,
+refuse redirects, and send no conversation content. Manual requests do not retry.
+psi wipes its owned manual response buffers. It cannot wipe header strings or
+all copies inside the HTTP and JSON libraries. The panel shows validated rows
+or fixed local reasons, not raw provider responses. The results do not enter
+the transcript, session, or model context.
 
 Windows identity checks use an open handle to capture the file ID before a
 replacement can affect a later comparison. The file must allow read access.

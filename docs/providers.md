@@ -169,6 +169,9 @@ usage estimate or assumed dollar allowance substitutes for the server.
 For an active built-in `deepseek` model on the official endpoint, psi reads
 `https://api.deepseek.com/user/balance`. A successful read schedules the next
 poll in five minutes. A reading expires six minutes after the request starts.
+The footer shows the USD balance or, if absent, the first usable currency.
+If the provider reports that the account is unavailable, the footer shows
+`DeepSeek unavailable`.
 The poll resolves the credential again and checks it against the key installed
 in the active provider client before and after a successful request.
 
@@ -209,6 +212,26 @@ provider credential reloads that provider from the remaining credential
 sources. If none exists, an eligible keyless override can stay online;
 otherwise, psi goes offline until you configure a credential. If Pi uses the
 same `auth.json`, its next successful read sees the deletion.
+
+## Manual usage detail
+
+The interactive [`/usage` panel](usage.md#check-provider-usage) can load an
+eligible provider without switching the active model or the footer. It uses
+fixed endpoints and direct, official inference routes. An inference credential
+does not guarantee access to the usage endpoint.
+
+| Provider | Usage endpoint | Detail and requirements |
+| --- | --- | --- |
+| Z.AI | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly plan quota. |
+| DeepSeek | `https://api.deepseek.com/user/balance` | Availability and total, granted, and topped-up balances, as reported. |
+| OpenCode Go | `https://opencode.ai/zen/go/v1/usage` | Five-hour, weekly, and monthly quota. |
+| ChatGPT/Codex | `https://chatgpt.com/backend-api/wham/usage` | Plan quota, credits, and limit status. A fresh local Codex OAuth entry is required. No refresh or API-key fallback. |
+| MiniMax Global | `https://api.minimax.io/v1/token_plan/remains` | Five-hour and weekly quota. A global M Plan key is required, not a pay-as-you-go key. If no general quota is usable, the panel shows both windows from the model with the lowest remaining percentage in either window. |
+| Kimi For Coding | `https://api.kimi.com/coding/v1/usages` | Five-hour, weekly, and monthly quota. A Kimi For Coding API key is required. OAuth is not supported. |
+| OpenRouter | `https://openrouter.ai/api/v1/key` | Budget, key limit, daily, weekly, and monthly spend, and free requests, as reported for the configured key. No management key is required. |
+
+The panel shows a local reason when the route, credential, or response is
+unusable. See [Security](security.md) for request and credential limits.
 
 ## Choose a model
 

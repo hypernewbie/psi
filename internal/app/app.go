@@ -469,7 +469,7 @@ Positional messages are sent in order after the terminal starts. Options can app
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, and /usage work without cancelling it. /dequeue returns the queued messages to the editor. Unknown slash text queues like ordinary input. See --docs keyboard for command and queue behavior.
-Interactive /usage [provider] checks the active or named direct Z.AI or DeepSeek account. Accounts appears below the detail: Up/Down highlights, Enter loads, Page Up/Page Down scrolls the detail, and Esc closes the panel. The active model does not change.
+Interactive /usage [provider] checks the active or named eligible account. Supported IDs: zai, deepseek, opencode-go, openai-codex, minimax, kimi-coding, openrouter. In Accounts, Up/Down highlights and Enter loads. Page Up/Page Down scrolls the detail. Esc closes the panel. The active model and footer do not change.
 Use -- before a message that starts with a hyphen.
 Tool-selection flags affect only the tools listed under --tools.
 The optional powershell tool is off by default and available on Windows only; enable it with --tools or defaultTools (for example ["-bash", "+powershell"]).
@@ -785,6 +785,9 @@ type runtime struct {
 	usagePanel     *usageView
 	usagePlanCheck func(context.Context, string, string, time.Time) provider.QuotaUsageResult
 	usageDiscover  func(context.Context, []usageCapture) ([]string, usageReason)
+	// usageDetailTransport is a test seam for the fixed detail endpoints.
+	// Production leaves it nil so each fetcher builds its bounded HTTP policy.
+	usageDetailTransport http.RoundTripper
 	// quota is REPL-owned quota state. It is nil outside an active REPL.
 	quota *quotaOwner
 	// quotaInstall records the inference client that configure installed so
@@ -1149,6 +1152,21 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	var client provider.Provider
 	var authErr error
 	var installation quotaInstallation
+	// Record the installed route and a one-way key fingerprint for account
+	// sources. The helper never retains another key copy, and unsupported
+	// providers keep the zero installation.
+	recordInstallation := func(api, key string) {
+		if !usageSupported(ov.Provider) || key == "" {
+			return
+		}
+		installation = quotaInstallation{
+			provider: ov.Provider, model: ov.Model, api: api,
+			base: strings.TrimRight(meta.BaseURL, "/"), keySHA: sha256.Sum256([]byte(key)), hasKey: true,
+		}
+		if ov.Provider == "deepseek" {
+			installation.configuredKeySHA = sha256.Sum256([]byte(keyInput.Value))
+		}
+	}
 	// authHeader adds the resolved key as a bearer header, the way Pi composes
 	// a provider that declares authHeader.
 	applyAuthHeader := func(key string, credentialErr error) {
@@ -1173,6 +1191,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	case "anthropic-messages":
 		key, err := resolveAPIKey()
 		authErr = err
+		recordInstallation(meta.API, key)
 		applyAuthHeader(key, err)
 		anthropic := provider.NewClient(meta.BaseURL, key, r.settings.MaxRetries, idle)
 		anthropic.Headers = headers
@@ -1181,17 +1200,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	case "openai-completions":
 		key, err := resolveAPIKey()
 		authErr = err
-		// Record the route and a fingerprint of the installed key only for
-		// accounts the usage panel can read. Never retain another key copy.
-		if usageSupported(ov.Provider) && key != "" {
-			installation = quotaInstallation{
-				provider: ov.Provider, model: ov.Model, api: meta.API,
-				base: strings.TrimRight(meta.BaseURL, "/"), keySHA: sha256.Sum256([]byte(key)), hasKey: true,
-			}
-			if ov.Provider == "deepseek" {
-				installation.configuredKeySHA = sha256.Sum256([]byte(keyInput.Value))
-			}
-		}
+		recordInstallation(meta.API, key)
 		applyAuthHeader(key, err)
 		completions := provider.NewCompletionsClient(meta.BaseURL, key, r.settings.MaxRetries, idle)
 		completions.Headers = headers
@@ -1200,6 +1209,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	case "google-generative-ai":
 		key, err := resolveAPIKey()
 		authErr = err
+		recordInstallation(meta.API, key)
 		applyAuthHeader(key, err)
 		google := provider.NewGoogleClient(meta.BaseURL, key, r.settings.MaxRetries, idle)
 		google.Headers = headers
@@ -1237,6 +1247,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 		}
 		key, err := resolveAPIKey()
 		authErr = err
+		recordInstallation(meta.API, key)
 		applyAuthHeader(key, err)
 		responses := provider.NewResponsesClient(meta.BaseURL, key, r.settings.MaxRetries, idle)
 		responses.Headers = headers
