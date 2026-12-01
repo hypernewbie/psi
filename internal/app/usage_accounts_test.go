@@ -19,6 +19,33 @@ import (
 )
 
 func TestUsageAccountPicker(t *testing.T) {
+	t.Run("inactive Codex discovery only accepts fresh OAuth", func(t *testing.T) {
+		r := newUsageZAIRuntime(t)
+		t.Setenv("OPENAI_API_KEY", "synthetic-decoy")
+		r.usageDetailTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			t.Error("account discovery made an HTTP request")
+			return nil, io.ErrUnexpectedEOF
+		})
+		path := filepath.Join(r.agentDir, "auth.json")
+		now := time.Now()
+		for _, tc := range []struct {
+			expires time.Time
+			want    []string
+		}{
+			{now.Add(time.Hour), []string{"zai", "openai-codex"}},
+			{now.Add(-time.Hour), []string{"zai"}},
+		} {
+			before := strings.TrimSuffix(codexQuotaOAuthEntry("synthetic-access", tc.expires), "}") + `,"zai":{"type":"api_key","key":"` + zaiUsageKey + `"}}`
+			writeAppFile(t, path, before)
+			ids, reason := discoverUsageAccounts(context.Background(), r.usageAccountCandidates("zai"))
+			if reason != "" || !slices.Equal(ids, tc.want) {
+				t.Fatalf("discovery = %v (%s), want %v", ids, reason, tc.want)
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != before {
+				t.Fatal("discovery changed the synthetic auth fixture")
+			}
+		}
+	})
 	t.Run("switch accounts without switching inference", func(t *testing.T) {
 		r := newUsageZAIRuntime(t)
 		t.Setenv("NO_COLOR", "1")
@@ -204,6 +231,27 @@ func TestUsageEnterRequiresVisibleAccountChoice(t *testing.T) {
 	view.view(80, 12, true, nil)
 	if got := view.selectedAccount(); got != "deepseek" {
 		t.Errorf("choice after resizing = %q, want deepseek", got)
+	}
+}
+
+func TestUsageAccountsKeepDisplayedProviderFirst(t *testing.T) {
+	view := &usageView{}
+	view.setDetail("openrouter", usageLoadingRows("openrouter"))
+	view.showAccounts([]string{"openrouter", "zai", "deepseek", "kimi-coding"})
+	view.moveAccount(2) // select DeepSeek
+	view.setDetail("deepseek", usageLoadingRows("deepseek"))
+
+	rows := strings.Join(view.view(80, 12, true, nil), "\n")
+	last := -1
+	for _, label := range []string{"→ ✓ DeepSeek", "Z.AI", "Kimi For Coding", "OpenRouter"} {
+		pos := strings.Index(rows, label)
+		if pos <= last {
+			t.Fatalf("account %q is missing or out of order:\n%s", label, rows)
+		}
+		last = pos
+	}
+	if got := view.selectedAccount(); got != "deepseek" {
+		t.Errorf("Enter would load %q, want deepseek", got)
 	}
 }
 

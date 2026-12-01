@@ -38,7 +38,7 @@ Commands (bounded inline completion and searchable editor pickers; no fullscreen
 - `/thinking [level]` — open the supported-level picker or set a level directly; `Ctrl+S` saves the highlighted level as the global default
 - `/name [name]` — show or set the session display name
 - `/session` — show session information and statistics
-- `/usage [provider]` — show account usage for direct Z.AI or DeepSeek, with Accounts below the detail. Up/Down highlight, Enter loads the highlighted account, Page Up/Page Down scroll the detail, and Esc closes the panel.
+- `/usage [provider]` — show usage for the active or named [eligible provider](usage.md#check-provider-usage). In Accounts, Up/Down highlights and Enter loads. Page Up/Page Down scroll the detail. Esc closes the panel.
 - `/hotkeys` — show keyboard shortcuts
 - `/clone` — duplicate the session at the current position
 - `/new` — start a session (keeps scrollback, resets recall)

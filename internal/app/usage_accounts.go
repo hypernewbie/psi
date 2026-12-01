@@ -18,13 +18,21 @@ func (r *runtime) usageOtherCapture(id string) (usageCapture, bool) {
 	if r.models == nil || !usageSupported(id) || id == r.ov.Provider {
 		return usageCapture{}, false
 	}
-	api := providerregistry.DefaultAPI(id)
-	base := providerregistry.DefaultEndpoint(id, api)
 	configured := r.models.Providers[id]
-	if base == "" || (configured.API != "" && configured.API != api) ||
-		(configured.BaseURL != "" && !usageDirectRoute(id, api, configured.BaseURL)) ||
-		configured.AuthHeader || usageAuthHeader(configured.Headers) {
+	if configured.AuthHeader || usageAuthHeader(configured.Headers) {
 		return usageCapture{}, false
+	}
+	if configured.API != "" && !providerregistry.SupportsAPI(id, configured.API) {
+		return usageCapture{}, false
+	}
+	if configured.BaseURL != "" {
+		api := configured.API
+		if api == "" {
+			api = providerregistry.DefaultAPI(id)
+		}
+		if api == "" || !usageDirectRoute(id, api, configured.BaseURL) {
+			return usageCapture{}, false
+		}
 	}
 	isDirect := func(modelID string) bool {
 		if strings.TrimSpace(modelID) == "" {
@@ -46,12 +54,20 @@ func (r *runtime) usageOtherCapture(id string) (usageCapture, bool) {
 			return usageCapture{}, false
 		}
 	}
+	authPath := filepath.Join(r.agentDir, "auth.json")
+	if id == "openai-codex" {
+		if configured.APIKey != "" {
+			return usageCapture{}, false
+		}
+		return usageCapture{providerID: id, models: r.models, authPath: authPath, detailTransport: r.usageDetailTransport}, true
+	}
 	// The direct route excludes keyless/custom policies, and built-in model
 	// metadata uses the provider's API key rather than a model-specific one.
 	keyInput, allowMissing := apiKeyPolicy(id, config.ModelMeta{}, configured)
 	return usageCapture{
-		providerID: id, models: r.models, authPath: filepath.Join(r.agentDir, "auth.json"),
+		providerID: id, models: r.models, authPath: authPath,
 		keyInput: keyInput, allowMissing: allowMissing, checkPlan: r.manualUsagePlanCheck(), checkBalance: r.usageBalanceCheck,
+		detailTransport: r.usageDetailTransport,
 	}, true
 }
 
@@ -83,7 +99,12 @@ func (r *runtime) usageAccountCandidates(shown string) []usageCapture {
 func discoverUsageAccounts(ctx context.Context, candidates []usageCapture) ([]string, usageReason) {
 	var accounts []string
 	for _, capture := range candidates {
-		_, _, reason := checkedUsageKey(ctx, capture)
+		var reason usageReason
+		if capture.providerID == "openai-codex" {
+			_, reason = checkedCodexUsageCredential(ctx, capture.authPath)
+		} else {
+			_, _, reason = checkedUsageKey(ctx, capture)
+		}
 		switch reason {
 		case "":
 			accounts = append(accounts, capture.providerID)
@@ -109,11 +130,15 @@ type usageView struct {
 }
 
 func (v *usageView) setDetail(id string, rows []usageRow) {
+	changed := v.providerID != id
 	v.providerID = id
 	v.usagePanel = usagePanel{rows: rows}
-	if v.picker != nil {
-		for i, account := range v.accounts {
-			v.picker.Options[i].Current = account == id
+	if changed && v.picker != nil {
+		// Keep the highlight on the same account as the rows move.
+		highlighted := v.accounts[v.picker.Selected]
+		v.showAccounts(v.accounts)
+		if i := slices.Index(v.accounts, highlighted); i >= 0 {
+			v.picker.Selected = i
 		}
 	}
 }
@@ -127,18 +152,23 @@ func (v *usageView) showAccountStatus(text string, token terminal.ThemeToken) {
 }
 
 func (v *usageView) showAccounts(ids []string) {
-	v.accounts, v.picker = ids, nil
+	v.accounts, v.picker = nil, nil
 	if len(ids) == 0 {
 		v.showAccountStatus("no eligible accounts · Esc close", terminal.TokenMuted)
 		return
 	}
-	v.picker = &terminal.ChoicePicker{Title: "Accounts", Hint: "↑↓ highlight · Enter load · PgUp/PgDn scroll · Esc close"}
-	for i, id := range ids {
-		current := id == v.providerID
-		if current {
-			v.picker.Selected = i
+	v.accounts = make([]string, 0, len(ids))
+	if slices.Contains(ids, v.providerID) {
+		v.accounts = append(v.accounts, v.providerID)
+	}
+	for _, id := range usageProviders {
+		if id != v.providerID && slices.Contains(ids, id) {
+			v.accounts = append(v.accounts, id)
 		}
-		v.picker.Options = append(v.picker.Options, terminal.ChoiceOption{Label: usageProviderName(id), Current: current})
+	}
+	v.picker = &terminal.ChoicePicker{Title: "Accounts", Hint: "↑↓ highlight · Enter load · PgUp/PgDn scroll · Esc close"}
+	for _, id := range v.accounts {
+		v.picker.Options = append(v.picker.Options, terminal.ChoiceOption{Label: usageProviderName(id), Current: id == v.providerID})
 	}
 }
 

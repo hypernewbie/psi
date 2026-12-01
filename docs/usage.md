@@ -46,30 +46,35 @@ width-adaptive bar can sit between them.
 
 ## Check provider usage
 
-Enter `/usage` to load the active provider's detail. **Accounts** appears below
-it as soon as local credential checks finish. Use Up/Down to highlight an
-account and Enter to load it in the same panel. You can also open an account
-directly with `/usage zai` or `/usage deepseek`.
+Enter `/usage` to load usage for the active provider. To load another provider
+without switching models, enter `/usage <provider>`, for example `/usage openrouter`.
 
-Accounts lists only Z.AI and DeepSeek with a usable local credential and a
-direct, official route. Finding accounts and moving the highlight do not
-contact either provider. Choosing a different account does not switch the
-active model or footer.
+**Accounts** appears below the detail after local credential checks.
+It lists supported providers with a usable local credential and a direct,
+official route. If the displayed provider is eligible, it comes first.
+The other entries follow the order in this table:
 
-Z.AI shows the five-hour and weekly plan quota separately. DeepSeek shows
-account availability when reported, plus the total and any reported granted
-or topped-up amounts for each usable currency. The footer shows only Z.AI's
-five-hour reading or DeepSeek's USD balance (the first usable currency if
-there is no USD balance). It shows `DeepSeek unavailable` if the account is
-explicitly unavailable.
+| Provider ID | Detail |
+| --- | --- |
+| `zai` | Five-hour and weekly plan quota. |
+| `deepseek` | Account availability and total, granted, and topped-up balances for each usable currency, as reported. |
+| `opencode-go` | Five-hour, weekly, and monthly quota, plus `Limit reached` when reported. |
+| `openai-codex` | Plan quota windows, credits, and limit status, as reported. |
+| `minimax` | Five-hour and weekly quota for the global M Plan, with `unlimited` where reported. |
+| `kimi-coding` | Five-hour, weekly, and monthly quota. |
+| `openrouter` | Remaining budget, remaining key limit, daily, weekly, and monthly spend in USD, and remaining free requests, as reported. |
 
-The panel makes one bounded request each time it loads an account. It does not
-retry or queue another load while a request is in progress. Errors stay in the
-panel. Page Up/Page Down scroll the detail. If only one row fits, Up/Down
-shows the choices and Enter loads and shows the detail for the visible choice.
-Use Page Up/Page Down to move between detail rows. Esc closes the panel. Opening
-or closing the panel does not add a message to the session or interrupt a
-running reply.
+Use Up/Down to highlight an account. Press Enter to load it. Use Page Up or
+Page Down to scroll the detail. If only one row fits, Up/Down shows the account
+choices. Enter loads the visible choice, and Page Up/Page Down shows the detail.
+Press Esc to close the panel.
+
+Local account checks and highlight changes do not contact providers. Each
+load sends at most one bounded request, with no retries. The panel does not
+queue another load while a request is in progress. Errors stay in the panel.
+Opening, using, or closing the panel does not change the active model or footer,
+add session messages, or interrupt a running reply. See [Providers](providers.md)
+for endpoints and credential requirements.
 
 ## Enter a prompt
 

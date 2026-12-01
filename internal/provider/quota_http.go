@@ -65,8 +65,11 @@ type QuotaUsageResult struct {
 	Windows     QuotaWindows
 	// Plan is set only when a fetcher returns plan windows, including a
 	// weekly-only reading that is not a footer sample.
-	Plan        *PlanWindows
-	Balance     *DeepSeekBalance
+	Plan    *PlanWindows
+	Balance *DeepSeekBalance
+	// Detail is set only by the interactive-detail fetchers. It is never a
+	// footer sample, and nil means the reading was refused or unusable.
+	Detail      *UsageDetail
 	Sample      bool
 	StartedAt   time.Time
 	ExpiresAt   time.Time
