@@ -17,7 +17,9 @@ import (
 
 const mcpManagementUsage = `usage:
   psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
-  psi mcp add --scope user|project --transport http <name> <url>
+  psi mcp add --scope user --transport http [--oauth] <name> <url>
+  psi mcp login <name>
+  psi mcp logout <name>
   psi mcp remove --scope user|project <name>
 Use --name=<name> in place of the positional name if it begins with a hyphen.`
 
@@ -25,6 +27,7 @@ type mcpManagementFlags struct {
 	scope     string
 	transport string
 	name      string
+	oauth     bool
 	position  []string
 	command   []string
 	hasDash   bool
@@ -41,7 +44,7 @@ type mcpManagementResult struct {
 }
 
 func isMCPManagementCommand(args []string) bool {
-	return len(args) >= 2 && args[0] == "mcp" && (args[1] == "add" || args[1] == "remove")
+	return len(args) >= 2 && args[0] == "mcp" && (args[1] == "add" || args[1] == "login" || args[1] == "logout" || args[1] == "remove")
 }
 
 // runMCPManagementCLI handles standalone management before session and provider
@@ -55,14 +58,20 @@ func runMCPManagementCLI(args []string, cwd, agentDir string) (bool, error) {
 	if err != nil {
 		return true, fmt.Errorf("%s\n%s", err, mcpManagementUsage)
 	}
-	if parsed.scope != "user" && parsed.scope != "project" {
-		return true, fmt.Errorf("--scope must be user or project\n%s", mcpManagementUsage)
-	}
 	if parsed.name != "" {
 		parsed.position = append([]string{parsed.name}, parsed.position...)
 	}
 	if err := validateMCPManagementArgs(subcommand, parsed); err != nil {
 		return true, err
+	}
+	switch subcommand {
+	case "login":
+		return true, runMCPLoginCLI(cwd, agentDir, parsed.position[0])
+	case "logout":
+		return true, runMCPLogoutCLI(cwd, agentDir, parsed.position[0])
+	}
+	if parsed.scope != "user" && parsed.scope != "project" {
+		return true, fmt.Errorf("--scope must be user or project\n%s", mcpManagementUsage)
 	}
 	path, err := mcpManagementPath(parsed.scope, cwd, agentDir)
 	if err != nil {
@@ -80,6 +89,9 @@ func runMCPManagementCLI(args []string, cwd, agentDir string) (bool, error) {
 			server = mcp.Server{Name: parsed.position[0], Transport: mcp.TransportStdio, Command: parsed.command[0], Args: parsed.command[1:]}
 		} else {
 			server = mcp.Server{Name: parsed.position[0], Transport: mcp.TransportHTTP, URL: parsed.position[1]}
+			if parsed.oauth {
+				server.OAuth = &mcp.OAuthConfig{}
+			}
 		}
 		if err := mcp.AddServer(context.Background(), path, server); err != nil {
 			return true, err
@@ -100,6 +112,9 @@ func validateMCPManagementArgs(command string, parsed mcpManagementFlags) error 
 	case "add":
 		switch parsed.transport {
 		case "stdio":
+			if parsed.oauth {
+				return fmt.Errorf("--oauth requires --transport http and user scope\n%s", mcpManagementUsage)
+			}
 			if len(parsed.position) != 1 || !parsed.hasDash || len(parsed.command) == 0 {
 				return fmt.Errorf("stdio add requires a name and -- command [args...]\n%s", mcpManagementUsage)
 			}
@@ -107,11 +122,18 @@ func validateMCPManagementArgs(command string, parsed mcpManagementFlags) error 
 			if len(parsed.position) != 2 || parsed.hasDash {
 				return fmt.Errorf("http add requires a name and URL\n%s", mcpManagementUsage)
 			}
+			if parsed.oauth && parsed.scope != "user" {
+				return fmt.Errorf("--oauth requires user scope\n%s", mcpManagementUsage)
+			}
 		default:
 			return fmt.Errorf("--transport must be stdio or http\n%s", mcpManagementUsage)
 		}
+	case "login", "logout":
+		if parsed.scope != "" || parsed.transport != "" || parsed.oauth || parsed.hasDash || len(parsed.position) != 1 {
+			return fmt.Errorf("%s requires one server name and no options\n%s", command, mcpManagementUsage)
+		}
 	case "remove":
-		if parsed.transport != "" || parsed.hasDash || len(parsed.position) != 1 {
+		if parsed.transport != "" || parsed.oauth || parsed.hasDash || len(parsed.position) != 1 {
 			return fmt.Errorf("remove requires one server name\n%s", mcpManagementUsage)
 		}
 	}
@@ -132,6 +154,13 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 			continue
 		}
 		flag, value, inline := strings.Cut(arg, "=")
+		if flag == "--oauth" {
+			if inline || parsed.oauth {
+				return parsed, fmt.Errorf("--oauth does not take a value")
+			}
+			parsed.oauth = true
+			continue
+		}
 		var destination *string
 		switch flag {
 		case "--scope":
@@ -213,8 +242,59 @@ func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
 	if len(parts) == 0 {
 		return false, nil
 	}
+	if len(parts) == 2 && parts[0] == "login" {
+		if !r.state.CanSubmit() {
+			fmt.Fprintln(out, "Finish the current run before signing in to MCP.")
+			return false, nil
+		}
+		if r.lifecycle == nil || r.lifecycle.console == nil {
+			return false, fmt.Errorf("MCP OAuth login requires the interactive terminal")
+		}
+		manager := r.mcpManager()
+		if manager == nil {
+			return false, fmt.Errorf("MCP is not available in this session")
+		}
+		err := runMCPOAuthLogin(context.Background(), manager, parts[1], r.lifecycle.console, r.lifecycle, out)
+		switch {
+		case errors.Is(err, context.Canceled):
+			fmt.Fprintln(out, "MCP sign-in cancelled.")
+		case errors.Is(err, context.DeadlineExceeded):
+			fmt.Fprintln(out, "MCP sign-in timed out.")
+		case err != nil:
+			fmt.Fprintln(out, terminal.Sanitize(err.Error()))
+		}
+		r.draw(r.lifecycle.console)
+		return false, nil
+	}
+	if len(parts) == 2 && parts[0] == "logout" {
+		manager := r.mcpManager()
+		if manager == nil {
+			return false, fmt.Errorf("MCP is not available in this session")
+		}
+		status, err := manager.Logout(context.Background(), parts[1])
+		if err != nil {
+			fmt.Fprintln(out, terminal.Sanitize(err.Error()))
+		} else if !status.Removed {
+			fmt.Fprintln(out, "MCP server "+terminal.Sanitize(parts[1])+" is already signed out.")
+		} else {
+			message := "Removed MCP OAuth grant for " + parts[1] + "."
+			switch status.Revocation {
+			case mcp.LogoutRevocationAccepted:
+				message += " The authorization server accepted the revocation request; this does not prove the remote session ended."
+			case mcp.LogoutRevocationUnavailable:
+				message += " The authorization server advertised no revocation endpoint. Remove the app's access at the provider if needed."
+			case mcp.LogoutRevocationNoCredentials:
+				message += " Revocation was skipped because client credentials are unavailable."
+			case mcp.LogoutRevocationFailed:
+				message += " The local grant was removed, but the revocation request failed."
+			}
+			fmt.Fprintln(out, terminal.Sanitize(message))
+		}
+		r.draw(r.lifecycle.console)
+		return false, nil
+	}
 	if len(parts) != 1 || (parts[0] != "add" && parts[0] != "remove") {
-		fmt.Fprintln(out, terminal.Sanitize("usage: /mcp [add|remove]"))
+		fmt.Fprintln(out, terminal.Sanitize("usage: /mcp [add|remove], /mcp login <name>, or /mcp logout <name>"))
 		return false, nil
 	}
 	if r.lifecycle == nil || r.lifecycle.console == nil {
@@ -313,6 +393,16 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 		server.Transport = mcp.TransportHTTP
 		server.URL = string(url) // MCP config stores URL strings; never echo this value.
 		secretmem.Wipe(url)
+		if scope == "user" {
+			authPicker := &terminal.ChoicePicker{Title: "MCP authentication", Options: []terminal.ChoiceOption{{Label: "None"}, {Label: "OAuth (browser sign-in)"}}}
+			selected, cancelled, err := r.chooseMCPOption(authPicker)
+			if err != nil || cancelled {
+				return err
+			}
+			if selected == 1 {
+				server.OAuth = &mcp.OAuthConfig{}
+			}
+		}
 	}
 	return r.startMCPManagementEdit(scope, server.Name, server, false)
 }

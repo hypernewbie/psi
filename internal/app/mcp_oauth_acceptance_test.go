@@ -1,0 +1,286 @@
+//go:build acceptance && unix
+
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type oauthAcceptanceFixture struct {
+	server         *httptest.Server
+	resource       string
+	registrations  atomic.Int32
+	authorizations atomic.Int32
+	exchanges      atomic.Int32
+	revocations    atomic.Int32
+	mu             sync.Mutex
+	challenge      string
+	redirect       string
+}
+
+func newOAuthAcceptanceFixture(t *testing.T) *oauthAcceptanceFixture {
+	t.Helper()
+	f := &oauthAcceptanceFixture{}
+	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "oauth-acceptance", Version: "1"}, nil)
+	mcpServer.AddTool(&sdk.Tool{Name: "echo", Description: "OAuth acceptance tool", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "MCP_OAUTH|hello"}}}, nil
+	})
+	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpServer }, nil)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource": f.resource, "authorization_servers": []string{serverOrigin(f.server.URL)},
+			"scopes_supported": []string{"tools"},
+		})
+	})
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": serverOrigin(f.server.URL), "authorization_endpoint": f.server.URL + "/authorize",
+			"token_endpoint": f.server.URL + "/token", "registration_endpoint": f.server.URL + "/register",
+			"revocation_endpoint":                            f.server.URL + "/revoke",
+			"code_challenge_methods_supported":               []string{"S256"},
+			"token_endpoint_auth_methods_supported":          []string{"none"},
+			"authorization_response_iss_parameter_supported": true,
+		})
+	})
+	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
+		f.registrations.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "acceptance-client", "token_endpoint_auth_method": "none"})
+	})
+	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
+		f.authorizations.Add(1)
+		f.mu.Lock()
+		f.challenge = r.URL.Query().Get("code_challenge")
+		f.redirect = r.URL.Query().Get("redirect_uri")
+		f.mu.Unlock()
+		redirect, err := url.Parse(r.URL.Query().Get("redirect_uri"))
+		if err != nil {
+			http.Error(w, "bad redirect", http.StatusBadRequest)
+			return
+		}
+		query := redirect.Query()
+		query.Set("code", "acceptance-code")
+		query.Set("state", r.URL.Query().Get("state"))
+		query.Set("iss", serverOrigin(f.server.URL))
+		redirect.RawQuery = query.Encode()
+		http.Redirect(w, r, redirect.String(), http.StatusFound)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		f.exchanges.Add(1)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		hash := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+		f.mu.Lock()
+		challenge := f.challenge
+		f.mu.Unlock()
+		if base64.RawURLEncoding.EncodeToString(hash[:]) != challenge {
+			http.Error(w, "PKCE mismatch", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "acceptance-access", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "acceptance-refresh", "scope": "tools"})
+	})
+	mux.HandleFunc("/revoke", func(w http.ResponseWriter, r *http.Request) {
+		f.revocations.Add(1)
+		_ = r.ParseForm()
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer acceptance-access" {
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+serverOrigin(f.server.URL)+`/.well-known/oauth-protected-resource"`)
+			http.Error(w, "authorization required", http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	f.resource = f.server.URL + "/mcp"
+	return f
+}
+
+func serverOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (f *oauthAcceptanceFixture) counts() (int32, int32, int32, int32) {
+	return f.registrations.Load(), f.authorizations.Load(), f.exchanges.Load(), f.revocations.Load()
+}
+
+func TestMCPOAuthAcceptance(t *testing.T) {
+	if *reviewBinary == "" {
+		t.Skip("requires -psi-test-binary for the delivered executable")
+	}
+	base := t.TempDir()
+	home, agentDir, work, tmp := filepath.Join(base, "home"), filepath.Join(base, "agent"), filepath.Join(base, "work"), filepath.Join(base, "tmp")
+	for _, dir := range []string{home, agentDir, work, tmp} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider := newMCPManagementProvider()
+	providerServer := httptest.NewServer(provider)
+	t.Cleanup(providerServer.Close)
+	writeMCPManagementProfile(t, agentDir, providerServer.URL)
+	authPath := filepath.Join(agentDir, "auth.json")
+	authBefore, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := newOAuthAcceptanceFixture(t)
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	urlFile := filepath.Join(base, "authorization-url")
+	writeOAuthOpener(t, binDir, "auto", urlFile)
+	env := append(managementTestEnv(home, agentDir, tmp), "OAUTH_URL_FILE="+urlFile)
+	cliAdd := exec.Command(*reviewBinary, "mcp", "add", "--scope", "user", "--transport", "http", "--oauth", "demo", fixture.resource)
+	cliAdd.Dir, cliAdd.Env = work, env
+	if output, err := cliAdd.CombinedOutput(); err != nil {
+		t.Fatalf("CLI OAuth add failed: %v: %s", err, output)
+	}
+
+	// Standalone CLI login, using the callback path. No real browser runs.
+	start := func(args ...string) *reviewPTY {
+		q := startReviewProcessEnv(t, home, work, agentDir, *reviewBinary, binDir, env, args...)
+		q.privateOutput = true
+		return q
+	}
+	q := start("mcp", "login", "demo")
+	q.waitScreen("Signed in to MCP server demo.")
+	q.finish()
+
+	appArgs := []string{"--deny-project", "--no-context-files", "--no-skills", "--no-themes", "--no-session"}
+	q = start(appArgs...)
+	q.prompt()
+	q.write("/mcp\r")
+	q.waitScreen("[auth: ready]")
+	managementTurnExpect(t, q, provider.requests, true, "MCP_OAUTH|hello")
+
+	// The saved grant survives a complete process restart without a new
+	// registration or exchange.
+	beforeRegistration, beforeAuthorization, beforeExchange, _ := fixture.counts()
+	q.write("/quit\r")
+	q.finish()
+	q = start(appArgs...)
+	q.prompt()
+	managementTurnExpect(t, q, provider.requests, true, "MCP_OAUTH|hello")
+	if r, a, e, _ := fixture.counts(); r != beforeRegistration || a != beforeAuthorization || e != beforeExchange {
+		t.Fatalf("restart initiated a new grant: DCR=%d authorize=%d exchange=%d", r, a, e)
+	}
+	q.write("/quit\r")
+	q.finish()
+
+	// A failed browser launcher must leave the masked paste path usable.
+	if err := os.Remove(filepath.Join(agentDir, "mcp-auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(urlFile)
+	writeOAuthOpener(t, binDir, "fail", urlFile)
+	q = start(appArgs...)
+	q.prompt()
+	q.write("/mcp login demo\r")
+	q.waitScreen("The browser did not open")
+	// The launch-failed UI appears only after the fixture opener has exited.
+	authorizationURL, err := os.ReadFile(urlFile)
+	if err != nil {
+		t.Fatal("opener did not capture the authorization URL")
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	request, err := http.NewRequest(http.MethodGet, string(authorizationURL), nil)
+	if err != nil {
+		t.Fatal("invalid fixture authorization URL")
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal("fixture authorization request failed")
+	}
+	location := response.Header.Get("Location")
+	response.Body.Close()
+	if location == "" {
+		t.Fatal("authorization server returned no redirect")
+	}
+	q.write(location + "\r")
+	q.waitScreen("Signed in to MCP server demo.")
+	managementTurnExpect(t, q, provider.requests, true, "MCP_OAUTH|hello")
+
+	// Interactive logout removes only the grant and attempts revocation.
+	q.write("/mcp logout demo\r")
+	q.waitScreen("Removed MCP OAuth grant for demo.")
+	q.write("/quit\r")
+	q.finish()
+	if fixture.revocations.Load() == 0 {
+		t.Fatal("interactive logout did not request revocation")
+	}
+
+	// The CLI login/logout path also needs no browser or ready connection.
+	writeOAuthOpener(t, binDir, "auto", urlFile)
+	q = start("mcp", "login", "demo")
+	q.waitScreen("Signed in to MCP server demo.")
+	q.finish()
+	cliLogout := exec.Command(*reviewBinary, "mcp", "logout", "demo")
+	cliLogout.Dir, cliLogout.Env = work, env
+	logoutOutput, err := cliLogout.CombinedOutput()
+	if err != nil || !strings.Contains(string(logoutOutput), "Removed MCP OAuth grant for demo.") {
+		t.Fatalf("CLI logout failed: %v: %s", err, logoutOutput)
+	}
+	q = start(appArgs...)
+	q.prompt()
+	managementTurn(t, q, provider.requests, false)
+	q.write("/quit\r")
+	q.finish()
+
+	afterAuth, err := os.ReadFile(authPath)
+	if err != nil || !bytes.Equal(authBefore, afterAuth) {
+		t.Fatal("MCP OAuth changed the provider auth file")
+	}
+}
+
+func writeOAuthOpener(t *testing.T, dir, mode, urlFile string) {
+	t.Helper()
+	name := "open"
+	if goruntime.GOOS != "darwin" {
+		name = "xdg-open"
+	}
+	body := "#!/bin/sh\nprintf '%s' \"$1\" > \"$OAUTH_URL_FILE\"\n"
+	if mode == "auto" {
+		body += "/usr/bin/curl -fsSL \"$1\" >/dev/null 2>&1 || exit 1\n"
+	} else {
+		body += "exit 1\n"
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}

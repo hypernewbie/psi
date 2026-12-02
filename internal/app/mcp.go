@@ -92,6 +92,7 @@ func (r *runtime) mcpInput() mcp.Input {
 	}
 	return mcp.Input{
 		UserPath:             filepath.Join(r.agentDir, "mcp.json"),
+		AuthPath:             filepath.Join(r.agentDir, "mcp-auth.json"),
 		ProjectPath:          filepath.Join(r.store.Cwd(), ".pi", "mcp.json"),
 		ProjectTrusted:       r.projectMCPTrusted(),
 		AllowProjectCommands: r.settings.MCPAllowProjectCommands,
@@ -246,6 +247,9 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 	print("mcp:")
 	for _, server := range snapshot.Servers {
 		line := fmt.Sprintf("  %-20s %-6s %-12s %d discovered, %d exposed", server.Name, server.Transport, server.State, server.Discovered, server.Exposed)
+		if server.Auth != "" {
+			line += " [auth: " + server.Auth + "]"
+		}
 		if server.ErrorClass != "" {
 			line += " (" + server.ErrorClass + ")"
 		}

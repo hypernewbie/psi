@@ -1,0 +1,416 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hypernewbie/psi/internal/tools"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type oauthPreregFixture struct {
+	t          *testing.T
+	server     *httptest.Server
+	origin     string
+	resource   string
+	profile    string
+	configPath string
+	authPath   string
+
+	registrations atomic.Int32
+	mu            sync.Mutex
+	authQuery     url.Values
+	tokenForm     url.Values
+	scopes        []string
+}
+
+func newOAuthPreregFixture(t *testing.T, scopes []string) *oauthPreregFixture {
+	t.Helper()
+	f := &oauthPreregFixture{t: t, scopes: scopes}
+	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "oauth-prereg-fixture", Version: "1"}, nil)
+	mcpServer.AddTool(&sdk.Tool{Name: "test-tool", Description: "OAuth prereg fixture", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "preregistered"}}}, nil
+	})
+	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpServer }, nil)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource": f.resource, "authorization_servers": []string{f.origin},
+			"scopes_supported": []string{"read", "write"},
+		})
+	})
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": f.origin, "authorization_endpoint": f.origin + "/authorize",
+			"token_endpoint":                                 f.origin + "/token",
+			"code_challenge_methods_supported":               []string{"S256"},
+			"token_endpoint_auth_methods_supported":          []string{"client_secret_post"},
+			"scopes_supported":                               []string{"read", "write", "offline_access"},
+			"authorization_response_iss_parameter_supported": true,
+		})
+	})
+	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
+		f.registrations.Add(1)
+		http.Error(w, "unexpected registration", http.StatusInternalServerError)
+	})
+	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.authQuery = r.URL.Query()
+		f.mu.Unlock()
+		redirect, err := url.Parse(r.URL.Query().Get("redirect_uri"))
+		if err != nil {
+			http.Error(w, "bad redirect", http.StatusBadRequest)
+			return
+		}
+		query := redirect.Query()
+		query.Set("code", "fixture-code")
+		query.Set("state", r.URL.Query().Get("state"))
+		query.Set("iss", f.origin)
+		redirect.RawQuery = query.Encode()
+		http.Redirect(w, r, redirect.String(), http.StatusFound)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		f.tokenForm = r.PostForm
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "prereg-access", "token_type": "Bearer", "expires_in": 3600, "scope": "read write"})
+	})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer prereg-access" {
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+f.origin+`/.well-known/oauth-protected-resource"`)
+			http.Error(w, "authorization required", http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	f.origin = f.server.URL
+	f.resource = f.server.URL + "/mcp"
+	f.profile = t.TempDir()
+	if err := os.Chmod(f.profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.configPath = filepath.Join(f.profile, "mcp.json")
+	f.authPath = filepath.Join(f.profile, "mcp-auth.json")
+	return f
+}
+
+func (f *oauthPreregFixture) writeConfig(scopes string) {
+	f.t.Helper()
+	oauth := `{"clientId":"fixture-client","clientSecret":"fixture-secret"`
+	if scopes != "" {
+		oauth += `,"scopes":` + scopes
+	}
+	oauth += `}`
+	config := `{"mcpServers":{"demo":{"url":"` + f.resource + `","oauth":` + oauth + `,"exposure":"direct"}}}`
+	if err := os.WriteFile(f.configPath, []byte(config), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *oauthPreregFixture) login(t *testing.T) *Manager {
+	t.Helper()
+	manager := NewManager(Options{Input: Input{UserPath: f.configPath, AuthPath: f.authPath, Cwd: f.profile, ReadAvailable: true}, Version: "test"})
+	if err := manager.PrepareLogin("demo"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { manager.Stop(); manager.Wait() })
+	interaction := func(ctx context.Context, authorizationURL string, callback <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, authorizationURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return nil, err
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		select {
+		case result := <-callback:
+			return &result, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err := manager.Login(t.Context(), "demo", interaction); err != nil {
+		t.Fatalf("preregistered login failed: %v", err)
+	}
+	return manager
+}
+
+func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
+	t.Run("explicit", func(t *testing.T) {
+		f := newOAuthPreregFixture(t, nil)
+		f.writeConfig(`["read","write"]`)
+		manager := f.login(t)
+		snapshot := manager.Snapshot()
+		if tool, ok := snapshot.Find("mcp__demo__test_tool"); !ok {
+			t.Fatalf("tool missing: %+v", snapshot.Servers)
+		} else if result := manager.Call(t.Context(), tool, tools.Invocation{Name: tool.Name}); result.IsError {
+			t.Fatalf("tool call = %+v", result)
+		}
+		if f.registrations.Load() != 0 {
+			t.Fatalf("preregistered client made %d DCR requests", f.registrations.Load())
+		}
+		f.mu.Lock()
+		authQuery, tokenForm := f.authQuery, f.tokenForm
+		f.mu.Unlock()
+		gotScope := strings.Fields(authQuery.Get("scope"))
+		sort.Strings(gotScope)
+		if got := strings.Join(gotScope, " "); got != "read write" {
+			t.Fatalf("authorization scope = %q", authQuery.Get("scope"))
+		}
+		if got := authQuery.Get("client_id"); got != "fixture-client" {
+			t.Fatalf("authorization client_id = %q", got)
+		}
+		if got := tokenForm.Get("client_secret"); got != "fixture-secret" || tokenForm.Get("client_id") != "fixture-client" {
+			t.Fatal("token endpoint did not receive the configured client credentials")
+		}
+		if tokenForm.Get("code_verifier") == "" || tokenForm.Get("resource") != f.resource {
+			t.Fatal("token exchange omitted the verifier or used the wrong resource")
+		}
+		grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+		if err != nil || grant == nil || !grant.ScopesConfigured || strings.Join(grant.RequestedScopes, " ") != "read write" {
+			t.Fatal("saved scope policy differs from the configured policy")
+		}
+		if grant.ClientSecret != "" || !grant.Preregistered {
+			t.Fatal("preregistered grant did not preserve credential ownership")
+		}
+		changed := Server{URL: f.resource, OAuth: &OAuthConfig{Scopes: grant.RequestedScopes, Issuer: grant.ConfiguredIssuer}}
+		if oauthGrantMatchesIdentity(*grant, changed) {
+			t.Fatal("DCR definition adopted a preregistered grant")
+		}
+		// Local removal in another process must affect the already-published connection.
+		if err := os.Remove(f.authPath); err != nil {
+			t.Fatal(err)
+		}
+		tool, _ := snapshot.Find("mcp__demo__test_tool")
+		if result := manager.Call(t.Context(), tool, tools.Invocation{Name: tool.Name}); !result.IsError {
+			t.Fatal("live connection used its login token after local removal")
+		}
+		if _, ok := manager.Snapshot().Find(tool.Name); ok {
+			t.Fatal("signed-out route remained published")
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		f := newOAuthPreregFixture(t, nil)
+		f.writeConfig(`[]`)
+		manager := f.login(t)
+		if _, ok := manager.Snapshot().Find("mcp__demo__test_tool"); !ok {
+			t.Fatal("empty-scope login did not publish the tool")
+		}
+		f.mu.Lock()
+		authQuery := f.authQuery
+		f.mu.Unlock()
+		if authQuery.Has("scope") {
+			t.Fatalf("empty configured scope sent %q", authQuery.Get("scope"))
+		}
+		if f.registrations.Load() != 0 {
+			t.Fatal("empty-scope preregistered login used DCR")
+		}
+	})
+
+	t.Run("absent", func(t *testing.T) {
+		f := newOAuthPreregFixture(t, nil)
+		f.writeConfig("")
+		manager := f.login(t)
+		if _, ok := manager.Snapshot().Find("mcp__demo__test_tool"); !ok {
+			t.Fatal("discovered-scope login did not publish the tool")
+		}
+		f.mu.Lock()
+		authQuery := f.authQuery
+		f.mu.Unlock()
+		scope := strings.Fields(authQuery.Get("scope"))
+		sort.Strings(scope)
+		if strings.Join(scope, " ") != "offline_access read write" {
+			t.Fatalf("discovered scope = %q", authQuery.Get("scope"))
+		}
+	})
+}
+
+func TestOAuthDiscoveryPathMetadataAndIssuer(t *testing.T) {
+	var s256 atomic.Bool
+	s256.Store(true)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource/deep/mcp", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource": serverURL(r) + "/deep/mcp", "authorization_servers": []string{serverURL(r) + "/tenant"},
+		})
+	})
+	mux.HandleFunc("/.well-known/oauth-authorization-server/tenant", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		methods := []string{}
+		if s256.Load() {
+			methods = []string{"S256"}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": serverURL(r) + "/tenant", "authorization_endpoint": serverURL(r) + "/tenant/authorize",
+			"token_endpoint": serverURL(r) + "/tenant/token", "registration_endpoint": serverURL(r) + "/register",
+			"code_challenge_methods_supported": methods,
+		})
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client := oauthBackendClient(oauthLoopback, Options{})
+	discovery, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/deep/mcp", OAuth: &OAuthConfig{}}, nil, client)
+	if err != nil || discovery == nil {
+		t.Fatalf("path discovery = %+v, %v", discovery, err)
+	}
+	if discovery.issuer != server.URL+"/tenant" || discovery.resource != server.URL+"/deep/mcp" {
+		t.Fatalf("path discovery selected %+v", discovery)
+	}
+	s256.Store(false)
+	client = oauthBackendClient(oauthLoopback, Options{})
+	if _, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/deep/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
+		t.Fatal("discovery accepted metadata without S256")
+	}
+}
+
+func serverURL(r *http.Request) string {
+	return "http://" + r.Host
+}
+
+func TestOAuthDiscoveryRejectsIssuerMismatch(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource": serverURL(r) + "/mcp", "authorization_servers": []string{serverURL(r)},
+		})
+	})
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": serverURL(r) + "/other", "authorization_endpoint": serverURL(r) + "/authorize",
+			"token_endpoint": serverURL(r) + "/token", "registration_endpoint": serverURL(r) + "/register",
+			"code_challenge_methods_supported": []string{"S256"},
+		})
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client := oauthBackendClient(oauthLoopback, Options{})
+	if _, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
+		t.Fatal("discovery accepted a mismatched issuer")
+	}
+}
+
+func TestOAuthDiscoveryCanceled(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(30 * time.Second):
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	client := oauthBackendClient(oauthLoopback, Options{})
+	if _, err := validateOAuthDiscovery(ctx, Server{Name: "demo", URL: server.URL + "/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
+		t.Fatal("canceled discovery succeeded")
+	}
+}
+
+func TestOAuthNetworkPostRequiresValidation(t *testing.T) {
+	calls := 0
+	transport := &oauthBackendTransport{base: oauthRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{}}, nil
+	})}
+	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1/token", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.RoundTrip(request); err == nil || calls != 0 {
+		t.Fatalf("unvalidated POST reached the backend: calls=%d err=%v", calls, err)
+	}
+	transport.allowPost("http://127.0.0.1/token")
+	if _, err := transport.RoundTrip(request); err != nil || calls != 1 {
+		t.Fatalf("validated POST = calls=%d err=%v", calls, err)
+	}
+	if _, err := transport.RoundTrip(request); err == nil || calls != 1 {
+		t.Fatal("a consumed POST permission allowed a second exchange")
+	}
+	transport.discoveryComplete()
+	request.Method = http.MethodGet
+	if _, err := transport.RoundTrip(request); err == nil || calls != 1 {
+		t.Fatal("the SDK could fetch new metadata after validation")
+	}
+}
+
+func TestOAuthNetworkDifferentPublicOrigins(t *testing.T) {
+	dialed := []string{}
+	transport := oauthGuardedTransport(oauthPublic, Options{
+		resolve: func(_ context.Context, host string) ([]net.IPAddr, error) {
+			switch host {
+			case "resource.example":
+				return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
+			case "auth.example":
+				return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
+			}
+			return nil, errors.New("unexpected host")
+		},
+		dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialed = append(dialed, address)
+			left, right := net.Pipe()
+			_ = right.Close()
+			return left, nil
+		},
+	})
+	for _, target := range []string{"resource.example:443", "auth.example:443"} {
+		conn, err := transport.DialContext(context.Background(), "tcp", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Close()
+	}
+	if len(dialed) != 2 || dialed[0] != "8.8.8.8:443" || dialed[1] != "1.1.1.1:443" {
+		t.Fatalf("public origins dialed %v", dialed)
+	}
+}
+
+type oauthRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f oauthRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
+func TestOAuthDiscoveryRejectsOversizedMetadata(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"resource":"` + serverURL(r) + `/mcp","padding":"`))
+		_, _ = w.Write(bytes.Repeat([]byte("x"), maxOAuthStoreSize+1))
+		_, _ = w.Write([]byte(`"}`))
+	}))
+	defer server.Close()
+	client := oauthBackendClient(oauthLoopback, Options{})
+	if _, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
+		t.Fatal("oversized metadata was accepted")
+	}
+}

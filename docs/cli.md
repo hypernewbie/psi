@@ -2,7 +2,7 @@
 
 psi runs interactively in a terminal by default. `--mode rpc` selects the
 headless interface. It has no general subcommand interface; MCP server
-management is available as `psi mcp add/remove`. Run `psi --help` for the exact
+management is available as `psi mcp add/remove/login/logout`. Run `psi --help` for the exact
 flags of the installed binary.
 
 ```sh
@@ -248,10 +248,14 @@ consent. psi has no extension runtime, skill-file flag, or prompt templates,
 so the Pi flags that load them do not exist. MCP servers use
 `<agentDir>/mcp.json` and trusted `.pi/mcp.json`; `--no-mcp` disables the
 client for one run. Use `psi mcp add/remove` to edit a selected scope without
-connecting from the CLI. Use `--name=-demo` in place of the positional name
-for names that begin with a hyphen. `/mcp add` and `/mcp remove` edit and apply
-entries in the interactive session. Project edits do not grant trust. See
-[MCP servers](mcp.md).
+connecting from the CLI. Use `--oauth` with a user HTTP add to enable OAuth;
+login and logout use `psi mcp login <name>` and `psi mcp logout <name>`.
+Login needs a terminal and never runs from a project entry. Logout needs no
+browser or ready connection and removes only the matching local grant before
+one bounded revocation attempt. Use `--name=-demo` in place of the positional
+name for names that begin with a hyphen. `/mcp add` and `/mcp remove` edit and
+apply entries in the interactive session. Project edits do not grant trust.
+See [MCP servers](mcp.md).
 
 ## Prompts and process
 

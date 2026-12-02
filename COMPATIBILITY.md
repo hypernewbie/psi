@@ -79,11 +79,12 @@ psi reads `~/.pi/agent/mcp.json` and, for a trusted project, `.pi/mcp.json`.
 It supports stdio and streamable HTTP, Pi tool names and schemas, direct
 `codemode` declaration, `direct`/`deferred`/`hidden` exposure, `toolExposure`,
 `${NAME}` and whole-value `!command` interpolation in `env`/`headers`. It
-supports `psi mcp add/remove` for user and project scopes and `/mcp add/remove`
+supports `psi mcp add/remove`, `psi mcp login/logout`, and `/mcp add/remove/login/logout`
 in the interactive panel; project edits do not grant trust. `--no-mcp` disables
 the client for one run.
 
-This is not a full MCP host. Legacy SSE, OAuth, prompts, resources, resource
+This is not a full MCP host. Legacy SSE, OAuth for project or stdio entries,
+CIMD, DPoP, enterprise authorization, client-credentials, WIF, prompts, resources, resource
 subscriptions, sampling, elicitation, roots, tasks, MCP Apps, codemode, and
 `tool_search` are absent. Project `!command` needs the user-only
 `mcp.allowProjectCommands` opt-in. Startup never waits for a server. A malformed

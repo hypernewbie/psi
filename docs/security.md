@@ -65,7 +65,32 @@ it.
 MCP output is untrusted. It can contain secrets, misleading text, or
 instructions. psi keeps it out of the system prompt and treats result text as
 data. psi does not write an MCP log; only a bounded in-memory stderr tail is
-kept. Header and environment values are not shown by `/mcp`.
+kept. Header and environment values, OAuth URLs, tokens, scopes, and redirect
+URLs are not shown by `/mcp`.
+
+OAuth is limited to user-configured HTTP entries. A project file cannot set
+`oauth`. Only an explicit `/mcp login` or `psi mcp login` starts consent; a
+model tool call, startup, reconnect, relist, or logout never opens a browser
+or starts a new grant. The callback listener binds loopback before the
+redirect URI is constructed. The pasted redirect field is masked and cleared
+on exit. OAuth discovery, registration, exchange, refresh, and revocation use
+a separate client, so configured MCP headers, cookies, and bearer tokens never
+enter those requests. Public OAuth destinations use HTTPS, system roots, no
+environment proxy, one DNS resolution per dial with mixed/private/reserved
+address rejection, bounded bodies and time limits, and no redirects. A local
+loopback server may use loopback authorization endpoints only.
+
+OAuth grants are plaintext in `<agentDir>/mcp-auth.json`, protected by private
+directory and file access, not a secret manager. The file is separate from
+provider `auth.json`. psi refuses a symlinked parent or target, permissive
+access, corrupt or oversized content, and an unexpected change without
+overwriting it. Refresh and logout use a per-server lease plus a short
+whole-store lease. A crashed process, a noncooperating writer, or a lost token
+response can still leave a grant that requires a new login. Logout removes
+the local grant first and then makes one bounded RFC 7009 request only when
+validated metadata advertised an endpoint. HTTP 200 is not proof that the
+remote session ended. Another process cannot have its in-flight requests
+unsent.
 
 See [MCP servers](mcp.md) for limits, process cleanup, and the exact subset.
 

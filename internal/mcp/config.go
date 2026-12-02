@@ -59,6 +59,17 @@ type ExposureRule struct {
 	Exposure Exposure
 }
 
+// OAuthConfig enables OAuth for an eligible user-configured HTTP MCP server.
+// A nil Scopes means discovery; a non-nil empty slice requests no scopes.
+type OAuthConfig struct {
+	ClientID     string
+	ClientSecret string
+	Issuer       string
+	Scopes       []string
+	RedirectHost string
+	RedirectPort int
+}
+
 // Server is one validated MCP server entry.
 type Server struct {
 	Name        string
@@ -68,6 +79,7 @@ type Server struct {
 	Cwd         string
 	Env         map[string]string
 	URL         string
+	OAuth       *OAuthConfig
 	Headers     map[string]string
 	Enabled     bool
 	Description string
@@ -431,8 +443,8 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 		EnvSource:    map[string]string{},
 		HeaderSource: map[string]string{},
 	}
-	if raw.has("oauth") || raw.has("auth") {
-		return Server{}, configErr("unsupported", "OAuth and auth are not supported")
+	if raw.has("auth") {
+		return Server{}, configErr("unsupported", "auth is not supported")
 	}
 	if value := raw.fields["autoEnableCodemode"]; value != nil {
 		// Compatibility-only field. Keep parsing; discovery ignores it.
@@ -488,6 +500,29 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 			return Server{}, err
 		}
 	}
+	if raw.has("oauth") {
+		if raw.source == "project" {
+			return Server{}, configErr("unsupported", "project entries cannot configure OAuth")
+		}
+		oauth, err := parseOAuthConfig(raw.fields["oauth"])
+		if err != nil {
+			return Server{}, err
+		}
+		if server.Transport != TransportHTTP {
+			return Server{}, configErr("unsupported", "OAuth is supported only for user HTTP entries")
+		}
+		policy := oauthPolicyForResource(server.URL)
+		if policy == oauthPublic && !strings.HasPrefix(server.URL, "https://") {
+			return Server{}, configErr("config", "public OAuth MCP URLs must use https")
+		}
+		if oauth.Issuer != "" && !validOAuthEndpoint(oauth.Issuer, policy) {
+			return Server{}, configErr("config", "oauth issuer is not permitted")
+		}
+		if oauth.ClientID != "" && oauth.Issuer == "" {
+			oauth.Issuer = resourceOrigin(server.URL)
+		}
+		server.OAuth = oauth
+	}
 	if value := raw.fields["args"]; value != nil {
 		if value.kind != jsonArray {
 			return Server{}, configErr("config", "args must be an array of strings")
@@ -542,6 +577,13 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 			headerNames[lower] = true
 			server.Headers[member.key] = member.value.str
 			server.HeaderSource[member.key] = raw.source
+		}
+		if server.OAuth != nil {
+			for name := range server.Headers {
+				if strings.EqualFold(name, "Authorization") {
+					return Server{}, configErr("config", "Authorization header cannot be combined with OAuth")
+				}
+			}
 		}
 	}
 	if value := raw.fields["enabled"]; value != nil {
@@ -613,6 +655,93 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 		}
 	}
 	return server, nil
+}
+
+func parseOAuthConfig(value *jsonValue) (*OAuthConfig, error) {
+	if value == nil || value.kind != jsonObject || value.dup {
+		return nil, configErr("config", "oauth must be an object with unique fields")
+	}
+	oauth := &OAuthConfig{RedirectHost: "127.0.0.1"}
+	seen := map[string]bool{}
+	for _, member := range value.members {
+		if seen[member.key] {
+			return nil, configErr("config", "oauth has duplicate fields")
+		}
+		seen[member.key] = true
+		switch member.key {
+		case "clientId":
+			if member.value.kind != jsonString || member.value.str == "" || len(member.value.str) > 1024 || hasControl(member.value.str) {
+				return nil, configErr("config", "oauth clientId must be a non-empty string")
+			}
+			oauth.ClientID = member.value.str
+		case "clientSecret":
+			if member.value.kind != jsonString || member.value.str == "" || len(member.value.str) > 8192 || strings.ContainsAny(member.value.str, "\x00\r\n") {
+				return nil, configErr("config", "oauth clientSecret must be a non-empty string")
+			}
+			oauth.ClientSecret = member.value.str
+		case "issuer":
+			if member.value.kind != jsonString || member.value.str == "" {
+				return nil, configErr("config", "oauth issuer must be a non-empty string")
+			}
+			oauth.Issuer = member.value.str
+		case "scopes":
+			if member.value.kind != jsonArray {
+				return nil, configErr("config", "oauth scopes must be an array of strings")
+			}
+			oauth.Scopes = []string{}
+			seenScopes := map[string]bool{}
+			for _, item := range member.value.items {
+				if item.kind != jsonString || !validOAuthScopeToken(item.str) || seenScopes[item.str] {
+					return nil, configErr("config", "oauth scopes must contain unique valid scope tokens")
+				}
+				seenScopes[item.str] = true
+				oauth.Scopes = append(oauth.Scopes, item.str)
+			}
+		case "redirectHost":
+			if member.value.kind != jsonString || (member.value.str != "127.0.0.1" && member.value.str != "localhost") {
+				return nil, configErr("config", "oauth redirectHost must be 127.0.0.1 or localhost")
+			}
+			oauth.RedirectHost = member.value.str
+		case "redirectPort":
+			if member.value.kind != jsonNumber {
+				return nil, configErr("config", "oauth redirectPort must be an integer between 0 and 65535")
+			}
+			port, err := strconv.ParseUint(member.value.num.String(), 10, 16)
+			if err != nil {
+				return nil, configErr("config", "oauth redirectPort must be an integer between 0 and 65535")
+			}
+			oauth.RedirectPort = int(port)
+		default:
+			return nil, configErr("config", "unknown oauth field")
+		}
+	}
+	if oauth.ClientSecret != "" && oauth.ClientID == "" {
+		return nil, configErr("config", "oauth clientSecret requires clientId")
+	}
+	return oauth, nil
+}
+
+func hasControl(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validOAuthScopeToken(value string) bool {
+	if value == "" || len(value) > 1024 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c == 0x21 || c >= 0x23 && c <= 0x5b || c >= 0x5d && c <= 0x7e {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func isCommand(value string) bool { return strings.HasPrefix(strings.TrimSpace(value), "!") }
@@ -720,6 +849,24 @@ func resolveNamespaces(entries []rawServer) ([]Server, []string) {
 // Command values from a project file are refused without the user opt-in.
 func Resolve(ctx context.Context, server Server, allowProjectCommands bool) (Server, error) {
 	resolved := server
+	if server.OAuth != nil {
+		oauth := *server.OAuth
+		oauth.Scopes = append([]string(nil), server.OAuth.Scopes...)
+		if server.OAuth.Scopes != nil && oauth.Scopes == nil {
+			oauth.Scopes = []string{}
+		}
+		if oauth.ClientSecret != "" {
+			out, err := resolveValue(ctx, oauth.ClientSecret, false, allowProjectCommands)
+			if err != nil {
+				return Server{}, fmt.Errorf("oauth clientSecret: %w", err)
+			}
+			if out == "" {
+				return Server{}, configErr("config", "oauth clientSecret resolved to an empty value")
+			}
+			oauth.ClientSecret = out
+		}
+		resolved.OAuth = &oauth
+	}
 	resolved.Env = make(map[string]string, len(server.Env))
 	resolved.Headers = make(map[string]string, len(server.Headers))
 	for key, value := range server.Env {

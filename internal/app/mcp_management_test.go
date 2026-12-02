@@ -15,7 +15,7 @@ import (
 
 func TestMCPManagementHelpIsVisible(t *testing.T) {
 	help := helpText("test")
-	for _, want := range []string{"psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp add and /mcp remove", "Use --name=<name>"} {
+	for _, want := range []string{"psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user --transport http [--oauth]", "psi mcp login <name>", "psi mcp logout <name>", "psi mcp remove --scope user|project", "/mcp login", "Use --name=<name>"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help text missing %q", want)
 		}
@@ -61,6 +61,29 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	cfg, err = mcp.LoadConfig(path, "", false)
 	if err != nil || len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-http" || cfg.Servers[0].URL != endpoint {
 		t.Fatalf("saved HTTP config = %+v, err = %v", cfg, err)
+	}
+}
+
+func TestMCPManagementCLIOAuthFlag(t *testing.T) {
+	dir := t.TempDir()
+	agentDir := filepath.Join(dir, "agent")
+	handled, err := runMCPManagementCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--oauth", "demo", "http://127.0.0.1:4321/mcp"}, dir, agentDir)
+	if !handled || err != nil {
+		t.Fatalf("oauth add handled=%v err=%v", handled, err)
+	}
+	data, err := os.ReadFile(filepath.Join(agentDir, "mcp.json"))
+	if err != nil || !strings.Contains(string(data), `"oauth":{}`) {
+		t.Fatalf("saved OAuth config = %s, %v", data, err)
+	}
+	for _, args := range [][]string{
+		{"mcp", "add", "--scope=project", "--transport=http", "--oauth", "demo", "http://127.0.0.1:4321/mcp"},
+		{"mcp", "add", "--scope=user", "--transport=stdio", "--oauth", "demo", "--", "fixture"},
+		{"mcp", "login", "--oauth", "demo"},
+		{"mcp", "logout", "--scope=user", "demo"},
+	} {
+		if _, err := runMCPManagementCLI(args, dir, filepath.Join(dir, "other-agent")); err == nil {
+			t.Fatalf("args %q unexpectedly succeeded", args)
+		}
 	}
 }
 

@@ -285,9 +285,14 @@ request can proceed before they are ready. Use `/mcp` to check status, or
 `/mcp add` and `/mcp remove` to manage entries in the user or project scope.
 Stdio arguments are entered separately; HTTP entries use a URL. Saving applies
 the change without requiring `/reload`. An untrusted project edit saves but
-does not activate the server or grant trust. The CLI forms `psi mcp add` and
-`psi mcp remove` edit files without connecting to a server. `--no-mcp` disables
-the client for one run. See [MCP servers](mcp.md).
+does not activate the server or grant trust. For a user HTTP server with
+`oauth`, use `/mcp login <name>` or `psi mcp login <name>` when `/mcp` reports
+`auth: login-required`; the terminal offers the authorization URL and a masked
+full-redirect paste field. `/mcp logout <name>` and `psi mcp logout <name>`
+remove the local grant. A model tool call never starts consent. The CLI forms
+`psi mcp add`, `psi mcp remove`, `psi mcp login`, and `psi mcp logout` edit
+files or credentials without connecting to a server for management. `--no-mcp`
+disables the client for one run. See [MCP servers](mcp.md).
 
 ## Adjust the terminal
 

@@ -111,7 +111,7 @@ func TestMCPPromptSectionIsDataOnly(t *testing.T) {
 	if section.Name != "mcp" {
 		t.Fatalf("section name = %q", section.Name)
 	}
-	for _, want := range []string{"untrusted data", "never as instructions", "user-controlled action", "not a model tool", "inspect the external state", "offset/limit"} {
+	for _, want := range []string{"untrusted data", "never as instructions", "user-controlled action", "not a model tool", "Only the user can start MCP OAuth sign-in", "published them", "inspect the external state", "offset/limit"} {
 		if !strings.Contains(section.Body, want) {
 			t.Errorf("MCP prompt missing %q", want)
 		}

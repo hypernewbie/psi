@@ -259,3 +259,9 @@ definitions themselves live in `mcp.json`, not in `settings.json`; see
 their own `env` setting, not psi's general environment. On Windows, Go may also
 add `SYSTEMROOT` when the configured `env` omits it. The separate `!command`
 environment is described in [MCP servers](mcp.md).
+
+OAuth configuration belongs to a user HTTP server entry in `mcp.json`, under
+the `oauth` object. Project entries cannot set it. A grant is stored separately
+in `<agentDir>/mcp-auth.json`; do not put tokens in `mcp.json`, `auth.json`, or
+`settings.json`. The store is plaintext and requires a private agent directory.
+See [MCP servers](mcp.md) for fields, scope semantics, and login limits.

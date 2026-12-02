@@ -51,6 +51,9 @@ func editableServerEntry(server Server) (*jsonValue, error) {
 			return nil, configErr("config", "http entry needs url")
 		}
 		value = map[string]any{"type": "http", "url": server.URL}
+		if server.OAuth != nil {
+			value["oauth"] = map[string]any{}
+		}
 	default:
 		return nil, configErr("config", "unsupported transport type")
 	}
@@ -345,6 +348,10 @@ func checkEditParent(path string, expected os.FileInfo) error {
 // rechecks access, the lease, and file identities before replacement. The lock
 // does not make these checks atomic against non-cooperating writers.
 func writeEditedConfig(path, parent string, parentInfo os.FileInfo, before configEditTarget, output []byte, valid func() bool) error {
+	return writeEditedConfigWithStage(path, parent, parentInfo, before, output, valid, nil, os.Rename)
+}
+
+func writeEditedConfigWithStage(path, parent string, parentInfo os.FileInfo, before configEditTarget, output []byte, valid func() bool, stageAccess func(*os.File, os.FileInfo, bool) error, replace func(string, string) error) error {
 	if err := checkEditParent(parent, parentInfo); err != nil {
 		return err
 	}
@@ -372,6 +379,11 @@ func writeEditedConfig(path, parent string, parentInfo os.FileInfo, before confi
 	if err != nil {
 		return configErr("io", "cannot inspect staged MCP config")
 	}
+	if stageAccess != nil {
+		if err := stageAccess(temp, stageInfo, true); err != nil {
+			return err
+		}
+	}
 	if err := before.checkStage(temp, stageInfo); err != nil {
 		return err
 	}
@@ -392,6 +404,11 @@ func writeEditedConfig(path, parent string, parentInfo os.FileInfo, before confi
 		return configErr("changed", "staged MCP config changed; refusing to write")
 	}
 	stageErr := before.checkStage(stage, currentStage)
+	if stageAccess != nil {
+		if err := stageAccess(stage, currentStage, false); err != nil && stageErr == nil {
+			stageErr = err
+		}
+	}
 	stage.Close()
 	if !os.SameFile(stageInfo, currentStage) {
 		return configErr("changed", "staged MCP config changed; refusing to write")
@@ -405,7 +422,7 @@ func writeEditedConfig(path, parent string, parentInfo os.FileInfo, before confi
 	if !valid() {
 		return configErr("lock", "MCP config lock changed; refusing to write")
 	}
-	if err := os.Rename(tempName, path); err != nil {
+	if err := replace(tempName, path); err != nil {
 		return configErr("io", "cannot replace MCP config")
 	}
 	if directory, err := os.Open(parent); err == nil {
