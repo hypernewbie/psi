@@ -80,21 +80,23 @@ It supports stdio and streamable HTTP, Pi tool names and schemas, direct
 `codemode` declaration, `direct`/`deferred`/`hidden` exposure, `toolExposure`,
 `${NAME}` and whole-value `!command` interpolation in `env`/`headers`. It
 supports `psi mcp` and `psi mcp list` health checks and `psi mcp add/remove`
-for user and project scopes. The interactive `/mcp` server list supports
-project toggles, retry, and scoped removal. `/mcp status` prints text, and the
-named enable, disable, and reconnect forms work without the panel. Project
-edits do not grant trust. The standalone health check lists untrusted project
-servers as `untrusted (not checked)` and never starts them. Config
-`enabled:false` is a hard off for every project. A project disable is a
-user-local preference in `<agentDir>/mcp-disabled.json`, keyed by exact
-canonical working directory and matched case-insensitively on Windows. Both
-the interactive app and the standalone health check honor these preferences.
-Removal attempts to clear the preference after the config edit. The idle list
-pauses REPL and bridge input, not background setup. Safe detail is limited to
-fixed psi-authored messages; URLs, headers, environment values, commands, and
-server text stay out. `--no-mcp` disables the client for one run.
+for user and project scopes. Explicit OAuth login and logout are available for
+user HTTP entries. The interactive `/mcp` server list supports project toggles,
+retry, and scoped removal. `/mcp status` prints text, and the named enable,
+disable, and reconnect forms work without the panel. Project edits do not grant
+trust. The standalone health check lists untrusted project servers as
+`untrusted (not checked)` and never starts them. Config `enabled:false` is a
+hard off for every project. A project disable is a user-local preference in
+`<agentDir>/mcp-disabled.json`, keyed by exact canonical working directory and
+matched case-insensitively on Windows. Both the interactive app and the
+standalone health check honor these preferences. Removal attempts to clear
+the preference after the config edit. The idle list pauses REPL and bridge
+input, not background setup. Safe detail is limited to fixed psi-authored
+messages; URLs, headers, environment values, commands, and server text stay
+out. `--no-mcp` disables the client for one run.
 
-This is not a full MCP host. Legacy SSE, OAuth, prompts, resources, resource
+This is not a full MCP host. Legacy SSE, OAuth for project or stdio entries,
+CIMD, DPoP, enterprise authorization, client-credentials, WIF, prompts, resources, resource
 subscriptions, sampling, elicitation, roots, tasks, MCP Apps, codemode, and
 `tool_search` are absent. Project `!command` needs the user-only
 `mcp.allowProjectCommands` opt-in. Startup never waits for a server. A malformed

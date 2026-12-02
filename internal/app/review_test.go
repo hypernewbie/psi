@@ -204,15 +204,23 @@ func TestReviewAppProcess(t *testing.T) {
 }
 
 type reviewPTY struct {
-	t        *testing.T
-	cmd      *exec.Cmd
-	master   *os.File
-	tty      *os.File
-	original *term.State
-	chunks   chan []byte
-	pending  string
-	raw      bytes.Buffer
-	screen   *testutil.VTModel
+	t             *testing.T
+	cmd           *exec.Cmd
+	master        *os.File
+	tty           *os.File
+	original      *term.State
+	chunks        chan []byte
+	pending       string
+	raw           bytes.Buffer
+	screen        *testutil.VTModel
+	privateOutput bool // omit OAuth terminal transcripts from failure output
+}
+
+func (q *reviewPTY) diagnostic(text string) string {
+	if q.privateOutput {
+		return "[private terminal output omitted]"
+	}
+	return text
 }
 
 func startReviewPTY(t *testing.T, home, work, agentDir string, args ...string) *reviewPTY {
@@ -319,13 +327,13 @@ func (q *reviewPTY) wait(want string) {
 		select {
 		case chunk, ok := <-q.chunks:
 			if !ok {
-				q.t.Fatalf("process exited waiting for %q: %q", want, q.raw.String())
+				q.t.Fatalf("process exited waiting for %q: %q", want, q.diagnostic(q.raw.String()))
 			}
 			q.pending += string(chunk)
 			q.raw.Write(chunk)
 			q.screen.Feed(chunk)
 		case <-timer.C:
-			q.t.Fatalf("timeout waiting for %q: %q", want, q.raw.String())
+			q.t.Fatalf("timeout waiting for %q: %q", want, q.diagnostic(q.raw.String()))
 		}
 	}
 }
@@ -349,13 +357,13 @@ func (q *reviewPTY) waitScreenMatch(want string, match func(string) bool) {
 		select {
 		case chunk, ok := <-q.chunks:
 			if !ok {
-				q.t.Fatalf("process exited waiting for screen %q: %q", want, q.screen.Text())
+				q.t.Fatalf("process exited waiting for screen %q: %q", want, q.diagnostic(q.screen.Text()))
 			}
 			q.pending += string(chunk)
 			q.raw.Write(chunk)
 			q.screen.Feed(chunk)
 		case <-timer.C:
-			q.t.Fatalf("timeout waiting for screen %q: %q", want, q.screen.Text())
+			q.t.Fatalf("timeout waiting for screen %q: %q", want, q.diagnostic(q.screen.Text()))
 		}
 	}
 }
@@ -374,7 +382,7 @@ func (q *reviewPTY) prompt() {
 			select {
 			case chunk, ok := <-q.chunks:
 				if !ok {
-					q.t.Fatalf("process exited before editor became ready: %q", q.raw.String())
+					q.t.Fatalf("process exited before editor became ready: %q", q.diagnostic(q.raw.String()))
 				}
 				q.pending += string(chunk)
 				q.raw.Write(chunk)
@@ -390,19 +398,19 @@ func (q *reviewPTY) prompt() {
 				q.pending = "" // all bytes are represented in the VT screen model
 				return
 			case <-timer.C:
-				q.t.Fatalf("timeout waiting for bordered editor: %q", q.raw.String())
+				q.t.Fatalf("timeout waiting for bordered editor: %q", q.diagnostic(q.raw.String()))
 			}
 		} else {
 			select {
 			case chunk, ok := <-q.chunks:
 				if !ok {
-					q.t.Fatalf("process exited before editor became ready: %q", q.raw.String())
+					q.t.Fatalf("process exited before editor became ready: %q", q.diagnostic(q.raw.String()))
 				}
 				q.pending += string(chunk)
 				q.raw.Write(chunk)
 				q.screen.Feed(chunk)
 			case <-timer.C:
-				q.t.Fatalf("timeout waiting for bordered editor: %q", q.raw.String())
+				q.t.Fatalf("timeout waiting for bordered editor: %q", q.diagnostic(q.raw.String()))
 			}
 		}
 	}
@@ -419,7 +427,7 @@ func (q *reviewPTY) finish() {
 	case <-time.After(8 * time.Second):
 		q.cmd.Process.Kill()
 		<-done
-		q.t.Fatalf("process did not exit; output=%q", q.raw.String())
+		q.t.Fatalf("process did not exit; output=%q", q.diagnostic(q.raw.String()))
 	}
 	// Post-exit slave ioctls return ENOTTY on macOS once the session
 	// leader is gone, so the exact state check stays Linux-only there.

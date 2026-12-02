@@ -2,7 +2,7 @@
 
 psi runs interactively in a terminal by default. `--mode rpc` selects the
 headless interface. It has no general subcommand interface; MCP server
-management is available as `psi mcp add/remove`. Run `psi --help` for the exact
+management is available as `psi mcp add/remove/login/logout`. Run `psi --help` for the exact
 flags of the installed binary.
 
 ```sh
@@ -249,16 +249,21 @@ so the Pi flags that load them do not exist. MCP servers use
 `<agentDir>/mcp.json` and trusted `.pi/mcp.json`; `--no-mcp` disables the
 client for one run. Use `psi mcp` or `psi mcp list` to list saved servers and
 check their health. The check does not start servers disabled for the current
-project. Use `psi mcp add/remove` to edit a selected scope without
-connecting from the CLI. Use `--name=-demo` in place of the positional name
-for names that begin with a hyphen. In the interactive app, `/mcp` opens the
-server list, `/mcp status` always prints text, `/mcp add` and `/mcp remove`
-manage entries, and `/mcp enable|disable <name>` or `/mcp reconnect <name|all>`
-work without the panel. Project disables are stored per exact canonical working
-directory in `<agentDir>/mcp-disabled.json`; `enabled:false` in `mcp.json`
-remains a hard off for every project. Removing a server also attempts to clear
-its project preference best-effort. Project edits do not grant trust. See
-[MCP servers](mcp.md).
+project. Use `psi mcp add/remove` to edit a selected scope without connecting.
+Use `--name=-demo` in place of the positional name for names that begin with a
+hyphen. In the interactive app, `/mcp` opens the server list, `/mcp status`
+prints text, and `/mcp add` and `/mcp remove` manage entries. Named enable,
+disable, and reconnect commands work without the panel. Project disables are
+stored per exact canonical working directory in `<agentDir>/mcp-disabled.json`;
+`enabled:false` in `mcp.json` remains a hard off for every project. Removing a
+server attempts to clear its project preference. Project edits do not grant
+trust.
+
+Use `--oauth` with a user HTTP add to enable OAuth. Sign in with
+`psi mcp login <name>` or `/mcp login <name>` in a terminal. Sign out with
+`psi mcp logout <name>` or `/mcp logout <name>`. Logout removes the matching
+local grant without a browser or ready connection, then attempts revocation
+once if available. See [MCP servers](mcp.md).
 
 ## Prompts and process
 

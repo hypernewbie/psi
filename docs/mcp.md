@@ -3,7 +3,7 @@
 psi can use tools from Model Context Protocol (MCP) servers over stdio or
 streamable HTTP. This is a tool-call client, not a full MCP host. It does not
 run MCP Apps, JavaScript, codemode, prompts, resources, sampling, elicitation,
-roots, tasks, or OAuth.
+roots, or tasks. It supports OAuth for user-configured Streamable HTTP servers.
 
 ## Configure servers
 
@@ -73,8 +73,13 @@ Entry rules:
   special.
 - Server names must match `^[A-Za-z0-9_-]+$`. Names that differ only in `-` and
   `_` share a tool namespace; the later conflicting name is rejected.
-- `oauth`, `auth`, and legacy SSE are unsupported. `autoEnableCodemode` is
-  accepted for compatibility but ignored.
+- `oauth` enables OAuth for a user-configured Streamable HTTP server. `auth`
+  and legacy SSE are unsupported. `autoEnableCodemode` is accepted for
+  compatibility but ignored.
+- A project entry cannot set `oauth`. A project entry can still replace a user
+  entry with a different URL or disable it; that fails closed as
+  `login-required`. `oauth` cannot be combined with a case-insensitive
+  `Authorization` header.
 
 Project override rules:
 
@@ -82,6 +87,120 @@ Project override rules:
   merge credentials.
 - A partial project entry without `command`, `url`, or `type` may set only
   `enabled`, `exposure`, and `toolExposure`. Other fields reject that override.
+
+## OAuth for user HTTP servers
+
+OAuth is available only from `<agentDir>/mcp.json`, never from a project file.
+Start a login only with the user command `/mcp login <name>` or
+`psi mcp login <name>`. Startup, reconnect, tool-list refresh, model tool
+calls, and `/mcp logout` never open a browser or start consent. When no usable
+grant exists, the server is reported as `login-required` and its tools are not
+published.
+
+The empty object uses dynamic client registration and discovery:
+
+```json
+{
+  "mcpServers": {
+    "atlassian": {
+      "url": "https://mcp.atlassian.com/v2/mcp",
+      "oauth": {}
+    }
+  }
+}
+```
+
+A preregistered client supplies its client ID. Slack-style desktop clients
+need the exact callback registered in the vendor app:
+
+```json
+{
+  "mcpServers": {
+    "slack": {
+      "url": "https://mcp.slack.com/mcp",
+      "oauth": {
+        "clientId": "123.456",
+        "scopes": ["search:read.public"],
+        "redirectHost": "localhost",
+        "redirectPort": 33418
+      }
+    }
+  }
+}
+```
+
+OAuth fields:
+
+- `clientId` selects a preregistered client. Without it, psi uses dynamic
+  client registration. `clientSecret` requires `clientId` and accepts the same
+  `${NAME}` and whole-value `!command` forms as `env` and `headers`.
+- `issuer` pins the authorization-server issuer. A preregistered client
+  defaults the pin to the MCP resource's origin (scheme and host). A different
+  issuer path needs an explicit pin.
+- `scopes` absent means "use discovered scopes and request offline access when
+  advertised". `scopes: []` sends no scope and disables the offline-access
+  injection; it is not the same as an absent field. A non-empty list is sent
+  exactly and also disables injection.
+- `redirectHost` is `127.0.0.1` (default) or `localhost`. `redirectPort` is an
+  integer from 0 to 65535; 0 chooses an OS port after binding. A fixed port
+  that is busy fails before registration or browser launch. psi binds a
+  loopback interface, never a wildcard address.
+- Public MCP URLs must use HTTPS. A loopback MCP and authorization server may
+  use HTTP for local development.
+- A change to any OAuth field is connection-defining and reconnects the server.
+
+The login command starts a single targeted exchange for the current effective
+user entry. It binds the callback listener before constructing the redirect
+URI, uses PKCE with S256 and a random state, and accepts the callback or a
+pasted full redirect URL when the browser cannot reach psi. The authorization
+URL is shown only in the transient terminal UI. The human consent deadline is
+five minutes. The paste field is masked and is not saved or recalled.
+
+OAuth grants are stored in `<agentDir>/mcp-auth.json`. This is a separate
+plaintext file, not provider `auth.json`. It is versioned, bounded, keyed by
+server name, and bound to the exact user resource URL, client identity,
+requested scope policy, redirect policy, issuer, and token endpoints. The
+directory and file must be private (owner-only on Unix; a private DACL on
+Windows). psi refuses a symlinked parent or target, permissive access, a
+corrupt or oversized store, and an unexpected change without overwriting it.
+The grant includes an access token, an optional refresh token, expiry, granted
+scope, and the validated revocation metadata. A DCR secret, if issued, is
+stored with the grant. A preregistered secret is resolved from configuration,
+not copied into the grant. Refresh rotates and saves the
+grant under a per-server lease before the token is used. An expired grant
+without a refresh token, `invalid_grant`, or a rejected bearer token reports
+`login-required`; psi does not open a browser or replay the failed call.
+Network timeouts, cancellation, rate limits, server errors, malformed
+responses, and save failures do not prove that the grant was revoked. They
+fail the operation and preserve the saved record. A lost rotated response may
+still require a new login.
+
+`/mcp logout <name>` and `psi mcp logout <name>` need matching user OAuth
+configuration but neither a browser nor a ready connection. They remove the
+local grant first, then send one bounded RFC 7009 revocation request only when
+the validated metadata advertised an endpoint. HTTP 200 means the request was
+accepted, not that the remote session ended. Without an endpoint, only the
+local grant is removed; remove the app's access at the provider separately.
+If a preregistered secret is no longer available, psi reports local removal
+and skips revocation.
+Deletion failure is reported as failure and does not claim logout or
+revocation. Another process can still have an in-flight request that psi
+cannot unsend.
+
+OAuth discovery, registration, token exchange, refresh, and revocation use a
+separate HTTP client. Configured MCP headers, cookies, and bearer tokens never
+enter those requests. A public OAuth resource and every discovered endpoint
+must use HTTPS with system TLS roots, no user information or fragment, and no
+environment proxy. psi resolves each dial once, rejects mixed, private,
+loopback, link-local, and reserved addresses, and dials the checked IP while
+keeping the original Host and TLS SNI. Backend requests have fixed 5-second
+connection and TLS limits, a 10-second header limit, a 15-second total limit,
+1 MiB bodies, and no redirects. An MCP resource stream keeps its existing
+long-lived limits. Dynamic registration requires an advertised registration
+endpoint; a preregistered client uses only the AS-selected token
+authentication style and never probes alternate methods by resending a
+client secret. Vendor approval, scopes, and redirect rules are still vendor
+policy: psi does not promise that a particular app is accepted.
 
 ## Interpolate secrets
 
@@ -238,12 +357,11 @@ workers. The first model request can proceed without MCP tools; new tools
 appear at a later request boundary. `/mcp` opens the interactive server list;
 `/mcp status` always prints text. Both show server scope, name, transport, state,
 reason, discovered and exposed counts, deferred/hidden counts where relevant,
-and a safe error class or allowlisted detail. They report when a server rejects
-the standalone listener and cannot push tool-list updates, bounded config
-warnings, and global notes. They never show URLs, headers, environment values,
-arguments, or raw stderr. Tools become available to the model on the next
-request; the idle list pauses REPL and bridge input while open, not background
-setup.
+and a safe error class or allowlisted detail. For OAuth servers, the details,
+text status, and CLI health check show `auth: ready` or `auth: login-required`
+when applicable. Status never shows URLs, headers, environment values,
+arguments, tokens, scopes, or raw stderr. The idle list pauses REPL and bridge
+input while open, not background setup.
 
 `--no-tools` disables the tools listed under `--tools`. It does not disable MCP.
 
@@ -288,7 +406,10 @@ Use the CLI to save a server without connecting to it:
 
 ```sh
 psi mcp add --scope user --transport stdio demo -- /path/to/server --flag value
+psi mcp add --scope user --transport http --oauth demo https://mcp.example.test/mcp
 psi mcp add --scope project --transport http demo https://example.test/mcp
+psi mcp login demo
+psi mcp logout demo
 psi mcp remove --scope user demo
 ```
 
@@ -299,22 +420,26 @@ The HTTP form saves a Streamable HTTP URL. A successful `add` or `remove` only
 changes the saved file; it does not connect. Add rejects exact or tool-namespace
 name collisions in the selected scope, such as `local-api` and `local_api`.
 For a name that begins with a hyphen, use `--name=-demo` instead of the
-positional name. Remove deletes only the entry in the selected scope. A
+positional name. Run `/mcp logout <name>` or `psi mcp logout <name>` before
+removing or changing an OAuth entry; otherwise its grant remains in
+`mcp-auth.json` until you restore the matching user definition and log out.
+Remove deletes only the entry in the selected scope. A
 same-name server in the other scope may remain effective. Management refuses
 to read or edit a symlinked config file. It refuses to replace an existing
 file if it cannot verify that the replacement preserves its access controls.
 
 In the interactive app, use `/mcp` for the server list, `/mcp status` for text
-status, or `/mcp add` and `/mcp remove` for the add/remove flows. Select the
-scope and follow the prompts. Enter one stdio argument per prompt or enter the
-HTTP URL. Remove requires confirmation. Enlarge the terminal if the picker
-cannot show a selection. Untrusted project edits save without activation and do
-not grant trust. In the current session, removal withdraws the selected scope's
-live server before the background reload. A reload error does not restore that
-server. Check `/mcp` or `/mcp status` for the error or for a same-name server
-from the other scope. A panel edit keeps unchanged servers' routes and retry
-budgets. If a full `/reload` is already pending, it still applies to the latest
-config. Use `/reload` or `/mcp reconnect all` for manual file changes. See
+status, or `/mcp add` and `/mcp remove` to edit entries. Enter one stdio argument
+per prompt or enter the HTTP URL. For a user HTTP entry choose
+`OAuth (browser sign-in)` when asked, then use `/mcp login <name>` to sign in.
+Remove requires confirmation. Enlarge the terminal if the picker cannot show
+a selection. Untrusted project edits save without activation and do not grant
+trust. In the current session, removal withdraws the selected scope's live
+server before the background reload. A reload error does not restore it.
+Check `/mcp` or `/mcp status` for the error or for a same-name server from the
+other scope. A panel edit keeps unchanged servers' routes and retry budgets.
+If a full `/reload` is already pending, it still applies to the latest config.
+Use `/reload` or `/mcp reconnect all` for manual file changes. See
 [Server list and project disables](#server-list-and-project-disables) and
 [Named forms and reloads](#named-forms-and-reloads).
 
@@ -571,10 +696,10 @@ reaping the launcher or closing the connection.
 
 - `codemode` tools are declared directly instead of becoming a script tool.
 - `deferred` tools and `tool_search` are not available.
-- `mcp_servers` prompt sections, resource tools, OAuth, and `mcp.log` are not
-  available. Use `psi mcp` or `psi mcp list` to check saved servers. Use
-  `psi mcp add/remove`, `/mcp add/remove`, or the interactive server list and
-  named forms to manage them. These are user actions, not model tools.
+- `mcp_servers` prompt sections, resource tools, and `mcp.log` are not
+  available. OAuth is limited to user HTTP entries and explicit terminal
+  login. The CLI and interactive management commands are user actions, not
+  model tools.
 - Startup never waits for servers. Pi waits up to 10 seconds for direct tools.
 - Duplicate JSON keys are strict errors instead of last-value-wins.
 - psi never replays an interrupted tool call. After an ambiguous side effect,

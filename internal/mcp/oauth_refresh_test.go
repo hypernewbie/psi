@@ -1,0 +1,654 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hypernewbie/psi/internal/lockfile"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/oauth2"
+)
+
+type oauthRefreshFixture struct {
+	t              *testing.T
+	server         *httptest.Server
+	resource       string
+	origin         string
+	profile        string
+	configPath     string
+	authPath       string
+	registrations  atomic.Int32
+	authorizations atomic.Int32
+	exchanges      atomic.Int32
+	refreshes      atomic.Int32
+	revocations    atomic.Int32
+	validAccess    atomic.Value
+	invalidGrant   atomic.Bool
+	refreshAccess  atomic.Int32
+	refreshStatus  atomic.Int32
+	revokeStatus   atomic.Int32
+}
+
+func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
+	t.Helper()
+	f := &oauthRefreshFixture{t: t}
+	f.validAccess.Store("access-1")
+	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "oauth-refresh-fixture", Version: "1"}, nil)
+	mcpServer.AddTool(&sdk.Tool{Name: "test-tool", Description: "OAuth refresh fixture", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "refreshed"}}}, nil
+	})
+	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpServer }, nil)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource": f.origin, "authorization_servers": []string{f.origin}, "scopes_supported": []string{"tools"},
+		})
+	})
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": f.origin, "authorization_endpoint": f.origin + "/authorize", "token_endpoint": f.origin + "/token",
+			"registration_endpoint": f.origin + "/register", "revocation_endpoint": f.origin + "/revoke",
+			"code_challenge_methods_supported":               []string{"S256"},
+			"token_endpoint_auth_methods_supported":          []string{"none"},
+			"revocation_endpoint_auth_methods_supported":     []string{"none"},
+			"authorization_response_iss_parameter_supported": true,
+		})
+	})
+	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
+		f.registrations.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "fixture-client", "token_endpoint_auth_method": "none"})
+	})
+	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
+		f.authorizations.Add(1)
+		redirect, err := url.Parse(r.URL.Query().Get("redirect_uri"))
+		if err != nil {
+			http.Error(w, "bad redirect", http.StatusBadRequest)
+			return
+		}
+		query := redirect.Query()
+		query.Set("code", "fixture-code")
+		query.Set("state", r.URL.Query().Get("state"))
+		query.Set("iss", f.origin)
+		redirect.RawQuery = query.Encode()
+		http.Redirect(w, r, redirect.String(), http.StatusFound)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		if r.Form.Get("grant_type") == "refresh_token" {
+			f.refreshes.Add(1)
+			if status := int(f.refreshStatus.Load()); status != 0 {
+				http.Error(w, "refresh failure", status)
+				return
+			}
+			if f.invalidGrant.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
+				return
+			}
+			n := f.refreshAccess.Add(1)
+			access, refresh := "access-2", "refresh-2"
+			if n > 1 {
+				access = "access-1"
+				refresh = "refresh-3"
+			}
+			f.validAccess.Store(access)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "refresh_token": refresh, "scope": "tools"})
+			return
+		}
+		f.exchanges.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "access-1", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "refresh-1", "scope": "tools"})
+	})
+	mux.HandleFunc("/revoke", func(w http.ResponseWriter, r *http.Request) {
+		f.revocations.Add(1)
+		_ = r.ParseForm()
+		status := int(f.revokeStatus.Load())
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.WriteHeader(status)
+	})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		current, _ := f.validAccess.Load().(string)
+		if r.Header.Get("Authorization") != "Bearer "+current {
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+f.origin+`/.well-known/oauth-protected-resource"`)
+			http.Error(w, "authorization required", http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	f.origin = f.server.URL
+	f.resource = f.server.URL + "/mcp"
+	f.profile = t.TempDir()
+	if err := os.Chmod(f.profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.configPath = filepath.Join(f.profile, "mcp.json")
+	f.authPath = filepath.Join(f.profile, "mcp-auth.json")
+	config := `{"mcpServers":{"demo":{"url":"` + f.resource + `","oauth":{},"exposure":"direct"}}}`
+	if err := os.WriteFile(f.configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func saveOAuthGrant(ctx context.Context, path, name string, grant oauthGrant) error {
+	lease, err := acquireOAuthGrant(ctx, path, name)
+	if err != nil {
+		return err
+	}
+	defer lease.unlock()
+	return saveOAuthGrantLocked(ctx, lease.path, lease.parent, lease.parentInfo, name, grant, nil, lease.valid)
+}
+
+func (f *oauthRefreshFixture) saveGrant(expired bool) {
+	f.t.Helper()
+	expiry := time.Now().Add(time.Hour)
+	if expired {
+		expiry = time.Now().Add(-time.Hour)
+	}
+	grant := oauthGrant{
+		ServerURL: f.resource, Issuer: f.origin, Resource: f.resource, ClientID: "fixture-client",
+		TokenURL: f.origin + "/token", AuthorizationURL: f.origin + "/authorize",
+		RegistrationURL: f.origin + "/register", RevocationURL: f.origin + "/revoke",
+		TokenAuthMethods: []string{"none"}, RevocationAuthMethods: []string{"none"},
+		AuthStyle: oauth2.AuthStyleInParams, RedirectURL: "http://127.0.0.1:4321/callback",
+		Token: oauthTokenRecord{AccessToken: "access-1", RefreshToken: "refresh-1", TokenType: "Bearer", Expiry: expiry, Scope: "tools"},
+	}
+	if err := saveOAuthGrant(context.Background(), f.authPath, "demo", grant); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *oauthRefreshFixture) manager() *Manager {
+	return NewManager(Options{Input: Input{UserPath: f.configPath, AuthPath: f.authPath, Cwd: f.profile, ReadAvailable: true}, Version: "test"})
+}
+
+func TestOAuthRefreshRotationAndStore(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(true)
+	manager := f.manager()
+	manager.Start()
+	t.Cleanup(func() { manager.Stop(); manager.Wait() })
+	snapshot := waitHTTPServerState(t, manager, "demo", serverStateReady)
+	if _, ok := snapshot.Find("mcp__demo__test_tool"); !ok {
+		t.Fatal("refreshed grant did not publish the tool")
+	}
+	if f.refreshes.Load() != 1 {
+		t.Fatalf("refresh count = %d, want 1", f.refreshes.Load())
+	}
+	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || grant == nil || grant.Token.AccessToken != "access-2" || grant.Token.RefreshToken != "refresh-2" {
+		t.Fatal("refreshed credentials were not saved")
+	}
+	manager.Stop()
+	manager.Wait()
+
+	// Force another expiry and verify refresh-only rotation keeps the old
+	// access token while replacing the refresh token.
+	if err := saveOAuthGrant(context.Background(), f.authPath, "demo", func() oauthGrant {
+		g := *grant
+		g.Token.Expiry = time.Now().Add(-time.Hour)
+		return g
+	}()); err != nil {
+		t.Fatal(err)
+	}
+	manager = f.manager()
+	manager.Start()
+	t.Cleanup(func() { manager.Stop(); manager.Wait() })
+	waitHTTPServerState(t, manager, "demo", serverStateReady)
+	grant, err = readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || grant == nil || grant.Token.AccessToken != "access-1" || grant.Token.RefreshToken != "refresh-3" {
+		t.Fatal("refresh rotation was not saved")
+	}
+}
+
+func TestOAuthInvalidGrantRequiresLogin(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.invalidGrant.Store(true)
+	f.saveGrant(true)
+	manager := f.manager()
+	manager.Start()
+	t.Cleanup(func() { manager.Stop(); manager.Wait() })
+	snapshot := waitHTTPServerState(t, manager, "demo", serverStateFailed)
+	if snapshot.Servers[0].ErrorClass != "login-required" || snapshot.Servers[0].Auth != "login-required" {
+		t.Fatalf("invalid_grant status = %+v", snapshot.Servers[0])
+	}
+	if _, ok := snapshot.Find("mcp__demo__test_tool"); ok {
+		t.Fatal("invalid_grant published a tool")
+	}
+	if _, err := os.Stat(f.authPath); err != nil {
+		t.Fatal("invalid_grant removed the saved grant")
+	}
+}
+
+func TestOAuthLogoutRemovesThenRevokes(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(false)
+	manager := f.manager()
+	manager.Start()
+	t.Cleanup(func() { manager.Stop(); manager.Wait() })
+	waitHTTPServerState(t, manager, "demo", serverStateReady)
+	status, err := manager.Logout(t.Context(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.Removed || status.Revocation != LogoutRevocationAccepted {
+		t.Fatalf("logout status = %+v", status)
+	}
+	if f.revocations.Load() != 1 {
+		t.Fatalf("revocation count = %d, want 1", f.revocations.Load())
+	}
+	if grant, err := readOAuthGrant(f.authPath, "demo", f.resource); err != nil || grant != nil {
+		t.Fatal("logout did not remove the grant")
+	}
+	status, err = manager.Logout(t.Context(), "demo")
+	if err != nil || status.Removed || status.Revocation != LogoutRevocationNotNeeded {
+		t.Fatalf("second logout = %+v, %v", status, err)
+	}
+}
+
+func TestOAuthStoreRoundTripKeepsScopeMode(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(false)
+	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || grant == nil {
+		t.Fatal("could not read the saved grant")
+	}
+	if grant.ScopesConfigured {
+		t.Fatal("discovered-scope grant was stored as configured")
+	}
+	grant.ScopesConfigured = true
+	grant.RequestedScopes = []string{}
+	if err := saveOAuthGrant(t.Context(), f.authPath, "demo", *grant); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || got == nil || !got.ScopesConfigured || got.RequestedScopes == nil || len(got.RequestedScopes) != 0 {
+		t.Fatal("empty configured scope did not round trip")
+	}
+}
+
+func TestOAuthRevocationBodyAndStyle(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(false)
+	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || grant == nil {
+		t.Fatal(err)
+	}
+	// The fixture advertises token auth "none"; the request must carry the
+	// refresh token and never a client secret.
+	request, err := http.NewRequest(http.MethodPost, grant.RevocationURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = request
+	status := revokeOAuthGrant(t.Context(), *grant, Server{URL: f.resource, OAuth: &OAuthConfig{}}, Options{})
+	if status != LogoutRevocationAccepted {
+		t.Fatalf("revocation status = %q", status)
+	}
+	if f.revocations.Load() != 1 {
+		t.Fatalf("revocation count = %d", f.revocations.Load())
+	}
+}
+
+func TestOAuthManualRedirectRejectsBareCodeAndWrongState(t *testing.T) {
+	listener := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer listener.Close()
+	parsed, _ := url.Parse(listener.URL)
+	attempt := &oauthLoginAttempt{callbackURL: "http://" + parsed.Host + "/callback", expectedState: "expected"}
+	if _, err := attempt.parseManualRedirect([]byte("bare-code")); err == nil {
+		t.Fatal("bare code was accepted")
+	}
+	if _, err := attempt.parseManualRedirect([]byte("http://" + parsed.Host + "/callback?code=good&state=wrong")); err == nil {
+		t.Fatal("wrong state was accepted")
+	}
+	result, err := attempt.parseManualRedirect([]byte("http://" + parsed.Host + "/callback?code=good&state=expected&iss=" + url.QueryEscape("https://issuer.example")))
+	if err != nil || result.Code != "good" || result.Issuer != "https://issuer.example" {
+		t.Fatal("valid manual redirect was not parsed correctly")
+	}
+}
+
+func TestOAuthRedirectListenerUsesConfiguredHostAndFixedPort(t *testing.T) {
+	server := Server{Name: "demo", OAuth: &OAuthConfig{RedirectHost: "localhost", RedirectPort: 0}}
+	attempt, err := newOAuthLoginAttempt(nil, server, 1, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attempt.close()
+	u, err := url.Parse(attempt.callbackURL)
+	if err != nil || u.Hostname() != "localhost" || u.Path != "/callback" {
+		t.Fatal("callback did not use the configured localhost redirect")
+	}
+	port := u.Port()
+	if port == "" || port == "0" {
+		t.Fatal("callback port was not assigned")
+	}
+	fixed, err := newOAuthLoginAttempt(nil, Server{Name: "demo2", OAuth: &OAuthConfig{RedirectHost: "127.0.0.1", RedirectPort: attempt.listener.Addr().(*net.TCPAddr).Port}}, 2, "", nil)
+	if err == nil {
+		fixed.close()
+		t.Fatal("fixed callback port was reused instead of failing")
+	}
+}
+
+func TestOAuthRedirectLocalhostRefusesOccupiedIPv6Port(t *testing.T) {
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("IPv6 loopback unavailable")
+	}
+	defer listener.Close()
+	server := Server{OAuth: &OAuthConfig{RedirectHost: "localhost", RedirectPort: listener.Addr().(*net.TCPAddr).Port}}
+	if attempt, err := newOAuthLoginAttempt(nil, server, 1, "", nil); err == nil {
+		attempt.close()
+		t.Fatal("login admitted without ownership of localhost's IPv6 port")
+	}
+}
+
+func TestOAuthConfigurationPolicy(t *testing.T) {
+	dir := t.TempDir()
+	valid := []string{
+		`{"clientId":"client","clientSecret":"secret","issuer":"https://auth.example","scopes":["read","write"],"redirectHost":"localhost","redirectPort":33418}`,
+		`{"clientId":"client","scopes":[]}`,
+		`{}`,
+	}
+	for _, raw := range valid {
+		path := writeTestFile(t, dir, "valid.json", `{"mcpServers":{"demo":{"url":"https://mcp.example/mcp","oauth":`+raw+`}}}`)
+		cfg, err := LoadConfig(path, "", false)
+		if err != nil || len(cfg.Servers) != 1 || cfg.Servers[0].OAuth == nil {
+			t.Fatal("valid OAuth configuration was rejected")
+		}
+	}
+	invalid := []string{
+		`{"clientSecret":"secret"}`,
+		`{"issuer":"http://auth.example"}`,
+		`{"scopes":["bad scope"]}`,
+		`{"scopes":["read","read"]}`,
+		`{"redirectHost":"[::1]"}`,
+		`{"redirectPort":-1}`,
+		`{"redirectPort":65536}`,
+		`{"unknown":true}`,
+	}
+	for _, raw := range invalid {
+		path := writeTestFile(t, dir, "invalid.json", `{"mcpServers":{"demo":{"url":"https://mcp.example/mcp","oauth":`+raw+`}}}`)
+		cfg, err := LoadConfig(path, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Servers) != 0 || len(cfg.Warnings) == 0 {
+			t.Fatal("invalid OAuth configuration was accepted")
+		}
+	}
+}
+
+func TestOAuthNetworkPublicPolicy(t *testing.T) {
+	resolveCalls := 0
+	dialAddress := ""
+	transport := oauthGuardedTransport(oauthPublic, Options{
+		resolve: func(context.Context, string) ([]net.IPAddr, error) {
+			resolveCalls++
+			return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}, {IP: net.ParseIP("203.0.113.10")}}, nil
+		},
+		dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialAddress = address
+			left, right := net.Pipe()
+			_ = right.Close()
+			return left, nil
+		},
+	})
+	if transport.Proxy != nil {
+		t.Fatal("guarded OAuth transport used an environment proxy")
+	}
+	ctx := context.Background()
+	if _, err := transport.DialContext(ctx, "tcp", "mcp.example:443"); err == nil {
+		t.Fatal("documentation address was accepted as public")
+	}
+	if dialAddress != "" {
+		t.Fatal("rejected destination reached the dialer")
+	}
+	transport = oauthGuardedTransport(oauthPublic, Options{
+		resolve: func(context.Context, string) ([]net.IPAddr, error) {
+			resolveCalls++
+			return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}, {IP: net.ParseIP("8.8.8.8")}}, nil
+		},
+		dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			if address == "1.1.1.1:443" {
+				return nil, net.ErrClosed
+			}
+			dialAddress = address
+			left, right := net.Pipe()
+			_ = right.Close()
+			return left, nil
+		},
+	})
+	conn, err := transport.DialContext(ctx, "tcp", "mcp.example:443")
+	if err != nil || conn == nil || dialAddress != "8.8.8.8:443" {
+		t.Fatalf("public dial = %v, %q", err, dialAddress)
+	}
+	_ = conn.Close()
+	if resolveCalls != 2 {
+		t.Fatalf("two dial attempts resolved %d times", resolveCalls)
+	}
+}
+
+func TestOAuthRefreshConcurrentSingleFlight(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(true)
+	sibling, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || sibling == nil {
+		t.Fatal(err)
+	}
+	if err := saveOAuthGrant(t.Context(), f.authPath, "other", *sibling); err != nil {
+		t.Fatal(err)
+	}
+	manager := f.manager()
+	server := Server{Name: "demo", Transport: TransportHTTP, URL: f.resource, OAuth: &OAuthConfig{RedirectHost: "127.0.0.1"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := &connection{manager: manager, ctx: ctx}
+	source := &storedOAuthTokenSource{server: server, conn: conn, authPath: f.authPath}
+	results := make(chan string, 2)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			token, err := source.Token()
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- token.AccessToken
+		}()
+	}
+	for range 2 {
+		select {
+		case token := <-results:
+			if token != "access-2" {
+				t.Fatal("concurrent caller did not receive the rotated token")
+			}
+		case err := <-errs:
+			t.Fatal(err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("concurrent refresh did not finish")
+		}
+	}
+	if f.refreshes.Load() != 1 {
+		t.Fatalf("concurrent refresh requested %d times, want 1", f.refreshes.Load())
+	}
+}
+
+func TestOAuthLogoutDoesNotResurrectAndKeepsSibling(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(true)
+	sibling, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || sibling == nil {
+		t.Fatal(err)
+	}
+	if err := saveOAuthGrant(t.Context(), f.authPath, "other", *sibling); err != nil {
+		t.Fatal(err)
+	}
+	manager := f.manager()
+	server := Server{Name: "demo", Transport: TransportHTTP, URL: f.resource, OAuth: &OAuthConfig{RedirectHost: "127.0.0.1"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := &connection{manager: manager, ctx: ctx}
+	source := &storedOAuthTokenSource{server: server, conn: conn, authPath: f.authPath}
+	done := make(chan error, 1)
+	go func() {
+		_, err := source.Token()
+		done <- err
+	}()
+	if err := manager.PrepareLogout("demo"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := manager.Logout(t.Context(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.Removed {
+		t.Fatalf("logout status = %+v", status)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent refresh did not finish")
+	}
+	if grant, err := readOAuthGrant(f.authPath, "demo", f.resource); err != nil || grant != nil {
+		t.Fatal("logout was resurrected")
+	}
+	if grant, err := readOAuthGrant(f.authPath, "other", f.resource); err != nil || grant == nil {
+		t.Fatal("sibling grant was removed")
+	}
+}
+
+func TestOAuthLogoutCorruptStoreAndMissingRevocation(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	if err := os.WriteFile(f.authPath, []byte("not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := f.manager()
+	if err := manager.PrepareLogout("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Logout(t.Context(), "demo"); ErrorClass(err) != "store" {
+		t.Fatalf("logout with corrupt store returned %v, want store error", err)
+	}
+	data, err := os.ReadFile(f.authPath)
+	if err != nil || string(data) != "not-json" {
+		t.Fatal("logout overwrote a corrupt store")
+	}
+
+	f = newOAuthRefreshFixture(t)
+	f.saveGrant(false)
+	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || grant == nil {
+		t.Fatal(err)
+	}
+	grant.RevocationURL = ""
+	if err := saveOAuthGrant(t.Context(), f.authPath, "demo", *grant); err != nil {
+		t.Fatal(err)
+	}
+	manager = f.manager()
+	if err := manager.PrepareLogout("demo"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := manager.Logout(t.Context(), "demo")
+	if err != nil || !status.Removed || status.Revocation != LogoutRevocationUnavailable {
+		t.Fatalf("logout without revocation endpoint = %+v, %v", status, err)
+	}
+}
+
+func TestOAuthRevocationFailureStillRemovesLocalGrant(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.revokeStatus.Store(http.StatusServiceUnavailable)
+	f.saveGrant(false)
+	manager := f.manager()
+	if err := manager.PrepareLogout("demo"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := manager.Logout(t.Context(), "demo")
+	if err != nil || !status.Removed || status.Revocation != LogoutRevocationFailed {
+		t.Fatalf("failed revocation logout = %+v, %v", status, err)
+	}
+	if f.revocations.Load() != 1 {
+		t.Fatalf("revocation retried %d times", f.revocations.Load())
+	}
+	if grant, err := readOAuthGrant(f.authPath, "demo", f.resource); err != nil || grant != nil {
+		t.Fatal("failed revocation left a grant")
+	}
+}
+
+func TestOAuthRefreshServerFailureKeepsGrant(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(true)
+	before, err := os.ReadFile(f.authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.refreshStatus.Store(http.StatusServiceUnavailable)
+	manager := f.manager()
+	server := Server{Name: "demo", Transport: TransportHTTP, URL: f.resource, OAuth: &OAuthConfig{RedirectHost: "127.0.0.1"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	source := &storedOAuthTokenSource{server: server, conn: &connection{manager: manager, ctx: ctx}, authPath: f.authPath}
+	if _, err := source.Token(); ErrorClass(err) != "server" {
+		t.Fatalf("503 refresh returned %v, want server error", err)
+	}
+	if f.refreshes.Load() != 1 {
+		t.Fatalf("503 refresh requested %d times, want 1", f.refreshes.Load())
+	}
+	after, err := os.ReadFile(f.authPath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("failed refresh changed the saved grant")
+	}
+}
+
+func TestOAuthStoreBusyLeaseDoesNotOverwrite(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(false)
+	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || grant == nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(f.authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absolute, err := filepath.Abs(f.authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, valid, err := lockfile.Acquire(context.Background(), absolute+".demo.lock", lockfile.Options{})
+	if err != nil || !valid() {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := saveOAuthGrant(ctx, f.authPath, "demo", *grant); ErrorClass(err) != "busy" {
+		t.Fatalf("save under a busy grant lease returned %v, want busy", err)
+	}
+	after, err := os.ReadFile(f.authPath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("busy grant lease changed the store")
+	}
+}

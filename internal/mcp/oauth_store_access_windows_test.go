@@ -1,0 +1,75 @@
+//go:build windows
+
+package mcp
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+func setOAuthUnsafeDACL(t *testing.T, path string) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")(A;;FA;;;WD)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOAuthStoreDACLProtection(t *testing.T) {
+	directory := t.TempDir()
+	directoryInfo, err := os.Stat(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setOAuthUnsafeDACL(t, directory)
+	if err := checkOAuthStoreDirectory(directory, directoryInfo); ErrorClass(err) != "access" {
+		t.Fatalf("directory with an Everyone ACE returned %v", err)
+	}
+
+	unsafePath := filepath.Join(directory, "unsafe.json")
+	if err := os.WriteFile(unsafePath, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setOAuthUnsafeDACL(t, unsafePath)
+	unsafe, info, err := openEditTarget(unsafePath)
+	if err != nil || unsafe == nil {
+		t.Fatalf("open unsafe fixture: %v", err)
+	}
+	if err := checkOAuthStoreFile(unsafe, info); ErrorClass(err) != "access" {
+		unsafe.Close()
+		t.Fatalf("target with an Everyone ACE returned %v", err)
+	}
+	unsafe.Close()
+
+	stage, err := os.CreateTemp(directory, ".oauth-stage-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(stage.Name())
+	defer stage.Close()
+	if err := prepareOAuthStoreStage(stage); err != nil {
+		t.Fatalf("secure stage before writing: %v", err)
+	}
+	stageInfo, err := stage.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOAuthStoreStage(stage, stageInfo); err != nil {
+		t.Fatalf("verify private stage: %v", err)
+	}
+}

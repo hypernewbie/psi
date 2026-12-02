@@ -19,7 +19,14 @@ import (
 
 func TestMCPManagementHelpIsVisible(t *testing.T) {
 	help := helpText("test")
-	for _, want := range []string{"psi mcp or psi mcp list", "Servers disabled for this project are not checked", "psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp opens the server list", "/mcp status", "/mcp add and /mcp remove", "/mcp enable|disable <name>", "/mcp reconnect <name|all>", "<agentDir>/mcp-disabled.json", "enabled:false wins as a hard off", "Use --name=<name>"} {
+	for _, want := range []string{
+		"psi mcp or psi mcp list", "Servers disabled for this project are not checked", "Use --name=<name>",
+		"psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http",
+		"psi mcp remove --scope user|project", "psi mcp add --scope user --transport http --oauth",
+		"psi mcp login <name>", "psi mcp logout <name>", "/mcp login <name>", "/mcp logout <name>",
+		"/mcp opens the server list", "/mcp status", "/mcp add and /mcp remove",
+		"/mcp enable|disable <name>", "/mcp reconnect <name|all>", "<agentDir>/mcp-disabled.json", "enabled:false wins as a hard off",
+	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help text missing %q", want)
 		}
@@ -126,6 +133,32 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	}
 	if err := os.Remove(lockPath); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMCPManagementCLIOAuthFlag(t *testing.T) {
+	dir := t.TempDir()
+	agentDir := filepath.Join(dir, "agent")
+	t.Chdir(dir)
+	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
+	handled, err := runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--oauth", "demo", "http://127.0.0.1:4321/mcp"}, "test", io.Discard)
+	if !handled || err != nil {
+		t.Fatalf("oauth add handled=%v err=%v", handled, err)
+	}
+	data, err := os.ReadFile(filepath.Join(agentDir, "mcp.json"))
+	if err != nil || !strings.Contains(string(data), `"oauth":{}`) {
+		t.Fatalf("saved OAuth config = %s, %v", data, err)
+	}
+	for _, args := range [][]string{
+		{"mcp", "add", "--scope=project", "--transport=http", "--oauth", "demo", "http://127.0.0.1:4321/mcp"},
+		{"mcp", "add", "--scope=user", "--transport=stdio", "--oauth", "demo", "--", "fixture"},
+		{"mcp", "login", "--oauth", "demo"},
+		{"mcp", "logout", "--scope=user", "demo"},
+	} {
+		handled, err := runMCPCLI(args, "test", io.Discard)
+		if !handled || err == nil {
+			t.Fatalf("args %q: handled=%t, want an error", args, handled)
+		}
 	}
 }
 

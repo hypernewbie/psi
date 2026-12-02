@@ -82,7 +82,7 @@ func TestDiscoveryNotificationSurvivesConnectionPublication(t *testing.T) {
 	state := &serverState{cfg: cfg, epoch: 1}
 	manager.servers[cfg.Name] = state
 	manager.order = []string{cfg.Name}
-	_, conn, err := manager.connect(t.Context(), state, state.epoch, cfg, Input{})
+	_, conn, err := manager.connect(t.Context(), state, state.epoch, cfg, Input{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
