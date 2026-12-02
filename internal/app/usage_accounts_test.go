@@ -228,7 +228,13 @@ func TestUsageEnterRequiresVisibleAccountChoice(t *testing.T) {
 	if got := view.selectedAccount(); got != "" {
 		t.Errorf("Enter would load hidden choice %q", got)
 	}
-	view.view(80, 12, true, nil)
+	// DeepSeek needs eight cells, plus four picker-marker cells and one
+	// wrap-safe column. Clipping even one cell must prevent confirmation.
+	view.view(12, 12, true, nil)
+	if got := view.selectedAccount(); got != "" {
+		t.Errorf("Enter would load clipped choice %q", got)
+	}
+	view.view(13, 12, true, nil)
 	if got := view.selectedAccount(); got != "deepseek" {
 		t.Errorf("choice after resizing = %q, want deepseek", got)
 	}

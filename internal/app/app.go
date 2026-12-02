@@ -469,7 +469,7 @@ Positional messages are sent in order after the terminal starts. Options can app
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, and /usage work without cancelling it. /dequeue returns the queued messages to the editor. Unknown slash text queues like ordinary input. See --docs keyboard for command and queue behavior.
-Interactive /usage [provider] checks the active or named eligible account. Supported IDs: zai, deepseek, opencode-go, openai-codex, minimax, kimi-coding, openrouter. In Accounts, Up/Down highlights and Enter loads. Page Up/Page Down scrolls the detail. Esc closes the panel. The active model and footer do not change.
+Interactive /usage [provider] checks the active or named eligible account. Supported IDs: zai, deepseek, opencode-go, openai-codex, minimax, kimi-coding, openrouter. In Accounts, Up/Down highlights and Enter loads when the account name is fully visible. Page Up/Page Down scrolls the detail. Esc closes the panel. The active model and footer do not change.
 Use -- before a message that starts with a hyphen.
 Tool-selection flags affect only the tools listed under --tools.
 The optional powershell tool is off by default and available on Windows only; enable it with --tools or defaultTools (for example ["-bash", "+powershell"]).

@@ -135,7 +135,7 @@ func TestNoToolsKeepsOnlyFixedRules(t *testing.T) {
 	if !strings.Contains(rendered, "- Be concise in your responses") || !strings.Contains(rendered, "- Show file paths clearly when working with files") || !strings.Contains(rendered, "- OpenAI ChatGPT and Codex sign-in are user-only: choose them from /login") || !strings.Contains(rendered, "Direct the user to /logout to remove a stored credential") {
 		t.Fatalf("fixed rules missing: %s", rendered)
 	}
-	if !strings.Contains(rendered, "Supported IDs: zai, deepseek, opencode-go, openai-codex, minimax, kimi-coding, openrouter. Accounts lists eligible direct accounts below the detail. Up/Down highlights and Enter loads without changing the active model or footer") {
+	if !strings.Contains(rendered, "Supported IDs: zai, deepseek, opencode-go, openai-codex, minimax, kimi-coding, openrouter. Accounts lists eligible direct accounts below the detail. Up/Down highlights and Enter loads a fully visible account without changing the active model or footer") {
 		t.Fatal("missing provider usage guidance without tools")
 	}
 }

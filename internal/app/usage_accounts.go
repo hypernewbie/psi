@@ -194,7 +194,11 @@ func (v *usageView) view(width, budget int, noColor bool, palette *theme.Theme) 
 		if budget == 1 && v.oneRowDetail {
 			return v.usagePanel.view(width, 1, noColor, palette)
 		}
-		v.selectionVisible = true
+		if option, ok := v.picker.SelectedOption(); ok {
+			// Reserve the picker markers and the wrap-safe last column. Do not
+			// send a request if the user cannot see which account is selected.
+			v.selectionVisible = terminal.CellWidth("→   ")+terminal.CellWidth(option.Label) < width
+		}
 		// Keep up to two detail rows before investing in more choice rows.
 		// BoundedRows always keeps the selection in the remaining space.
 		choices := v.picker.BoundedRows(width, max(1, budget-2), noColor, palette)

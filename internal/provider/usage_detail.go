@@ -176,7 +176,7 @@ func miniMaxDetailWindow(fields map[string]json.RawMessage, prefix string, kind 
 	if status, ok := usageInteger(fields[prefix+"status"]); ok && status == miniMaxUnlimited {
 		window.Unlimited = true
 	} else if remaining, ok := usageBoundedDecimal(fields[prefix+"remaining_percent"], 100); ok {
-		used := 100 - remaining
+		used := usageUsedWithRemaining(100-remaining, remaining > 0)
 		window.Used = &used
 	} else {
 		total, totalOK := usageInteger(fields[prefix+"total_count"])
@@ -184,6 +184,7 @@ func miniMaxDetailWindow(fields map[string]json.RawMessage, prefix string, kind 
 		remaining, remainingOK := usageInteger(fields[prefix+"usage_count"])
 		if totalOK && remainingOK && total > 0 && remaining >= 0 && remaining <= total {
 			used := 100 * float64(total-remaining) / float64(total)
+			used = usageUsedWithRemaining(used, remaining > 0)
 			window.Used = &used
 		}
 	}
@@ -414,8 +415,7 @@ func parseOpenCodeGoWindow(raw json.RawMessage) (*float64, bool) {
 
 // parseUsagePercent accepts a JSON number or string containing only ASCII
 // digits and an optional fractional part. Signs, exponents, and whitespace
-// are rejected. The value is range-checked before it is rounded once to two
-// decimal places.
+// are rejected. The value is range-checked before rounding.
 func parseUsagePercent(raw json.RawMessage) *float64 {
 	value, ok := usageBoundedDecimal(raw, 100)
 	if !ok {
@@ -434,15 +434,40 @@ func usageBoundedDecimal(raw json.RawMessage, upper uint64) (float64, bool) {
 	if err != nil || wholeValue > upper || (hasFraction && !isAllDigits(fraction)) {
 		return 0, false
 	}
-	if wholeValue == upper && strings.TrimLeft(fraction, "0") != "" {
+	nonzeroFraction := strings.TrimLeft(fraction, "0") != ""
+	if wholeValue == upper && nonzeroFraction {
 		return 0, false
 	}
 	value, err := strconv.ParseFloat(token, 64)
-	return value, err == nil
+	if err != nil {
+		return 0, false
+	}
+	// A value inside the range can round onto an endpoint during conversion.
+	// Keep it inside so callers can distinguish exact zero and exhaustion.
+	if value == 0 && nonzeroFraction {
+		value = math.SmallestNonzeroFloat64
+	} else if value == float64(upper) && wholeValue < upper {
+		value = math.Nextafter(value, 0)
+	}
+	return value, true
+}
+
+// usageUsedWithRemaining preserves the distinction between a tiny remainder
+// and exhaustion when converting a MiniMax balance into used quota.
+func usageUsedWithRemaining(used float64, hasRemaining bool) float64 {
+	if hasRemaining && used >= 100 {
+		return math.Nextafter(100, 0)
+	}
+	return used
 }
 
 func roundedUsagePercent(value float64) *float64 {
 	rounded := math.Round(value*100) / 100
+	if rounded == 100 && value < 100 {
+		// The panel shows positive remainders below one percent as <1% left.
+		// Rounding must not turn that reading into 0% left.
+		rounded = 99.99
+	}
 	return &rounded
 }
 
