@@ -64,10 +64,13 @@ The other entries follow the order in this table:
 | `kimi-coding` | Five-hour, weekly, and monthly quota. |
 | `openrouter` | Remaining budget, remaining key limit, daily, weekly, and monthly spend in USD, and remaining free requests, as reported. |
 
-Use Up/Down to highlight an account. Press Enter to load it. Use Page Up or
+OpenCode Go, Codex, MiniMax, and Kimi quota rows do not round a positive
+remainder down to `0% left`.
+
+Use Up/Down to highlight an account. Press Enter to load it. If the account
+name is clipped, widen the terminal before pressing Enter. Use Page Up or
 Page Down to scroll the detail. If only one row fits, Up/Down shows the account
-choices. Enter loads the visible choice, and Page Up/Page Down shows the detail.
-Press Esc to close the panel.
+choices, and Page Up/Page Down shows the detail. Press Esc to close the panel.
 
 Local account checks and highlight changes do not contact providers. Each
 load sends at most one bounded request, with no retries. The panel does not

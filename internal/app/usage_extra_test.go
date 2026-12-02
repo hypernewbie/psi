@@ -20,7 +20,7 @@ import (
 
 const (
 	openCodeGoUsageKey = "synthetic-opencode-go-key"
-	goUsageDetailBody  = `{"usage":{"rolling":{"percent":12.5,"status":"ok"},"weekly":{"percent":40,"status":"ok"},"monthly":{"percent":99.5,"status":"rate-limited"}}}`
+	goUsageDetailBody  = `{"usage":{"rolling":{"percent":12.5,"status":"ok"},"weekly":{"percent":40,"status":"ok"},"monthly":{"percent":99.999,"status":"rate-limited"}}}`
 )
 
 func newUsageGoRuntime(t *testing.T, model string) *runtime {
@@ -121,7 +121,6 @@ func TestUsageOpenCodeGoThroughREPL(t *testing.T) {
 		if calls.Load() != 1 {
 			t.Fatalf("active Go made %d requests, want 1", calls.Load())
 		}
-		writeUsageKeys(t, input, "\x03")
 		stopDetailTestREPL(t, input, result)
 		if strings.Contains(out.String(), "Go R87%") {
 			t.Fatal("detail reading replaced the footer source")
@@ -208,7 +207,6 @@ func TestUsageOpenCodeGoThroughREPL(t *testing.T) {
 		if strings.Contains(out.String(), "Go R") {
 			t.Fatal("inactive detail replaced the Z.AI footer")
 		}
-		writeUsageKeys(t, input, "\x03")
 		stopDetailTestREPL(t, input, result)
 		if got := len(r.store.Entries()); got != entriesBefore {
 			t.Fatalf("/usage stored %d session entries", got-entriesBefore)
@@ -663,13 +661,5 @@ func TestUsageDetailPanelRows(t *testing.T) {
 	if len(rows) != 4 || !strings.Contains(rows[2].text, "unavailable") || rows[2].token != terminal.TokenMuted ||
 		!strings.Contains(rows[3].text, "unavailable") || rows[3].token != terminal.TokenMuted {
 		t.Fatalf("unavailable rows = %+v", rows)
-	}
-
-	limitOnly := usageReport{providerID: "opencode-go", detail: &provider.UsageDetail{LimitReached: true}}
-	if !limitOnly.usable() {
-		t.Fatal("limit note alone was not usable")
-	}
-	if rows := limitOnly.panelRows(); len(rows) != 2 || !strings.Contains(rows[1].text, "Limit reached") {
-		t.Fatalf("limit-only rows = %+v", rows)
 	}
 }

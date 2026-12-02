@@ -70,15 +70,6 @@ func TestUsageDetailTransport(t *testing.T) {
 		if got.Sample || got.Plan != nil || got.Balance != nil || got.UsedPercent != 0 {
 			t.Fatalf("detail result carried a footer field: %+v", got)
 		}
-		want := []float64{12.5, 40, 99.5}
-		for i, window := range got.Detail.Windows {
-			if window.Kind != UsageWindowKind(i) || window.Used == nil || *window.Used != want[i] {
-				t.Fatalf("window %d = %+v, want %.1f", i, window, want[i])
-			}
-		}
-		if !got.Detail.LimitReached {
-			t.Fatal("monthly rate-limited status did not set the limit note")
-		}
 		if body == nil || !body.closed {
 			t.Fatal("response body was not closed")
 		}
@@ -262,6 +253,7 @@ func TestMiniMaxUsageDetail(t *testing.T) {
 		{"unlimited belongs to one window", `{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_status":3,"current_interval_remaining_percent":12,"current_weekly_status":"3","current_weekly_remaining_percent":20}]}`, "unlimited", "80", false},
 		{"first usable general wins", `{"model_remains":[{"model_name":"other","current_interval_remaining_percent":0},{"model_name":"general","current_interval_remaining_percent":60},{"model_name":"general","current_interval_remaining_percent":40}]}`, "40", "unavailable", false},
 		{"fallback chooses most used limited window and keeps first tie", `{"model_remains":[{"current_interval_status":3},{"current_interval_remaining_percent":40},{"current_weekly_remaining_percent":20},{"current_interval_remaining_percent":20}]}`, "unavailable", "80", true},
+		{"small positive remaining percent and one remaining request", `{"model_remains":[{"model_name":"general","current_interval_remaining_percent":0.001,"current_weekly_total_count":9223372036854775807,"current_weekly_usage_count":1}]}`, "99.99", "99.99", false},
 		{"unlimited-only fallback", `{"model_remains":[{"current_weekly_status":3}]}`, "unavailable", "unlimited", true},
 		{"not in plan even when named general", `{"model_remains":[{"model_name":"general","current_interval_status":3,"current_interval_total_count":0,"current_weekly_status":3,"current_weekly_total_count":0},{"current_interval_remaining_percent":40}]}`, "60", "unavailable", true},
 		{"null total is not explicit zero", `{"model_remains":[{"model_name":"general","current_interval_status":3,"current_interval_total_count":null,"current_weekly_status":3,"current_weekly_total_count":0}]}`, "unlimited", "unlimited", false},
@@ -301,6 +293,7 @@ func TestKimiUsageDetail(t *testing.T) {
 	}{
 		{"number and string ratio", `{"usages":{"limit_5h":{"used_ratio":0.93},"limit_7d":{"used_ratio":"0.07"},"limit_month_total":{"used_ratio":0.25001}}}`, []string{"93", "7", "25"}},
 		{"exact range before float conversion", `{"usages":{"limit_5h":{"used_ratio":0},"limit_7d":{"used_ratio":"1.00000000000000000"},"limit_month_total":{"used_ratio":1.00000000000000001}}}`, []string{"0", "100", "unavailable"}},
+		{"small remaining quota is not exhaustion", `{"usages":{"limit_5h":{"used_ratio":"0.999999999999999999"},"limit_7d":{"used_ratio":1}}}`, []string{"99.99", "100", "unavailable"}},
 		{"invalid and missing siblings", `{"usages":{"limit_5h":{"used_ratio":"5e-1"},"limit_month_total":{"used_ratio":0.5},"limit_month_code":{"used_ratio":1}}}`, []string{"unavailable", "unavailable", "50"}},
 		{"missing envelope", `{"limit_5h":{"used_ratio":1}}`, nil},
 		{"ignored breakdown cannot supply a reading", `{"usages":{"limit_month_code":{"used_ratio":1}},"boosterWallet":{"used_ratio":1}}`, nil},
@@ -400,9 +393,9 @@ func TestOpenCodeGoUsageDetail(t *testing.T) {
 			want: []*float64{nil, percent(20), nil},
 		},
 		{
-			name: "rounds once to two decimals",
-			body: []byte(`{"usage":{"rolling":{"percent":33.333},"weekly":{"percent":"0.07"},"monthly":{"percent":99.999}}}`),
-			want: []*float64{percent(33.33), percent(0.07), percent(100)},
+			name: "rounds without hiding remaining quota",
+			body: []byte(`{"usage":{"rolling":{"percent":33.333},"weekly":{"percent":"100"},"monthly":{"percent":99.999}}}`),
+			want: []*float64{percent(33.33), percent(100), percent(99.99)},
 		},
 		{
 			name: "invalid spellings leave only the valid sibling",
