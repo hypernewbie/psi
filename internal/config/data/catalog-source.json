@@ -1,6 +1,6 @@
 {
   "generator": "catalog-bake-go-v1",
-  "catalogRuleRevision": "afceea55869c060dee48fc3595f2d5e41368017f",
+  "catalogRuleRevision": "be4fbd430ff6da18fbe0b54dc6d55832491fe6ff",
   "protocolReference": "c3cc91632d0a1950fb122605b190233f2aa0006e",
   "generatedAt": "2026-12-12T00:46:06.227722085Z",
   "inputs": {
