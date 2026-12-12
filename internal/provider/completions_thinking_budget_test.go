@@ -1,6 +1,62 @@
 package provider
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
+
+// Pi 1685f685f: the qwen format disables thinking with enable_thinking: false,
+// so an effort model whose catalog map dropped off (because models.dev lists a
+// toggle but no "none") must keep off on the wire. A model without the toggle
+// keeps off unavailable and still clamps to the nearest level.
+func TestQwenThinkingOffFollowsTheToggle(t *testing.T) {
+	toggleModel := ModelMeta{
+		ID: "qwen3.8-max", API: "openai-completions", Provider: "qwen-token-plan",
+		MaxTokens: 32768, Reasoning: true,
+		ThinkingLevelMap: map[string]*string{
+			"minimal": nil, "low": completionString("low"), "medium": completionString("medium"),
+			"high": nil, "xhigh": completionString("xhigh"), "max": nil,
+		},
+		Compat: completionCompat(t, map[string]any{"thinkingFormat": "qwen", "supportsReasoningEffort": true}),
+	}
+	if !slices.Contains(SupportedThinking(toggleModel), "off") {
+		t.Fatalf("toggle model does not advertise off: %v", SupportedThinking(toggleModel))
+	}
+	if got := ClampThinkingLevel(toggleModel, "off"); got != "off" {
+		t.Fatalf("clamped off = %q, want off", got)
+	}
+	body, err := BuildCompletionsRequest(Request{Model: toggleModel, Thinking: "off", Messages: []Message{
+		{Role: "user", Content: []Block{{Type: "text", Text: "work"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["enable_thinking"] != false {
+		t.Fatalf("off request enable_thinking = %v, want false", body["enable_thinking"])
+	}
+	if _, sent := body["reasoning_effort"]; sent {
+		t.Fatalf("off request sent reasoning_effort: %#v", body)
+	}
+
+	effortOnly := toggleModel
+	effortOnly.ID = "glm-5.2"
+	effortOnly.ThinkingLevelMap = map[string]*string{
+		"off": nil, "minimal": nil, "low": nil, "medium": nil,
+		"high": completionString("high"), "max": completionString("max"),
+	}
+	if slices.Contains(SupportedThinking(effortOnly), "off") {
+		t.Fatalf("effort-only model advertises off: %v", SupportedThinking(effortOnly))
+	}
+	clamped, err := BuildCompletionsRequest(Request{Model: effortOnly, Thinking: "off", Messages: []Message{
+		{Role: "user", Content: []Block{{Type: "text", Text: "work"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clamped["enable_thinking"] != true {
+		t.Fatalf("effort-only off request enable_thinking = %v, want true after clamping", clamped["enable_thinking"])
+	}
+}
 
 // Pi 1685f685f: Qwen Token Plan toggle-only models cap thinking with a
 // top-level thinking_budget instead of reasoning_effort.

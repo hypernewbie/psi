@@ -251,6 +251,23 @@ func TestBundledProviderDefaultsResolve(t *testing.T) {
 			t.Fatalf("bundled catalog lacks %s/%s", providerID, want)
 		}
 	}
+
+	// Every registered provider that names a default must bundle it. A
+	// provider without a default answers with an explicit-model error.
+	withDefault := 0
+	for _, providerID := range providerregistry.IDs() {
+		model, err := mf.SelectModel(providerID, "")
+		if err != nil {
+			continue
+		}
+		withDefault++
+		if _, ok := bundledModel(providerID, model.ID); !ok {
+			t.Errorf("default %s/%s is missing from the bundled catalog", providerID, model.ID)
+		}
+	}
+	if withDefault < 19 {
+		t.Fatalf("providers with a default = %d, want at least 19", withDefault)
+	}
 }
 
 func TestCatalogRequestPaths(t *testing.T) {
