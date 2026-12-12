@@ -260,7 +260,7 @@ func parseCompletionsSSE(r io.Reader, idle time.Duration, ctx context.Context, o
 			var details []json.RawMessage
 			if json.Unmarshal(raw, &details) == nil {
 				for _, encoded := range details {
-					detail, valid := decodeCompletionReasoningDetail(encoded)
+					detail, valid := decodeStreamedCompletionReasoningDetail(encoded)
 					if !valid {
 						continue
 					}

@@ -101,3 +101,53 @@ func TestCompletionsReasoningSignatureOnlyDeltaAndIndexSplit(t *testing.T) {
 		}
 	}
 }
+
+// Pi normalizes a signature-only delta only on the wire: a standalone
+// reasoning.text delta with null text still carries its signature, while the
+// same shape stored in a session is not a well-formed entry and replays
+// without any reasoning_details.
+func TestCompletionsReasoningSignatureOnlyNormalizesWireNotStored(t *testing.T) {
+	model := ModelMeta{Provider: "openrouter", API: "openai-completions", ID: "synthetic", Reasoning: true}
+	stream := `data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":null,"signature":"sha256:standalone","format":"anthropic-claude-v1","index":0}]}}]}` + "\n\n" +
+		`data: {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}` + "\n\n"
+	result, err := parseCompletionsSSE(strings.NewReader(stream), time.Second, context.Background(), nil, Request{Model: model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) == 0 || result.Content[0].Type != "thinking" {
+		t.Fatalf("signature-only delta was dropped: %+v", result.Content)
+	}
+	var settled []struct {
+		Type, Text, Signature, Format string
+		Index                         int
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].ThinkingSignature), &settled); err != nil {
+		t.Fatal(err)
+	}
+	if len(settled) != 1 || settled[0].Type != "reasoning.text" || settled[0].Text != "" ||
+		settled[0].Signature != "sha256:standalone" || settled[0].Format != "anthropic-claude-v1" || settled[0].Index != 0 {
+		t.Fatalf("settled details = %+v, want one normalized reasoning.text entry", settled)
+	}
+
+	// The wire shape is not a stored shape: Pi validates stored entries
+	// strictly, so a session holding one replays without reasoning_details.
+	if details := parseCompletionReasoningDetails(`[{"type":"reasoning.text","signature":"sha256:standalone","index":0}]`); details != nil {
+		t.Fatalf("stored signature-only entry accepted: %+v", details)
+	}
+	body, err := BuildCompletionsRequest(Request{Model: model, Messages: []Message{
+		{Role: "assistant", Provider: model.Provider, API: model.API, Model: model.ID, Content: []Block{
+			{Type: "thinking", Thinking: "reasoned", ThinkingSignature: `[{"type":"reasoning.text","signature":"sha256:standalone","index":0}]`},
+			{Type: "text", Text: "answer"},
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "reasoning_details") {
+		t.Fatalf("stored signature-only entry was replayed: %s", wire)
+	}
+}

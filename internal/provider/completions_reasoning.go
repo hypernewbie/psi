@@ -18,7 +18,23 @@ func reasoningString(detail completionReasoningDetail, name string) (string, boo
 	return value, true
 }
 
+// decodeCompletionReasoningDetail validates a stored reasoning_details entry.
+// Stored values must already be well formed, as Pi's isOpenAIReasoningDetail
+// requires: a signature-only entry is not a stored shape, so a session that
+// holds one replays without its details.
 func decodeCompletionReasoningDetail(raw json.RawMessage) (completionReasoningDetail, bool) {
+	return decodeReasoningDetail(raw, false)
+}
+
+// decodeStreamedCompletionReasoningDetail validates a wire delta and applies
+// Pi's parseOpenAIReasoningDetail normalization: OpenRouter and Bifrost send
+// Claude's final signature as a reasoning.text delta whose text is missing or
+// null, and that delta becomes text "" instead of being dropped.
+func decodeStreamedCompletionReasoningDetail(raw json.RawMessage) (completionReasoningDetail, bool) {
+	return decodeReasoningDetail(raw, true)
+}
+
+func decodeReasoningDetail(raw json.RawMessage, normalizeSignatureOnly bool) (completionReasoningDetail, bool) {
 	var detail completionReasoningDetail
 	if json.Unmarshal(raw, &detail) != nil || detail == nil {
 		return nil, false
@@ -57,10 +73,7 @@ func decodeCompletionReasoningDetail(raw json.RawMessage) (completionReasoningDe
 		return nil, false
 	}
 	_, ok := reasoningString(detail, field)
-	if !ok && kind == "reasoning.text" {
-		// OpenRouter and Bifrost deliver Claude's final signature as a
-		// reasoning.text delta with no text. Normalize it to empty text so
-		// the signature survives instead of dropping the whole delta.
+	if !ok && normalizeSignatureOnly && kind == "reasoning.text" {
 		if textRaw, exists := detail["text"]; !exists || string(textRaw) == "null" {
 			if signature, sigOK := reasoningString(detail, "signature"); sigOK && signature != "" {
 				detail["text"] = json.RawMessage(`""`)
