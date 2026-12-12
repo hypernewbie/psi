@@ -131,9 +131,12 @@ func resolveCompletionsCompat(model ModelMeta) (completionsCompat, error) {
 	if compat.thinkingTokenBudgetField, err = stringValue("thinkingTokenBudgetField", ""); err != nil {
 		return compat, err
 	}
-	// Only Qwen Token Plan's toggle-only models use a top-level budget field
-	// today; keep the accepted set to what a reviewed catalog entry emits.
-	if compat.thinkingTokenBudgetField != "" && compat.thinkingTokenBudgetField != "thinking_budget" {
+	// Pi's compat schema names three top-level budget fields: vLLM's
+	// thinking_token_budget, Qwen/DashScope/SGLang's thinking_budget, and
+	// llama.cpp's thinking_budget_tokens.
+	switch compat.thinkingTokenBudgetField {
+	case "", "thinking_budget", "thinking_token_budget", "thinking_budget_tokens":
+	default:
 		return compat, fmt.Errorf("model %q uses unsupported thinkingTokenBudgetField %q", model.ID, compat.thinkingTokenBudgetField)
 	}
 	// Pi detects Anthropic-style prompt caching for OpenRouter's Anthropic
@@ -261,14 +264,15 @@ func BuildCompletionsRequest(req Request) (map[string]any, error) {
 				params["reasoning"] = map[string]any{"effort": effort}
 			}
 		}
-		// Toggle-only models (no effort values) cap reasoning with a top-level
-		// budget field instead of reasoning_effort; the gateway rejects both
-		// together, so the budget applies only when no effort was sent.
+		// Pi caps reasoning with a top-level budget field whenever the compat
+		// field names one and thinking is on, whatever the thinking format.
+		// The Qwen gateway's 400 for a budget beside reasoning_effort is kept
+		// away by the catalog rule that never sets the field on a model with
+		// effort levels, not by a wire guard that would drop the cap on the
+		// hosts that accept both.
 		if compat.thinkingTokenBudgetField != "" && req.Thinking != "off" {
-			if _, sent := params["reasoning_effort"]; !sent {
-				if budget := completionsThinkingBudget(req.Thinking, maxTokens); budget > 0 {
-					params[compat.thinkingTokenBudgetField] = budget
-				}
+			if budget := completionsThinkingBudget(req.Thinking, maxTokens); budget > 0 {
+				params[compat.thinkingTokenBudgetField] = budget
 			}
 		}
 	}
