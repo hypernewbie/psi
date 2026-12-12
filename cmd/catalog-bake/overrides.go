@@ -26,6 +26,7 @@ var reviewedLimitOverrides = map[string]map[string]limitOverride{
 		"gpt-6.1-terra":            {contextWindow: 922000, maxTokens: 128000},
 		"gpt-6.2-astra":            {contextWindow: 922000, maxTokens: 128000},
 		"gpt-6.2-sol":              {contextWindow: 922000, maxTokens: 128000},
+		"gpt-6.3-astra":            {contextWindow: 922000, maxTokens: 128000},
 		"gpt-daybreak-blue-latest": {contextWindow: 922000, maxTokens: 128000},
 	},
 	"opencode-go": {

@@ -48,6 +48,14 @@ type modelsDevReasoning struct {
 	// value carries no level and is ignored later, but its presence still makes
 	// this an effort-capable model.
 	Effort []*string `json:"effort"`
+	// Budget is present on toggle-only models that cap thinking with a token
+	// budget. A range carries a max; an empty object states no usable range.
+	Budget *modelsDevBudgetRange `json:"budget"`
+}
+
+type modelsDevBudgetRange struct {
+	Min *int `json:"min"`
+	Max *int `json:"max"`
 }
 
 type modelsDevLimits struct {
@@ -153,8 +161,10 @@ type sourceAPI struct {
 }
 
 type reasoningOption struct {
-	kind   string // "toggle" or "effort"
+	kind   string // "toggle", "effort", or "budget"
 	values []*string
+	// budgetMax is the stated budget ceiling for a "budget" option.
+	budgetMax int
 }
 
 func (o reasoningOption) isEffort() bool { return o.kind == "effort" }
@@ -230,6 +240,9 @@ func normalizeModelsDevModel(raw modelsDevModel) (*sourceModel, error) {
 		}
 		if raw.Capabilities.Reasoning.Effort != nil {
 			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "effort", values: raw.Capabilities.Reasoning.Effort})
+		}
+		if budget := raw.Capabilities.Reasoning.Budget; budget != nil && budget.Max != nil && *budget.Max > 0 {
+			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "budget", budgetMax: *budget.Max})
 		}
 	}
 	protocols := make([]string, 0, len(raw.API))

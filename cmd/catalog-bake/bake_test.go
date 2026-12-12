@@ -64,6 +64,19 @@ func withReasoningNoEffort() mdOption {
 	return func(row *modelsDevModel) { row.Capabilities.Reasoning.Supported = true }
 }
 
+// withReasoningToggle marks the reasoning toggle; a positive budgetMax adds
+// a budget range with that ceiling, zero leaves the budget range empty.
+func withReasoningToggle(budgetMax int) mdOption {
+	return func(row *modelsDevModel) {
+		row.Capabilities.Reasoning.Supported = true
+		row.Capabilities.Reasoning.Toggle = true
+		row.Capabilities.Reasoning.Budget = &modelsDevBudgetRange{}
+		if budgetMax > 0 {
+			row.Capabilities.Reasoning.Budget.Max = intPointer(budgetMax)
+		}
+	}
+}
+
 func withLimits(contextWindow, maxTokens int) mdOption {
 	return func(row *modelsDevModel) {
 		row.Limit = modelsDevLimits{Context: intPointer(contextWindow), Output: intPointer(maxTokens)}
@@ -227,6 +240,102 @@ func TestOpenAIAndCodexRules(t *testing.T) {
 	codexSol := rowByID(codexRows["openai-codex"], "gpt-6.2-sol")
 	if codexSol == nil || codexSol.ContextWindow != 500000 || codexSol.MaxTokens != 128000 {
 		t.Fatalf("Codex gpt-6.2-sol = %+v", codexSol)
+	}
+
+	// GPT-6.3 Astra (pi 03808d77c): Codex serves it at a 272k default window;
+	// both hosts reject effort none/minimal, so off stays unavailable.
+	codex63 := rowByID(codexRows["openai-codex"], "gpt-6.3-astra")
+	if codex63 == nil || codex63.ContextWindow != 272000 || codex63.MaxTokens != 128000 {
+		t.Fatalf("Codex gpt-6.3-astra = %+v", codex63)
+	}
+	if value, present := codex63.ThinkingLevelMap["off"]; !present || value != nil {
+		t.Fatalf("Codex gpt-6.3-astra off = %v present=%v, want explicit null", value, present)
+	}
+	if value := codex63.ThinkingLevelMap["minimal"]; value == nil || *value != "low" {
+		t.Fatalf("Codex gpt-6.3-astra minimal = %v, want low", value)
+	}
+	for _, field := range []string{"supportsMidConvoEffort", "supportsToolSearch", "supportsAdditionalTools"} {
+		if enabled, present := compatBool(codex63, field); !present || !enabled {
+			t.Fatalf("Codex gpt-6.3-astra lacks %s", field)
+		}
+	}
+	direct63Rows := buildRows(t, catalogWith("openai", mdRow("gpt-6.3-astra", withReasoning("low", "medium", "high", "xhigh", "max"), withLimits(1050000, 128000), withAPIs(responsesAPI))), []*providerDef{openAIProvider()})
+	direct63 := rowByID(direct63Rows["openai"], "gpt-6.3-astra")
+	if direct63 == nil || direct63.ContextWindow != 922000 || direct63.MaxTokens != 128000 {
+		t.Fatalf("direct gpt-6.3-astra = %+v", direct63)
+	}
+	if value, present := direct63.ThinkingLevelMap["off"]; !present || value != nil {
+		t.Fatalf("direct gpt-6.3-astra off = %v present=%v, want explicit null", value, present)
+	}
+	if enabled, _ := compatBool(direct63, "supportsMidConvoEffort"); !enabled {
+		t.Fatal("direct gpt-6.3-astra lacks mid-conversation effort support")
+	}
+}
+
+func TestQwenTokenPlanThinkingRules(t *testing.T) {
+	rows := buildRows(t, catalogWith("alibaba-token-plan",
+		mdRow("qwen3.8-max", withReasoning("low", "medium", "xhigh"), withReasoningToggle(262144)),
+		mdRow("glm-5.2", withReasoning("high", "max")),
+		mdRow("qwen3.7-max", withReasoningToggle(262144)),
+		mdRow("kimi-k2.6", withReasoningToggle(0)),
+	), []*providerDef{qwenTokenPlanProvider()})
+	qwenRows := rows["qwen-token-plan"]
+
+	// Effort levels plus the toggle: off is supported through
+	// enable_thinking, and no budget field joins reasoning_effort.
+	effortToggle := rowByID(qwenRows, "qwen3.8-max")
+	if effortToggle == nil {
+		t.Fatal("qwen3.8-max row is missing")
+	}
+	if _, present := effortToggle.ThinkingLevelMap["off"]; present {
+		t.Fatalf("qwen3.8-max off present (%v), want absent so off survives clamping", effortToggle.ThinkingLevelMap["off"])
+	}
+	if _, present := effortToggle.Compat["thinkingTokenBudgetField"]; present {
+		t.Fatal("effort model must not carry thinkingTokenBudgetField")
+	}
+	if enabled, _ := compatBool(effortToggle, "supportsReasoningEffort"); !enabled {
+		t.Fatal("effort model must keep supportsReasoningEffort")
+	}
+
+	// Effort levels without the toggle keep off unavailable.
+	glm := rowByID(qwenRows, "glm-5.2")
+	if value, present := glm.ThinkingLevelMap["off"]; !present || value != nil {
+		t.Fatalf("glm-5.2 off = %v present=%v, want explicit null", value, present)
+	}
+
+	// Toggle-only with a stated budget range gets the budget field.
+	toggleOnly := rowByID(qwenRows, "qwen3.7-max")
+	if got := toggleOnly.Compat["thinkingTokenBudgetField"]; got != "thinking_budget" {
+		t.Fatalf("qwen3.7-max thinkingTokenBudgetField = %v, want thinking_budget", got)
+	}
+	if enabled, _ := compatBool(toggleOnly, "supportsReasoningEffort"); enabled {
+		t.Fatal("toggle-only model must not send reasoning_effort")
+	}
+
+	// A budget without a range stays uncapped (Kimi K2.x).
+	kimi := rowByID(qwenRows, "kimi-k2.6")
+	if _, present := kimi.Compat["thinkingTokenBudgetField"]; present {
+		t.Fatal("range-less budget must not set thinkingTokenBudgetField")
+	}
+}
+
+func TestGroqAndDeepSeekCompatRules(t *testing.T) {
+	groqRows := buildRows(t, catalogWith("groq", mdRow("openai/gpt-oss-120b", withReasoningNoEffort())), []*providerDef{groqProvider()})
+	groq := rowByID(groqRows["groq"], "openai/gpt-oss-120b")
+	if groq == nil {
+		t.Fatal("groq row is missing")
+	} else if enabled, present := compatBool(groq, "supportsStrictMode"); !present || enabled {
+		t.Fatalf("groq supportsStrictMode present=%v enabled=%v, want explicit false", present, enabled)
+	}
+
+	deepSeekRows := buildRows(t, modelsDevCatalog{}, []*providerDef{deepSeekProvider()})
+	flash := rowByID(deepSeekRows["deepseek"], "deepseek-flash")
+	pro := rowByID(deepSeekRows["deepseek"], "deepseek-v4-pro")
+	if enabled, _ := compatBool(flash, "supportsMidConvoSystemMessages"); !enabled {
+		t.Fatal("deepseek-flash must keep mid-conversation system messages in place")
+	}
+	if _, present := pro.Compat["supportsMidConvoSystemMessages"]; present {
+		t.Fatal("deepseek-v4-pro must not claim in-place system messages")
 	}
 }
 
