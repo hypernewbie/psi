@@ -44,12 +44,13 @@ go tool dev run [args...]
 go tool dev install
 go tool dev bake <new-output-directory>
 go tool dev check
+go tool dev gen
 ```
 
 `build` creates the native `psi` or `psi.exe` binary in the checkout. `install`
 installs psi from this checkout to `GOBIN`, or to Go's default install directory
-when `GOBIN` is empty. `build`, `run`, and `install` wrap `go build .`, `go run .`,
-and `go install .`; the direct Go forms remain available. The public
+when `GOBIN` is empty. `build`, `run`, and `install` call `go build .`,
+`go run .`, and `go install .` after checking the protobuf bindings. The public
 `go install github.com/hypernewbie/psi@latest` command in the Install section
 installs a published version instead.
 
@@ -59,11 +60,19 @@ in [Catalog bake](docs/config.md#catalog-bake-developer). Go commands use Go's
 normal download and verification settings. A failure is reported without an
 automatic retry or stale-binary fallback.
 
-`check` runs the Git file gate, gofmt, vet, tests, race tests, and build.
-`--no-js-only` runs only the Git file gate. Race tests run by default. On Linux
-and Windows, race tests require cgo and a compatible C compiler. If the
-required toolchain is unavailable, use `--skip-race` to run the other checks.
-Windows CI uses `--skip-race`.
+`check` runs the Git file gate, the protobuf binding check, gofmt, vet, tests,
+race tests, and build. The binding check hashes files in the checkout and does
+not write files or need a protobuf toolchain. `--no-js-only` runs only the Git
+file gate. Race tests run by default. On Linux and Windows, race tests require
+cgo and a compatible C compiler. If the required toolchain is unavailable,
+use `--skip-race` to run the other checks. Windows CI uses `--skip-race`.
+
+`gen` regenerates the committed bindings in `internal/pibridge/pb` from
+`internal/pibridge/proto/bridge.proto` and records their digests in
+`internal/pibridge/proto/bridge.stamp`. `build`, `run`, and `install` regenerate
+first if the stamp is missing or does not match the checkout. They stop if
+regeneration fails. Matching files need no protobuf toolchain. To regenerate,
+see [Bridge contract](docs/bridge.md#contract) for the tool versions.
 
 ## Run
 
