@@ -218,8 +218,8 @@ psi never refreshes it over the network.
 ```sh
 psi --list-models                 # everything available
 psi --list-models sonnet          # fuzzy filter
-psi --provider anthropic --model claude-sonnet-4-5
-psi --model anthropic/claude-sonnet-4-5:high
+psi --provider anthropic --model claude-sonnet-4-6
+psi --model anthropic/claude-sonnet-4-6:high
 ```
 
 Inside a session, `/model` opens a searchable picker of models whose provider is

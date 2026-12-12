@@ -32,7 +32,6 @@ var reviewedLimitOverrides = map[string]map[string]limitOverride{
 	"opencode-go": {
 		"gpt-5.6-luna": {contextWindow: 922000, maxTokens: 128000},
 		"gpt-6-luna":   {contextWindow: 922000, maxTokens: 128000},
-		"hy3":          {contextWindow: 192000, maxTokens: 128000},
 	},
 }
 

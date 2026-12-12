@@ -831,7 +831,7 @@ func limitOverrideBakeDeps(t *testing.T) bakeDeps {
 	}}
 	openCodeAPI := map[string]modelsDevAPI{"chat-completions": {BaseURL: "https://opencode.ai/inference/go/openai/v1"}}
 	modelsDev["opencode-go"] = catalogWith("opencode-go",
-		mdRow("hy3", withLimits(256000, 64000), withAPIs(openCodeAPI)),
+		mdRow("gpt-5.6-luna", withLimits(256000, 64000), withAPIs(openCodeAPI)),
 		mdRow("gpt-6-luna", withStatus("deprecated"), withAPIs(map[string]modelsDevAPI{
 			"responses": {BaseURL: "https://opencode.ai/inference/go/openai/v1"},
 		})),
@@ -888,9 +888,9 @@ func TestBakeLimitOverrides(t *testing.T) {
 	if openAICount != 1 || openAIModel == nil || openAIModel.ContextWindow != 922000 || openAIModel.MaxTokens != 128000 {
 		t.Fatalf("openai/gpt-6.1-sol rows=%d model=%+v, want one row at 922000/128000", openAICount, openAIModel)
 	}
-	hy3 := rowByID(rows["opencode-go"], "hy3")
-	if hy3 == nil || hy3.ContextWindow != 192000 || hy3.MaxTokens != 128000 {
-		t.Fatalf("opencode-go/hy3 = %+v, want 192000/128000", hy3)
+	luna := rowByID(rows["opencode-go"], "gpt-5.6-luna")
+	if luna == nil || luna.ContextWindow != 922000 || luna.MaxTokens != 128000 {
+		t.Fatalf("opencode-go/gpt-5.6-luna = %+v, want reviewed override 922000/128000", luna)
 	}
 	if rowByID(rows["opencode-go"], "gpt-6-luna") != nil {
 		t.Fatal("deprecated opencode-go/gpt-6-luna was admitted")
@@ -908,7 +908,7 @@ func TestBakeLimitOverrides(t *testing.T) {
 		t.Fatalf("catalog digest = %s, want %s", provenance.CatalogSHA256, sha256Hex(catalogBytes))
 	}
 
-	present := map[string]bool{"openai/gpt-6.1-sol": true, "opencode-go/hy3": true}
+	present := map[string]bool{"openai/gpt-6.1-sol": true, "opencode-go/gpt-5.6-luna": true}
 	var expectedKeys []string
 	for providerID, models := range reviewedLimitOverrides {
 		for modelID := range models {

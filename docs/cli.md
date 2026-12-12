@@ -82,7 +82,7 @@ creates it. `--session <path|id>` opens an existing file or ID prefix.
 ## Models
 
 ```sh
-psi --provider anthropic --model claude-sonnet-4-5:high
+psi --provider anthropic --model claude-sonnet-4-6:high
 psi --list-models sonnet
 ```
 

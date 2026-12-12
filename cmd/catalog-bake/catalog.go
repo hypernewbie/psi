@@ -771,7 +771,7 @@ type catalogProvenance struct {
 
 const (
 	catalogGenerator    = "catalog-bake-go-v1"
-	catalogRuleRevision = "b9e94bb8d08d06c1028b0e3baab55bb1c5c51d53"
+	catalogRuleRevision = "afceea55869c060dee48fc3595f2d5e41368017f"
 	protocolReference   = "c3cc91632d0a1950fb122605b190233f2aa0006e"
 	modelsDevInputName  = "models-dev"
 	openRouterInputName = "openrouter"

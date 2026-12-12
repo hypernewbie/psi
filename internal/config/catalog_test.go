@@ -216,7 +216,6 @@ func TestBundledOpenCodeGoContextLimits(t *testing.T) {
 		id                       string
 		contextWindow, maxTokens int
 	}{
-		{"hy3", 192000, 128000},
 		{"gpt-5.6-luna", 922000, 128000},
 		{"gpt-6-luna", 922000, 128000},
 	} {
@@ -231,10 +230,33 @@ func TestBundledOpenCodeGoContextLimits(t *testing.T) {
 	}
 }
 
+// The provider defaults SelectModel falls back to must exist in the bundled
+// catalog: a fresh bake that drops one (as happened to claude-sonnet-4-5 and
+// devstral-medium-latest) must fail here instead of shipping a default that
+// only resolves through a user's Pi cache.
+func TestBundledProviderDefaultsResolve(t *testing.T) {
+	mf := &ModelsFile{}
+	for providerID, want := range map[string]string{
+		"anthropic": "claude-sonnet-4-6",
+		"mistral":   "mistral-medium-latest",
+	} {
+		model, err := mf.SelectModel(providerID, "")
+		if err != nil {
+			t.Fatalf("default for %s: %v", providerID, err)
+		}
+		if model.ID != want {
+			t.Fatalf("default for %s = %q, want %q", providerID, model.ID, want)
+		}
+		if _, ok := bundledModel(providerID, want); !ok {
+			t.Fatalf("bundled catalog lacks %s/%s", providerID, want)
+		}
+	}
+}
+
 func TestCatalogRequestPaths(t *testing.T) {
 	mf := &ModelsFile{}
 	// Bundled Anthropic models must resolve.
-	for _, id := range []string{"claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-1"} {
+	for _, id := range []string{"claude-sonnet-4-6", "claude-haiku-4-5", "claude-opus-4-1"} {
 		m, err := mf.SelectModel("anthropic", id)
 		if err != nil {
 			t.Fatalf("bundled anthropic %s: %v", id, err)
