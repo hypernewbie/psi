@@ -57,6 +57,17 @@ func decodeCompletionReasoningDetail(raw json.RawMessage) (completionReasoningDe
 		return nil, false
 	}
 	_, ok := reasoningString(detail, field)
+	if !ok && kind == "reasoning.text" {
+		// OpenRouter and Bifrost deliver Claude's final signature as a
+		// reasoning.text delta with no text. Normalize it to empty text so
+		// the signature survives instead of dropping the whole delta.
+		if textRaw, exists := detail["text"]; !exists || string(textRaw) == "null" {
+			if signature, sigOK := reasoningString(detail, "signature"); sigOK && signature != "" {
+				detail["text"] = json.RawMessage(`""`)
+				ok = true
+			}
+		}
+	}
 	return detail, ok
 }
 
@@ -91,9 +102,35 @@ func (s *completionReasoningStream) flush() {
 	}
 }
 
+// reasoningIndex reports a detail's numeric index when it carries one
+// (neither absent nor null); such an index identifies the logical entry.
+func reasoningIndex(detail completionReasoningDetail) (float64, bool) {
+	raw, exists := detail["index"]
+	if !exists || string(raw) == "null" {
+		return 0, false
+	}
+	var index float64
+	if json.Unmarshal(raw, &index) != nil {
+		return 0, false
+	}
+	return index, true
+}
+
 func (s *completionReasoningStream) append(detail completionReasoningDetail) {
 	kind, _ := reasoningString(detail, "type")
-	if s.kind == kind && s.field != "" {
+	// Consecutive deltas merge only into the same logical entry: same kind
+	// and, when both sides carry an index, the same index. A different
+	// explicit index starts a new entry so separately signed entries never
+	// collapse into one.
+	sameEntry := s.kind == kind && s.field != "" && len(s.details) > 0
+	if sameEntry {
+		incoming, hasIncoming := reasoningIndex(detail)
+		last, hasLast := reasoningIndex(s.details[len(s.details)-1])
+		if hasIncoming && hasLast && incoming != last {
+			sameEntry = false
+		}
+	}
+	if sameEntry {
 		incoming, _ := reasoningString(detail, s.field)
 		s.text.WriteString(incoming)
 		last := s.details[len(s.details)-1]

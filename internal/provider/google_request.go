@@ -13,7 +13,9 @@ var (
 	googleGemini3ThinkingID = regexp.MustCompile(`gemini-3(?:\.\d+)?-(?:pro|flash)`)
 	googleGeminiLaterID     = regexp.MustCompile(`gemini-(?:[4-9]|[1-9][0-9])`)
 	googleGeminiMajorID     = regexp.MustCompile(`^gemini(?:-live)?-([0-9]+)`)
-	googleSignatureBase64   = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
+	// Google thought signatures are protobuf bytes; the proto3 JSON mapping
+	// accepts both standard and URL-safe base64.
+	googleSignatureBase64 = regexp.MustCompile(`^[A-Za-z0-9+/_-]+={0,2}$`)
 )
 
 var googleSchemaNameMaps = map[string]bool{
