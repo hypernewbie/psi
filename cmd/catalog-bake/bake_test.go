@@ -77,6 +77,17 @@ func withReasoningToggle(budgetMax int) mdOption {
 	}
 }
 
+// withReasoningToggleZeroCeiling marks the toggle with a budget whose stated
+// max is 0. Pi treats any stated max as a range, so the model still gets a
+// budget field.
+func withReasoningToggleZeroCeiling() mdOption {
+	return func(row *modelsDevModel) {
+		row.Capabilities.Reasoning.Supported = true
+		row.Capabilities.Reasoning.Toggle = true
+		row.Capabilities.Reasoning.Budget = &modelsDevBudgetRange{Max: intPointer(0)}
+	}
+}
+
 func withLimits(contextWindow, maxTokens int) mdOption {
 	return func(row *modelsDevModel) {
 		row.Limit = modelsDevLimits{Context: intPointer(contextWindow), Output: intPointer(maxTokens)}
@@ -278,6 +289,7 @@ func TestQwenTokenPlanThinkingRules(t *testing.T) {
 		mdRow("glm-5.2", withReasoning("high", "max")),
 		mdRow("qwen3.7-max", withReasoningToggle(262144)),
 		mdRow("kimi-k2.6", withReasoningToggle(0)),
+		mdRow("qwen3.5-max", withReasoningToggleZeroCeiling()),
 	), []*providerDef{qwenTokenPlanProvider()})
 	qwenRows := rows["qwen-token-plan"]
 
@@ -316,6 +328,17 @@ func TestQwenTokenPlanThinkingRules(t *testing.T) {
 	kimi := rowByID(qwenRows, "kimi-k2.6")
 	if _, present := kimi.Compat["thinkingTokenBudgetField"]; present {
 		t.Fatal("range-less budget must not set thinkingTokenBudgetField")
+	}
+
+	// A stated max of 0 is still a stated range (pi checks max !== undefined).
+	zeroCeiling := rowByID(qwenRows, "qwen3.5-max")
+	if got := zeroCeiling.Compat["thinkingTokenBudgetField"]; got != "thinking_budget" {
+		t.Fatalf("zero-ceiling budget thinkingTokenBudgetField = %v, want thinking_budget", got)
+	}
+
+	// An effort model never carries the budget field, whatever its budget.
+	if _, present := glm.Compat["thinkingTokenBudgetField"]; present {
+		t.Fatal("effort-only model must not carry thinkingTokenBudgetField")
 	}
 }
 
