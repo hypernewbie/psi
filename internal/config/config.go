@@ -1077,7 +1077,9 @@ func (mf *ModelsFile) SelectModel(providerID, id string) (ModelMeta, error) {
 	if id == "" {
 		switch providerID {
 		case "anthropic":
-			id = "claude-sonnet-4-5"
+			// claude-sonnet-4-5 left the upstream catalogs; 4.6 is the
+			// same-tier successor.
+			id = "claude-sonnet-4-6"
 		case "deepseek":
 			id = "deepseek-v4-pro"
 		case "google":
@@ -1107,7 +1109,9 @@ func (mf *ModelsFile) SelectModel(providerID, id string) (ModelMeta, error) {
 		case "groq":
 			id = "openai/gpt-oss-120b"
 		case "mistral":
-			id = "devstral-medium-latest"
+			// devstral-medium-latest left the upstream catalog; this is
+			// Pi's own Mistral provider default.
+			id = "mistral-medium-latest"
 		default:
 			return ModelMeta{}, fmt.Errorf("provider %q needs an explicit model selection", providerID)
 		}

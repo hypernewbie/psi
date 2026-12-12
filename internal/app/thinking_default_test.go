@@ -197,10 +197,10 @@ func TestStartupClampsUnsupportedStoredThinkingLevel(t *testing.T) {
 func TestStartupResolvesCanonicalThinkingKey(t *testing.T) {
 	settings := thinkingSettings()
 	settings.DefaultModel = ""
-	settings.ModelThinkingLevels = map[string]string{"anthropic/claude-sonnet-4-5": "high"}
-	r := newThinkingRuntime(t, Options{}, settings, nil, thinkingModel("claude-sonnet-4-5", 64000))
+	settings.ModelThinkingLevels = map[string]string{"anthropic/claude-sonnet-4-6": "high"}
+	r := newThinkingRuntime(t, Options{}, settings, nil, thinkingModel("claude-sonnet-4-6", 64000))
 
-	if r.ov.Model != "claude-sonnet-4-5" {
+	if r.ov.Model != "claude-sonnet-4-6" {
 		t.Fatalf("startup model = %q, want the provider default", r.ov.Model)
 	}
 	if r.ov.Thinking != "high" {

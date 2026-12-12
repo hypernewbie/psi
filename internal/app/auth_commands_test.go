@@ -153,7 +153,7 @@ func TestLogoutPickerRemovesOnlyStoredBuiltInCredentials(t *testing.T) {
 	r.models = models
 	authPath := filepath.Join(r.agentDir, "auth.json")
 	writeAppFile(t, authPath, `{"anthropic":{"type":"api_key","key":"anthropic-key"},"deepseek":{"type":"api_key","key":"stored-key"},"openai-codex":{"type":"oauth","access":"oauth-token"},"custom":{"type":"api_key","key":"custom-key"}}`)
-	if err := r.configure(config.StartupOverrides{Provider: "anthropic", Model: "claude-sonnet-4-5"}); err != nil {
+	if err := r.configure(config.StartupOverrides{Provider: "anthropic", Model: "claude-sonnet-4-6"}); err != nil {
 		t.Fatal(err)
 	}
 	r.state = StateIdle
@@ -330,7 +330,7 @@ func TestLogoutKeepsEligibleAnthropicOverrideOnlineWithoutKey(t *testing.T) {
 	r.models = openAILoginTestModels(t)
 	r.models.Providers["anthropic"] = config.ProviderMeta{BaseURL: server.URL}
 	writeAppFile(t, filepath.Join(r.agentDir, "auth.json"), `{"anthropic":{"type":"api_key","key":"synthetic-stored"}}`)
-	if err := r.configure(config.StartupOverrides{Provider: "anthropic", Model: "claude-sonnet-4-5", Thinking: "off", ThinkingExplicit: true}); err != nil || r.authErr != nil {
+	if err := r.configure(config.StartupOverrides{Provider: "anthropic", Model: "claude-sonnet-4-6", Thinking: "off", ThinkingExplicit: true}); err != nil || r.authErr != nil {
 		t.Fatalf("configure before logout: %v, auth: %v", err, r.authErr)
 	}
 	r.publishLive()

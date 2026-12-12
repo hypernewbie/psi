@@ -109,7 +109,7 @@ func TestEveryAdvertisedCatalogModelHasAnAppRequestPath(t *testing.T) {
 			})
 		}
 	}
-	if count != 28 {
+	if count != 27 {
 		t.Fatalf("public snapshot model count changed: %d", count)
 	}
 	// The picker lists only providers with a credential, so the catalog paging

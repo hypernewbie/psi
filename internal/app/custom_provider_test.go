@@ -762,13 +762,13 @@ func TestOptionalAPIKeyBuiltinOverrides(t *testing.T) {
 		models := openAILoginTestModels(t)
 		models.Providers["anthropic"] = config.ProviderMeta{BaseURL: server.URL + "/v1/"}
 		r.models = models
-		if err := r.configure(config.StartupOverrides{Provider: "anthropic", Model: "claude-sonnet-4-5", Thinking: "off", ThinkingExplicit: true}); err != nil {
+		if err := r.configure(config.StartupOverrides{Provider: "anthropic", Model: "claude-sonnet-4-6", Thinking: "off", ThinkingExplicit: true}); err != nil {
 			t.Fatal(err)
 		}
 		if r.authErr != nil {
 			t.Fatalf("keyless Anthropic override kept an auth error: %v", r.authErr)
 		}
-		if !optionalModelUsable(r, "anthropic", "claude-sonnet-4-5") {
+		if !optionalModelUsable(r, "anthropic", "claude-sonnet-4-6") {
 			t.Fatal("the keyless Anthropic override is not in usableModels")
 		}
 		if text := optionalKeyPromptText(t, r, "Reply with OK only."); !strings.Contains(text, "keyless builtin anthropic") {
@@ -792,7 +792,7 @@ func TestOptionalAPIKeyBuiltinOverrides(t *testing.T) {
 		models := openAILoginTestModels(t)
 		models.Providers["anthropic"] = config.ProviderMeta{BaseURL: server.URL}
 		r.models = models
-		if err := r.configure(config.StartupOverrides{Provider: "anthropic", Model: "claude-sonnet-4-5", Thinking: "off", ThinkingExplicit: true}); err != nil {
+		if err := r.configure(config.StartupOverrides{Provider: "anthropic", Model: "claude-sonnet-4-6", Thinking: "off", ThinkingExplicit: true}); err != nil {
 			t.Fatal(err)
 		}
 		if r.authErr != nil {
@@ -825,7 +825,7 @@ func TestOptionalAPIKeyBuiltinOverrides(t *testing.T) {
 			{name: "openai blank env", family: "openai", model: "gpt-6.1-sol", setting: config.ProviderMeta{BaseURL: server.URL + "/v1"}},
 			{name: "openai authHeader requires a key", family: "openai", model: "gpt-6.1-sol", setting: config.ProviderMeta{BaseURL: server.URL + "/v1", AuthHeader: true}},
 			{name: "openai authHeader cannot skip a blank configured key", family: "openai", model: "gpt-6.1-sol", env: "synthetic-lower-priority", setting: config.ProviderMeta{BaseURL: server.URL + "/v1", AuthHeader: true, APIKeyPresent: true}},
-			{name: "anthropic blank env", family: "anthropic", model: "claude-sonnet-4-5", setting: config.ProviderMeta{BaseURL: server.URL}},
+			{name: "anthropic blank env", family: "anthropic", model: "claude-sonnet-4-6", setting: config.ProviderMeta{BaseURL: server.URL}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := testRuntime(t)
@@ -866,14 +866,14 @@ func TestOptionalAPIKeyBuiltinOverrides(t *testing.T) {
 		}
 		models.Providers["anthropic"] = config.ProviderMeta{
 			BaseURL:        "https://gateway.example/anthropic",
-			ModelOverrides: map[string]json.RawMessage{"claude-sonnet-4-5": json.RawMessage(`{"baseUrl":"https://api.anthropic.com/v1/"}`)},
+			ModelOverrides: map[string]json.RawMessage{"claude-sonnet-4-6": json.RawMessage(`{"baseUrl":"https://api.anthropic.com/v1/"}`)},
 		}
 		r.models = models
 		for _, tc := range []struct {
 			family, model string
 		}{
 			{"openai", "gpt-6.1-sol"},
-			{"anthropic", "claude-sonnet-4-5"},
+			{"anthropic", "claude-sonnet-4-6"},
 		} {
 			if err := r.configure(config.StartupOverrides{Provider: tc.family, Model: tc.model, Thinking: "off", ThinkingExplicit: true}); err != nil {
 				t.Fatal(err)
@@ -912,8 +912,8 @@ func TestOptionalAPIKeyBuiltinOverrides(t *testing.T) {
 			{"openai", "gpt-6.1-sol", "https://gateway.example/v1?query=1"},
 			{"openai", "gpt-6.1-sol", "http://:8888/v1"},
 			{"openai", "gpt-6.1-sol", "https://gateway.example:65536/v1"},
-			{"anthropic", "claude-sonnet-4-5", "https://gateway.example/v1?"},
-			{"anthropic", "claude-sonnet-4-5", "https://gateway.example/v1#"},
+			{"anthropic", "claude-sonnet-4-6", "https://gateway.example/v1?"},
+			{"anthropic", "claude-sonnet-4-6", "https://gateway.example/v1#"},
 		} {
 			models.Providers[tc.family] = config.ProviderMeta{BaseURL: tc.baseURL}
 			if err := r.configure(config.StartupOverrides{Provider: tc.family, Model: tc.model, Thinking: "off", ThinkingExplicit: true}); err != nil {
