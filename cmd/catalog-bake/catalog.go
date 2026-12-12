@@ -770,8 +770,11 @@ type catalogProvenance struct {
 }
 
 const (
-	catalogGenerator    = "catalog-bake-go-v1"
-	catalogRuleRevision = "afceea55869c060dee48fc3595f2d5e41368017f"
+	catalogGenerator = "catalog-bake-go-v1"
+	// catalogRuleRevision names the psi commit whose catalog rules produced
+	// the embedded catalog. Bump it whenever a rule changes, and record the
+	// same value in the embedded catalog-source.json.
+	catalogRuleRevision = "be4fbd430ff6da18fbe0b54dc6d55832491fe6ff"
 	protocolReference   = "c3cc91632d0a1950fb122605b190233f2aa0006e"
 	modelsDevInputName  = "models-dev"
 	openRouterInputName = "openrouter"
