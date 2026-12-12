@@ -14,7 +14,7 @@ type completionsCompat struct {
 	supportsStrictMode, supportsReasoningEffort bool
 	requiresToolResultName, requiresAssistant   bool
 	requiresThinkingAsText, requiresReasoning   bool
-	thinkingFormat                              string
+	thinkingFormat, thinkingTokenBudgetField    string
 	cacheControlFormat                          string
 	zaiToolStream                               bool
 }
@@ -34,6 +34,7 @@ var completionsCompatFields = map[string]bool{
 	"thinkingFormat":                              true,
 	"cacheControlFormat":                          true,
 	"zaiToolStream":                               true,
+	"thinkingTokenBudgetField":                    true,
 	"sendSessionAffinityHeaders":                  true,
 	"supportsMidConvoSystemMessages":              true,
 	"supportsMidConvoToolAdditions":               true,
@@ -126,6 +127,14 @@ func resolveCompletionsCompat(model ModelMeta) (completionsCompat, error) {
 	}
 	if compat.thinkingFormat != "deepseek" && compat.thinkingFormat != "zai" && compat.thinkingFormat != "openai" && compat.thinkingFormat != "qwen" && compat.thinkingFormat != "openrouter" {
 		return compat, fmt.Errorf("model %q uses unsupported thinkingFormat %q", model.ID, compat.thinkingFormat)
+	}
+	if compat.thinkingTokenBudgetField, err = stringValue("thinkingTokenBudgetField", ""); err != nil {
+		return compat, err
+	}
+	// Only Qwen Token Plan's toggle-only models use a top-level budget field
+	// today; keep the accepted set to what a reviewed catalog entry emits.
+	if compat.thinkingTokenBudgetField != "" && compat.thinkingTokenBudgetField != "thinking_budget" {
+		return compat, fmt.Errorf("model %q uses unsupported thinkingTokenBudgetField %q", model.ID, compat.thinkingTokenBudgetField)
 	}
 	// Pi detects Anthropic-style prompt caching for OpenRouter's Anthropic
 	// routes, so a model entry without the field keeps that behavior.
@@ -252,6 +261,16 @@ func BuildCompletionsRequest(req Request) (map[string]any, error) {
 				params["reasoning"] = map[string]any{"effort": effort}
 			}
 		}
+		// Toggle-only models (no effort values) cap reasoning with a top-level
+		// budget field instead of reasoning_effort; the gateway rejects both
+		// together, so the budget applies only when no effort was sent.
+		if compat.thinkingTokenBudgetField != "" && req.Thinking != "off" {
+			if _, sent := params["reasoning_effort"]; !sent {
+				if budget := completionsThinkingBudget(req.Thinking, maxTokens); budget > 0 {
+					params[compat.thinkingTokenBudgetField] = budget
+				}
+			}
+		}
 	}
 	if len(req.Tools) > 0 {
 		wireTools := make([]any, 0, len(req.Tools))
@@ -364,6 +383,28 @@ func containsLevel(level string) bool {
 		}
 	}
 	return false
+}
+
+// completionsThinkingBudget mirrors Pi's default per-level budgets
+// (minimal 1024, low 2048, medium 8192, high 16384; xhigh/max clamp to
+// high), capped so at least 1024 tokens remain for the answer.
+func completionsThinkingBudget(level string, ceiling int) int {
+	budget := 16384
+	switch level {
+	case "minimal":
+		budget = 1024
+	case "low":
+		budget = 2048
+	case "medium":
+		budget = 8192
+	}
+	if room := ceiling - 1024; budget > room {
+		budget = room
+	}
+	if budget < 0 {
+		return 0
+	}
+	return budget
 }
 
 func mappedEffort(model ModelMeta, level string) (string, bool) {

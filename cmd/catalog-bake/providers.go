@@ -18,7 +18,11 @@ func groqProvider() *providerDef {
 		baseURL:         providerregistry.DefaultEndpoint("groq", "openai-completions"),
 		recordReasoning: true,
 		compatDefaults: func(*catalogModel) map[string]any {
-			return map[string]any{"supportsStrictMode": true}
+			// Groq enforces strict schemas only for response_format, not tool
+			// calls: it validates generated arguments afterwards, so strict
+			// tools turn omitted optional arguments into 400 errors (pi
+			// 4240517b5). Send tools without a strict field.
+			return map[string]any{"supportsStrictMode": false}
 		},
 		finalize: func(model *catalogModel) {
 			// Groq reports a "default" effort for this model, so only "high"
@@ -250,12 +254,12 @@ var (
 	}
 	openAIMidConvoEffort = map[string]bool{
 		"gpt-6-astra": true, "gpt-6-sol": true, "gpt-6-luna": true, "gpt-6.1-sol": true, "gpt-6.1-terra": true,
-		"gpt-6.2-astra": true, "gpt-6.2-sol": true,
+		"gpt-6.2-astra": true, "gpt-6.2-sol": true, "gpt-6.3-astra": true,
 	}
 	openAIToolSearchModelIDs = map[string]bool{
 		"gpt-5.6-sol": true, "gpt-5.6-terra": true, "gpt-5.6-luna": true, "gpt-6-astra": true,
 		"gpt-6-sol": true, "gpt-6-luna": true, "gpt-6.1-sol": true, "gpt-6.1-terra": true,
-		"gpt-6.2-astra": true, "gpt-6.2-sol": true,
+		"gpt-6.2-astra": true, "gpt-6.2-sol": true, "gpt-6.3-astra": true,
 	}
 	openAIMidConvoModelIDs = func() map[string]bool {
 		ids := map[string]bool{"gpt-5.4": true, "gpt-5.4-mini": true, "gpt-5.4-pro": true, "gpt-5.5": true}
@@ -277,7 +281,7 @@ var openAICacheWritePrices = map[string]float64{
 	"gpt-5.6-luna": 0.25, "gpt-5.6-sol": 5, "gpt-5.6-terra": 2.5,
 	"gpt-6-astra": 12.5, "gpt-6-luna": 0.125, "gpt-6-sol": 2.5,
 	"gpt-6.1-sol": 2.5, "gpt-6.1-terra": 1.25,
-	"gpt-6.2-astra": 10, "gpt-6.2-sol": 2.5,
+	"gpt-6.2-astra": 10, "gpt-6.2-sol": 2.5, "gpt-6.3-astra": 10,
 }
 
 func applyOpenAICacheWriteCorrection(model *catalogModel) {
@@ -377,6 +381,9 @@ func openAICodexProvider() *providerDef {
 		contextWindow int
 	}
 	authored := []codexModel{
+		// GPT-6.3 Astra (December 2026): Codex serves it with a 272k default
+		// context window per /backend-api/codex/models.
+		{"gpt-6.3-astra", "GPT-6.3 Astra", 272000},
 		{"gpt-6.2-astra", "GPT-6.2 Astra", 272000},
 		{"gpt-6.2-sol", "GPT-6.2 Sol", 500000},
 		{"gpt-6.1-sol", "GPT-6.1 Sol", 500000},
@@ -671,7 +678,10 @@ func deepSeekProvider() *providerDef {
 			}
 		},
 		finalize: func(model *catalogModel) {
-			if model.ID == "deepseek-v4-pro" {
+			// DeepSeek reports system_prompt_update "in-history" for Flash and
+			// "leading-only" for V4 Pro; live probes agree (pi f9570df6c). Only
+			// Flash keeps a later system message in place.
+			if model.ID == "deepseek-flash" {
 				mergeCompat(model, map[string]any{"supportsMidConvoSystemMessages": true})
 			}
 		},
@@ -964,9 +974,23 @@ func qwenTokenPlanProvider() *providerDef {
 				"supportsReasoningEffort": true,
 			}
 			if levelMap != nil {
+				// The qwen format disables thinking with enable_thinking: false,
+				// so a model with the toggle supports off even when its effort
+				// values lack "none" (pi 1685f685f). Effort-only models keep
+				// off unavailable.
+				if levelMap["off"] == nil && sourceHasReasoningToggle(source) {
+					delete(levelMap, "off")
+				}
 				model.ThinkingLevelMap = levelMap
 			} else {
 				compat["supportsReasoningEffort"] = false
+				// Toggle-only models otherwise think up to the whole response
+				// limit; thinking_budget caps them. Effort models never get it:
+				// the gateway rejects it next to reasoning_effort. A budget
+				// without a stated range (Kimi K2.x) stays uncapped.
+				if sourceHasReasoningBudgetRange(source) {
+					compat["thinkingTokenBudgetField"] = "thinking_budget"
+				}
 			}
 			mergeCompat(model, compat)
 			return model, nil
@@ -1089,6 +1113,32 @@ func mistralProvider() *providerDef {
 			}}
 		},
 	}
+}
+
+func sourceHasReasoningToggle(source *sourceModel) bool {
+	if source == nil {
+		return false
+	}
+	for _, option := range source.ReasoningOptions {
+		if option.kind == "toggle" {
+			return true
+		}
+	}
+	return false
+}
+
+// sourceHasReasoningBudgetRange reports a stated budget ceiling, which is
+// what a toggle-only model needs for its thinking cap.
+func sourceHasReasoningBudgetRange(source *sourceModel) bool {
+	if source == nil {
+		return false
+	}
+	for _, option := range source.ReasoningOptions {
+		if option.kind == "budget" && option.budgetMax > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func sourceEfforts(source *sourceModel) []*string {
