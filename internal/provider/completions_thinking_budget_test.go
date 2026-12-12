@@ -56,9 +56,35 @@ func TestCompletionsThinkingBudgetField(t *testing.T) {
 	bad := model
 	bad.Compat = completionCompat(t, map[string]any{
 		"thinkingFormat": "qwen", "supportsReasoningEffort": false,
-		"thinkingTokenBudgetField": "thinking_token_budget",
+		"thinkingTokenBudgetField": "thinking_tokens",
 	})
 	if _, err := BuildCompletionsRequest(Request{Model: bad, Thinking: "high"}); err == nil {
 		t.Fatal("unsupported thinkingTokenBudgetField accepted")
+	}
+}
+
+// Pi sends the budget whenever the compat field names one and thinking is on,
+// so a models.json override that pairs the field with an effort model still
+// caps reasoning, and each documented field name reaches the wire verbatim.
+func TestCompletionsThinkingBudgetFieldFollowsPiOnEveryHost(t *testing.T) {
+	for _, field := range []string{"thinking_budget", "thinking_token_budget", "thinking_budget_tokens"} {
+		model := ModelMeta{
+			ID: "override", API: "openai-completions", Provider: "vllm", Custom: true,
+			MaxTokens: 32768, Reasoning: true,
+			ThinkingLevelMap: map[string]*string{"off": nil, "high": completionString("high")},
+			Compat: completionCompat(t, map[string]any{
+				"thinkingFormat": "openai", "supportsReasoningEffort": true,
+				"thinkingTokenBudgetField": field,
+			}),
+		}
+		body, err := BuildCompletionsRequest(Request{Model: model, Thinking: "high", Messages: []Message{
+			{Role: "user", Content: []Block{{Type: "text", Text: "work"}}},
+		}})
+		if err != nil {
+			t.Fatalf("%s: %v", field, err)
+		}
+		if body[field] != 16384 || body["reasoning_effort"] != "high" {
+			t.Fatalf("%s request = %#v, want the budget beside reasoning_effort", field, body)
+		}
 	}
 }
