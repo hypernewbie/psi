@@ -1128,13 +1128,14 @@ func sourceHasReasoningToggle(source *sourceModel) bool {
 }
 
 // sourceHasReasoningBudgetRange reports a stated budget ceiling, which is
-// what a toggle-only model needs for its thinking cap.
+// what a toggle-only model needs for its thinking cap. A "budget" option is
+// recorded only when models.dev states a max, so its presence is the range.
 func sourceHasReasoningBudgetRange(source *sourceModel) bool {
 	if source == nil {
 		return false
 	}
 	for _, option := range source.ReasoningOptions {
-		if option.kind == "budget" && option.budgetMax > 0 {
+		if option.kind == "budget" {
 			return true
 		}
 	}

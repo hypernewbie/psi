@@ -49,12 +49,15 @@ type modelsDevReasoning struct {
 	// this an effort-capable model.
 	Effort []*string `json:"effort"`
 	// Budget is present on toggle-only models that cap thinking with a token
-	// budget. A range carries a max; an empty object states no usable range.
+	// budget. Only a stated max makes it a usable range; an empty object
+	// states no range.
 	Budget *modelsDevBudgetRange `json:"budget"`
 }
 
+// modelsDevBudgetRange is models.dev's thinking budget range. Only the stated
+// max matters to the catalog rules, which mirror Pi's `max !== undefined`
+// check; models.dev also reports a min that no rule reads.
 type modelsDevBudgetRange struct {
-	Min *int `json:"min"`
 	Max *int `json:"max"`
 }
 
@@ -163,8 +166,6 @@ type sourceAPI struct {
 type reasoningOption struct {
 	kind   string // "toggle", "effort", or "budget"
 	values []*string
-	// budgetMax is the stated budget ceiling for a "budget" option.
-	budgetMax int
 }
 
 func (o reasoningOption) isEffort() bool { return o.kind == "effort" }
@@ -241,8 +242,10 @@ func normalizeModelsDevModel(raw modelsDevModel) (*sourceModel, error) {
 		if raw.Capabilities.Reasoning.Effort != nil {
 			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "effort", values: raw.Capabilities.Reasoning.Effort})
 		}
-		if budget := raw.Capabilities.Reasoning.Budget; budget != nil && budget.Max != nil && *budget.Max > 0 {
-			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "budget", budgetMax: *budget.Max})
+		// A "budget" option records a stated max, whatever its value, as Pi's
+		// `max !== undefined` check does.
+		if budget := raw.Capabilities.Reasoning.Budget; budget != nil && budget.Max != nil {
+			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "budget"})
 		}
 	}
 	protocols := make([]string, 0, len(raw.API))
