@@ -188,6 +188,123 @@ func readConfigFile(path string) ([]byte, error) {
 	return data, nil
 }
 
+// LoadProjectConfigForDisplay returns user servers and effective full project
+// definitions from a checked read of the project's own .pi/mcp.json. Project
+// entries are for display only and must never be sent to Resolve or a manager.
+// Project read and parse failures are safe display warnings; user config
+// failures remain errors.
+func LoadProjectConfigForDisplay(userPath, projectRoot string) (*Config, []Server, []string, error) {
+	userRaw, err := readConfigFile(userPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var userEntries []rawServer
+	var userWarnings []string
+	if userRaw != nil {
+		userEntries, userWarnings, err = parseServers(userRaw, "user")
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	userServers, userValidationWarnings := resolveNamespaces(userEntries)
+	hasEntryWarnings := len(userWarnings)+len(userValidationWarnings) > 0
+	projectRaw, present, projectErr := readProjectDisplayFile(projectRoot)
+	var projectServers []Server
+	var warnings []string
+	if projectErr != nil {
+		warnings = append(warnings, "project configuration warning ("+ErrorClass(projectErr)+")")
+	} else if present {
+		projectEntries, projectWarnings, parseErr := parseServers(projectRaw, "project")
+		if parseErr != nil {
+			warnings = append(warnings, "project configuration warning ("+ErrorClass(parseErr)+")")
+		} else {
+			mergedEntries, mergeWarnings := mergeServers(userEntries, projectEntries, userWarnings, projectWarnings)
+			mergedServers, mergedValidationWarnings := resolveNamespaces(mergedEntries)
+			for _, server := range mergedServers {
+				if server.Source == "project" {
+					projectServers = append(projectServers, server)
+				}
+			}
+			if len(mergeWarnings)+len(mergedValidationWarnings) > 0 {
+				hasEntryWarnings = true
+			}
+		}
+	}
+	if hasEntryWarnings {
+		warnings = append(warnings, "configuration contains invalid entries")
+	}
+	return &Config{Servers: userServers}, projectServers, warnings, nil
+}
+
+func readProjectDisplayFile(projectRoot string) ([]byte, bool, error) {
+	if projectRoot == "" {
+		return nil, false, nil
+	}
+	absolute, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return nil, false, configErr("io", "cannot resolve project directory")
+	}
+	before, err := os.Lstat(absolute)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
+		return nil, false, configErr("io", "project directory is not a regular directory")
+	}
+	root, err := os.OpenRoot(absolute)
+	if err != nil {
+		return nil, false, configErr("io", "cannot open project directory")
+	}
+	defer root.Close()
+	openedRoot, err := root.Stat(".")
+	if err != nil || !openedRoot.IsDir() || !os.SameFile(before, openedRoot) {
+		return nil, false, configErr("io", "project directory changed while opening")
+	}
+	piBefore, err := root.Lstat(".pi")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil || !piBefore.IsDir() || piBefore.Mode()&os.ModeSymlink != 0 {
+		return nil, false, configErr("io", "project MCP directory is not a regular directory")
+	}
+	piRoot, err := root.OpenRoot(".pi")
+	if err != nil {
+		return nil, false, configErr("io", "cannot open project MCP directory")
+	}
+	defer piRoot.Close()
+	openedPI, err := piRoot.Stat(".")
+	if err != nil || !openedPI.IsDir() || !os.SameFile(piBefore, openedPI) {
+		return nil, false, configErr("io", "project MCP directory changed while opening")
+	}
+	beforeFile, err := piRoot.Lstat("mcp.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil || !beforeFile.Mode().IsRegular() || beforeFile.Mode()&os.ModeSymlink != 0 || beforeFile.Size() < 0 {
+		return nil, false, configErr("io", "project MCP config is not a regular file")
+	}
+	file, err := piRoot.OpenFile("mcp.json", projectConfigReadFlags, 0)
+	if err != nil {
+		return nil, false, configErr("io", "cannot open project MCP config")
+	}
+	defer file.Close()
+	openedFile, err := file.Stat()
+	if err != nil || !openedFile.Mode().IsRegular() || !os.SameFile(beforeFile, openedFile) {
+		return nil, false, configErr("io", "project MCP config changed while opening")
+	}
+	data, err := readBounded(file, maxConfigBytes)
+	if err != nil {
+		if ErrorClass(err) == "limit" {
+			return nil, false, err
+		}
+		return nil, false, configErr("io", "cannot read project MCP config")
+	}
+	if len(data) == 0 {
+		return nil, false, configErr("json", "project MCP config is empty")
+	}
+	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), true, nil
+}
+
 func readBounded(r io.Reader, limit int) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {

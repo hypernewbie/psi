@@ -236,36 +236,38 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 		return false, nil
 	}
 	snapshot := manager.Snapshot()
-	if snapshot == nil || len(snapshot.Servers) == 0 {
+	input := r.mcpInput()
+	rows := mcpRowsFromSnapshot(snapshot)
+	var warnings []string
+	if snapshot != nil {
+		warnings = append(warnings, summarizeMCPConfigWarnings(snapshot.Warnings)...)
+	}
+	if snapshot == nil || !snapshot.ConfigLoaded {
+		// Until the first accepted read finishes, show saved configuration as
+		// display-only rows. After that point, the manager snapshot is the
+		// authoritative state even when it contains no servers.
+		configured, configWarnings, err := readMCPConfigRows(input)
+		if err != nil {
+			print("mcp: configuration error (" + mcp.ErrorClass(err) + ")")
+			return false, nil
+		}
+		rows, warnings = configured, configWarnings
+	} else if !input.ProjectTrusted {
+		projectRows, projectWarnings := readMCPProjectRows(input.UserPath, input.Cwd)
+		rows = append(rows, projectRows...)
+		warnings = appendMCPWarnings(warnings, projectWarnings)
+	}
+	if len(rows) == 0 {
 		print("mcp: no servers configured")
-		if snapshot != nil {
-			printMCPDiagnostics(print, snapshot)
-		}
-		return false, nil
+	} else {
+		print("mcp:")
+		printMCPRows(print, rows)
 	}
-	print("mcp:")
-	for _, server := range snapshot.Servers {
-		line := fmt.Sprintf("  %-20s %-6s %-12s %d discovered, %d exposed", server.Name, server.Transport, server.State, server.Discovered, server.Exposed)
-		if server.ErrorClass != "" {
-			line += " (" + server.ErrorClass + ")"
-		}
-		if server.RefreshWarning != "" {
-			line += " [refresh: " + server.RefreshWarning + "]"
-		}
-		if server.NotificationsUnavailable {
-			line += " [notifications unavailable]"
-		}
-		print(line)
-	}
-	printMCPDiagnostics(print, snapshot)
-	return false, nil
-}
-
-func printMCPDiagnostics(print func(string), snapshot *mcp.Snapshot) {
-	for _, warning := range snapshot.Warnings {
+	for _, warning := range warnings {
 		print("mcp: " + warning)
 	}
-	if snapshot.ReloadError != "" {
+	if snapshot != nil && snapshot.ReloadError != "" {
 		print("mcp: reload error (" + snapshot.ReloadError + ")")
 	}
+	return false, nil
 }

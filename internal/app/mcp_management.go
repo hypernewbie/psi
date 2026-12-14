@@ -16,6 +16,7 @@ import (
 )
 
 const mcpManagementUsage = `usage:
+  psi mcp, psi mcp list                 Check saved servers and show their status
   psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
   psi mcp add --scope user|project --transport http <name> <url>
   psi mcp remove --scope user|project <name>
@@ -40,8 +41,28 @@ type mcpManagementResult struct {
 	err     error
 }
 
+func isMCPListCommand(args []string) bool {
+	if len(args) == 1 {
+		return args[0] == "mcp"
+	}
+	return len(args) == 2 && args[0] == "mcp" && args[1] == "list"
+}
+
 func isMCPManagementCommand(args []string) bool {
 	return len(args) >= 2 && args[0] == "mcp" && (args[1] == "add" || args[1] == "remove")
+}
+
+// runMCPCLI dispatches every standalone `psi mcp` form before session and
+// provider startup. A bare `psi mcp` is the health-checked listing.
+func runMCPCLI(args []string, cwd, agentDir, version string, out io.Writer) (bool, error) {
+	switch {
+	case isMCPListCommand(args):
+		return true, runMCPListCLI(cwd, agentDir, version, out)
+	case isMCPManagementCommand(args):
+		return runMCPManagementCLI(args, cwd, agentDir)
+	default:
+		return false, nil
+	}
 }
 
 // runMCPManagementCLI handles standalone management before session and provider
@@ -193,15 +214,15 @@ func ensureMCPManagementParent(scope, cwd, agentDir string) error {
 	return mcp.EnsureConfigDirectory(dir)
 }
 
-func cliMCPManagement(args []string) (bool, error) {
-	if !isMCPManagementCommand(args) {
+func cliMCPManagement(args []string, version string) (bool, error) {
+	if !isMCPListCommand(args) && !isMCPManagementCommand(args) {
 		return false, nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return true, err
 	}
-	return runMCPManagementCLI(args, cwd, session.AgentDir())
+	return runMCPCLI(args, cwd, session.AgentDir(), version, os.Stdout)
 }
 
 func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {

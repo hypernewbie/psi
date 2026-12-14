@@ -65,7 +65,7 @@ it.
 MCP output is untrusted. It can contain secrets, misleading text, or
 instructions. psi keeps it out of the system prompt and treats result text as
 data. psi does not write an MCP log; only a bounded in-memory stderr tail is
-kept. Header and environment values are not shown by `/mcp`.
+kept. Header and environment values are not shown by `/mcp` or `psi mcp list`.
 
 See [MCP servers](mcp.md) for limits, process cleanup, and the exact subset.
 

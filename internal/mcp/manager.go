@@ -51,6 +51,11 @@ type Input struct {
 type Options struct {
 	Input
 	Version string
+	// SetupBudget caps one server's initial setup when it is shorter than the
+	// configured timeout. Zero uses the configured timeout. The one-shot
+	// `psi mcp list` health check sets it so a slow server cannot hold the
+	// command indefinitely.
+	SetupBudget time.Duration
 	// roots optionally supplies test-only trusted roots; production uses system roots.
 	roots *x509.CertPool
 	// now and sleep are test seams for retry policy. Production leaves them nil.
@@ -60,7 +65,10 @@ type Options struct {
 
 // ServerStatus is the safe status shown by /mcp.
 type ServerStatus struct {
-	Name           string
+	Name string
+	// Source is the scope that supplied the effective connection definition:
+	// "user" or "project".
+	Source         string
 	Transport      string
 	State          string
 	Discovered     int
@@ -74,11 +82,14 @@ type ServerStatus struct {
 
 // Snapshot is an immutable per-request view of declarations and routes.
 type Snapshot struct {
-	Revision    uint64
-	Servers     []ServerStatus
-	Tools       []Tool
-	ReloadError string
-	Warnings    []string
+	Revision uint64
+	// ConfigLoaded is true after the first accepted config read, including
+	// when that read failed or produced no servers.
+	ConfigLoaded bool
+	Servers      []ServerStatus
+	Tools        []Tool
+	ReloadError  string
+	Warnings     []string
 }
 
 // Find returns the declared route for a model tool name.
@@ -221,16 +232,22 @@ type Manager struct {
 	input             Input
 	started           bool
 	stopped           bool
+	configLoaded      bool
 	stopOnce          sync.Once
 
 	snapshot       atomic.Pointer[Snapshot]
 	snapshotChange chan struct{}
-	reloads        chan reloadRequest
-	setupSlot      chan struct{}
-	callSlot       chan struct{}
-	callSeq        atomic.Uint64
-	pending        int
-	idle           *sync.Cond
+	// loaded closes after the first accepted configuration read, even when
+	// that read failed. WaitSettled uses it to distinguish an empty snapshot
+	// from a configuration that has not loaded yet.
+	loaded     chan struct{}
+	loadedOnce sync.Once
+	reloads    chan reloadRequest
+	setupSlot  chan struct{}
+	callSlot   chan struct{}
+	callSeq    atomic.Uint64
+	pending    int
+	idle       *sync.Cond
 }
 
 // NewManager creates a manager. Call Start to schedule configuration loading.
@@ -243,6 +260,7 @@ func NewManager(opts Options) *Manager {
 		servers:        map[string]*serverState{},
 		input:          opts.Input,
 		snapshotChange: make(chan struct{}, 1),
+		loaded:         make(chan struct{}),
 		reloads:        make(chan reloadRequest, 1),
 		setupSlot:      make(chan struct{}, maxSetupWorkers),
 		callSlot:       make(chan struct{}, maxCallsPerManager),
@@ -356,7 +374,9 @@ func (m *Manager) applyReload(req reloadRequest) {
 		m.warnings = append(m.warnings[:0], cfg.Warnings...)
 		m.acceptConfigLockedMode(cfg, req.input, resolutions, req.management)
 	}
+	m.configLoaded = true
 	m.publishLocked()
+	m.loadedOnce.Do(func() { close(m.loaded) })
 }
 
 // prepareReloadResolutions re-resolves only unchanged connections that use
@@ -604,7 +624,7 @@ func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Cont
 		m.setupFailed(state, epoch, configErr("permission", "MCP server is no longer permitted"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, server.Timeout)
+	ctx, cancel := setupContext(parent, server.Timeout, m.opts.SetupBudget)
 	defer cancel()
 	if !resolvedValid {
 		var err error
@@ -636,6 +656,13 @@ func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Cont
 		return
 	}
 	m.publishConnection(ctx, state, epoch, conn)
+}
+
+func setupContext(parent context.Context, configuredTimeout, setupBudget time.Duration) (context.Context, context.CancelFunc) {
+	if setupBudget > 0 && configuredTimeout > setupBudget {
+		configuredTimeout = setupBudget
+	}
+	return context.WithTimeout(parent, configuredTimeout)
 }
 
 func (m *Manager) waitDiscoveryRetry(ctx context.Context, conn *connection, attempt int, err error) bool {
@@ -1114,7 +1141,7 @@ func (m *Manager) serverTimeout(name string) time.Duration {
 }
 
 func (m *Manager) publishLocked() {
-	snap := &Snapshot{Revision: m.generation, ReloadError: m.reloadErr}
+	snap := &Snapshot{Revision: m.generation, ConfigLoaded: m.configLoaded, ReloadError: m.reloadErr}
 	// Per-server naming cannot detect collisions across server/tool boundaries.
 	// Withhold every ambiguous route rather than choosing a server by order.
 	nameCounts := make(map[string]int)
@@ -1143,6 +1170,7 @@ func (m *Manager) publishLocked() {
 		}
 		status := ServerStatus{
 			Name:                     state.cfg.Name,
+			Source:                   state.cfg.Source,
 			Transport:                string(state.cfg.Transport),
 			State:                    state.status,
 			Discovered:               len(state.catalog),
@@ -1176,6 +1204,49 @@ func (m *Manager) publishLocked() {
 
 // Snapshot returns the latest immutable view.
 func (m *Manager) Snapshot() *Snapshot { return m.snapshot.Load() }
+
+// WaitSettled waits for the first configuration read and for every declared
+// server to reach a terminal state: ready, failed, or disabled. It returns the
+// immutable snapshot that satisfied the check, or the latest snapshot with
+// false when ctx ends, the manager stops, or the wait is interrupted. Call
+// Start before WaitSettled; otherwise it waits until ctx ends.
+func (m *Manager) WaitSettled(ctx context.Context) (*Snapshot, bool) {
+	select {
+	case <-m.loaded:
+	case <-ctx.Done():
+		return m.Snapshot(), false
+	case <-m.ctx.Done():
+		return m.Snapshot(), false
+	}
+	for {
+		snapshot := m.Snapshot()
+		if settledSnapshot(snapshot) {
+			return snapshot, true
+		}
+		// Read the snapshot before blocking so a publish between the read and
+		// the receive is observed on the next loop instead of being missed.
+		select {
+		case <-m.snapshotChange:
+		case <-ctx.Done():
+			return m.Snapshot(), false
+		case <-m.ctx.Done():
+			return m.Snapshot(), false
+		}
+	}
+}
+
+func settledSnapshot(snapshot *Snapshot) bool {
+	if snapshot == nil {
+		return false
+	}
+	for _, server := range snapshot.Servers {
+		switch server.State {
+		case serverStateConnecting, serverStateReconnecting, serverStateClosing:
+			return false
+		}
+	}
+	return true
+}
 
 // Stop unpublishes declarations and cancels all manager work without waiting.
 func (m *Manager) Stop() {

@@ -226,12 +226,50 @@ extend the hard deadline, which is ten times the call timeout.
 MCP work never blocks the terminal loop. psi starts servers in background
 workers. The first model request can proceed without MCP tools; new tools
 appear at a later request boundary. `/mcp` reads a snapshot and shows server
-name, transport, state, discovered and exposed counts, and a safe error class.
-It reports when a server rejects the standalone listener and cannot push
+scope, name, transport, state, discovered and exposed counts, and a safe error
+class. It reports when a server rejects the standalone listener and cannot push
 tool-list updates, plus bounded config warnings. It never shows URLs, headers,
 environment values, arguments, or raw stderr.
 
 `--no-tools` disables the tools listed under `--tools`. It does not disable MCP.
+
+## List and check servers
+
+`psi mcp` and `psi mcp list` print every saved server and check its health:
+
+```text
+mcp: checking server health...
+mcp:
+  user     chrome-devtools  stdio  ready                  3 discovered, 3 exposed
+  project  demo             http   failed (timeout)       0 discovered, 0 exposed
+```
+
+The command reads the user file and the project file. It connects to enabled
+servers with the same trust, command-interpolation, and transport policy as
+the interactive app. Each server has at most 30 seconds to initialize, or its
+own shorter `timeout` when that is smaller. A disabled entry is listed and
+never started. A failed server reports a safe error class and does not fail
+the command; a configuration read error in a loaded scope exits nonzero. An
+unreadable untrusted project file is reported as a warning. An interrupted
+check exits nonzero as incomplete after it cancels setup and waits for manager
+cleanup. The 30-second limit applies to each server's setup after it gets a
+worker slot; time waiting for a slot is not included.
+
+An untrusted project entry is listed as `untrusted (not checked)`. psi reads
+its name, scope, and transport for display, but it does not resolve values or
+start the server. Trust the project in the interactive app to check those
+entries. The listing never prints commands, arguments, URLs, headers, or
+environment values.
+
+As in the interactive app, resolving a checked server's `env` and `headers`
+can run a whole-value `!command`. A project-sourced `!command` still needs the
+user-only `mcp.allowProjectCommands` opt-in.
+
+`/mcp` reads the manager's current snapshot, which reflects its existing
+sessions; it does not start a health check or open a new MCP session. Before
+the manager finishes its first configuration read, `/mcp` reads both files for
+display and shows enabled entries as `configured`. A project entry that the
+session did not trust stays `untrusted (not checked)`.
 
 Use the CLI to save a server without connecting to it:
 
@@ -244,8 +282,8 @@ psi mcp remove --scope user demo
 Choose `user` or `project` for every command. The project scope writes under
 the current working directory's `.pi` directory. Stdio arguments after `--`
 remain separate literal arguments; Psi does not invoke a shell to parse them.
-The HTTP form saves a Streamable HTTP URL. CLI success means the file was saved,
-not that the server is reachable or ready. Add rejects exact or tool-namespace
+The HTTP form saves a Streamable HTTP URL. A successful `add` or `remove` only
+changes the saved file; it does not connect. Add rejects exact or tool-namespace
 name collisions in the selected scope, such as `local-api` and `local_api`.
 For a name that begins with a hyphen, use `--name=-demo` instead of the
 positional name. Remove deletes only the entry in the selected scope. A
@@ -353,8 +391,9 @@ reaping the launcher or closing the connection.
 - `codemode` tools are declared directly instead of becoming a script tool.
 - `deferred` tools and `tool_search` are not available.
 - `mcp_servers` prompt sections, resource tools, OAuth, and `mcp.log` are not
-  available. Server entries can be managed with `psi mcp add/remove` or the
-  `/mcp` panel; these are user actions, not model tools.
+  available. Server entries can be listed and checked with `psi mcp` or
+  `psi mcp list`, managed with `psi mcp add/remove` or the `/mcp` panel; these
+  are user actions, not model tools.
 - Startup never waits for servers. Pi waits up to 10 seconds for direct tools.
 - Duplicate JSON keys are strict errors instead of last-value-wins.
 - psi never replays an interrupted tool call. After an ambiguous side effect,
