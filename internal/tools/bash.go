@@ -191,6 +191,7 @@ func runShell(
 		cmd = exec.Command(shellCfg.Shell, args...)
 	}
 	cmd.Dir = cwd
+	cmd.Env = shellCommandEnvironment(shellName, os.Environ())
 	setNewProcessGroup(cmd)
 	shellutil.HideWindow(cmd)
 	cmd.Stdout, cmd.Stderr = pw, pw
