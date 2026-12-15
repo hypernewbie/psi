@@ -34,6 +34,59 @@ func TestPowerShellWrapCommand(t *testing.T) {
 	}
 }
 
+func TestShellCommandEnvironmentDisablesPowerShellTelemetry(t *testing.T) {
+	base := []string{"PATH=/bin", "HOME=/tmp"}
+	if got := shellCommandEnvironment("bash", base); got != nil {
+		t.Fatalf("bash environment = %v, want nil to inherit unchanged", got)
+	}
+	got := shellCommandEnvironment("PowerShell", base)
+	if len(got) != len(base)+1 || got[len(base)] != "POWERSHELL_TELEMETRY_OPTOUT=1" {
+		t.Fatalf("PowerShell environment = %v, want appended telemetry opt-out", got)
+	}
+	if len(base) != 2 {
+		t.Fatalf("base environment mutated: %v", base)
+	}
+
+	// A caller-provided value, even an empty one or different case on
+	// Windows, wins over the default.
+	for _, existing := range []string{"POWERSHELL_TELEMETRY_OPTOUT=0", "powershell_telemetry_optout=", "PowerShell_Telemetry_OptOut=keep"} {
+		env := append([]string{"PATH=/bin"}, existing)
+		got := shellCommandEnvironment("PowerShell", env)
+		if !slices.Equal(got, env) {
+			t.Fatalf("PowerShell environment with caller value = %v, want %v", got, env)
+		}
+	}
+}
+
+func TestPowerShellExecutionDisablesTelemetry(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only PowerShell execution test")
+	}
+	previous, hadPrevious := os.LookupEnv("POWERSHELL_TELEMETRY_OPTOUT")
+	if err := os.Unsetenv("POWERSHELL_TELEMETRY_OPTOUT"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if hadPrevious {
+			_ = os.Setenv("POWERSHELL_TELEMETRY_OPTOUT", previous)
+		} else {
+			_ = os.Unsetenv("POWERSHELL_TELEMETRY_OPTOUT")
+		}
+	})
+	reg := NewRegistry(t.TempDir())
+	res := reg.Dispatch(Invocation{
+		ID:        "ps-telemetry",
+		Name:      PowerShell,
+		Arguments: map[string]any{"command": `Write-Output "$env:POWERSHELL_TELEMETRY_OPTOUT"`},
+	})
+	if res.IsError {
+		t.Fatalf("powershell command failed: %+v", res)
+	}
+	if got := strings.TrimSpace(res.Content[0].Text); got != "1" {
+		t.Fatalf("POWERSHELL_TELEMETRY_OPTOUT = %q, want 1", got)
+	}
+}
+
 func TestPowerShellNonWindowsError(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("non-Windows availability check")

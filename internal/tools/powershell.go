@@ -8,6 +8,32 @@ import (
 	"github.com/hypernewbie/psi/internal/shellutil"
 )
 
+// powershellTelemetryOptOut disables PowerShell 7's startup telemetry, which
+// otherwise costs about 25 ms on every command because the tool starts a new
+// pwsh process for each call. Windows PowerShell 5.1 has no telemetry.
+const powershellTelemetryOptOut = "POWERSHELL_TELEMETRY_OPTOUT"
+
+// shellCommandEnvironment returns nil so the child inherits psi's environment
+// unchanged, except for the PowerShell tool: there it sets
+// POWERSHELL_TELEMETRY_OPTOUT=1 unless the caller already set that variable.
+// The check ignores case because Windows environment names are
+// case-insensitive, and a caller-provided value (including an empty one) is
+// kept as written.
+func shellCommandEnvironment(shellName string, environ []string) []string {
+	if !strings.EqualFold(shellName, "PowerShell") {
+		return nil
+	}
+	for _, entry := range environ {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(name, powershellTelemetryOptOut) {
+			return environ
+		}
+	}
+	out := make([]string, len(environ), len(environ)+1)
+	copy(out, environ)
+	return append(out, powershellTelemetryOptOut+"=1")
+}
+
 // Transcribed from Pi's packages/coding-agent/src/core/tools/powershell.ts.
 const (
 	utf8OutputPrefix = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n"

@@ -114,7 +114,9 @@ The optional `powershell` tool is Windows-only and off by default (enable it via
 PowerShell in Pi's order: `pwsh.exe` on `PATH`, `%ProgramFiles%\PowerShell\7\pwsh.exe`,
 `powershell.exe` on `PATH`, then `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`,
 and runs with `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command` and UTF-8
-output encoding. `shellPath` and `shellCommandPrefix` do not apply to `powershell`.
+output encoding. It also sets `POWERSHELL_TELEMETRY_OPTOUT=1` for each command unless
+the environment already sets that variable, disabling PowerShell 7's startup telemetry.
+`shellPath` and `shellCommandPrefix` do not apply to `powershell`.
 
 The `bash` and `powershell` tools and the interactive `!command` path inherit the
 whole environment, including provider keys. A command that dumps the environment
