@@ -68,7 +68,7 @@ func TestP6BundledCatalogUsesPiProviderAPIsAndMetadata(t *testing.T) {
 	if !present || !hasValue || thinkingFormat != "deepseek" {
 		t.Fatalf("DeepSeek thinking format = %q,%t,%t", thinkingFormat, hasValue, present)
 	}
-	zai, ok := bundledModel("zai", "glm-4.7")
+	zai, ok := bundledModel("zai", "glm-5.3")
 	if !ok {
 		t.Fatal("public Z.AI model was not bundled")
 	}
@@ -184,7 +184,6 @@ func TestBundledOpenAIAndCodexContextLimits(t *testing.T) {
 		{"openai", "gpt-6.2-astra", 922000, 128000},
 		{"openai", "gpt-6.2-sol", 922000, 128000},
 		{"openai", "gpt-daybreak-blue-latest", 922000, 128000},
-		{"openai", "gpt-5-pro", 400000, 272000},
 		// Codex uses the bundled defaults from openai/codex, not the API limits.
 		{"openai-codex", "gpt-5.6-luna", 272000, 128000},
 		{"openai-codex", "gpt-5.6-sol", 272000, 128000},

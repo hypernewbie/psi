@@ -1257,6 +1257,31 @@
   ],
   "minimax": [
     {
+      "id": "DeepSeek-Flash",
+      "api": "anthropic-messages",
+      "baseUrl": "https://api.minimax.io/anthropic",
+      "name": "DeepSeek V4.1 Flash 1214",
+      "contextWindow": 1000000,
+      "maxTokens": 393216,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "forceAdaptiveThinking": true
+      }
+    },
+    {
       "id": "MiniMax-M2.7",
       "api": "anthropic-messages",
       "baseUrl": "https://api.minimax.io/anthropic",
@@ -1323,6 +1348,31 @@
       "api": "anthropic-messages",
       "baseUrl": "https://api.minimax.io/anthropic",
       "name": "MiniMax-M4",
+      "contextWindow": 1000000,
+      "maxTokens": 262144,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": null,
+        "off": null,
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true
+      }
+    },
+    {
+      "id": "MiniMax-M4-Highspeed",
+      "api": "anthropic-messages",
+      "baseUrl": "https://api.minimax.io/anthropic",
+      "name": "MiniMax-M4-Highspeed",
       "contextWindow": 1000000,
       "maxTokens": 262144,
       "reasoning": true,
@@ -2035,32 +2085,6 @@
       }
     },
     {
-      "id": "gpt-5",
-      "api": "openai-responses",
-      "baseUrl": "https://api.openai.com/v1",
-      "name": "GPT-5",
-      "contextWindow": 400000,
-      "maxTokens": 128000,
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": "low",
-        "max": null,
-        "medium": "medium",
-        "minimal": "minimal",
-        "off": null,
-        "xhigh": null
-      },
-      "compat": {
-        "supportsOpenAIGrammarTools": true,
-        "supportsStrictMode": true
-      }
-    },
-    {
       "id": "gpt-5-chat-latest",
       "api": "openai-responses",
       "baseUrl": "https://api.openai.com/v1",
@@ -2074,84 +2098,6 @@
       ],
       "thinkingLevelMap": {
         "off": null
-      },
-      "compat": {
-        "supportsOpenAIGrammarTools": true,
-        "supportsStrictMode": true
-      }
-    },
-    {
-      "id": "gpt-5-mini",
-      "api": "openai-responses",
-      "baseUrl": "https://api.openai.com/v1",
-      "name": "GPT-5 Mini",
-      "contextWindow": 400000,
-      "maxTokens": 128000,
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": "low",
-        "max": null,
-        "medium": "medium",
-        "minimal": "minimal",
-        "off": null,
-        "xhigh": null
-      },
-      "compat": {
-        "supportsOpenAIGrammarTools": true,
-        "supportsStrictMode": true
-      }
-    },
-    {
-      "id": "gpt-5-nano",
-      "api": "openai-responses",
-      "baseUrl": "https://api.openai.com/v1",
-      "name": "GPT-5 Nano",
-      "contextWindow": 400000,
-      "maxTokens": 128000,
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": "low",
-        "max": null,
-        "medium": "medium",
-        "minimal": "minimal",
-        "off": null,
-        "xhigh": null
-      },
-      "compat": {
-        "supportsOpenAIGrammarTools": true,
-        "supportsStrictMode": true
-      }
-    },
-    {
-      "id": "gpt-5-pro",
-      "api": "openai-responses",
-      "baseUrl": "https://api.openai.com/v1",
-      "name": "GPT-5 Pro",
-      "contextWindow": 400000,
-      "maxTokens": 272000,
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": null,
-        "max": null,
-        "medium": null,
-        "minimal": null,
-        "off": null,
-        "xhigh": null
       },
       "compat": {
         "supportsOpenAIGrammarTools": true,
@@ -2655,6 +2601,33 @@
       }
     },
     {
+      "id": "gpt-6-luna-healthcare",
+      "api": "openai-responses",
+      "baseUrl": "https://api.openai.com/v1",
+      "name": "GPT-6 Luna Healthcare",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": null,
+        "off": "none",
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "supportsExplicitPromptCacheMode": true,
+        "supportsOpenAIGrammarTools": true,
+        "supportsStrictMode": true
+      }
+    },
+    {
       "id": "gpt-6-sol",
       "api": "openai-responses",
       "baseUrl": "https://api.openai.com/v1",
@@ -2771,6 +2744,33 @@
         "supportsOpenAIGrammarTools": true,
         "supportsStrictMode": true,
         "supportsToolSearch": true
+      }
+    },
+    {
+      "id": "gpt-6.1-terra-healthcare",
+      "api": "openai-responses",
+      "baseUrl": "https://api.openai.com/v1",
+      "name": "GPT-6.1 Terra Healthcare",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": null,
+        "off": "none",
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "supportsExplicitPromptCacheMode": true,
+        "supportsOpenAIGrammarTools": true,
+        "supportsStrictMode": true
       }
     },
     {
@@ -2921,6 +2921,33 @@
       }
     },
     {
+      "id": "gpt-6.3-astra-healthcare",
+      "api": "openai-responses",
+      "baseUrl": "https://api.openai.com/v1",
+      "name": "GPT-6.3 Astra Healthcare",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": null,
+        "off": null,
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "supportsExplicitPromptCacheMode": true,
+        "supportsOpenAIGrammarTools": true,
+        "supportsStrictMode": true
+      }
+    },
+    {
       "id": "gpt-daybreak-blue-latest",
       "api": "openai-responses",
       "baseUrl": "https://api.openai.com/v1",
@@ -2969,56 +2996,6 @@
       },
       "compat": {
         "supportsExplicitPromptCacheMode": true,
-        "supportsStrictMode": true
-      }
-    },
-    {
-      "id": "o3",
-      "api": "openai-responses",
-      "baseUrl": "https://api.openai.com/v1",
-      "name": "o3",
-      "contextWindow": 200000,
-      "maxTokens": 100000,
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": "low",
-        "max": null,
-        "medium": "medium",
-        "minimal": null,
-        "off": null,
-        "xhigh": null
-      },
-      "compat": {
-        "supportsStrictMode": true
-      }
-    },
-    {
-      "id": "o3-pro",
-      "api": "openai-responses",
-      "baseUrl": "https://api.openai.com/v1",
-      "name": "o3-pro",
-      "contextWindow": 200000,
-      "maxTokens": 100000,
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": "low",
-        "max": null,
-        "medium": "medium",
-        "minimal": null,
-        "off": null,
-        "xhigh": null
-      },
-      "compat": {
         "supportsStrictMode": true
       }
     }
@@ -3410,7 +3387,7 @@
       "id": "deepseek-v4.1-flash",
       "api": "openai-completions",
       "baseUrl": "https://opencode.ai/inference/go/openai/v1",
-      "name": "DeepSeek V4.1 Flash 1017",
+      "name": "DeepSeek V4.1 Flash 1214",
       "contextWindow": 1000000,
       "maxTokens": 384000,
       "reasoning": true,
@@ -5331,6 +5308,35 @@
       }
     },
     {
+      "id": "deepseek/deepseek-v4.1-flash-1214",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
+      "contextWindow": 1048576,
+      "maxTokens": 393216,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": "none",
+        "xhigh": null
+      },
+      "compat": {
+        "requiresReasoningContentOnAssistantMessages": true,
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
       "id": "deepseek/deepseek-v4.1-flash:batch",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -6479,25 +6485,6 @@
       }
     },
     {
-      "id": "inclusionai/ling-3.0-flash-vl",
-      "api": "openai-completions",
-      "baseUrl": "https://openrouter.ai/api/v1",
-      "name": "inclusionAI: Ling 3.0 Flash VL",
-      "contextWindow": 131072,
-      "maxTokens": 32768,
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "compat": {
-        "sendSessionAffinityHeaders": true,
-        "supportsDeveloperRole": false,
-        "supportsStrictMode": true,
-        "thinkingFormat": "openrouter"
-      }
-    },
-    {
       "id": "inclusionai/ling-3.1-flash",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -6807,7 +6794,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Meta: Muse Glimmer 30B",
       "contextWindow": 131072,
-      "maxTokens": 16384,
+      "maxTokens": 117964,
       "reasoning": true,
       "input": [
         "text",
@@ -7814,7 +7801,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "NVIDIA: Nemotron 3 Ultra",
       "contextWindow": 262144,
-      "maxTokens": 235929,
+      "maxTokens": 16384,
       "reasoning": true,
       "input": [
         "text"
@@ -10681,8 +10668,8 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Qwen: Qwen3 VL 235B A22B Instruct",
-      "contextWindow": 131072,
-      "maxTokens": 32768,
+      "contextWindow": 262144,
+      "maxTokens": 16384,
       "reasoning": false,
       "input": [
         "text",
@@ -10814,8 +10801,8 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Qwen: Qwen3.5 397B A17B",
-      "contextWindow": 262144,
-      "maxTokens": 81920,
+      "contextWindow": 256000,
+      "maxTokens": 64000,
       "reasoning": true,
       "input": [
         "text",
@@ -10910,7 +10897,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Qwen: Qwen3.6 27B",
       "contextWindow": 262144,
-      "maxTokens": 65536,
+      "maxTokens": 81920,
       "reasoning": true,
       "input": [
         "text",
@@ -11107,7 +11094,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Qwen: Qwen3.8 27B",
       "contextWindow": 262144,
-      "maxTokens": 65536,
+      "maxTokens": 131072,
       "reasoning": true,
       "input": [
         "text",
@@ -11617,6 +11604,24 @@
       }
     },
     {
+      "id": "scaledown/toolcall-fast:free",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "ScaleDown: Toolcall Fast (free)",
+      "contextWindow": 100000,
+      "maxTokens": 90000,
+      "reasoning": false,
+      "input": [
+        "text"
+      ],
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
       "id": "scaledown/toolcall:free",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -11771,7 +11776,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Thinking Machines: Inkling 2 Mini",
       "contextWindow": 1048576,
-      "maxTokens": 65536,
+      "maxTokens": 943718,
       "reasoning": true,
       "input": [
         "text",
@@ -12745,6 +12750,33 @@
       }
     },
     {
+      "id": "z-ai/glm-5.3:free",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Z.ai: GLM 5.3 (free)",
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
+      "reasoning": true,
+      "input": [
+        "text"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
       "id": "z-ai/glm-5.4",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -12797,7 +12829,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "DeepSeek: DeepSeek Flash Latest",
       "contextWindow": 1048576,
-      "maxTokens": 384000,
+      "maxTokens": 393216,
       "reasoning": true,
       "input": [
         "text",
@@ -12880,7 +12912,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "DeepSeek: DeepSeek V4 Flash Latest",
       "contextWindow": 1048576,
-      "maxTokens": 943718,
+      "maxTokens": 384000,
       "reasoning": true,
       "input": [
         "text"
@@ -12992,7 +13024,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Google: Gemini Neon Latest",
       "contextWindow": 1048576,
-      "maxTokens": 65536,
+      "maxTokens": 943718,
       "reasoning": true,
       "input": [
         "text",
@@ -13075,8 +13107,8 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "MoonshotAI: Kimi Pro Latest",
-      "contextWindow": 1048576,
-      "maxTokens": 943718,
+      "contextWindow": 770000,
+      "maxTokens": 693000,
       "reasoning": true,
       "input": [
         "text",
@@ -13370,6 +13402,33 @@
         "supportsStrictMode": true,
         "thinkingFormat": "openrouter"
       }
+    },
+    {
+      "id": "~z-ai/glm-latest:free",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Z.ai: GLM Latest (free)",
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
+      "reasoning": true,
+      "input": [
+        "text"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
     }
   ],
   "qwen-token-plan": [
@@ -13506,6 +13565,34 @@
       "api": "openai-completions",
       "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
       "name": "DeepSeek V4.1 Flash 1017",
+      "contextWindow": 1000000,
+      "maxTokens": 384000,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "xhigh": null
+      },
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": true,
+        "supportsStore": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "qwen"
+      }
+    },
+    {
+      "id": "deepseek-v4.1-flash-1214",
+      "api": "openai-completions",
+      "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+      "name": "DeepSeek V4.1 Flash 1214",
       "contextWindow": 1000000,
       "maxTokens": 384000,
       "reasoning": true,
@@ -14401,108 +14488,6 @@
   ],
   "zai": [
     {
-      "id": "glm-4.7",
-      "api": "openai-completions",
-      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
-      "name": "GLM-4.7",
-      "contextWindow": 202752,
-      "maxTokens": 131072,
-      "reasoning": true,
-      "input": [
-        "text"
-      ],
-      "compat": {
-        "maxTokensField": "max_tokens",
-        "supportsDeveloperRole": false,
-        "supportsReasoningEffort": false,
-        "supportsStore": false,
-        "supportsStrictMode": true,
-        "thinkingFormat": "zai",
-        "zaiToolStream": true
-      }
-    },
-    {
-      "id": "glm-5-turbo",
-      "api": "openai-completions",
-      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
-      "name": "GLM-5-Turbo",
-      "contextWindow": 202752,
-      "maxTokens": 131072,
-      "reasoning": true,
-      "input": [
-        "text"
-      ],
-      "compat": {
-        "maxTokensField": "max_tokens",
-        "supportsDeveloperRole": false,
-        "supportsReasoningEffort": false,
-        "supportsStore": false,
-        "supportsStrictMode": true,
-        "thinkingFormat": "zai",
-        "zaiToolStream": true
-      }
-    },
-    {
-      "id": "glm-5.2",
-      "api": "openai-completions",
-      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
-      "name": "GLM-5.2",
-      "contextWindow": 1000000,
-      "maxTokens": 131072,
-      "reasoning": true,
-      "input": [
-        "text"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": null,
-        "max": "max",
-        "medium": null,
-        "minimal": null,
-        "off": "none",
-        "xhigh": null
-      },
-      "compat": {
-        "maxTokensField": "max_tokens",
-        "supportsDeveloperRole": false,
-        "supportsReasoningEffort": true,
-        "supportsStore": false,
-        "supportsStrictMode": true,
-        "thinkingFormat": "zai",
-        "zaiToolStream": true
-      }
-    },
-    {
-      "id": "glm-5.2-highspeed",
-      "api": "openai-completions",
-      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
-      "name": "GLM-5.2 Highspeed",
-      "contextWindow": 1000000,
-      "maxTokens": 131072,
-      "reasoning": true,
-      "input": [
-        "text"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": null,
-        "max": "max",
-        "medium": null,
-        "minimal": null,
-        "off": "none",
-        "xhigh": null
-      },
-      "compat": {
-        "maxTokensField": "max_tokens",
-        "supportsDeveloperRole": false,
-        "supportsReasoningEffort": true,
-        "supportsStore": false,
-        "supportsStrictMode": true,
-        "thinkingFormat": "zai",
-        "zaiToolStream": true
-      }
-    },
-    {
       "id": "glm-5.3",
       "api": "openai-completions",
       "baseUrl": "https://api.z.ai/api/coding/paas/v4",
@@ -14543,36 +14528,6 @@
       "input": [
         "text",
         "image"
-      ],
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": "low",
-        "max": "max",
-        "medium": null,
-        "minimal": null,
-        "off": null,
-        "xhigh": null
-      },
-      "compat": {
-        "maxTokensField": "max_tokens",
-        "supportsDeveloperRole": false,
-        "supportsReasoningEffort": true,
-        "supportsStore": false,
-        "supportsStrictMode": true,
-        "thinkingFormat": "zai",
-        "zaiToolStream": true
-      }
-    },
-    {
-      "id": "glm-5.3-highspeed",
-      "api": "openai-completions",
-      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
-      "name": "GLM-5.3 Highspeed",
-      "contextWindow": 1000000,
-      "maxTokens": 131072,
-      "reasoning": true,
-      "input": [
-        "text"
       ],
       "thinkingLevelMap": {
         "high": "high",
