@@ -217,6 +217,7 @@ func TestSummarizeArgumentsTruncatedJSONAtEveryByte(t *testing.T) {
 		{"read", `{"path":"/workspace/deep/nested/file.go","offset":10,"limit":50}`},
 		{"write", `{"path":"/workspace/out.txt","content":"complete body content"}`},
 		{"edit", `{"path":"/workspace/main.go","edits":[{"oldText":"a","newText":"b"}]}`},
+		{"read_session", `{"action":"search","query":"needle in raw history"}`},
 	}
 
 	for _, tc := range cases {
@@ -234,10 +235,87 @@ func TestSummarizeArgumentsTruncatedJSONAtEveryByte(t *testing.T) {
 			if len(s.LineRange) > 128 {
 				t.Fatalf("%s cut at %d: line range exceeded bound: %d", tc.tool, i, len(s.LineRange))
 			}
-			if !utf8.ValidString(s.Path) || !utf8.ValidString(s.Command) || !utf8.ValidString(s.LineRange) {
+			if len(s.Note) > displaySummaryBytes {
+				t.Fatalf("%s cut at %d: note exceeded bound: %d", tc.tool, i, len(s.Note))
+			}
+			if !utf8.ValidString(s.Path) || !utf8.ValidString(s.Command) || !utf8.ValidString(s.LineRange) || !utf8.ValidString(s.Note) {
 				t.Fatalf("%s cut at %d: produced invalid UTF-8: %+v", tc.tool, i, s)
 			}
 		}
+	}
+}
+
+func TestSummarizeReadSessionArguments(t *testing.T) {
+	cases := []struct {
+		name          string
+		args          map[string]any
+		wantNote      string
+		wantTruncated bool
+	}{
+		{"list", map[string]any{"action": "list"}, "list", false},
+		{"search compacts whitespace", map[string]any{"action": "search", "query": "  find\n this\tfact  "}, `search "find this fact"`, false},
+		{"search quotes query", map[string]any{"action": "search", "query": `say "hi"`}, `search "say \"hi\""`, false},
+		{"read range", map[string]any{"action": "read", "startEntryId": "1a2b3c4d", "endEntryId": "9e8f7a6b"}, "read 1a2b3c4d…9e8f7a6b", false},
+		{"read same entry", map[string]any{"action": "read", "startEntryId": "1a2b3c4d", "endEntryId": "1a2b3c4d"}, "read 1a2b3c4d", false},
+		{"read clips long ids", map[string]any{"action": "read", "startEntryId": "1a2b3c4d-extra", "endEntryId": "9e8f7a6b-extra"}, "read 1a2b3c4d…9e8f7a6b", true},
+		{"read missing ids", map[string]any{"action": "read"}, "read ?", false},
+		{"unknown action falls back to list", map[string]any{"action": "bogus"}, "list", false},
+	}
+	for _, tc := range cases {
+		got := SummarizeArguments("read_session", tc.args, "/workspace", "/home/test")
+		if !got.Available || got.Kind != "read_session" || got.Note != tc.wantNote || got.Truncated != tc.wantTruncated {
+			t.Fatalf("%s: summary=%+v, want note=%q truncated=%v", tc.name, got, tc.wantNote, tc.wantTruncated)
+		}
+	}
+	if got := SummarizeArguments("read_session", nil, "", ""); got.Available {
+		t.Fatalf("nil args should stay unavailable: %+v", got)
+	}
+}
+
+func TestSummarizeReadSessionSearchRedactsAndBoundsQuery(t *testing.T) {
+	const canary = "query-secret-canary"
+	query := "API_KEY='" + canary + "' " + strings.Repeat("needle ", 1_000)
+	summary := SummarizeArguments("read_session", map[string]any{"action": "search", "query": query}, "", "")
+	if !summary.Available || !strings.HasPrefix(summary.Note, `search "API_KEY=[REDACTED]`) {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	if strings.Contains(summary.Note, canary) || !summary.Truncated || !strings.Contains(summary.Note, "…") {
+		t.Fatalf("query was not safely bounded: %+v", summary)
+	}
+	if len(summary.Note) > displaySummaryBytes || !utf8.ValidString(summary.Note) {
+		t.Fatalf("note exceeds bound or is invalid UTF-8: %d %q", len(summary.Note), summary.Note)
+	}
+}
+
+func TestSummarizeArgumentsJSONReadSession(t *testing.T) {
+	const canary = "json-query-canary"
+	query := "API_KEY='" + canary + "' " + strings.Repeat("needle ", 2_000)
+	raw, err := json.Marshal(map[string]any{"action": "search", "query": query})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := SummarizeArgumentsJSON("read_session", raw, "", "")
+	if !summary.Available || summary.Kind != "read_session" || !summary.Truncated {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	if strings.Contains(summary.Note, canary) || !strings.Contains(summary.Note, "[REDACTED]") || !strings.Contains(summary.Note, "…") {
+		t.Fatalf("JSON query summary leaked or lost clipping: %+v", summary)
+	}
+	if len(summary.Note) > displaySummaryBytes || !utf8.ValidString(summary.Note) {
+		t.Fatalf("note exceeds bound or is invalid UTF-8: %d %q", len(summary.Note), summary.Note)
+	}
+	// Unselected payload fields stay out of the summary and do not mark it
+	// truncated when the selected fields are complete.
+	rawRead, err := json.Marshal(map[string]any{
+		"action": "read", "startEntryId": "1a2b3c4d", "endEntryId": "9e8f7a6b",
+		"ignored": strings.Repeat(canary, 1_000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readSummary := SummarizeArgumentsJSON("read_session", rawRead, "", "")
+	if readSummary.Note != "read 1a2b3c4d…9e8f7a6b" || readSummary.Truncated {
+		t.Fatalf("read summary=%+v", readSummary)
 	}
 }
 
@@ -339,6 +417,7 @@ func FuzzSummarizeArgumentsJSON(f *testing.F) {
 	f.Add("read", []byte(`{"path":"src/main.go","offset":1,"limit":10}`), "/workspace", "/home")
 	f.Add("write", []byte(`{"path":"test.txt","content":"data"}`), "/workspace", "/home")
 	f.Add("edit", []byte(`{"path":"test.txt","edits":[{"oldText":"a","newText":"b"}]}`), "/workspace", "/home")
+	f.Add("read_session", []byte(`{"action":"search","query":"needle"}`), "/workspace", "/home")
 
 	f.Fuzz(func(t *testing.T, tool string, data []byte, cwd, home string) {
 		s := SummarizeArgumentsJSON(tool, data, cwd, home)
@@ -351,7 +430,10 @@ func FuzzSummarizeArgumentsJSON(f *testing.F) {
 		if len(s.LineRange) > 128 {
 			t.Fatalf("lineRange exceeds 128 bytes: %d", len(s.LineRange))
 		}
-		if !utf8.ValidString(s.Path) || !utf8.ValidString(s.Command) || !utf8.ValidString(s.LineRange) {
+		if len(s.Note) > displaySummaryBytes {
+			t.Fatalf("note exceeds %d bytes: %d", displaySummaryBytes, len(s.Note))
+		}
+		if !utf8.ValidString(s.Path) || !utf8.ValidString(s.Command) || !utf8.ValidString(s.LineRange) || !utf8.ValidString(s.Note) {
 			t.Fatalf("summary fields contain invalid UTF-8: %+v", s)
 		}
 	})

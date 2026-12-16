@@ -35,6 +35,22 @@ func TestToolRowUsesInsetPreviewAndCompactSuccess(t *testing.T) {
 	}
 }
 
+func TestToolRowRendersReadSessionSummary(t *testing.T) {
+	summary := event.ToolSummary{Kind: "read_session", Note: `search "needle"`, Available: true}
+	running := Sanitize(FormatToolRow(summary, "read_session", "running", 80, true))
+	if !strings.Contains(running, `◌ read_session  search "needle" · running`) {
+		t.Fatalf("unexpected running row %q", running)
+	}
+	done := Sanitize(FormatToolRow(summary, "read_session", "done", 80, true))
+	if strings.Contains(done, "done") || !strings.Contains(done, `• read_session  search "needle"`) {
+		t.Fatalf("unexpected success row %q", done)
+	}
+	narrow := Sanitize(FormatToolRow(summary, "read_session", "running", 38, true))
+	if !strings.Contains(narrow, "search") || !strings.Contains(narrow, "…") || strings.ContainsAny(narrow, "\r\n") {
+		t.Fatalf("narrow row did not keep a bounded prefix preview: %q", narrow)
+	}
+}
+
 func TestToolRowSanitizesUntrustedPreview(t *testing.T) {
 	summary := event.ToolSummary{Kind: "bash", Command: "echo safe\x1b[2J\rsecond", Available: true}
 	row := Sanitize(FormatToolRow(summary, "bash", "running", 80, true))

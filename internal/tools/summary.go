@@ -16,6 +16,11 @@ import (
 
 const displaySummaryBytes = 512
 
+const (
+	historyShortIDLength     = 8
+	historyQueryPreviewBytes = 80
+)
+
 var (
 	secretAssignment = regexp.MustCompile(`(?i)\b([a-z0-9_]*(api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|secret|authorization)[a-z0-9_]*)\s*=\s*("[^"]*"?|'[^']*'?|[^\s;,]+)`)
 	secretFlag       = regexp.MustCompile(`(?i)(--(api[-_]?key|token|password|secret|authorization)\s*(=|\s+))("[^"]*"?|'[^']*'?|[^\s;,]+)`)
@@ -28,13 +33,17 @@ var (
 func SummarizeArguments(name string, args map[string]any, cwd, home string) event.ToolSummary {
 	out := event.ToolSummary{Kind: name, Available: true}
 	switch name {
-	case "read", "write", "edit", "bash", "powershell":
+	case "read", "write", "edit", "bash", "powershell", "read_session":
 	default:
 		out.Available = false
 		return out
 	}
 	if args == nil {
 		out.Available = false
+		return out
+	}
+	if name == "read_session" {
+		out.Note, out.Truncated = summarizeReadSessionArgs(args)
 		return out
 	}
 	if name == "bash" || name == "powershell" {
@@ -101,7 +110,7 @@ func SummarizeArguments(name string, args map[string]any, cwd, home string) even
 func SummarizeArgumentsJSON(name string, data []byte, cwd, home string) event.ToolSummary {
 	out := event.ToolSummary{Kind: name, Available: true}
 	switch name {
-	case "read", "write", "edit", "bash", "powershell":
+	case "read", "write", "edit", "bash", "powershell", "read_session":
 	default:
 		out.Available = false
 		return out
@@ -111,10 +120,31 @@ func SummarizeArgumentsJSON(name string, data []byte, cwd, home string) event.To
 		fields = []string{"command"}
 	} else if name == "read" {
 		fields = append(fields, "offset", "limit")
+	} else if name == "read_session" {
+		fields = []string{"action", "query", "startEntryId", "endEntryId"}
 	}
 	selected, ok := selectedJSONFields(data, fields)
 	if !ok {
 		out.Available = false
+		return out
+	}
+	if name == "read_session" {
+		args := make(map[string]any, len(fields))
+		truncated := false
+		for _, key := range fields {
+			raw := selected[key]
+			if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+				continue
+			}
+			value, cut, valid := decodeJSONStringPrefix(raw, 4096)
+			if !valid {
+				continue
+			}
+			args[key] = value
+			truncated = truncated || cut
+		}
+		out = SummarizeArguments(name, args, cwd, home)
+		out.Truncated = out.Truncated || truncated
 		return out
 	}
 	if name == "bash" || name == "powershell" {
@@ -678,6 +708,65 @@ func boundCommandPreview(text string) (string, bool) {
 		prefix = prefix[:len(prefix)-1]
 	}
 	return strings.Clone(prefix) + marker, true
+}
+
+func summarizeReadSessionArgs(args map[string]any) (string, bool) {
+	action, _ := args["action"].(string)
+	switch action {
+	case "search":
+		query, _ := args["query"].(string)
+		preview, truncated := boundHistoryQuery(query)
+		return "search " + strconv.Quote(preview), truncated
+	case "read":
+		start, _ := args["startEntryId"].(string)
+		end, _ := args["endEntryId"].(string)
+		startLabel, startTruncated := shortHistoryEntryID(start)
+		endLabel, endTruncated := shortHistoryEntryID(end)
+		note := "read " + startLabel
+		if startLabel != endLabel {
+			note += "…" + endLabel
+		}
+		return note, startTruncated || endTruncated
+	default:
+		return "list", false
+	}
+}
+
+func boundHistoryQuery(query string) (string, bool) {
+	// Bound the scan before whitespace folding and redaction so an oversized
+	// live argument cannot make summary generation scan megabytes of text.
+	query, truncated := truncateUTF8Prefix(query, 4096)
+	query = strings.Join(strings.Fields(query), " ")
+	query = terminal.SanitizeStatusRow(redactCommand(query))
+	if len(query) <= historyQueryPreviewBytes {
+		return query, truncated
+	}
+	prefix, _ := truncateUTF8Prefix(query, historyQueryPreviewBytes-len("…"))
+	return prefix + "…", true
+}
+
+func shortHistoryEntryID(value string) (string, bool) {
+	if value == "" {
+		return "?", false
+	}
+	prefix, truncated := truncateUTF8Prefix(value, 64)
+	prefix = terminal.SanitizeStatusRow(prefix)
+	if prefix == "" {
+		return "?", truncated
+	}
+	short, cut := truncateUTF8Prefix(prefix, historyShortIDLength)
+	return short, truncated || cut
+}
+
+func truncateUTF8Prefix(text string, maxBytes int) (string, bool) {
+	if len(text) <= maxBytes {
+		return text, false
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut], true
 }
 
 func redactCommand(command string) string {
