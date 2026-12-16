@@ -49,8 +49,12 @@ func prepareOAuthStoreStage(file *os.File) error {
 	if err != nil {
 		return configErr("access", "cannot create a private MCP OAuth store DACL")
 	}
+	// An elevated Windows process can create a file owned by the built-in
+	// Administrators group. Protect the DACL and set the user as owner before
+	// the stage receives any secrets.
+	const accessInformation = windows.OWNER_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
 	if err := windows.SetNamedSecurityInfo(file.Name(), windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		accessInformation, user.User.Sid, nil, dacl, nil); err != nil {
 		return configErr("access", "cannot secure the MCP OAuth store stage")
 	}
 	info, err := file.Stat()
@@ -75,7 +79,13 @@ func privateOAuthDACL(file *os.File, directory bool) bool {
 		return false
 	}
 	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || !owner.Equals(user.User.Sid) {
+	if err != nil || owner == nil {
+		return false
+	}
+	// The directory can have Windows' default Administrators owner; the
+	// directory ACE checks below already trust that group. The grant file
+	// itself must still be owned by the current user.
+	if !owner.Equals(user.User.Sid) && !(directory && owner.IsWellKnown(windows.WinBuiltinAdministratorsSid)) {
 		return false
 	}
 	dacl, _, err := sd.DACL()
