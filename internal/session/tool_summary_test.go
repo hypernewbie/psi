@@ -62,6 +62,46 @@ func TestTimelineExtractsBoundedToolSummaryWithoutBodyCanary(t *testing.T) {
 	}
 }
 
+func TestTimelineExtractsReadSessionSummaryOnReopen(t *testing.T) {
+	root := t.TempDir()
+	cwd := filepath.Join(root, "work")
+	if err := os.MkdirAll(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := New(OpenOptions{Cwd: cwd, SessionDir: filepath.Join(root, "sessions"), Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := ToolCall{Type: "toolCall", ID: "history-call", Name: "read_session",
+		Arguments: map[string]any{"action": "search", "query": "needle in raw history"}}
+	if _, err := store.AppendMessage(AgentMessage{Role: "assistant", Assistant: &AssistantMessage{Role: "assistant",
+		Content: []ContentBlock{{Type: "toolCall", Call: &call}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(AgentMessage{Role: "toolResult", ToolResult: &ToolResultMessage{Role: "toolResult",
+		ToolCallID: call.ID, ToolName: call.Name, Content: []UserContentBlock{{Type: "text", Text: &TextContent{Type: "text", Text: "one match"}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenFile(store.File(), cwd, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *TranscriptItem
+	complete, err := reopened.Timeline(false, 0, func(item TranscriptItem) bool {
+		if item.Kind == KindTool && item.ToolName == "read_session" {
+			copy := item
+			found = &copy
+		}
+		return true
+	})
+	if err != nil || !complete || found == nil {
+		t.Fatalf("timeline complete=%v found=%+v err=%v", complete, found, err)
+	}
+	if !found.ToolSummary.Available || found.ToolSummary.Kind != "read_session" || found.ToolSummary.Note != `search "needle in raw history"` {
+		t.Fatalf("replayed read_session summary=%+v", found.ToolSummary)
+	}
+}
+
 // TestWebCardHistoryBounds protects the message-envelope display payload: the
 // bounded card reaches the timeline on fresh and reopened entries, an invalid
 // or oversized payload is ignored without changing the outcome, and the

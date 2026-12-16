@@ -52,6 +52,8 @@ func FormatToolRowWithDisplay(summary event.ToolSummary, name, state string, wid
 			body, bodyToken = summary.Path+summary.LineRange, TokenAccent
 		case "write", "edit":
 			body, bodyToken = summary.Path, TokenAccent
+		case "read_session":
+			body, bodyToken = summary.Note, TokenAccent
 		}
 		if summary.Truncated && body != "" && !strings.Contains(body, "…") {
 			body += "…"
@@ -103,7 +105,7 @@ func FormatToolRowWithDisplay(summary event.ToolSummary, name, state string, wid
 	if body != "" {
 		originalBody := body
 		if CellWidth(body) > bodyBudget {
-			if summary.Kind == "bash" || summary.Kind == "powershell" {
+			if summary.Kind == "bash" || summary.Kind == "powershell" || summary.Kind == "read_session" {
 				body = truncatePrefixPreview(body, bodyBudget)
 			} else {
 				body = truncateSuffixPreview(body, bodyBudget)
