@@ -188,52 +188,31 @@ func readConfigFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// LoadProjectConfigForDisplay returns user servers and effective full project
-// definitions from a checked read of the project's own .pi/mcp.json. Project
-// entries are for display only and must never be sent to Resolve or a manager.
-// Project read and parse failures are safe display warnings; user config
-// failures remain errors.
-func LoadProjectConfigForDisplay(userPath, projectRoot string) (*Config, []Server, []string, error) {
-	userRaw, err := readConfigFile(userPath)
+// UntrustedProjectStatus returns only display metadata, never executable
+// definitions or raw diagnostics. Partial overrides define no server of their
+// own and cannot affect the live user snapshot until the project is trusted.
+func UntrustedProjectStatus(projectRoot string) (rows []ServerStatus, hasWarnings bool, err error) {
+	data, present, err := readProjectDisplayFile(projectRoot)
+	if err != nil || !present {
+		return nil, false, err
+	}
+	entries, warnings, err := parseServers(data, "project")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, false, err
 	}
-	var userEntries []rawServer
-	var userWarnings []string
-	if userRaw != nil {
-		userEntries, userWarnings, err = parseServers(userRaw, "user")
-		if err != nil {
-			return nil, nil, nil, err
+	full := entries[:0]
+	for _, entry := range entries {
+		if !isPartialEntry(&entry) {
+			full = append(full, entry)
 		}
 	}
-	userServers, userValidationWarnings := resolveNamespaces(userEntries)
-	hasEntryWarnings := len(userWarnings)+len(userValidationWarnings) > 0
-	projectRaw, present, projectErr := readProjectDisplayFile(projectRoot)
-	var projectServers []Server
-	var warnings []string
-	if projectErr != nil {
-		warnings = append(warnings, "project configuration warning ("+ErrorClass(projectErr)+")")
-	} else if present {
-		projectEntries, projectWarnings, parseErr := parseServers(projectRaw, "project")
-		if parseErr != nil {
-			warnings = append(warnings, "project configuration warning ("+ErrorClass(parseErr)+")")
-		} else {
-			mergedEntries, mergeWarnings := mergeServers(userEntries, projectEntries, userWarnings, projectWarnings)
-			mergedServers, mergedValidationWarnings := resolveNamespaces(mergedEntries)
-			for _, server := range mergedServers {
-				if server.Source == "project" {
-					projectServers = append(projectServers, server)
-				}
-			}
-			if len(mergeWarnings)+len(mergedValidationWarnings) > 0 {
-				hasEntryWarnings = true
-			}
-		}
+	servers, invalid := resolveNamespaces(full)
+	for _, server := range servers {
+		rows = append(rows, ServerStatus{
+			Name: server.Name, Source: server.Source, Transport: string(server.Transport), State: "untrusted",
+		})
 	}
-	if hasEntryWarnings {
-		warnings = append(warnings, "configuration contains invalid entries")
-	}
-	return &Config{Servers: userServers}, projectServers, warnings, nil
+	return rows, len(warnings)+len(invalid) > 0, nil
 }
 
 func readProjectDisplayFile(projectRoot string) ([]byte, bool, error) {

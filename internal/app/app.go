@@ -481,8 +481,9 @@ Change it in /settings, or edit settings.json and run /reload. It is a settings 
 OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API key, or OPENAI_API_KEY. OpenAI Codex uses /login openai-codex and never falls back to an API key.
 A custom provider using openai-completions, openai-responses, or anthropic-messages may omit the API key; built-in openai and anthropic may omit it only on an explicit non-default baseUrl override. An omitted key sends no generated auth header. authHeader: true still requires a key; explicit headers still apply.
 Eligible built-in openai-codex, zai and opencode-go models show remaining quota in unused footer space. Codex shows primary ChatGPT quota; Go shows rolling (R), weekly (W), and monthly (M) percentages. Reads are best effort and back off after failures.
-MCP tools appear from $PI_AGENT_DIR/mcp.json and trusted .pi/mcp.json; this layer supports stdio and streamable HTTP. --no-mcp disables MCP.
-MCP list: psi mcp or psi mcp list checks saved servers and shows scope, transport, and health.
+MCP tools appear from <agentDir>/mcp.json (normally ~/.pi/agent/mcp.json) and trusted .pi/mcp.json; this layer supports stdio and streamable HTTP. --no-mcp disables MCP.
+MCP list: psi mcp or psi mcp list starts permitted servers to check health and shows scope and transport.
+Untrusted project servers are listed without starting them.
 MCP management: psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
                 psi mcp add --scope user|project --transport http <name> <url>
                 psi mcp remove --scope user|project <name>

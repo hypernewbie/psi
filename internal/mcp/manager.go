@@ -237,17 +237,12 @@ type Manager struct {
 
 	snapshot       atomic.Pointer[Snapshot]
 	snapshotChange chan struct{}
-	// loaded closes after the first accepted configuration read, even when
-	// that read failed. WaitSettled uses it to distinguish an empty snapshot
-	// from a configuration that has not loaded yet.
-	loaded     chan struct{}
-	loadedOnce sync.Once
-	reloads    chan reloadRequest
-	setupSlot  chan struct{}
-	callSlot   chan struct{}
-	callSeq    atomic.Uint64
-	pending    int
-	idle       *sync.Cond
+	reloads        chan reloadRequest
+	setupSlot      chan struct{}
+	callSlot       chan struct{}
+	callSeq        atomic.Uint64
+	pending        int
+	idle           *sync.Cond
 }
 
 // NewManager creates a manager. Call Start to schedule configuration loading.
@@ -260,7 +255,6 @@ func NewManager(opts Options) *Manager {
 		servers:        map[string]*serverState{},
 		input:          opts.Input,
 		snapshotChange: make(chan struct{}, 1),
-		loaded:         make(chan struct{}),
 		reloads:        make(chan reloadRequest, 1),
 		setupSlot:      make(chan struct{}, maxSetupWorkers),
 		callSlot:       make(chan struct{}, maxCallsPerManager),
@@ -376,7 +370,6 @@ func (m *Manager) applyReload(req reloadRequest) {
 	}
 	m.configLoaded = true
 	m.publishLocked()
-	m.loadedOnce.Do(func() { close(m.loaded) })
 }
 
 // prepareReloadResolutions re-resolves only unchanged connections that use
@@ -1194,7 +1187,7 @@ func (m *Manager) publishLocked() {
 		snap.Servers = append(snap.Servers, status)
 	}
 	m.snapshot.Store(snap)
-	// Coalesce notifications. Waiters read the snapshot before blocking and
+	// Coalesce notifications. The waiter reads the snapshot before blocking and
 	// again after each notification, so one token can represent many updates.
 	select {
 	case m.snapshotChange <- struct{}{}:
@@ -1209,17 +1202,14 @@ func (m *Manager) Snapshot() *Snapshot { return m.snapshot.Load() }
 // server to reach a terminal state: ready, failed, or disabled. It returns the
 // immutable snapshot that satisfied the check, or the latest snapshot with
 // false when ctx ends, the manager stops, or the wait is interrupted. Call
-// Start before WaitSettled; otherwise it waits until ctx ends.
+// Start before WaitSettled. Only one caller may wait at a time because
+// snapshot notifications are coalesced, not broadcast.
 func (m *Manager) WaitSettled(ctx context.Context) (*Snapshot, bool) {
-	select {
-	case <-m.loaded:
-	case <-ctx.Done():
-		return m.Snapshot(), false
-	case <-m.ctx.Done():
-		return m.Snapshot(), false
-	}
 	for {
 		snapshot := m.Snapshot()
+		if ctx.Err() != nil || m.ctx.Err() != nil {
+			return snapshot, false
+		}
 		if settledSnapshot(snapshot) {
 			return snapshot, true
 		}
@@ -1236,12 +1226,13 @@ func (m *Manager) WaitSettled(ctx context.Context) (*Snapshot, bool) {
 }
 
 func settledSnapshot(snapshot *Snapshot) bool {
-	if snapshot == nil {
+	if snapshot == nil || !snapshot.ConfigLoaded {
 		return false
 	}
 	for _, server := range snapshot.Servers {
 		switch server.State {
-		case serverStateConnecting, serverStateReconnecting, serverStateClosing:
+		case serverStateReady, serverStateFailed, serverStateDisabled:
+		default:
 			return false
 		}
 	}

@@ -11,9 +11,10 @@ psi reads two files:
 
 - `<agentDir>/mcp.json` for user servers. `agentDir` is normally
   `~/.pi/agent`.
-- `<sessionCwd>/.pi/mcp.json` for project servers. psi reads this file only
-  when the project is trusted. If startup skipped the trust prompt because
-  there were no protected resources, `/reload` does not activate new project
+- `<sessionCwd>/.pi/mcp.json` for project servers. psi uses this file for execution
+  only when the project is trusted. Listings can read it for display without trust.
+  If startup skipped the trust prompt because there were no protected
+  resources, `/reload` does not activate new project
   MCP entries. Approve the project and restart psi to use them.
 
 Project edits can save entries while a project is untrusted, but they do not
@@ -258,8 +259,8 @@ worker slot; time waiting for a slot is not included.
 An untrusted project entry is listed as `untrusted (not checked)`. psi reads
 its name, scope, and transport for display, but it does not resolve values or
 start the server. Trust the project in the interactive app to check those
-entries. The listing never prints commands, arguments, URLs, headers, or
-environment values.
+entries. A partial override does not create a listing of its own.
+The listing never prints commands, arguments, URLs, headers, or environment values.
 
 As in the interactive app, resolving a checked server's `env` and `headers`
 can run a whole-value `!command`. A project-sourced `!command` still needs the

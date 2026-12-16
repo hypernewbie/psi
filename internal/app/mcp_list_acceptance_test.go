@@ -10,6 +10,14 @@ import (
 	"testing"
 )
 
+func requireMCPHealthRow(t *testing.T, output, scope, name, transport, state string) {
+	t.Helper()
+	fields := strings.Fields(findMCPOutputRow(output, name))
+	if len(fields) < 4 || fields[0] != scope || fields[2] != transport || fields[3] != state {
+		t.Fatalf("want %s %s %s %s in listing:\n%s", scope, name, transport, state, output)
+	}
+}
+
 // TestActualAppMCPListHealthAndTrust runs the built binary so the health
 // check, child startup, and cleanup are verified outside the unit seam.
 func TestActualAppMCPListHealthAndTrust(t *testing.T) {
@@ -48,11 +56,8 @@ func TestActualAppMCPListHealthAndTrust(t *testing.T) {
 		"-test.run=^TestMCPManagementStdioFixture$", "--", "project server", filepath.ToSlash(marker))
 
 	untrusted := string(run("mcp", "list"))
-	for _, want := range []string{"demo", "ready", "project-demo", "untrusted", "project"} {
-		if !strings.Contains(untrusted, want) {
-			t.Fatalf("untrusted listing missing %q:\n%s", want, untrusted)
-		}
-	}
+	requireMCPHealthRow(t, untrusted, "user", "demo", "stdio", "ready")
+	requireMCPHealthRow(t, untrusted, "project", "project-demo", "stdio", "untrusted")
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("untrusted project server started: %v", err)
 	}
@@ -62,11 +67,8 @@ func TestActualAppMCPListHealthAndTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	trustedList := string(run("mcp"))
-	for _, want := range []string{"demo", "ready", "project-demo", "ready"} {
-		if !strings.Contains(trustedList, want) {
-			t.Fatalf("trusted listing missing %q:\n%s", want, trustedList)
-		}
-	}
+	requireMCPHealthRow(t, trustedList, "user", "demo", "stdio", "ready")
+	requireMCPHealthRow(t, trustedList, "project", "project-demo", "stdio", "ready")
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "started" {
 		t.Fatalf("trusted project server did not start: %v: %q", err, data)
 	}
@@ -124,11 +126,8 @@ func TestActualAppMCPListTrustBoundary(t *testing.T) {
 	}
 
 	untrusted := string(run("mcp", "list"))
-	for _, want := range []string{"project-stdio", "project-http", "untrusted (not checked)"} {
-		if !strings.Contains(untrusted, want) {
-			t.Fatalf("untrusted list missing %q:\n%s", want, untrusted)
-		}
-	}
+	requireMCPHealthRow(t, untrusted, "project", "project-stdio", "stdio", "untrusted")
+	requireMCPHealthRow(t, untrusted, "project", "project-http", "http", "untrusted")
 	for _, marker := range []string{stdioMarker, interpolationMarker, "mcp-interpolation-marker", "authorized"} {
 		if strings.Contains(untrusted, marker) {
 			t.Fatalf("untrusted list exposed %q:\n%s", marker, untrusted)
@@ -149,11 +148,8 @@ func TestActualAppMCPListTrustBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	trustedList := string(run("mcp"))
-	for _, want := range []string{"project-stdio", "project-http", "ready"} {
-		if !strings.Contains(trustedList, want) {
-			t.Fatalf("trusted list missing %q:\n%s", want, trustedList)
-		}
-	}
+	requireMCPHealthRow(t, trustedList, "project", "project-stdio", "stdio", "ready")
+	requireMCPHealthRow(t, trustedList, "project", "project-http", "http", "ready")
 	if data, err := os.ReadFile(stdioMarker); err != nil || string(data) != "started" {
 		t.Fatalf("trusted project stdio marker = %q, %v", data, err)
 	}

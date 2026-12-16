@@ -54,6 +54,11 @@ func TestManagerWaitSettledReportsReadyFailedAndDisabled(t *testing.T) {
 	if snapshot == nil || !snapshot.ConfigLoaded {
 		t.Fatalf("settled snapshot does not record its config read: %+v", snapshot)
 	}
+	// Cancellation must take precedence even when a terminal snapshot is available.
+	cancel()
+	if _, ok := manager.WaitSettled(ctx); ok {
+		t.Fatal("cancelled wait reported a successful health check")
+	}
 	statuses := map[string]ServerStatus{}
 	for _, status := range snapshot.Servers {
 		statuses[status.Name] = status
