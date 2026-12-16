@@ -542,6 +542,9 @@ func TestOAuthLogoutDoesNotResurrectAndKeepsSibling(t *testing.T) {
 
 func TestOAuthLogoutCorruptStoreAndMissingRevocation(t *testing.T) {
 	f := newOAuthRefreshFixture(t)
+	// Corrupt the contents without replacing the private file; otherwise
+	// Windows may refuse its inherited ACL before parsing the contents.
+	f.saveGrant(false)
 	if err := os.WriteFile(f.authPath, []byte("not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}

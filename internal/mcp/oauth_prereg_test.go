@@ -36,17 +36,16 @@ type oauthPreregFixture struct {
 	mu            sync.Mutex
 	authQuery     url.Values
 	tokenForm     url.Values
-	scopes        []string
 }
 
-func newOAuthPreregFixture(t *testing.T, scopes []string) *oauthPreregFixture {
+func newOAuthPreregFixture(t *testing.T, stateless bool) *oauthPreregFixture {
 	t.Helper()
-	f := &oauthPreregFixture{t: t, scopes: scopes}
+	f := &oauthPreregFixture{t: t}
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "oauth-prereg-fixture", Version: "1"}, nil)
 	mcpServer.AddTool(&sdk.Tool{Name: "test-tool", Description: "OAuth prereg fixture", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "preregistered"}}}, nil
 	})
-	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpServer }, nil)
+	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpServer }, &sdk.StreamableHTTPOptions{Stateless: stateless})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
@@ -163,9 +162,33 @@ func (f *oauthPreregFixture) login(t *testing.T) *Manager {
 	return manager
 }
 
+func TestOAuthLoginWithoutStandaloneSSE(t *testing.T) {
+	// A stateless SDK server returns 405 for GET /mcp, as required when
+	// the server does not offer a standalone SSE stream.
+	f := newOAuthPreregFixture(t, true)
+	f.writeConfig(`["read"]`)
+	manager := f.login(t)
+	snapshot := manager.Snapshot()
+	if len(snapshot.Servers) != 1 {
+		t.Fatal("expected one OAuth server")
+	}
+	status := snapshot.Servers[0]
+	if status.Auth != "ready" || !status.NotificationsUnavailable {
+		t.Fatalf("expected ready OAuth with no standalone notifications, got auth=%q notificationsUnavailable=%t", status.Auth, status.NotificationsUnavailable)
+	}
+	tool, ok := snapshot.Find("mcp__demo__test_tool")
+	if !ok {
+		t.Fatal("OAuth login did not publish the tool")
+	}
+	result := manager.Call(t.Context(), tool, tools.Invocation{Name: tool.Name})
+	if result.IsError || len(result.Content) != 1 || result.Content[0].Type != "text" || result.Content[0].Text != "preregistered" {
+		t.Fatal("published OAuth tool did not return the fixture result")
+	}
+}
+
 func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 	t.Run("explicit", func(t *testing.T) {
-		f := newOAuthPreregFixture(t, nil)
+		f := newOAuthPreregFixture(t, false)
 		f.writeConfig(`["read","write"]`)
 		manager := f.login(t)
 		snapshot := manager.Snapshot()
@@ -219,7 +242,7 @@ func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 	})
 
 	t.Run("empty", func(t *testing.T) {
-		f := newOAuthPreregFixture(t, nil)
+		f := newOAuthPreregFixture(t, false)
 		f.writeConfig(`[]`)
 		manager := f.login(t)
 		if _, ok := manager.Snapshot().Find("mcp__demo__test_tool"); !ok {
@@ -237,7 +260,7 @@ func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 	})
 
 	t.Run("absent", func(t *testing.T) {
-		f := newOAuthPreregFixture(t, nil)
+		f := newOAuthPreregFixture(t, false)
 		f.writeConfig("")
 		manager := f.login(t)
 		if _, ok := manager.Snapshot().Find("mcp__demo__test_tool"); !ok {

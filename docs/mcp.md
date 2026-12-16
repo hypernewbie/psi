@@ -157,9 +157,13 @@ OAuth grants are stored in `<agentDir>/mcp-auth.json`. This is a separate
 plaintext file, not provider `auth.json`. It is versioned, bounded, keyed by
 server name, and bound to the exact user resource URL, client identity,
 requested scope policy, redirect policy, issuer, and token endpoints. The
-directory and file must be private (owner-only on Unix; a private DACL on
-Windows). psi refuses a symlinked parent or target, permissive access, a
-corrupt or oversized store, and an unexpected change without overwriting it.
+directory and file must be private. On Unix, access is owner-only. On
+Windows, the directory owner may be the current user or the built-in
+Administrators group, and the DACL may grant access only to the current
+user, SYSTEM, and Administrators. The grant file must be owned by the
+current user and its DACL may grant access only to that user. psi refuses
+a symlinked parent or target, permissive access, a corrupt or oversized
+store, and an unexpected change without overwriting it.
 The grant includes an access token, an optional refresh token, expiry, granted
 scope, and the validated revocation metadata. A DCR secret, if issued, is
 stored with the grant. A preregistered secret is resolved from configuration,

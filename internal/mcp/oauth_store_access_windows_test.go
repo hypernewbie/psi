@@ -16,7 +16,13 @@ func setOAuthUnsafeDACL(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")(A;;FA;;;WD)")
+	// Make the owner valid so the Everyone ACE is the reason for rejection.
+	setOAuthTestDACL(t, path, "D:P(A;;FA;;;"+user.User.Sid.String()+")(A;;FA;;;WD)", user.User.Sid)
+}
+
+func setOAuthTestDACL(t *testing.T, path, sddl string, owner *windows.SID) {
+	t.Helper()
+	descriptor, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,10 +30,53 @@ func setOAuthUnsafeDACL(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var accessInformation windows.SECURITY_INFORMATION = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	if owner != nil {
+		accessInformation |= windows.OWNER_SECURITY_INFORMATION
+	}
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		accessInformation, owner, nil, dacl, nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestOAuthStoreWindowsDefaultOwner(t *testing.T) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("private directory", func(t *testing.T) {
+		directory := t.TempDir()
+		// Keep the Windows default owner, which can be the Administrators
+		// group. Grant access only to SYSTEM (SY), Administrators (BA),
+		// and the current user, independent of the temp parent's ACL.
+		setOAuthTestDACL(t, directory, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;"+user.User.Sid.String()+")", nil)
+		info, err := os.Stat(directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkOAuthStoreDirectory(directory, info); err != nil {
+			t.Fatalf("private directory with the Windows default owner: %v", err)
+		}
+	})
+	t.Run("staging file becomes user-owned", func(t *testing.T) {
+		stage, err := os.CreateTemp(t.TempDir(), ".oauth-stage-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stage.Close()
+		if err := prepareOAuthStoreStage(stage); err != nil {
+			t.Fatalf("secure stage with the Windows default owner: %v", err)
+		}
+		descriptor, err := windows.GetSecurityInfo(windows.Handle(stage.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, _, err := descriptor.Owner()
+		if err != nil || owner == nil || !owner.Equals(user.User.Sid) {
+			t.Fatal("secured stage was not owned by the current user")
+		}
+	})
 }
 
 func TestOAuthStoreDACLProtection(t *testing.T) {
