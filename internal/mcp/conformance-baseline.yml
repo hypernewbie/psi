@@ -1,0 +1,6 @@
+# @modelcontextprotocol/conformance@0.1.16, client auth suite only.
+client:
+  # Psi uses DCR or a preregistered client, not Client ID Metadata Documents.
+  - auth/basic-cimd
+  # Only an explicit login starts consent. A tool call is never replayed.
+  - auth/scope-step-up
