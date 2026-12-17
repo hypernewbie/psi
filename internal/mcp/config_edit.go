@@ -285,15 +285,9 @@ func readEditTarget(path string, inspectAccess bool) (configEditTarget, error) {
 			return configEditTarget{}, configAccessError()
 		}
 	}
-	target.data, err = readBounded(file, maxConfigBytes)
+	target.data, err = readConfigData(file)
 	if err != nil {
-		if ErrorClass(err) == "limit" {
-			return configEditTarget{}, err
-		}
-		return configEditTarget{}, configErr("io", "cannot read MCP config")
-	}
-	if len(target.data) == 0 {
-		return configEditTarget{}, configErr("json", "MCP config is empty")
+		return configEditTarget{}, err
 	}
 	return target, nil
 }

@@ -16,6 +16,7 @@ import (
 )
 
 const mcpManagementUsage = `usage:
+  psi mcp, psi mcp list                 Check saved servers and show their status
   psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
   psi mcp add --scope user|project --transport http <name> <url>
   psi mcp remove --scope user|project <name>
@@ -40,16 +41,25 @@ type mcpManagementResult struct {
 	err     error
 }
 
-func isMCPManagementCommand(args []string) bool {
-	return len(args) >= 2 && args[0] == "mcp" && (args[1] == "add" || args[1] == "remove")
-}
-
-// runMCPManagementCLI handles standalone management before session and provider
-// startup. Values are written as configuration only; no server is started.
-func runMCPManagementCLI(args []string, cwd, agentDir string) (bool, error) {
-	if !isMCPManagementCommand(args) {
+// Handle only standalone MCP commands. Other input remains a prompt or flag.
+func runMCPCLI(args []string, version string, out io.Writer) (bool, error) {
+	if len(args) == 0 || args[0] != "mcp" {
 		return false, nil
 	}
+	list := len(args) == 1 || (len(args) == 2 && args[1] == "list")
+	if !list && args[1] != "add" && args[1] != "remove" {
+		return false, nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return true, err
+	}
+	agentDir := session.AgentDir()
+	if list {
+		return true, runMCPListCLI(cwd, agentDir, version, out)
+	}
+
+	// Add and remove only edit configuration; neither starts a server.
 	subcommand := args[1]
 	parsed, err := parseMCPManagementFlags(args[2:])
 	if err != nil {
@@ -84,13 +94,13 @@ func runMCPManagementCLI(args []string, cwd, agentDir string) (bool, error) {
 		if err := mcp.AddServer(context.Background(), path, server); err != nil {
 			return true, err
 		}
-		fmt.Printf("Saved MCP server %s in %s scope.\n", server.Name, parsed.scope)
+		fmt.Fprintf(out, "Saved MCP server %s in %s scope.\n", server.Name, parsed.scope)
 	case "remove":
 		name := parsed.position[0]
 		if err := mcp.RemoveServer(context.Background(), path, name); err != nil {
 			return true, err
 		}
-		fmt.Printf("Removed MCP server %s from %s scope.\n", name, parsed.scope)
+		fmt.Fprintf(out, "Removed MCP server %s from %s scope.\n", name, parsed.scope)
 	}
 	return true, nil
 }
@@ -191,17 +201,6 @@ func ensureMCPManagementParent(scope, cwd, agentDir string) error {
 		}
 	}
 	return mcp.EnsureConfigDirectory(dir)
-}
-
-func cliMCPManagement(args []string) (bool, error) {
-	if !isMCPManagementCommand(args) {
-		return false, nil
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return true, err
-	}
-	return runMCPManagementCLI(args, cwd, session.AgentDir())
 }
 
 func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {

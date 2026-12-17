@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/hypernewbie/psi/internal/secretmem"
 	"github.com/hypernewbie/psi/internal/shellutil"
 )
 
@@ -188,13 +190,150 @@ func readConfigFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-func readBounded(r io.Reader, limit int) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+// DisplayRows uses saved definitions only until the manager publishes its
+// first read. Even an empty live snapshot is authoritative for permitted servers.
+// Callers must treat the returned rows as read-only: they can alias the snapshot.
+func DisplayRows(input Input, snapshot *Snapshot) ([]ServerStatus, []string, error) {
+	rows := snapshot.Servers
+	invalid := len(snapshot.Warnings) > 0
+	if !snapshot.ConfigLoaded {
+		cfg, err := LoadConfig(input.UserPath, input.ProjectPath, input.ProjectTrusted)
+		if err != nil {
+			return nil, nil, err
+		}
+		invalid = len(cfg.Warnings) > 0
+		rows = make([]ServerStatus, len(cfg.Servers))
+		for i := range cfg.Servers {
+			rows[i] = cfg.Servers[i].status("configured")
+		}
+	}
+	var warnings []string
+	if !input.ProjectTrusted {
+		project, badEntries, err := untrustedProjectStatus(input.Cwd)
+		if err != nil {
+			warnings = append(warnings, "project configuration warning ("+ErrorClass(err)+")")
+		} else if len(project) > 0 {
+			// Never append into the manager's immutable snapshot.
+			rows = slices.Concat(rows, project)
+		}
+		invalid = invalid || badEntries
+	}
+	// Raw parser warnings can quote arbitrary input, including header names.
+	if invalid {
+		warnings = append(warnings, "configuration contains invalid entries")
+	}
+	return rows, warnings, nil
+}
+
+// Return only display metadata, never executable definitions. A partial
+// override cannot affect a user server until the project is trusted.
+func untrustedProjectStatus(projectRoot string) ([]ServerStatus, bool, error) {
+	data, err := readProjectDisplayFile(projectRoot)
+	if err != nil || data == nil {
+		return nil, false, err
+	}
+	// JSON decoding makes separate string copies; retire the source buffer.
+	defer secretmem.Wipe(data)
+	entries, warnings, err := parseServers(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), "project")
 	if err != nil {
+		return nil, false, err
+	}
+	full := slices.DeleteFunc(entries, func(entry rawServer) bool { return isPartialEntry(&entry) })
+	servers, invalid := resolveNamespaces(full)
+	rows := make([]ServerStatus, len(servers))
+	for i := range servers {
+		rows[i] = servers[i].status(StateUntrusted)
+	}
+	return rows, len(warnings)+len(invalid) > 0, nil
+}
+
+// Pin both the project directory and its .pi child. os.Root confines paths
+// but permits relative symlinks within a root; reject those as well.
+func openDisplayDir(parent *os.Root, name string) (*os.Root, error) {
+	lstat, open := os.Lstat, os.OpenRoot
+	if parent != nil {
+		lstat, open = parent.Lstat, parent.OpenRoot
+	}
+	before, err := lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
+		return nil, configErr("io", "project directory is not a regular directory")
+	}
+	root, err := open(name)
+	if err != nil {
+		return nil, configErr("io", "cannot open project directory")
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(before, opened) {
+		root.Close()
+		return nil, configErr("io", "project directory changed while opening")
+	}
+	return root, nil
+}
+
+// readProjectDisplayFile transfers the checked bytes to its caller for wiping.
+func readProjectDisplayFile(projectRoot string) ([]byte, error) {
+	if projectRoot == "" {
+		return nil, nil
+	}
+	absolute, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return nil, configErr("io", "cannot resolve project directory")
+	}
+	root, err := openDisplayDir(nil, absolute)
+	if err != nil || root == nil {
 		return nil, err
 	}
-	if len(data) > limit {
-		return nil, errLimit("MCP config file")
+	defer root.Close()
+	pi, err := openDisplayDir(root, ".pi")
+	if err != nil || pi == nil {
+		return nil, err
+	}
+	defer pi.Close()
+	before, err := pi.Lstat("mcp.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || !before.Mode().IsRegular() || before.Size() < 0 {
+		return nil, configErr("io", "project MCP config is not a regular file")
+	}
+	file, err := pi.OpenFile("mcp.json", projectConfigReadFlags, 0)
+	if err != nil {
+		return nil, configErr("io", "cannot open project MCP config")
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
+		return nil, configErr("io", "project MCP config changed while opening")
+	}
+	return readConfigData(file)
+}
+
+// readConfigData borrows the open file and transfers its bytes to the caller.
+func readConfigData(file *os.File) ([]byte, error) {
+	data, err := readBounded(file, maxConfigBytes)
+	if err != nil {
+		if ErrorClass(err) == "limit" {
+			return nil, err
+		}
+		return nil, configErr("io", "cannot read MCP config")
+	}
+	if len(data) == 0 {
+		return nil, configErr("json", "MCP config is empty")
+	}
+	return data, nil
+}
+
+func readBounded(r io.Reader, limit int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err == nil && len(data) > limit {
+		err = errLimit("MCP config file")
+	}
+	if err != nil {
+		secretmem.Wipe(data)
+		return nil, err
 	}
 	return data, nil
 }

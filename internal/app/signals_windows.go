@@ -28,3 +28,9 @@ func resumeSignal() os.Signal { return os.Interrupt }
 func stopSelf() error {
 	return fmt.Errorf("suspend unavailable on Windows")
 }
+
+// cliSignals lists the signals a one-shot command handles so MCP children
+// are stopped before the process exits. Windows delivers only interrupts.
+func cliSignals() []os.Signal {
+	return []os.Signal{os.Interrupt}
+}

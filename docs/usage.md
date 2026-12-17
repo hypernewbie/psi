@@ -285,9 +285,11 @@ request can proceed before they are ready. Use `/mcp` to check status, or
 `/mcp add` and `/mcp remove` to manage entries in the user or project scope.
 Stdio arguments are entered separately; HTTP entries use a URL. Saving applies
 the change without requiring `/reload`. An untrusted project edit saves but
-does not activate the server or grant trust. The CLI forms `psi mcp add` and
-`psi mcp remove` edit files without connecting to a server. `--no-mcp` disables
-the client for one run. See [MCP servers](mcp.md).
+does not activate the server or grant trust. `psi mcp` or `psi mcp list`
+checks the saved servers outside the app. It starts enabled servers to report
+health, but lists untrusted project entries without starting them. The CLI
+forms `psi mcp add` and `psi mcp remove` edit files without connecting.
+`--no-mcp` disables the client for one run. See [MCP servers](mcp.md).
 
 ## Adjust the terminal
 

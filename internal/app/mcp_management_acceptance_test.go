@@ -155,6 +155,10 @@ func TestActualAppMCPManagementStdio(t *testing.T) {
 	q := startManagementPTY(t, home, work, agentDir, tmp, appArgs...)
 	q.prompt()
 	managementTurn(t, q, provider.requests, true)
+	q.write("/mcp\r")
+	q.waitScreenMatch("live MCP status", func(screen string) bool {
+		return strings.Contains(strings.Join(strings.Fields(screen), " "), "user demo stdio ready")
+	})
 	panelRemoveMCP(t, q, "user", "demo")
 	q.write("/mcp\r")
 	q.waitScreen("mcp: no servers configured")

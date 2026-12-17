@@ -28,3 +28,10 @@ func resumeSignal() os.Signal { return syscall.SIGCONT }
 func stopSelf() error {
 	return syscall.Kill(os.Getpid(), syscall.SIGSTOP)
 }
+
+// cliSignals lists the signals a one-shot command handles so MCP children
+// are stopped before the process exits. Resize and suspend signals do not
+// apply outside the interactive loop.
+func cliSignals() []os.Signal {
+	return []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
+}

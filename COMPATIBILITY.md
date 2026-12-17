@@ -79,8 +79,10 @@ psi reads `~/.pi/agent/mcp.json` and, for a trusted project, `.pi/mcp.json`.
 It supports stdio and streamable HTTP, Pi tool names and schemas, direct
 `codemode` declaration, `direct`/`deferred`/`hidden` exposure, `toolExposure`,
 `${NAME}` and whole-value `!command` interpolation in `env`/`headers`. It
-supports `psi mcp add/remove` for user and project scopes and `/mcp add/remove`
-in the interactive panel; project edits do not grant trust. `--no-mcp` disables
+supports `psi mcp` / `psi mcp list` health checks, `psi mcp add/remove` for
+user and project scopes, and `/mcp add/remove` in the interactive panel;
+project edits do not grant trust. An untrusted project server is listed as
+`untrusted (not checked)` and is never started. `--no-mcp` disables
 the client for one run.
 
 This is not a full MCP host. Legacy SSE, OAuth, prompts, resources, resource
