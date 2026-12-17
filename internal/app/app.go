@@ -496,7 +496,7 @@ Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --mode
 }
 
 func Run(args []string, version string) error {
-	if handled, err := cliMCPManagement(args, version); handled {
+	if handled, err := runMCPCLI(args, version, os.Stdout); handled {
 		return err
 	}
 	o, _, err := Parse(args)
@@ -3833,7 +3833,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			case result.session != r.store.Header().ID || result.cwd != r.store.Cwd() || result.manager != r.mcpManager():
 				notice(terminal.NoticeInfo, "Saved, not activated: the session changed before the edit completed.")
 			default:
-				if result.scope == "project" && !r.projectMCPTrusted() {
+				if result.scope == "project" && !r.projectTrust.allowsMCP() {
 					notice(terminal.NoticeInfo, "Saved, not activated: this project is not trusted.")
 				} else {
 					if result.remove {

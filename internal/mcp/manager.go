@@ -80,6 +80,17 @@ type ServerStatus struct {
 	NotificationsUnavailable bool
 }
 
+// StateUntrusted marks a display-only definition with no live tool counts,
+// regardless of the project's enabled flag.
+const StateUntrusted = "untrusted"
+
+func (s *Server) status(state string) ServerStatus {
+	if !s.Enabled && state != StateUntrusted {
+		state = serverStateDisabled
+	}
+	return ServerStatus{Name: s.Name, Source: s.Source, Transport: string(s.Transport), State: state}
+}
+
 // Snapshot is an immutable per-request view of declarations and routes.
 type Snapshot struct {
 	Revision uint64
@@ -1161,19 +1172,11 @@ func (m *Manager) publishLocked() {
 		if state == nil {
 			continue
 		}
-		status := ServerStatus{
-			Name:                     state.cfg.Name,
-			Source:                   state.cfg.Source,
-			Transport:                string(state.cfg.Transport),
-			State:                    state.status,
-			Discovered:               len(state.catalog),
-			ErrorClass:               state.errClass,
-			RefreshWarning:           state.refreshWarning,
-			NotificationsUnavailable: state.listenerUnavailable,
-		}
-		if !state.cfg.Enabled {
-			status.State = serverStateDisabled
-		}
+		status := state.cfg.status(state.status)
+		status.Discovered = len(state.catalog)
+		status.ErrorClass = state.errClass
+		status.RefreshWarning = state.refreshWarning
+		status.NotificationsUnavailable = state.listenerUnavailable
 		for _, tool := range state.catalog {
 			if declared(tool) {
 				if nameCounts[tool.Name] > 1 {

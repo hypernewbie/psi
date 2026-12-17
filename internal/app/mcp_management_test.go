@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,14 +24,11 @@ func TestMCPManagementHelpIsVisible(t *testing.T) {
 }
 
 func TestMCPManagementCLIAddRemove(t *testing.T) {
-	dir := t.TempDir()
-	agentDir := filepath.Join(dir, "agent")
-	cwd := filepath.Join(dir, "project")
-	if err := os.Mkdir(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	agentDir := t.TempDir()
+	t.Chdir(t.TempDir())
+	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
 	args := []string{"mcp", "add", "--scope", "user", "--transport", "stdio", "--name=-demo", "--", "/fixture/server", "--literal", "two words"}
-	handled, err := runMCPManagementCLI(args, cwd, agentDir)
+	handled, err := runMCPCLI(args, "test", io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("add handled=%v err=%v", handled, err)
 	}
@@ -42,7 +40,7 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	if len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-demo" || cfg.Servers[0].Command != "/fixture/server" || len(cfg.Servers[0].Args) != 2 || cfg.Servers[0].Args[0] != "--literal" || cfg.Servers[0].Args[1] != "two words" {
 		t.Fatalf("saved server = %+v", cfg.Servers)
 	}
-	handled, err = runMCPManagementCLI([]string{"mcp", "remove", "--scope=user", "--name=-demo"}, cwd, agentDir)
+	handled, err = runMCPCLI([]string{"mcp", "remove", "--scope=user", "--name=-demo"}, "test", io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("remove handled=%v err=%v", handled, err)
 	}
@@ -54,7 +52,7 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 		t.Fatalf("servers after remove = %+v", cfg.Servers)
 	}
 	const endpoint = "https://example.test/mcp"
-	handled, err = runMCPManagementCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--name=-http", endpoint}, cwd, agentDir)
+	handled, err = runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--name=-http", endpoint}, "test", io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("HTTP add handled=%v err=%v", handled, err)
 	}
@@ -66,6 +64,9 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 
 func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 	const privateArgument = "fixture-private-value"
+	t.Chdir(t.TempDir())
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
 	for _, args := range [][]string{
 		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo"},
 		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo", "--no-mcp"},
@@ -75,8 +76,7 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 		{"mcp", "remove", "--scope", "user", "--name=demo", "other"},
 		{"mcp", "add", "--scope=", "--scope=user", "--transport", "stdio", "demo", "--", "fixture"},
 	} {
-		agentDir := filepath.Join(t.TempDir(), "agent")
-		handled, err := runMCPManagementCLI(args, t.TempDir(), agentDir)
+		handled, err := runMCPCLI(args, "test", io.Discard)
 		if !handled || err == nil || !strings.Contains(err.Error(), mcpManagementUsage) {
 			t.Errorf("args %q: handled=%v err=%v, want usage error", args, handled, err)
 		}
@@ -86,9 +86,6 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 		if _, err := os.Stat(agentDir); !os.IsNotExist(err) {
 			t.Errorf("invalid invocation touched the agent directory: %v", err)
 		}
-	}
-	if handled, err := runMCPManagementCLI([]string{"--", "mcp", "add"}, t.TempDir(), t.TempDir()); handled || err != nil {
-		t.Fatalf("prompt escape handled=%v err=%v", handled, err)
 	}
 }
 

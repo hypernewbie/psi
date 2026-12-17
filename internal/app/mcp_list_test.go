@@ -20,6 +20,14 @@ import (
 	"github.com/hypernewbie/psi/internal/mcp"
 )
 
+func mcpListServer() *sdk.Server {
+	server := sdk.NewServer(&sdk.Implementation{Name: "list-fixture", Version: "1"}, nil)
+	server.AddTool(&sdk.Tool{Name: "echo", Description: "Echo", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "ok"}}}, nil
+	})
+	return server
+}
+
 func TestMCPListStdioFixture(t *testing.T) {
 	if os.Getenv("PSI_MCP_LIST_HELPER") != "1" {
 		return
@@ -30,48 +38,17 @@ func TestMCPListStdioFixture(t *testing.T) {
 		}
 	}
 	if stderr := os.Getenv("PSI_MCP_LIST_STDERR"); stderr != "" {
-		_, _ = fmt.Fprintln(os.Stderr, stderr)
+		fmt.Fprintln(os.Stderr, stderr)
 	}
-	server := sdk.NewServer(&sdk.Implementation{Name: "list-stdio-fixture", Version: "1"}, nil)
-	server.AddTool(&sdk.Tool{Name: "echo", Description: "Echo", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "ok"}}}, nil
-	})
-	if err := server.Run(context.Background(), &sdk.StdioTransport{}); err != nil {
+	if err := mcpListServer().Run(context.Background(), &sdk.StdioTransport{}); err != nil {
 		os.Exit(1)
 	}
 	os.Exit(0)
 }
 
-func writeMCPListConfig(t *testing.T, path string, servers map[string]any) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(map[string]any{"mcpServers": servers})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func findMCPOutputRow(text, name string) string {
-	for _, line := range strings.Split(text, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 1 && fields[1] == name {
-			return line
-		}
-	}
-	return ""
-}
-
 func mcpListHTTPServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
-	server := sdk.NewServer(&sdk.Implementation{Name: "list-fixture", Version: "1"}, nil)
-	server.AddTool(&sdk.Tool{Name: "echo", Description: "Echo", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "ok"}}}, nil
-	})
+	server := mcpListServer()
 	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil)
 	var requests atomic.Int32
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,202 +59,140 @@ func mcpListHTTPServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	return httpServer, &requests
 }
 
-func TestMCPListCLIReportsHealthWithoutValues(t *testing.T) {
-	base := t.TempDir()
-	agentDir := filepath.Join(base, "agent")
-	cwd := filepath.Join(base, "work")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
+func writeMCPListConfig(t *testing.T, path string, servers map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
 		t.Fatal(err)
 	}
-	httpServer, requests := mcpListHTTPServer(t)
-	const urlSecret = "list-url-secret"
-	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
-		"healthy": map[string]any{"url": httpServer.URL + "?token=" + urlSecret, "timeout": 5},
-		"broken":  map[string]any{"command": filepath.Join(base, "missing-mcp-command"), "args": []string{"argument-secret"}, "timeout": 5},
-		"off":     map[string]any{"command": filepath.Join(base, "disabled-mcp-command"), "enabled": false},
-	})
+	writeAppFile(t, path, string(data))
+}
 
-	var out bytes.Buffer
-	if err := runMCPListCLI(cwd, agentDir, "test", &out); err != nil {
-		t.Fatalf("list failed: %v\n%s", err, out.String())
-	}
-	text := out.String()
-	for name, state := range map[string]string{"healthy": "ready", "broken": "failed", "off": "disabled"} {
-		row := findMCPOutputRow(text, name)
-		fields := strings.Fields(row)
-		if len(fields) < 4 || fields[0] != "user" || fields[3] != state {
-			t.Errorf("row for %q = %q, want state %q", name, row, state)
+// Names alone are ambiguous when the project defines a user server's name.
+func requireMCPHealthRow(t *testing.T, output, scope, name, transport, state string) string {
+	t.Helper()
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 4 && fields[0] == scope && fields[1] == name && fields[2] == transport && fields[3] == state {
+			return line
 		}
 	}
-	if requests.Load() == 0 {
-		t.Error("health check did not contact the reachable server")
-	}
-	for _, secret := range []string{urlSecret, "argument-secret", "missing-mcp-command", "disabled-mcp-command"} {
-		if strings.Contains(text, secret) {
-			t.Errorf("listing exposed %q:\n%s", secret, text)
-		}
+	t.Fatalf("want %s %s %s %s in listing:\n%s", scope, name, transport, state, output)
+	return ""
+}
+
+func startSettledMCP(t *testing.T, r *runtime) {
+	t.Helper()
+	r.startMCP()
+	t.Cleanup(func() {
+		r.stopMCP()
+		r.mcpAccount.wg.Wait()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if snapshot, ok := r.mcpManager().WaitSettled(ctx); !ok {
+		t.Fatalf("manager did not settle: %+v", snapshot)
 	}
 }
 
-func TestMCPListOutputsSanitizeConfigAndStderr(t *testing.T) {
-	base := t.TempDir()
-	agentDir := filepath.Join(base, "agent")
-	cwd := filepath.Join(base, "work")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
+func mcpCommandOutput(t *testing.T, r *runtime) string {
+	t.Helper()
+	var out bytes.Buffer
+	if _, err := r.handleMCPCommand("", &out); err != nil {
 		t.Fatal(err)
 	}
-	httpServer, _ := mcpListHTTPServer(t)
-	const (
-		urlSentinel       = "url-sentinel-value"
-		argumentSentinel  = "argument-sentinel-value"
-		environmentSecret = "environment-sentinel-value"
-		headerSentinel    = "header-sentinel-value"
-		stderrSentinel    = "stderr-sentinel-value"
-		commandSentinel   = "command-sentinel-value"
-		nameSentinel      = "invalid-name-sentinel!"
-		fieldSentinel     = "invalid-field-sentinel-value"
-	)
-	// The server starts in the fixture workspace, not the test runner's cwd.
+	return out.String()
+}
+
+func TestMCPListCLIReportsHealthWithoutValues(t *testing.T) {
+	r := testRuntime(t)
+	r.projectTrust = projectTrusted
+	httpServer, requests := mcpListHTTPServer(t)
 	fixture, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stderrMarker := filepath.Join(base, "stderr-server-started")
-	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
+	marker := filepath.Join(t.TempDir(), "stderr-server-started")
+	writeMCPListConfig(t, r.mcpInput().UserPath, map[string]any{
 		"healthy": map[string]any{
-			"url":     httpServer.URL + "?token=" + urlSentinel,
-			"timeout": 5,
-			"headers": map[string]string{"X-Token": headerSentinel},
+			"url":     httpServer.URL + "?token=url-sentinel",
+			"headers": map[string]string{"X-Token": "header-sentinel"},
 		},
 		"broken": map[string]any{
-			"command": filepath.Join(base, commandSentinel),
-			"args":    []string{argumentSentinel},
-			"env":     map[string]string{"TOKEN": environmentSecret},
-			"timeout": 5,
+			"command": filepath.Join(t.TempDir(), "command-sentinel"),
+			"args":    []string{"argument-sentinel"},
+			"env":     map[string]string{"TOKEN": "environment-sentinel"},
 		},
-		"off": map[string]any{"command": commandSentinel, "enabled": false},
+		"off": map[string]any{"command": "disabled-sentinel", "enabled": false},
 		"stderr": map[string]any{
 			"command": fixture,
 			"args":    []string{"-test.run=^TestMCPListStdioFixture$"},
-			"env":     map[string]string{"PSI_MCP_LIST_HELPER": "1", "PSI_MCP_LIST_MARKER": stderrMarker, "PSI_MCP_LIST_STDERR": stderrSentinel},
-			"timeout": 5,
+			"env":     map[string]string{"PSI_MCP_LIST_HELPER": "1", "PSI_MCP_LIST_MARKER": marker, "PSI_MCP_LIST_STDERR": "stderr-sentinel"},
 		},
-		nameSentinel: map[string]any{"command": commandSentinel},
-		"bad-field":  map[string]any{"command": commandSentinel, "exposure": fieldSentinel},
+		"invalid-name-sentinel!": map[string]any{"command": "fixture"},
+		"bad-field":              map[string]any{"command": "fixture", "exposure": "field-sentinel"},
 	})
-	var cliOutput bytes.Buffer
-	if err := runMCPListCLI(cwd, agentDir, "test", &cliOutput); err != nil {
-		t.Fatalf("CLI listing failed: %v\n%s", err, cliOutput.String())
+	var cli bytes.Buffer
+	if err := runMCPListCLI(r.store.Cwd(), r.agentDir, "test", &cli); err != nil {
+		t.Fatalf("CLI listing failed: %v\n%s", err, cli.String())
 	}
-	if row := findMCPOutputRow(cliOutput.String(), "stderr"); !strings.Contains(row, "ready") {
-		t.Fatalf("stderr fixture row = %q", row)
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "started" || requests.Load() == 0 {
+		t.Fatalf("expected both stdio and HTTP probes: marker=%q err=%v requests=%d", data, err, requests.Load())
 	}
-	if data, err := os.ReadFile(stderrMarker); err != nil || string(data) != "started" {
-		t.Fatalf("stderr fixture did not start: %v: %q", err, data)
-	}
-
-	r := testRuntimeWithCwd(t, cwd)
-	r.agentDir = agentDir
-	r.projectTrust = projectTrusted
-	manager := mcp.NewManager(mcp.Options{Input: r.mcpInput()})
-	manager.Start()
-	r.mcpAccount = &mcpAccount{current: manager}
-	t.Cleanup(func() {
-		manager.Stop()
-		manager.Wait()
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if snapshot, settled := manager.WaitSettled(ctx); !settled || snapshot == nil {
-		t.Fatalf("interactive manager did not settle: %+v", snapshot)
-	}
-	var panelOutput bytes.Buffer
-	if _, err := r.handleMCPCommand("", &panelOutput); err != nil {
-		t.Fatal(err)
-	}
-	for _, output := range []string{cliOutput.String(), panelOutput.String()} {
-		if !strings.Contains(findMCPOutputRow(output, "healthy"), "ready") || !strings.Contains(output, "configuration contains invalid entries") {
-			t.Fatalf("expected a healthy HTTP server beside a safe diagnostic: %q", output)
-		}
-	}
-	combined := cliOutput.String() + panelOutput.String()
-	for _, sentinel := range []string{urlSentinel, argumentSentinel, environmentSecret, headerSentinel, stderrSentinel, commandSentinel, nameSentinel, fieldSentinel} {
-		if strings.Contains(combined, sentinel) {
-			t.Errorf("MCP output exposed %q:\n%s", sentinel, combined)
+	startSettledMCP(t, r)
+	for _, output := range []string{cli.String(), mcpCommandOutput(t, r)} {
+		healthy := requireMCPHealthRow(t, output, "user", "healthy", "http", "ready")
+		requireMCPHealthRow(t, output, "user", "broken", "stdio", "failed")
+		requireMCPHealthRow(t, output, "user", "off", "stdio", "disabled")
+		requireMCPHealthRow(t, output, "user", "stderr", "stdio", "ready")
+		if !strings.Contains(healthy, "1 discovered, 1 exposed") || !strings.Contains(output, "configuration contains invalid entries") || strings.Contains(output, "sentinel") {
+			t.Fatalf("expected counts and a safe diagnostic without config values or stderr:\n%s", output)
 		}
 	}
 }
 
-func TestMCPListCLIShowsUntrustedProjectWithoutStartingIt(t *testing.T) {
-	base := t.TempDir()
-	agentDir := filepath.Join(base, "agent")
-	cwd := filepath.Join(base, "work")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	httpServer, requests := mcpListHTTPServer(t)
-	projectPath := filepath.Join(cwd, ".pi", "mcp.json")
-	writeMCPListConfig(t, projectPath, map[string]any{
-		"project-demo": map[string]any{"url": httpServer.URL, "timeout": 5},
-	})
-
-	var out bytes.Buffer
-	if err := runMCPListCLI(cwd, agentDir, "test", &out); err != nil {
-		t.Fatalf("list failed: %v\n%s", err, out.String())
-	}
-	text := out.String()
-	if !strings.Contains(text, "project-demo") || !strings.Contains(text, "untrusted") || !strings.Contains(text, "project") {
-		t.Fatalf("untrusted project listing = %q", text)
-	}
-	if requests.Load() != 0 {
-		t.Fatalf("untrusted project server was contacted %d times", requests.Load())
-	}
-
+func trustMCPProject(t *testing.T, cwd, agentDir string) {
+	t.Helper()
 	trusted := true
 	if err := newProjectTrustStore(agentDir).setMany([]projectTrustUpdate{{path: canonicalTrustPath(cwd), decision: &trusted}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestMCPListCLIShowsUntrustedProjectWithoutStartingIt(t *testing.T) {
+	cwd, agentDir := t.TempDir(), t.TempDir()
+	httpServer, requests := mcpListHTTPServer(t)
+	writeMCPListConfig(t, filepath.Join(cwd, ".pi", "mcp.json"), map[string]any{
+		"demo": map[string]any{"url": httpServer.URL},
+	})
+	var out bytes.Buffer
+	if err := runMCPListCLI(cwd, agentDir, "test", &out); err != nil {
+		t.Fatal(err)
+	}
+	requireMCPHealthRow(t, out.String(), "project", "demo", "http", "untrusted")
+	if requests.Load() != 0 {
+		t.Fatal("contacted an untrusted server")
+	}
+	trustMCPProject(t, cwd, agentDir)
 	out.Reset()
 	if err := runMCPListCLI(cwd, agentDir, "test", &out); err != nil {
-		t.Fatalf("trusted list failed: %v\n%s", err, out.String())
+		t.Fatal(err)
 	}
-	text = out.String()
-	if !strings.Contains(text, "project-demo") || !strings.Contains(text, "ready") {
-		t.Fatalf("trusted project listing = %q", text)
-	}
+	requireMCPHealthRow(t, out.String(), "project", "demo", "http", "ready")
 	if requests.Load() == 0 {
 		t.Fatal("trusted project server was not checked")
 	}
 }
 
 func TestMCPListCLIConfigReadErrorsAreNotEmptySuccess(t *testing.T) {
-	base := t.TempDir()
-	cwd := filepath.Join(base, "work")
-	agentDir := filepath.Join(base, "agent")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{})
-	var out bytes.Buffer
-	if err := runMCPListCLI(cwd, agentDir, "test", &out); err != nil {
-		t.Fatalf("empty config failed: %v\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "no servers configured") {
-		t.Fatalf("empty config output = %q", out.String())
-	}
-
+	cwd, agentDir := t.TempDir(), t.TempDir()
 	path := filepath.Join(agentDir, "mcp.json")
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
+	writeAppFile(t, path, "{")
+	var out bytes.Buffer
+	err := runMCPListCLI(cwd, agentDir, "test", &out)
+	if err == nil || !strings.Contains(err.Error(), "configuration error (json)") || strings.Contains(out.String(), "no servers configured") {
+		t.Fatalf("malformed config: %v, %q", err, out.String())
 	}
-	out.Reset()
-	if err := runMCPListCLI(cwd, agentDir, "test", &out); err == nil || !strings.Contains(err.Error(), "configuration error (json)") {
-		t.Fatalf("malformed config error = %v", err)
-	}
-	if strings.Contains(out.String(), "no servers configured") {
-		t.Fatalf("malformed config reported empty success: %q", out.String())
-	}
-
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -285,21 +200,13 @@ func TestMCPListCLIConfigReadErrorsAreNotEmptySuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := runMCPListCLI(cwd, agentDir, "test", &out); err == nil {
-		t.Fatal("unreadable config succeeded")
-	}
-	if strings.Contains(out.String(), "no servers configured") {
-		t.Fatalf("unreadable config reported empty success: %q", out.String())
+	if err := runMCPListCLI(cwd, agentDir, "test", &out); err == nil || strings.Contains(out.String(), "no servers configured") {
+		t.Fatalf("unreadable config: %v, %q", err, out.String())
 	}
 }
 
 func TestMCPListCLIContextCancellationWaitsForServerCleanup(t *testing.T) {
-	base := t.TempDir()
-	agentDir := filepath.Join(base, "agent")
-	cwd := filepath.Join(base, "work")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	cwd, agentDir := t.TempDir(), t.TempDir()
 	entered := make(chan struct{})
 	finished := make(chan struct{})
 	release := make(chan struct{})
@@ -316,10 +223,8 @@ func TestMCPListCLIContextCancellationWaitsForServerCleanup(t *testing.T) {
 		case <-release:
 		}
 	}))
-	defer func() {
-		close(release)
-		httpServer.Close()
-	}()
+	defer httpServer.Close()
+	defer close(release)
 	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
 		"stalled": map[string]any{"url": httpServer.URL, "timeout": 60},
 	})
@@ -353,63 +258,40 @@ func TestMCPListCLIContextCancellationWaitsForServerCleanup(t *testing.T) {
 }
 
 func TestRunMCPCLIDispatch(t *testing.T) {
-	base := t.TempDir()
-	agentDir := filepath.Join(base, "agent")
-	cwd := filepath.Join(base, "work")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
+	t.Chdir(t.TempDir())
+	agentDir := t.TempDir()
+	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
+	writeAppFile(t, filepath.Join(agentDir, "mcp.json"), `{"mcpServers":{}}`)
+	for _, args := range [][]string{{"mcp"}, {"mcp", "list"}} {
+		var out bytes.Buffer
+		handled, err := runMCPCLI(args, "test", &out)
+		if !handled || err != nil || !strings.Contains(out.String(), "no servers configured") {
+			t.Fatalf("%q: handled=%v err=%v output=%q", args, handled, err, out.String())
+		}
 	}
-	var out bytes.Buffer
-	handled, err := runMCPCLI([]string{"mcp"}, cwd, agentDir, "test", &out)
-	if !handled || err != nil {
-		t.Fatalf("bare mcp handled=%v err=%v", handled, err)
-	}
-	if !strings.Contains(out.String(), "no servers configured") {
-		t.Fatalf("bare mcp output = %q", out.String())
-	}
-	out.Reset()
-	handled, err = runMCPCLI([]string{"mcp", "--help"}, cwd, agentDir, "test", &out)
-	if handled || err != nil {
-		t.Fatalf("top-level help dispatch handled=%v err=%v", handled, err)
-	}
-	handled, err = runMCPCLI([]string{"mcp", "unknown"}, cwd, agentDir, "test", &out)
-	if handled || err != nil {
-		t.Fatalf("unknown subcommand changed base dispatch: handled=%v err=%v", handled, err)
-	}
-	handled, err = runMCPCLI([]string{"mcp", "list", "extra"}, cwd, agentDir, "test", &out)
-	if handled || err != nil {
-		t.Fatalf("non-exact list command started a health check: handled=%v err=%v", handled, err)
-	}
-	handled, err = runMCPCLI([]string{"prompt"}, cwd, agentDir, "test", &out)
-	if handled || err != nil {
-		t.Fatalf("non-mcp prompt handled=%v err=%v", handled, err)
+	for _, args := range [][]string{nil, {"prompt"}, {"--", "mcp", "add"}, {"mcp", "--help"}, {"mcp", "unknown"}, {"mcp", "list", "extra"}} {
+		if handled, err := runMCPCLI(args, "test", io.Discard); handled || err != nil {
+			t.Errorf("%q changed base dispatch: handled=%v err=%v", args, handled, err)
+		}
 	}
 }
 
-func TestMCPListCLIOutputFailurePreventsHealthCheck(t *testing.T) {
+func TestMCPListCLIAbortedBeforeStartup(t *testing.T) {
 	server, requests := mcpListHTTPServer(t)
-	agentDir := t.TempDir()
+	cwd, agentDir := t.TempDir(), t.TempDir()
 	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
 		"demo": map[string]any{"url": server.URL},
 	})
 	reader, writer := io.Pipe()
 	reader.Close()
 	defer writer.Close()
-	if err := runMCPListCLIContext(t.Context(), t.TempDir(), agentDir, "test", writer); err != io.ErrClosedPipe || requests.Load() != 0 {
+	if err := runMCPListCLIContext(t.Context(), cwd, agentDir, "test", writer); err != io.ErrClosedPipe || requests.Load() != 0 {
 		t.Fatalf("closed output: err=%v, requests=%d", err, requests.Load())
 	}
-}
-
-func TestMCPListAlreadyCancelledDoesNotStartServer(t *testing.T) {
-	server, requests := mcpListHTTPServer(t)
-	agentDir := t.TempDir()
-	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
-		"demo": map[string]any{"url": server.URL},
-	})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var out bytes.Buffer
-	err := runMCPListCLIContext(ctx, t.TempDir(), agentDir, "test", &out)
+	err := runMCPListCLIContext(ctx, cwd, agentDir, "test", &out)
 	if err == nil || requests.Load() != 0 || strings.Contains(out.String(), "checking server health") {
 		t.Fatalf("cancelled check started: %v, %d requests, %q", err, requests.Load(), out.String())
 	}
@@ -417,258 +299,99 @@ func TestMCPListAlreadyCancelledDoesNotStartServer(t *testing.T) {
 
 func TestMCPCommandLoadErrorIsNotEmptySuccess(t *testing.T) {
 	r := testRuntime(t)
-	if err := os.WriteFile(filepath.Join(r.agentDir, "mcp.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	manager := mcp.NewManager(mcp.Options{Input: r.mcpInput()})
-	r.mcpAccount = &mcpAccount{current: manager}
-	manager.Start()
-	defer manager.Wait()
-	defer manager.Stop()
-	if _, ok := manager.WaitSettled(t.Context()); !ok {
-		t.Fatal("failed config read did not settle")
-	}
-	var out bytes.Buffer
-	if _, err := r.handleMCPCommand("", &out); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "reload error (json)") || strings.Contains(out.String(), "no servers configured") {
-		t.Fatalf("incorrect status after load failure: %q", out.String())
+	writeAppFile(t, r.mcpInput().UserPath, "{")
+	startSettledMCP(t, r)
+	out := mcpCommandOutput(t, r)
+	if !strings.Contains(out, "reload error (json)") || strings.Contains(out, "no servers configured") {
+		t.Fatalf("incorrect status after load failure: %q", out)
 	}
 }
 
 func TestMCPCommandListsLoadedEmptySnapshotWithoutRereading(t *testing.T) {
 	r := testRuntime(t)
 	r.projectTrust = projectTrusted
-	manager := mcp.NewManager(mcp.Options{Input: r.mcpInput()})
-	manager.Start()
-	r.mcpAccount = &mcpAccount{current: manager}
-	t.Cleanup(func() {
-		manager.Stop()
-		manager.Wait()
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	snapshot, settled := manager.WaitSettled(ctx)
-	if !settled || snapshot == nil || !snapshot.ConfigLoaded || len(snapshot.Servers) != 0 {
-		t.Fatalf("empty config snapshot = %+v, settled=%v", snapshot, settled)
-	}
-	writeMCPListConfig(t, filepath.Join(r.agentDir, "mcp.json"), map[string]any{
-		"appeared-later": map[string]any{"command": "fixture"},
-	})
-	var out bytes.Buffer
-	if _, err := r.handleMCPCommand("", &out); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "no servers configured") || strings.Contains(out.String(), "appeared-later") {
-		t.Fatalf("loaded empty snapshot was reread: %q", out.String())
+	startSettledMCP(t, r)
+	writeAppFile(t, r.mcpInput().UserPath, `{"mcpServers":{"appeared-later":{"command":"fixture"}}}`)
+	out := mcpCommandOutput(t, r)
+	if !strings.Contains(out, "no servers configured") || strings.Contains(out, "appeared-later") {
+		t.Fatalf("loaded empty snapshot was reread: %q", out)
 	}
 }
 
-func TestReadMCPConfigRowsRejectsProjectSymlinkAndKeepsUserRow(t *testing.T) {
-	base := t.TempDir()
-	cwd := filepath.Join(base, "work")
-	outside := filepath.Join(base, "outside")
-	agentDir := filepath.Join(base, "agent")
-	for _, dir := range []string{cwd, outside} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
-		"user-demo": map[string]any{"command": "fixture"},
-	})
-	writeMCPListConfig(t, filepath.Join(outside, "mcp.json"), map[string]any{
-		"outside-target-sentinel": map[string]any{"command": "outside-command-sentinel"},
-	})
-	piDir := filepath.Join(cwd, ".pi")
-	if err := os.Mkdir(piDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(outside, "mcp.json"), filepath.Join(piDir, "mcp.json")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	rows, warnings, err := readMCPConfigRows(mcp.Input{UserPath: filepath.Join(agentDir, "mcp.json"), ProjectPath: filepath.Join(piDir, "mcp.json"), ProjectTrusted: false, Cwd: cwd})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].Name != "user-demo" || rows[0].Source != "user" {
-		t.Fatalf("rows after project symlink rejection = %+v", rows)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "project configuration warning (io)") {
-		t.Fatalf("project symlink warning = %q", warnings)
-	}
-	for _, warning := range warnings {
-		if strings.Contains(warning, "sentinel") {
-			t.Fatalf("project symlink warning leaked target data: %q", warning)
-		}
+func TestReadMCPConfigRowsPreservesUserOnProjectError(t *testing.T) {
+	for _, kind := range []string{"malformed", "file symlink", "directory symlink", "oversized"} {
+		t.Run(kind, func(t *testing.T) {
+			input := newMCPInput(t.TempDir(), t.TempDir(), projectUntrusted, false)
+			writeAppFile(t, input.UserPath, `{"mcpServers":{"user-demo":{"command":"fixture"}}}`)
+			class := "io"
+			switch kind {
+			case "malformed":
+				writeAppFile(t, input.ProjectPath, `{"sentinel":`)
+				class = "json"
+			case "oversized":
+				writeAppFile(t, input.ProjectPath, strings.Repeat(" ", 2<<20))
+				class = "limit"
+			default:
+				outside := t.TempDir()
+				writeAppFile(t, filepath.Join(outside, "mcp.json"), `{"mcpServers":{"sentinel":{"command":"fixture"}}}`)
+				target, link := outside, filepath.Dir(input.ProjectPath)
+				if kind == "file symlink" {
+					if err := os.Mkdir(link, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					target, link = filepath.Join(outside, "mcp.json"), input.ProjectPath
+				}
+				if err := os.Symlink(target, link); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+			rows, warnings, err := mcp.DisplayRows(input, &mcp.Snapshot{})
+			if err != nil || len(rows) != 1 || rows[0].Name != "user-demo" || len(warnings) != 1 || warnings[0] != "project configuration warning ("+class+")" {
+				t.Fatalf("project error: rows=%+v warnings=%q err=%v", rows, warnings, err)
+			}
+		})
 	}
 }
 
 func TestMCPCommandListsUntrustedReplacementBesideLiveUser(t *testing.T) {
 	r := testRuntime(t)
 	r.projectTrust = projectUntrusted
-	userPath := filepath.Join(r.agentDir, "mcp.json")
-	writeMCPListConfig(t, userPath, map[string]any{
-		"same": map[string]any{"command": "unused-user-command", "enabled": false},
-	})
-	writeMCPListConfig(t, filepath.Join(r.store.Cwd(), ".pi", "mcp.json"), map[string]any{
-		"same": map[string]any{"url": "http://127.0.0.1:1/mcp"},
-	})
-	manager := mcp.NewManager(mcp.Options{Input: r.mcpInput()})
-	manager.Start()
-	r.mcpAccount = &mcpAccount{current: manager}
-	t.Cleanup(func() {
-		manager.Stop()
-		manager.Wait()
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	if snapshot, settled := manager.WaitSettled(ctx); !settled || snapshot == nil {
-		t.Fatalf("user manager did not settle: %+v", snapshot)
-	}
-	// A later edit must not affect either the live user row or display-only project rows.
-	if err := os.WriteFile(userPath, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	if _, err := r.handleMCPCommand("", &out); err != nil {
-		t.Fatal(err)
-	}
-	var userRow, projectRow string
-	for _, line := range strings.Split(out.String(), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 4 || fields[1] != "same" {
-			continue
-		}
-		if fields[0] == "user" {
-			userRow = line
-		} else if fields[0] == "project" {
-			projectRow = line
-		}
-	}
-	if !strings.Contains(userRow, "disabled") || !strings.Contains(projectRow, "untrusted (not checked)") {
-		t.Fatalf("same-name live rows missing user and project states: %q", out.String())
-	}
-}
-
-func TestReadMCPConfigRowsShowsUntrustedFullReplacementSeparately(t *testing.T) {
-	base := t.TempDir()
-	cwd := filepath.Join(base, "work")
-	agentDir := filepath.Join(base, "agent")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
-		"same": map[string]any{"command": "user-command"},
-	})
-	writeMCPListConfig(t, filepath.Join(cwd, ".pi", "mcp.json"), map[string]any{
-		"same": map[string]any{"url": "http://127.0.0.1:1/mcp"},
-	})
-	rows, _, err := readMCPConfigRows(mcp.Input{UserPath: filepath.Join(agentDir, "mcp.json"), ProjectPath: filepath.Join(cwd, ".pi", "mcp.json"), ProjectTrusted: false, Cwd: cwd})
-	if err != nil {
-		t.Fatal(err)
-	}
-	states := map[string]bool{}
-	for _, row := range rows {
-		states[row.Source+":"+row.State] = true
-	}
-	if len(rows) != 2 || !states["user:configured"] || !states["project:untrusted"] {
-		t.Fatalf("same-name user and project display rows = %+v", rows)
-	}
-}
-
-func TestReadMCPConfigRowsPreservesUserRowOnMalformedProject(t *testing.T) {
-	base := t.TempDir()
-	cwd := filepath.Join(base, "work")
-	agentDir := filepath.Join(base, "agent")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
-		"user-demo": map[string]any{"command": "fixture"},
-	})
-	projectPath := filepath.Join(cwd, ".pi", "mcp.json")
-	if err := os.MkdirAll(filepath.Dir(projectPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(projectPath, []byte(`{"sentinel-project-data":`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rows, warnings, err := readMCPConfigRows(mcp.Input{UserPath: filepath.Join(agentDir, "mcp.json"), ProjectPath: projectPath, ProjectTrusted: false, Cwd: cwd})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].Name != "user-demo" {
-		t.Fatalf("malformed project removed user row: %+v", rows)
-	}
-	if len(warnings) != 1 || warnings[0] != "project configuration warning (json)" {
-		t.Fatalf("malformed project warning = %q", warnings)
+	input := r.mcpInput()
+	writeAppFile(t, input.UserPath, `{"mcpServers":{"same":{"command":"fixture","enabled":false}}}`)
+	writeAppFile(t, input.ProjectPath, `{"mcpServers":{"same":{"url":"https://example.invalid/mcp"}}}`)
+	startSettledMCP(t, r)
+	// A later edit must not affect the live user row or display-only project rows.
+	writeAppFile(t, input.UserPath, "{")
+	out := mcpCommandOutput(t, r)
+	requireMCPHealthRow(t, out, "user", "same", "stdio", "disabled")
+	row := requireMCPHealthRow(t, out, "project", "same", "http", "untrusted")
+	if !strings.Contains(row, "(not checked)") || strings.Contains(row, "discovered") {
+		t.Fatalf("untrusted server reported as checked: %q", row)
 	}
 }
 
 func TestMCPCommandListsConfiguredServersBeforeManagerLoad(t *testing.T) {
 	r := testRuntime(t)
 	r.projectTrust = projectUntrusted
-	writeMCPListConfig(t, filepath.Join(r.agentDir, "mcp.json"), map[string]any{
-		"user-demo": map[string]any{"command": "fixture"},
-	})
-	projectPath := filepath.Join(r.store.Cwd(), ".pi", "mcp.json")
-	writeMCPListConfig(t, projectPath, map[string]any{
-		"project-demo": map[string]any{"command": "fixture"},
-	})
-	manager := mcp.NewManager(mcp.Options{Input: r.mcpInput()})
+	input := r.mcpInput()
+	manager := mcp.NewManager(mcp.Options{Input: input})
 	r.mcpAccount = &mcpAccount{current: manager}
-	t.Cleanup(func() {
-		manager.Stop()
-		manager.Wait()
-	})
-	userPath := filepath.Join(r.agentDir, "mcp.json")
-	if err := os.WriteFile(userPath, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	defer manager.Stop()
+	writeAppFile(t, input.UserPath, "{")
 	r.options.NoMCP = true
-	var disabled bytes.Buffer
-	if _, err := r.handleMCPCommand("", &disabled); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(disabled.String(), "disabled by --no-mcp") || manager.Snapshot().ConfigLoaded {
-		t.Fatalf("--no-mcp performed a display read: %q, snapshot=%+v", disabled.String(), manager.Snapshot())
+	if out := mcpCommandOutput(t, r); !strings.Contains(out, "disabled by --no-mcp") || strings.Contains(out, "configuration error") {
+		t.Fatalf("--no-mcp did not bypass config: %q", out)
 	}
 	r.options.NoMCP = false
-	writeMCPListConfig(t, userPath, map[string]any{"user-demo": map[string]any{"command": "fixture"}})
-
-	var out bytes.Buffer
-	if _, err := r.handleMCPCommand("", &out); err != nil {
-		t.Fatal(err)
-	}
-	text := out.String()
-	for _, want := range []string{"user-demo", "configured", "project-demo", "untrusted (not checked)"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("/mcp before config load missing %q:\n%s", want, text)
-		}
-	}
-}
-
-func TestReadMCPConfigRowsLeavesPartialProjectOverrideQuiet(t *testing.T) {
-	base := t.TempDir()
-	userPath := filepath.Join(base, "agent", "mcp.json")
-	writeMCPListConfig(t, userPath, map[string]any{
-		"demo": map[string]any{"command": "fixture"},
-	})
-	projectPath := filepath.Join(base, "work", ".pi", "mcp.json")
-	writeMCPListConfig(t, projectPath, map[string]any{
-		"demo":  map[string]any{"enabled": false},
-		"other": map[string]any{"command": "fixture"},
-	})
-	rows, warnings, err := readMCPConfigRows(mcp.Input{UserPath: userPath, ProjectPath: projectPath, Cwd: filepath.Join(base, "work")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 2 || rows[0].Name != "demo" || rows[0].Source != "user" || rows[0].State != "configured" || rows[1].Name != "other" || rows[1].State != "untrusted" {
-		t.Fatalf("untrusted partial override rows = %+v", rows)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("partial override produced warnings: %q", warnings)
+	writeAppFile(t, input.UserPath, `{"mcpServers":{"same":{"command":"fixture"},"local":{"command":"fixture"}}}`)
+	// Show the full same-name definition separately. The partial override must
+	// neither disable the user entry nor create a phantom row or warning.
+	writeAppFile(t, input.ProjectPath, `{"mcpServers":{"same":{"url":"https://example.invalid/mcp"},"local":{"enabled":false}}}`)
+	out := mcpCommandOutput(t, r)
+	requireMCPHealthRow(t, out, "user", "same", "stdio", "configured")
+	requireMCPHealthRow(t, out, "user", "local", "stdio", "configured")
+	requireMCPHealthRow(t, out, "project", "same", "http", "untrusted")
+	if strings.Count(out, "local") != 1 || strings.Count(out, "mcp:") != 1 || strings.Contains(out, "discovered") {
+		t.Fatalf("unexpected pre-load status: %q", out)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -83,30 +84,24 @@ func (r *runtime) mcpManager() *mcp.Manager {
 
 // mcpInput captures immutable policy for one manager generation.
 func (r *runtime) mcpInput() mcp.Input {
-	readAvailable := false
-	for _, name := range r.settings.DefaultTools {
-		if name == tools.Read {
-			readAvailable = true
-			break
-		}
-	}
+	input := newMCPInput(r.store.Cwd(), r.agentDir, r.projectTrust, r.settings.MCPAllowProjectCommands)
+	input.ReadAvailable = slices.Contains(r.settings.DefaultTools, tools.Read)
+	return input
+}
+
+func newMCPInput(cwd, agentDir string, trust projectTrustDecision, allowProjectCommands bool) mcp.Input {
 	return mcp.Input{
-		UserPath:             filepath.Join(r.agentDir, "mcp.json"),
-		ProjectPath:          filepath.Join(r.store.Cwd(), ".pi", "mcp.json"),
-		ProjectTrusted:       r.projectMCPTrusted(),
-		AllowProjectCommands: r.settings.MCPAllowProjectCommands,
-		Cwd:                  r.store.Cwd(),
-		ReadAvailable:        readAvailable,
+		UserPath:             filepath.Join(agentDir, "mcp.json"),
+		ProjectPath:          filepath.Join(cwd, ".pi", "mcp.json"),
+		ProjectTrusted:       trust.allowsMCP(),
+		AllowProjectCommands: allowProjectCommands,
+		Cwd:                  cwd,
 	}
 }
 
-// projectMCPTrusted reports whether this session may activate MCP servers from
-// the project file. resolveProjectTrust records projectPromptSkipped when it
-// skipped the prompt only because the folder had no trust-gated resources;
-// that shortcut is not consent for an MCP file added later.
-func (r *runtime) projectMCPTrusted() bool {
-	return r != nil && r.projectTrust == projectTrusted
-}
+// Skipping the prompt for a folder without protected resources is not
+// consent to activate a project MCP file added later.
+func (d projectTrustDecision) allowsMCP() bool { return d == projectTrusted }
 
 // startMCP begins background loading only after the session and trust policy
 // are resolved.
