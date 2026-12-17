@@ -295,9 +295,18 @@ func PrepareCompaction(path []*session.Entry, proj *session.Projection, keepRece
 	}
 	historyText := summaryTranscript(session.ConvertToLLM(prepared.Messages))
 	turnPrefixText := summaryTranscript(session.ConvertToLLM(prepared.TurnPrefix))
-	if strings.TrimSpace(historyText) == "" && strings.TrimSpace(turnPrefixText) == "" {
+	// A session's opening system declaration (prompt sections and tool set)
+	// and later configuration changes project to system messages, which carry
+	// no conversation text. Drop transcript-empty slices so compactPrepared
+	// treats a system-only history as "no prior history" instead of failing a
+	// split-turn compaction whose context lives entirely in the current turn.
+	if strings.TrimSpace(historyText) == "" {
 		prepared.Messages = nil
+	}
+	if strings.TrimSpace(turnPrefixText) == "" {
 		prepared.TurnPrefix = nil
+	}
+	if len(prepared.Messages) == 0 && len(prepared.TurnPrefix) == 0 {
 		prepared.SplitTurn = false
 		prepared.Disposition = CompactionWithinBudget
 		return prepared, nil

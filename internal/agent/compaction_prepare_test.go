@@ -478,6 +478,41 @@ func TestPrepareCompactionSplitsLongAssistantSpanAtPiCutPoint(t *testing.T) {
 	}
 }
 
+// TestCompactSingleTurnWithLeadingSystemMessage pins the real-session shape:
+// the opening system declaration (prompt sections and tool set) projects to a
+// system message with no conversation text. A split-turn cut that lands inside
+// the first turn must still summarize the turn prefix instead of refusing with
+// "no conversation text to summarize".
+func TestCompactSingleTurnWithLeadingSystemMessage(t *testing.T) {
+	store, _, fake, loop, _ := testSetup(t)
+	section := "base"
+	if _, err := store.AppendMessage(session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "", Sections: map[string]*string{"psi": &section}, Timestamp: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(userMsg("original request")); err != nil {
+		t.Fatal(err)
+	}
+	appendAssistantText(t, store, strings.Repeat("a", 100_000))
+	fake.Responses = []*provider.Response{{Text: "turn checkpoint", StopReason: "stop", Usage: provider.Usage{Input: 20, Output: 5, TotalTokens: 25}}}
+	if err := loop.Compact(t.Context(), Config{Model: modelMeta(), KeepRecentTokens: 20_000}, ""); err != nil {
+		t.Fatalf("compaction failed: %v", err)
+	}
+	if len(fake.Calls) != 1 {
+		t.Fatalf("summary calls = %d, want one turn-prefix call", len(fake.Calls))
+	}
+	prompt := fake.Calls[0].Messages[0].Content[0].Text
+	if !strings.Contains(prompt, "The messages above are earlier context from an ongoing conversation") || !strings.Contains(prompt, "original request") {
+		t.Fatalf("turn-prefix summary omitted the request: %q", prompt[:min(500, len(prompt))])
+	}
+	entries := store.Entries()
+	compaction := entries[len(entries)-1].Compaction
+	if compaction == nil || !strings.Contains(compaction.Summary, "turn checkpoint") {
+		t.Fatalf("missing compaction checkpoint: %+v", compaction)
+	}
+}
+
 func TestPrepareCompactionSummarizesOlderTurnsAndKeepsRecentUserBoundary(t *testing.T) {
 	store, _, _, _, _ := testSetup(t)
 	for i := 0; i < 4; i++ {
