@@ -51,6 +51,11 @@ type Input struct {
 type Options struct {
 	Input
 	Version string
+	// SetupBudget caps one server's initial setup when it is shorter than the
+	// configured timeout. Zero uses the configured timeout. The one-shot
+	// `psi mcp list` health check sets it so a slow server cannot hold the
+	// command indefinitely.
+	SetupBudget time.Duration
 	// roots optionally supplies test-only trusted roots; production uses system roots.
 	roots *x509.CertPool
 	// now and sleep are test seams for retry policy. Production leaves them nil.
@@ -60,7 +65,10 @@ type Options struct {
 
 // ServerStatus is the safe status shown by /mcp.
 type ServerStatus struct {
-	Name           string
+	Name string
+	// Source is the scope that supplied the effective connection definition:
+	// "user" or "project".
+	Source         string
 	Transport      string
 	State          string
 	Discovered     int
@@ -72,13 +80,27 @@ type ServerStatus struct {
 	NotificationsUnavailable bool
 }
 
+// StateUntrusted marks a display-only definition with no live tool counts,
+// regardless of the project's enabled flag.
+const StateUntrusted = "untrusted"
+
+func (s *Server) status(state string) ServerStatus {
+	if !s.Enabled && state != StateUntrusted {
+		state = serverStateDisabled
+	}
+	return ServerStatus{Name: s.Name, Source: s.Source, Transport: string(s.Transport), State: state}
+}
+
 // Snapshot is an immutable per-request view of declarations and routes.
 type Snapshot struct {
-	Revision    uint64
-	Servers     []ServerStatus
-	Tools       []Tool
-	ReloadError string
-	Warnings    []string
+	Revision uint64
+	// ConfigLoaded is true after the first accepted config read, including
+	// when that read failed or produced no servers.
+	ConfigLoaded bool
+	Servers      []ServerStatus
+	Tools        []Tool
+	ReloadError  string
+	Warnings     []string
 }
 
 // Find returns the declared route for a model tool name.
@@ -221,6 +243,7 @@ type Manager struct {
 	input             Input
 	started           bool
 	stopped           bool
+	configLoaded      bool
 	stopOnce          sync.Once
 
 	snapshot       atomic.Pointer[Snapshot]
@@ -356,6 +379,7 @@ func (m *Manager) applyReload(req reloadRequest) {
 		m.warnings = append(m.warnings[:0], cfg.Warnings...)
 		m.acceptConfigLockedMode(cfg, req.input, resolutions, req.management)
 	}
+	m.configLoaded = true
 	m.publishLocked()
 }
 
@@ -604,7 +628,7 @@ func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Cont
 		m.setupFailed(state, epoch, configErr("permission", "MCP server is no longer permitted"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, server.Timeout)
+	ctx, cancel := setupContext(parent, server.Timeout, m.opts.SetupBudget)
 	defer cancel()
 	if !resolvedValid {
 		var err error
@@ -636,6 +660,13 @@ func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Cont
 		return
 	}
 	m.publishConnection(ctx, state, epoch, conn)
+}
+
+func setupContext(parent context.Context, configuredTimeout, setupBudget time.Duration) (context.Context, context.CancelFunc) {
+	if setupBudget > 0 && configuredTimeout > setupBudget {
+		configuredTimeout = setupBudget
+	}
+	return context.WithTimeout(parent, configuredTimeout)
 }
 
 func (m *Manager) waitDiscoveryRetry(ctx context.Context, conn *connection, attempt int, err error) bool {
@@ -1114,7 +1145,7 @@ func (m *Manager) serverTimeout(name string) time.Duration {
 }
 
 func (m *Manager) publishLocked() {
-	snap := &Snapshot{Revision: m.generation, ReloadError: m.reloadErr}
+	snap := &Snapshot{Revision: m.generation, ConfigLoaded: m.configLoaded, ReloadError: m.reloadErr}
 	// Per-server naming cannot detect collisions across server/tool boundaries.
 	// Withhold every ambiguous route rather than choosing a server by order.
 	nameCounts := make(map[string]int)
@@ -1141,18 +1172,11 @@ func (m *Manager) publishLocked() {
 		if state == nil {
 			continue
 		}
-		status := ServerStatus{
-			Name:                     state.cfg.Name,
-			Transport:                string(state.cfg.Transport),
-			State:                    state.status,
-			Discovered:               len(state.catalog),
-			ErrorClass:               state.errClass,
-			RefreshWarning:           state.refreshWarning,
-			NotificationsUnavailable: state.listenerUnavailable,
-		}
-		if !state.cfg.Enabled {
-			status.State = serverStateDisabled
-		}
+		status := state.cfg.status(state.status)
+		status.Discovered = len(state.catalog)
+		status.ErrorClass = state.errClass
+		status.RefreshWarning = state.refreshWarning
+		status.NotificationsUnavailable = state.listenerUnavailable
 		for _, tool := range state.catalog {
 			if declared(tool) {
 				if nameCounts[tool.Name] > 1 {
@@ -1166,7 +1190,7 @@ func (m *Manager) publishLocked() {
 		snap.Servers = append(snap.Servers, status)
 	}
 	m.snapshot.Store(snap)
-	// Coalesce notifications. Waiters read the snapshot before blocking and
+	// Coalesce notifications. The waiter reads the snapshot before blocking and
 	// again after each notification, so one token can represent many updates.
 	select {
 	case m.snapshotChange <- struct{}{}:
@@ -1176,6 +1200,47 @@ func (m *Manager) publishLocked() {
 
 // Snapshot returns the latest immutable view.
 func (m *Manager) Snapshot() *Snapshot { return m.snapshot.Load() }
+
+// WaitSettled waits for the first configuration read and for every declared
+// server to reach a terminal state: ready, failed, or disabled. It returns the
+// immutable snapshot that satisfied the check, or the latest snapshot with
+// false when ctx ends, the manager stops, or the wait is interrupted. Call
+// Start before WaitSettled. Only one caller may wait at a time because
+// snapshot notifications are coalesced, not broadcast.
+func (m *Manager) WaitSettled(ctx context.Context) (*Snapshot, bool) {
+	for {
+		snapshot := m.Snapshot()
+		if ctx.Err() != nil || m.ctx.Err() != nil {
+			return snapshot, false
+		}
+		if settledSnapshot(snapshot) {
+			return snapshot, true
+		}
+		// Read the snapshot before blocking so a publish between the read and
+		// the receive is observed on the next loop instead of being missed.
+		select {
+		case <-m.snapshotChange:
+		case <-ctx.Done():
+			return m.Snapshot(), false
+		case <-m.ctx.Done():
+			return m.Snapshot(), false
+		}
+	}
+}
+
+func settledSnapshot(snapshot *Snapshot) bool {
+	if snapshot == nil || !snapshot.ConfigLoaded {
+		return false
+	}
+	for _, server := range snapshot.Servers {
+		switch server.State {
+		case serverStateReady, serverStateFailed, serverStateDisabled:
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 // Stop unpublishes declarations and cancels all manager work without waiting.
 func (m *Manager) Stop() {
