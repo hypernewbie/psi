@@ -2,7 +2,7 @@
 
 Pinned upstream reference:
 
-- Clone URL: `https://github.com/badlogic/pi-mono.git`
+- Clone URL: `https://github.com/earendil-works/pi.git`
 - Revision: `c3cc91632d0a1950fb122605b190233f2aa0006e`
 - Package: `packages/coding-agent/` version `1.4.0`
 - Session version: `3` (`CURRENT_SESSION_VERSION`)
