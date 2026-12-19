@@ -180,8 +180,8 @@ func TestOpenAIAndCodexRules(t *testing.T) {
 	if direct == nil {
 		t.Fatal("direct gpt-6.1-sol is missing")
 	}
-	if direct.ContextWindow != 922000 || direct.MaxTokens != 128000 {
-		t.Fatalf("direct gpt-6.1-sol limits = %d/%d, want 922000/128000", direct.ContextWindow, direct.MaxTokens)
+	if direct.ContextWindow != 1000000 || direct.MaxTokens != 128000 {
+		t.Fatalf("direct gpt-6.1-sol limits = %d/%d, want the reviewed GPT window 1000000/128000", direct.ContextWindow, direct.MaxTokens)
 	}
 	if value, present := direct.ThinkingLevelMap["off"]; !present || value != nil {
 		t.Fatalf("direct gpt-6.1-sol off = %v present=%v, want explicit null", value, present)
@@ -192,7 +192,7 @@ func TestOpenAIAndCodexRules(t *testing.T) {
 	gpt62 := catalogWith("openai", mdRow("gpt-6.2-sol", withReasoning("low", "medium", "high", "xhigh", "max"), withLimits(1050000, 128000), withAPIs(responsesAPI)))
 	gpt62Rows := buildRows(t, gpt62, []*providerDef{openAIProvider()})
 	direct62 := rowByID(gpt62Rows["openai"], "gpt-6.2-sol")
-	if direct62 == nil || direct62.ContextWindow != 922000 || direct62.MaxTokens != 128000 {
+	if direct62 == nil || direct62.ContextWindow != 1000000 || direct62.MaxTokens != 128000 {
 		t.Fatalf("direct gpt-6.2-sol = %+v", direct62)
 	}
 	if value, present := direct62.ThinkingLevelMap["off"]; !present || value != nil {
@@ -209,8 +209,8 @@ func TestOpenAIAndCodexRules(t *testing.T) {
 	if rowByID(rows["openai"], "gpt-4o-audio") != nil {
 		t.Fatal("Chat Completions-only model was admitted to the Responses provider")
 	}
-	if pro := rowByID(rows["openai"], "gpt-5-pro"); pro == nil || pro.ContextWindow != 400000 || pro.MaxTokens != 272000 {
-		t.Fatalf("direct gpt-5-pro limits = %+v, want 400000/272000", pro)
+	if pro := rowByID(rows["openai"], "gpt-5-pro"); pro == nil || pro.ContextWindow != 1000000 || pro.MaxTokens != 272000 {
+		t.Fatalf("direct gpt-5-pro limits = %+v, want the reviewed GPT window 1000000 over the source output cap 272000", pro)
 	}
 	if rowByID(rows["openai"], "gpt-5-chat-latest") == nil {
 		t.Fatal("authored gpt-5-chat-latest is missing")
@@ -229,8 +229,8 @@ func TestOpenAIAndCodexRules(t *testing.T) {
 	if codex == nil {
 		t.Fatal("Codex gpt-6.1-sol is missing")
 	}
-	if codex.ContextWindow != 500000 {
-		t.Fatalf("Codex gpt-6.1-sol context = %d, want 500000", codex.ContextWindow)
+	if codex.ContextWindow != 1000000 {
+		t.Fatalf("Codex gpt-6.1-sol context = %d, want the reviewed GPT window 1000000", codex.ContextWindow)
 	}
 	if value, present := codex.ThinkingLevelMap["off"]; !present || value != nil {
 		t.Fatalf("Codex gpt-6.1-sol off = %v present=%v, want explicit null", value, present)
@@ -242,21 +242,21 @@ func TestOpenAIAndCodexRules(t *testing.T) {
 		t.Fatal("direct Responses off override leaked into Codex GPT-5.6")
 	}
 	codex62 := rowByID(codexRows["openai-codex"], "gpt-6.2-astra")
-	if codex62 == nil || codex62.ContextWindow != 272000 || codex62.MaxTokens != 128000 {
+	if codex62 == nil || codex62.ContextWindow != 1000000 || codex62.MaxTokens != 128000 {
 		t.Fatalf("Codex gpt-6.2-astra = %+v", codex62)
 	}
 	if enabled, present := compatBool(codex62, "supportsMidConvoEffort"); !present || !enabled {
 		t.Fatal("Codex gpt-6.2-astra lacks mid-conversation effort support")
 	}
 	codexSol := rowByID(codexRows["openai-codex"], "gpt-6.2-sol")
-	if codexSol == nil || codexSol.ContextWindow != 500000 || codexSol.MaxTokens != 128000 {
+	if codexSol == nil || codexSol.ContextWindow != 1000000 || codexSol.MaxTokens != 128000 {
 		t.Fatalf("Codex gpt-6.2-sol = %+v", codexSol)
 	}
 
 	// GPT-6.3 Astra (pi 03808d77c): Codex serves it at a 272k default window;
 	// both hosts reject effort none/minimal, so off stays unavailable.
 	codex63 := rowByID(codexRows["openai-codex"], "gpt-6.3-astra")
-	if codex63 == nil || codex63.ContextWindow != 272000 || codex63.MaxTokens != 128000 {
+	if codex63 == nil || codex63.ContextWindow != 1000000 || codex63.MaxTokens != 128000 {
 		t.Fatalf("Codex gpt-6.3-astra = %+v", codex63)
 	}
 	if value, present := codex63.ThinkingLevelMap["off"]; !present || value != nil {
@@ -272,7 +272,7 @@ func TestOpenAIAndCodexRules(t *testing.T) {
 	}
 	direct63Rows := buildRows(t, catalogWith("openai", mdRow("gpt-6.3-astra", withReasoning("low", "medium", "high", "xhigh", "max"), withLimits(1050000, 128000), withAPIs(responsesAPI))), []*providerDef{openAIProvider()})
 	direct63 := rowByID(direct63Rows["openai"], "gpt-6.3-astra")
-	if direct63 == nil || direct63.ContextWindow != 922000 || direct63.MaxTokens != 128000 {
+	if direct63 == nil || direct63.ContextWindow != 1000000 || direct63.MaxTokens != 128000 {
 		t.Fatalf("direct gpt-6.3-astra = %+v", direct63)
 	}
 	if value, present := direct63.ThinkingLevelMap["off"]; !present || value != nil {
@@ -908,8 +908,8 @@ func TestBakeLimitOverrides(t *testing.T) {
 			openAICount++
 		}
 	}
-	if openAICount != 1 || openAIModel == nil || openAIModel.ContextWindow != 922000 || openAIModel.MaxTokens != 128000 {
-		t.Fatalf("openai/gpt-6.1-sol rows=%d model=%+v, want one row at 922000/128000", openAICount, openAIModel)
+	if openAICount != 1 || openAIModel == nil || openAIModel.ContextWindow != 1000000 || openAIModel.MaxTokens != 128000 {
+		t.Fatalf("openai/gpt-6.1-sol rows=%d model=%+v, want one row at 1000000/128000", openAICount, openAIModel)
 	}
 	luna := rowByID(rows["opencode-go"], "gpt-5.6-luna")
 	if luna == nil || luna.ContextWindow != 922000 || luna.MaxTokens != 128000 {
@@ -1011,8 +1011,8 @@ func TestLimitOverrideAfterFinalizer(t *testing.T) {
 		t.Fatalf("partial build failed: %v", err)
 	}
 	model := rowByID(rows["openai"], "gpt-6.1-sol")
-	if model == nil || model.ContextWindow != 922000 || model.MaxTokens != 128000 {
-		t.Fatalf("finalized openai/gpt-6.1-sol = %+v, want 922000/128000", model)
+	if model == nil || model.ContextWindow != 1000000 || model.MaxTokens != 128000 {
+		t.Fatalf("finalized openai/gpt-6.1-sol = %+v, want 1000000/128000", model)
 	}
 	if warnings.Len() != 0 {
 		t.Fatalf("partial build emitted missing-target warnings: %q", warnings.String())
@@ -1037,8 +1037,26 @@ func TestCatalogLimitOverridesMatchBundle(t *testing.T) {
 				continue
 			}
 			compared++
-			if model.ContextWindow != want.contextWindow || model.MaxTokens != want.maxTokens {
-				t.Errorf("bundled %s/%s limits = %d/%d, want %d/%d", providerID, modelID, model.ContextWindow, model.MaxTokens, want.contextWindow, want.maxTokens)
+			// A rule raises the reviewed entry; it never lowers it.
+			wantWindow := want.contextWindow
+			for _, rule := range reviewedLimitRules {
+				if rule.matches(providerID, modelID) && rule.contextWindow > wantWindow {
+					wantWindow = rule.contextWindow
+				}
+			}
+			if model.ContextWindow != wantWindow || model.MaxTokens != want.maxTokens {
+				t.Errorf("bundled %s/%s limits = %d/%d, want %d/%d", providerID, modelID, model.ContextWindow, model.MaxTokens, wantWindow, want.maxTokens)
+			}
+		}
+	}
+	// A rule also covers rows no explicit entry names, so the bundled catalog
+	// must satisfy it everywhere it matches.
+	for providerID, models := range bundle {
+		for _, model := range models {
+			for _, rule := range reviewedLimitRules {
+				if rule.matches(providerID, model.ID) && model.ContextWindow < rule.contextWindow {
+					t.Errorf("bundled %s/%s window = %d, want at least the reviewed %d", providerID, model.ID, model.ContextWindow, rule.contextWindow)
+				}
 			}
 		}
 	}

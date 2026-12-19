@@ -235,12 +235,10 @@ func buildProvider(ctx *buildContext, def *providerDef, requireSource bool) ([]*
 			// The final override replaces these two fields. Compare the reviewed
 			// pair first so source drift in limits is not a duplicate conflict.
 			previousForComparison, modelForComparison := previous, model
-			if override, reviewed := reviewedLimitOverrides[def.id][model.ID]; reviewed {
+			if reviewedLimit(def.id, model.ID) {
 				previousCopy, modelCopy := *previous, *model
-				previousCopy.ContextWindow = override.contextWindow
-				previousCopy.MaxTokens = override.maxTokens
-				modelCopy.ContextWindow = override.contextWindow
-				modelCopy.MaxTokens = override.maxTokens
+				applyReviewedLimits(def.id, &previousCopy)
+				applyReviewedLimits(def.id, &modelCopy)
 				previousForComparison, modelForComparison = &previousCopy, &modelCopy
 			}
 			if !reflect.DeepEqual(previousForComparison, modelForComparison) || !reflect.DeepEqual(effortByID[model.ID], effort) {
@@ -345,6 +343,8 @@ func newCatalogModel(def *providerDef, source *sourceModel) *catalogModel {
 	// Only reviewed rows opt into the source input limit. Compare against the
 	// raw source context, not the default fallback, and ignore unusable input.
 	contextWindow := defaultLimit(source.ContextWindow)
+	// Only an explicitly reviewed row opts into the source input limit. A rule
+	// is a post-build minimum, so it does not change how a source row is read.
 	if _, reviewed := reviewedLimitOverrides[def.id][source.ID]; reviewed {
 		var sourceInput int
 		if json.Unmarshal(source.LimitInput, &sourceInput) == nil && sourceInput > 0 && sourceInput < source.ContextWindow {

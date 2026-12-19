@@ -193,6 +193,12 @@ names the commit whose rules produced it. Models that upstream marks deprecated
 leave the snapshot on the providers that skip deprecated rows, including
 OpenCode Go `hy3` in the December 2026 refresh.
 
+Those reviewed limits include one family rule: every `openai` and
+`openai-codex` GPT row carries a 1,000,000-token window. A rule raises the
+authored or source limit and never lowers a row that already reports more, so
+`gpt-4.1` keeps 1,047,576. A reviewed limit is psi's budget for compaction,
+output room, and the summary budget; it is not a verified provider limit.
+
 Existing `modelOverrides` apply without a duplicate `models[]` entry.
 
 Codex uses the `openai-codex` OAuth credential in `auth.json`, including token

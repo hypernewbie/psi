@@ -159,42 +159,43 @@ func TestBundledCatalogMatchesManifest(t *testing.T) {
 }
 
 func TestBundledOpenAIAndCodexContextLimits(t *testing.T) {
-	// Direct OpenAI 1.05M models expose 922K max input. psi stores one
-	// contextWindow value and uses it for threshold compaction, so the catalog
-	// uses the input limit. The 272K long-context price threshold is not a
-	// context limit.
+	// The reviewed GPT rule in cmd/catalog-bake/overrides.go gives every
+	// openai and openai-codex GPT row a 1,000,000-token window, so the bundle
+	// must carry that window and keep each row's reviewed output budget.
 	for _, test := range []struct {
 		provider                 string
 		id                       string
 		contextWindow, maxTokens int
 	}{
-		{"openai", "gpt-5.4", 922000, 128000},
-		{"openai", "gpt-5.4-pro", 922000, 128000},
-		{"openai", "gpt-5.5", 922000, 128000},
-		{"openai", "gpt-5.5-pro", 922000, 128000},
-		{"openai", "gpt-5.6-luna", 922000, 128000},
-		{"openai", "gpt-5.6-sol", 922000, 128000},
-		{"openai", "gpt-5.6-terra", 922000, 128000},
-		{"openai", "gpt-6-astra", 922000, 128000},
-		{"openai", "gpt-6-cyber", 922000, 128000},
-		{"openai", "gpt-6-sol", 922000, 128000},
-		{"openai", "gpt-6-luna", 922000, 128000},
-		{"openai", "gpt-6.1-sol", 922000, 128000},
-		{"openai", "gpt-6.1-terra", 922000, 128000},
-		{"openai", "gpt-6.2-astra", 922000, 128000},
-		{"openai", "gpt-6.2-sol", 922000, 128000},
-		{"openai", "gpt-daybreak-blue-latest", 922000, 128000},
-		// Codex uses the bundled defaults from openai/codex, not the API limits.
-		{"openai-codex", "gpt-5.6-luna", 272000, 128000},
-		{"openai-codex", "gpt-5.6-sol", 272000, 128000},
-		{"openai-codex", "gpt-5.6-terra", 272000, 128000},
-		{"openai-codex", "gpt-6-astra", 272000, 128000},
-		{"openai-codex", "gpt-6-sol", 272000, 128000},
-		{"openai-codex", "gpt-6-luna", 272000, 128000},
-		{"openai-codex", "gpt-6.1-sol", 500000, 128000},
-		{"openai-codex", "gpt-6.1-terra", 500000, 128000},
-		{"openai-codex", "gpt-6.2-astra", 272000, 128000},
-		{"openai-codex", "gpt-6.2-sol", 500000, 128000},
+		{"openai", "gpt-5.4", 1000000, 128000},
+		{"openai", "gpt-5.4-pro", 1000000, 128000},
+		{"openai", "gpt-5.5", 1000000, 128000},
+		{"openai", "gpt-5.5-pro", 1000000, 128000},
+		{"openai", "gpt-5.6-luna", 1000000, 128000},
+		{"openai", "gpt-5.6-sol", 1000000, 128000},
+		{"openai", "gpt-5.6-terra", 1000000, 128000},
+		{"openai", "gpt-6-astra", 1000000, 128000},
+		{"openai", "gpt-6-cyber", 1000000, 128000},
+		{"openai", "gpt-6-sol", 1000000, 128000},
+		{"openai", "gpt-6-luna", 1000000, 128000},
+		{"openai", "gpt-6.1-sol", 1000000, 128000},
+		{"openai", "gpt-6.1-terra", 1000000, 128000},
+		{"openai", "gpt-6.2-astra", 1000000, 128000},
+		{"openai", "gpt-6.2-sol", 1000000, 128000},
+		{"openai", "gpt-daybreak-blue-latest", 1000000, 128000},
+		// A row the rule does not reach keeps its source limits.
+		{"openai", "gpt-4.1", 1047576, 32768},
+		// Codex rows are authored at 272K or 500K and the rule raises them.
+		{"openai-codex", "gpt-5.6-luna", 1000000, 128000},
+		{"openai-codex", "gpt-5.6-sol", 1000000, 128000},
+		{"openai-codex", "gpt-5.6-terra", 1000000, 128000},
+		{"openai-codex", "gpt-6-astra", 1000000, 128000},
+		{"openai-codex", "gpt-6-sol", 1000000, 128000},
+		{"openai-codex", "gpt-6-luna", 1000000, 128000},
+		{"openai-codex", "gpt-6.1-sol", 1000000, 128000},
+		{"openai-codex", "gpt-6.1-terra", 1000000, 128000},
+		{"openai-codex", "gpt-6.2-astra", 1000000, 128000},
+		{"openai-codex", "gpt-6.2-sol", 1000000, 128000},
 	} {
 		model, ok := bundledModel(test.provider, test.id)
 		if !ok {
