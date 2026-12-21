@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hypernewbie/psi/internal/provider"
 )
 
 // ---- Fixtures ------------------------------------------------------------
@@ -69,7 +72,8 @@ func withReasoningNoEffort() mdOption {
 func withReasoningToggle(budgetMax int) mdOption {
 	return func(row *modelsDevModel) {
 		row.Capabilities.Reasoning.Supported = true
-		row.Capabilities.Reasoning.Toggle = true
+		enabled := true
+		row.Capabilities.Reasoning.Toggle = &enabled
 		row.Capabilities.Reasoning.Budget = &modelsDevBudgetRange{}
 		if budgetMax > 0 {
 			row.Capabilities.Reasoning.Budget.Max = intPointer(budgetMax)
@@ -83,7 +87,8 @@ func withReasoningToggle(budgetMax int) mdOption {
 func withReasoningToggleZeroCeiling() mdOption {
 	return func(row *modelsDevModel) {
 		row.Capabilities.Reasoning.Supported = true
-		row.Capabilities.Reasoning.Toggle = true
+		enabled := true
+		row.Capabilities.Reasoning.Toggle = &enabled
 		row.Capabilities.Reasoning.Budget = &modelsDevBudgetRange{Max: intPointer(0)}
 	}
 }
@@ -362,6 +367,100 @@ func TestGroqAndDeepSeekCompatRules(t *testing.T) {
 	}
 }
 
+func TestDeepSeekFlashFamilyThinkingLevels(t *testing.T) {
+	const fastID = "deepseek-v4.1-flash-fast"
+	api := map[string]modelsDevAPI{"chat-completions": {BaseURL: "https://opencode.ai/inference/go/openai/v1"}}
+	rows := buildRows(t, catalogWith("opencode-go",
+		mdRow(fastID, withReasoning("low", "high", "max"), withReasoningToggle(0), withAPIs(api)),
+		mdRow("deepseek-v4.1-flash", withReasoning("low", "high", "max"), withAPIs(api)),
+		mdRow("deepseek-v4-flash", withReasoningNoEffort(), withAPIs(api)),
+		mdRow("deepseek-v4.1-flashlight", withReasoningNoEffort(), withAPIs(api)),
+		mdRow("deepseek-v4-pro", withReasoning("high", "max"), withAPIs(api)),
+		mdRow("deepseek-v4.2-flash", withReasoning("high"), withAPIs(api)),
+	), []*providerDef{opencodeGoProvider()})
+
+	for _, tc := range []struct {
+		id   string
+		want []string
+	}{
+		{fastID, []string{"off", "low", "high", "max"}},
+		{"deepseek-v4.1-flash", []string{"low", "high", "max"}},
+		{"deepseek-v4-flash", []string{"off", "low", "high", "max"}},
+		{"deepseek-v4.1-flashlight", []string{"off", "high", "max"}},
+		{"deepseek-v4-pro", []string{"off", "high", "max"}},
+		{"deepseek-v4.2-flash", []string{"off", "high"}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			row := rowByID(rows["opencode-go"], tc.id)
+			if row == nil {
+				t.Fatal("OpenCode Go row is missing")
+			}
+			model := providerMeta(row)
+			if got := provider.SupportedThinking(model); !slices.Equal(got, tc.want) {
+				t.Errorf("supported thinking = %v, want %v", got, tc.want)
+			}
+			if tc.id == fastID {
+				request, err := provider.BuildRequest(provider.Request{Model: model, Thinking: "low"})
+				if err != nil {
+					t.Fatalf("build low-effort request: %v", err)
+				}
+				if got := request["reasoning_effort"]; got != "low" {
+					t.Errorf("reasoning_effort = %v, want low", got)
+				}
+			}
+		})
+	}
+}
+
+func TestDeepSeekFormatUsesSourceThinkingCapabilities(t *testing.T) {
+	// Use an unrecognized ID with the adapter already selected. Effort
+	// metadata describes capability, not how to choose a wire format.
+	def := opencodeGoProvider()
+	def.compatDefaults = func(*catalogModel) map[string]any {
+		return map[string]any{"thinkingFormat": "deepseek"}
+	}
+	api := map[string]modelsDevAPI{"chat-completions": {BaseURL: "https://opencode.ai/inference/go/openai/v1"}}
+	rows := buildRows(t, catalogWith("opencode-go",
+		mdRow("fixture-with-toggle", withReasoning("low", "high"), withReasoningToggle(0), withAPIs(api)),
+		mdRow("fixture-without-toggle", withReasoning("low", "high"), withAPIs(api), func(row *modelsDevModel) {
+			// Use source JSON to distinguish explicit false from the omitted
+			// toggle in the family fixtures.
+			if err := json.Unmarshal([]byte(`{"supported":true,"toggle":false,"effort":["low","high"]}`), &row.Capabilities.Reasoning); err != nil {
+				t.Fatal(err)
+			}
+		}),
+	), []*providerDef{def})
+
+	model := providerMeta(rowByID(rows["opencode-go"], "fixture-with-toggle"))
+	if got := provider.SupportedThinking(model); !slices.Equal(got, []string{"off", "low", "high"}) {
+		t.Errorf("supported thinking = %v, want [off low high]", got)
+	}
+	for _, tc := range []struct {
+		level      string
+		wantType   string
+		wantEffort any
+	}{
+		{"low", "enabled", "low"},
+		{"off", "disabled", nil},
+	} {
+		request, err := provider.BuildRequest(provider.Request{Model: model, Thinking: tc.level})
+		if err != nil {
+			t.Fatalf("build %s request: %v", tc.level, err)
+		}
+		thinking, _ := request["thinking"].(map[string]any)
+		if got := thinking["type"]; got != tc.wantType {
+			t.Errorf("%s request thinking.type = %v, want %s", tc.level, got, tc.wantType)
+		}
+		if got := request["reasoning_effort"]; got != tc.wantEffort {
+			t.Errorf("%s request reasoning_effort = %v, want %v", tc.level, got, tc.wantEffort)
+		}
+	}
+	alwaysThinking := providerMeta(rowByID(rows["opencode-go"], "fixture-without-toggle"))
+	if got := provider.SupportedThinking(alwaysThinking); !slices.Equal(got, []string{"low", "high"}) {
+		t.Errorf("explicit false toggle: supported thinking = %v, want [low high]", got)
+	}
+}
+
 func TestAnthropicFallbacksAndProviderAdmissions(t *testing.T) {
 	anthropic := catalogWith("anthropic",
 		mdRow("claude-sonnet-4-5", withStatus("deprecated"), withReasoningNoEffort(), withCost(3, 15, 0.3, 3.75)),
@@ -577,6 +676,40 @@ func TestOpenCodeGoRouting(t *testing.T) {
 	if _, err := buildCatalog(badCompat, openRouterListing{}, []*providerDef{opencodeGoProvider()}, false, nil); err == nil ||
 		!strings.Contains(err.Error(), "supportsLongCacheRetention") {
 		t.Fatalf("unsupported adapter field error = %v", err)
+	}
+}
+
+func TestOpenCodeGoKimiMidConvoCapabilities(t *testing.T) {
+	const input = `{"opencode-go":{"models":{
+		"original":{"id":"kimi-k3","type":"chat","capabilities":{"tools":{"supported":true},"system_updates":true},
+			"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1","capabilities":{"tools":{"updates":["add"]}}}}},
+		"fast":{"id":"kimi-k3.1-pro-fast","type":"chat","capabilities":{"tools":{"supported":true},"system_updates":false},
+			"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1","capabilities":{"tools":{"updates":[]}}}}},
+		"missing":{"id":"kimi-k3.2","type":"chat","capabilities":{"tools":{"supported":true}},
+			"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}
+	}}}`
+	var catalog modelsDevCatalog
+	if err := json.Unmarshal([]byte(input), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	rows := buildRows(t, catalog, []*providerDef{opencodeGoProvider()})["opencode-go"]
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"kimi-k3", true},
+		{"kimi-k3.1-pro-fast", false},
+		{"kimi-k3.2", true},
+	} {
+		row := rowByID(rows, tc.id)
+		if row == nil {
+			t.Fatalf("missing %s", tc.id)
+		}
+		for _, key := range []string{"supportsMidConvoSystemMessages", "supportsMidConvoToolAdditions"} {
+			if got, present := compatBool(row, key); !present || got != tc.want {
+				t.Errorf("%s %s = %t (present=%t), want %t", tc.id, key, got, present, tc.want)
+			}
+		}
 	}
 }
 

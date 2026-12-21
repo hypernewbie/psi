@@ -33,8 +33,9 @@ type modelsDevModalities struct {
 }
 
 type modelsDevCapabilities struct {
-	Tools     modelsDevToolCapability `json:"tools"`
-	Reasoning modelsDevReasoning      `json:"reasoning"`
+	Tools         modelsDevToolCapability `json:"tools"`
+	Reasoning     modelsDevReasoning      `json:"reasoning"`
+	SystemUpdates *bool                   `json:"system_updates"`
 }
 
 type modelsDevToolCapability struct {
@@ -43,7 +44,9 @@ type modelsDevToolCapability struct {
 
 type modelsDevReasoning struct {
 	Supported bool `json:"supported"`
-	Toggle    bool `json:"toggle"`
+	// A missing toggle leaves the adapter's default in effect; false can
+	// explicitly mark a model as always thinking.
+	Toggle *bool `json:"toggle"`
 	// Effort is present when the upstream states effort values. A JSON null
 	// value carries no level and is ignored later, but its presence still makes
 	// this an effort-capable model.
@@ -72,6 +75,12 @@ type modelsDevAPI struct {
 	SDK     *struct {
 		AISDK string `json:"aisdk"`
 	} `json:"sdk"`
+	Capabilities struct {
+		Tools struct {
+			// Nil means unreported; an empty array reports no updates.
+			Updates []string `json:"updates"`
+		} `json:"tools"`
+	} `json:"capabilities"`
 }
 
 type modelsDevCost struct {
@@ -148,7 +157,9 @@ type sourceModel struct {
 	Status           string
 	ToolCall         bool
 	Reasoning        bool
+	ReasoningToggle  *bool
 	ReasoningOptions []reasoningOption
+	SystemUpdates    *bool
 	ImageInput       bool
 	ContextWindow    int // zero when upstream omitted or zeroed the limit
 	MaxTokens        int
@@ -158,13 +169,14 @@ type sourceModel struct {
 }
 
 type sourceAPI struct {
-	Protocol string
-	BaseURL  string
-	AISDK    string
+	Protocol    string
+	BaseURL     string
+	AISDK       string
+	ToolUpdates []string
 }
 
 type reasoningOption struct {
-	kind   string // "toggle", "effort", or "budget"
+	kind   string // "effort" or "budget"
 	values []*string
 }
 
@@ -222,6 +234,7 @@ func normalizeModelsDevModel(raw modelsDevModel) (*sourceModel, error) {
 		Status:        raw.Status,
 		ToolCall:      raw.Capabilities.Tools.Supported,
 		Reasoning:     raw.Capabilities.Reasoning.Supported,
+		SystemUpdates: raw.Capabilities.SystemUpdates,
 		ContextWindow: intValue(raw.Limit.Context),
 		MaxTokens:     intValue(raw.Limit.Output),
 		LimitInput:    raw.Limit.Input,
@@ -236,9 +249,7 @@ func normalizeModelsDevModel(raw modelsDevModel) (*sourceModel, error) {
 		}
 	}
 	if model.Reasoning {
-		if raw.Capabilities.Reasoning.Toggle {
-			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "toggle"})
-		}
+		model.ReasoningToggle = raw.Capabilities.Reasoning.Toggle
 		if raw.Capabilities.Reasoning.Effort != nil {
 			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "effort", values: raw.Capabilities.Reasoning.Effort})
 		}
@@ -259,7 +270,10 @@ func normalizeModelsDevModel(raw modelsDevModel) (*sourceModel, error) {
 		if entry.SDK != nil {
 			aisdk = entry.SDK.AISDK
 		}
-		model.APIs = append(model.APIs, sourceAPI{Protocol: protocol, BaseURL: entry.BaseURL, AISDK: aisdk})
+		model.APIs = append(model.APIs, sourceAPI{
+			Protocol: protocol, BaseURL: entry.BaseURL, AISDK: aisdk,
+			ToolUpdates: entry.Capabilities.Tools.Updates,
+		})
 	}
 	return model, nil
 }

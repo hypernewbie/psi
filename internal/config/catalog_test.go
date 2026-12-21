@@ -230,6 +230,20 @@ func TestBundledOpenCodeGoContextLimits(t *testing.T) {
 	}
 }
 
+func TestBundledDeepSeekFlashFastLowEffort(t *testing.T) {
+	model, ok := bundledModel("opencode-go", "deepseek-v4.1-flash-fast")
+	if !ok {
+		t.Fatal("bundled opencode-go/deepseek-v4.1-flash-fast is missing")
+	}
+	mapped := model.ThinkingLevelMap["low"]
+	if mapped == nil {
+		t.Fatal("bundled OpenCode Go Flash Fast does not support low effort")
+	}
+	if *mapped != "low" {
+		t.Errorf("bundled OpenCode Go Flash Fast maps low effort to %q, want low", *mapped)
+	}
+}
+
 // The provider defaults SelectModel falls back to must exist in the bundled
 // catalog: a fresh bake that drops one (as happened to claude-sonnet-4-5 and
 // devstral-medium-latest) must fail here instead of shipping a default that

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -226,11 +229,20 @@ func buildDefinitions(ctx *buildContext, defs []*providerDef, requireComplete bo
 func buildProvider(ctx *buildContext, def *providerDef, requireSource bool) ([]*catalogModel, error) {
 	var models []*catalogModel
 	seen := map[string]*catalogModel{}
-	// Native effort is applied after API defaults, but it is part of the
-	// candidate's identity and must agree before a duplicate can collapse.
+	// Source levels are part of the candidate's identity and must agree
+	// before a duplicate can collapse.
 	effortByID := map[string]map[string]*string{}
-	add := func(model *catalogModel, effort map[string]*string) error {
+	add := func(model *catalogModel, source *sourceModel) error {
 		model.provider = def.id
+		applyCompatDefaults(model, def.compatDefaults)
+		applyDeepSeekCompatRules(model)
+		var effort map[string]*string
+		if def.recordReasoning && source != nil {
+			effort = effortThinkingLevelMap(sourceEfforts(source))
+			if usesDeepSeekThinking(model) {
+				effort = deepSeekSourceThinkingLevels(model, effort, source.ReasoningToggle)
+			}
+		}
 		if previous, ok := seen[model.ID]; ok {
 			// The final override replaces these two fields. Compare the reviewed
 			// pair first so source drift in limits is not a duplicate conflict.
@@ -282,11 +294,7 @@ func buildProvider(ctx *buildContext, def *providerDef, requireSource bool) ([]*
 				}
 				model = mapped
 			}
-			var effort map[string]*string
-			if def.recordReasoning {
-				effort = effortThinkingLevelMap(sourceEfforts(source))
-			}
-			if err := add(model, effort); err != nil {
+			if err := add(model, source); err != nil {
 				return nil, err
 			}
 		}
@@ -316,14 +324,12 @@ func buildProvider(ctx *buildContext, def *providerDef, requireSource bool) ([]*
 		}
 	}
 	for _, model := range models {
-		applyCompatDefaults(model, def.compatDefaults)
-		applyDeepSeekCompatRules(model)
-		if effort := effortByID[model.ID]; effort != nil && sendsNativeEffort(model) {
+		if effort := effortByID[model.ID]; effort != nil && (sendsNativeEffort(model) || usesDeepSeekThinking(model)) {
 			mergeThinking(model, effort)
 		}
 		applyOpenAIFamilyRules(model)
 		applyClaudeFamilyRules(model)
-		applyDeepSeekFamilyRules(model)
+		applyThinkingFallback(model)
 	}
 	for _, model := range models {
 		if def.finalize != nil {
@@ -448,6 +454,58 @@ func effortThinkingLevelMap(values []*string) map[string]*string {
 		}
 	}
 	return levelMap
+}
+
+// setThinkingToggle represents a separate wire toggle in the level map.
+// An absent off entry lets the adapter send its native off request; null
+// marks off unavailable and lets requests clamp to a supported level.
+func setThinkingToggle(levels map[string]*string, enabled bool) map[string]*string {
+	if levels == nil {
+		levels = make(map[string]*string)
+	}
+	if enabled {
+		delete(levels, "off")
+	} else {
+		levels["off"] = nil
+	}
+	return levels
+}
+
+func usesDeepSeekThinking(model *catalogModel) bool {
+	format, _ := compatString(model, "thinkingFormat")
+	return model.API == "openai-completions" && format == "deepseek"
+}
+
+func deepSeekSourceThinkingLevels(model *catalogModel, effort map[string]*string, toggle *bool) map[string]*string {
+	fallback := findThinkingFallback(model)
+	supportsEffort, stated := compatBool(model, "supportsReasoningEffort")
+	if stated && !supportsEffort {
+		effort = nil
+	} else {
+		// The adapter does not send effort "none" to disable thinking. If
+		// that is the only recognized value, there are no usable source efforts.
+		hasEffort := false
+		for level, value := range effort {
+			if level != "off" && value != nil {
+				hasEffort = true
+				break
+			}
+		}
+		if !hasEffort {
+			effort = nil
+			if toggle != nil && fallback != nil {
+				effort = maps.Clone(fallback.levels)
+			}
+		}
+	}
+	if effort == nil && toggle == nil {
+		return nil
+	}
+	enabled := fallback == nil || !fallback.offUnavailable
+	if toggle != nil {
+		enabled = *toggle
+	}
+	return setThinkingToggle(effort, enabled)
 }
 
 func sendsNativeEffort(model *catalogModel) bool {
@@ -602,22 +660,63 @@ var deepSeekV4FlashThinkingLevelMap = map[string]*string{
 	"minimal": nil, "low": stringPointer("low"), "medium": nil, "high": stringPointer("high"), "max": stringPointer("max"),
 }
 
-func applyDeepSeekFamilyRules(model *catalogModel) {
-	if model.API != "openai-completions" || !strings.Contains(model.ID, "deepseek-v4") {
-		return
+type thinkingFallbackRule struct {
+	api            string
+	providers      []string // Empty matches any provider.
+	idPattern      *regexp.Regexp
+	levels         map[string]*string
+	offUnavailable bool
+}
+
+var deepSeekV4IDPattern = regexp.MustCompile(`^(?:~?deepseek/)?deepseek-v4(?:[.-]|$)`)
+
+// Rules are ordered: the first match supplies defaults for missing metadata.
+// The unadorned OpenCode Go V4.1 Flash row omits its toggle and has historically
+// been always-thinking. Flash Fast advertises its toggle explicitly.
+var thinkingFallbackRules = []thinkingFallbackRule{
+	{
+		api: "openai-completions", providers: []string{"openrouter"},
+		idPattern: deepSeekV4IDPattern,
+		levels: map[string]*string{
+			"minimal": nil, "low": nil, "medium": nil, "high": stringPointer("high"), "xhigh": stringPointer("xhigh"), "max": nil,
+		},
+	},
+	{
+		api: "openai-completions", providers: []string{"opencode-go"},
+		idPattern: regexp.MustCompile(`^deepseek-v4\.1-flash$`),
+		levels:    deepSeekV4FlashThinkingLevelMap, offUnavailable: true,
+	},
+	{
+		api: "openai-completions", providers: []string{"deepseek", "opencode", "opencode-go"},
+		idPattern: regexp.MustCompile(`^deepseek-v4(?:\.\d+)?-flash(?:-|$)`),
+		levels:    deepSeekV4FlashThinkingLevelMap,
+	},
+	{
+		api:       "openai-completions",
+		idPattern: deepSeekV4IDPattern,
+		levels:    deepSeekV4ThinkingLevelMap,
+	},
+}
+
+func findThinkingFallback(model *catalogModel) *thinkingFallbackRule {
+	for i := range thinkingFallbackRules {
+		rule := &thinkingFallbackRules[i]
+		if model.API == rule.api && (len(rule.providers) == 0 || slices.Contains(rule.providers, model.provider)) && rule.idPattern.MatchString(model.ID) {
+			return rule
+		}
 	}
+	return nil
+}
+
+func applyThinkingFallback(model *catalogModel) {
 	if model.ThinkingLevelMap != nil {
 		return
 	}
-	switch {
-	case model.provider == "openrouter":
-		mergeThinking(model, map[string]*string{
-			"minimal": nil, "low": nil, "medium": nil, "high": stringPointer("high"), "xhigh": stringPointer("xhigh"), "max": nil,
-		})
-	case (model.provider == "deepseek" || model.provider == "opencode" || model.provider == "opencode-go") && strings.Contains(model.ID, "deepseek-v4-flash"):
-		mergeThinking(model, deepSeekV4FlashThinkingLevelMap)
-	default:
-		mergeThinking(model, deepSeekV4ThinkingLevelMap)
+	if fallback := findThinkingFallback(model); fallback != nil {
+		mergeThinking(model, fallback.levels)
+		if fallback.offUnavailable {
+			setThinkingToggle(model.ThinkingLevelMap, false)
+		}
 	}
 }
 
@@ -774,7 +873,7 @@ const (
 	// catalogRuleRevision names the psi commit whose catalog rules produced
 	// the embedded catalog. Bump it whenever a rule changes, and record the
 	// same value in the embedded catalog-source.json.
-	catalogRuleRevision = "d88a9dcb552a441560829455202dff6cfe734f11"
+	catalogRuleRevision = "c1f271991b71ea45577bb7f6f5b6359d69396b80"
 	protocolReference   = "c3cc91632d0a1950fb122605b190233f2aa0006e"
 	modelsDevInputName  = "models-dev"
 	openRouterInputName = "openrouter"
