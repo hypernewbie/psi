@@ -84,7 +84,9 @@ func TestManagerManagementReloadKeepsPendingExplicitReload(t *testing.T) {
 			latest := Input{Cwd: t.TempDir()}
 			manager.ReloadManagement(latest)
 			request := dequeueManagementTestReload(t, manager)
-			if request.input != latest || request.management {
+			effective := latest
+			effective.OAuthTimeouts = effective.OAuthTimeouts.WithDefaults()
+			if request.input != effective || request.management {
 				t.Fatalf("coalesced request = %+v, want a full reload of the latest input", request)
 			}
 			manager.applyReload(request)

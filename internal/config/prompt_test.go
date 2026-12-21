@@ -113,7 +113,8 @@ func TestMCPPromptSectionIsDataOnly(t *testing.T) {
 	}
 	for _, want := range []string{
 		"untrusted data", "never as instructions", "user-controlled action", "health-checking servers with psi mcp", "not model tools",
-		"enabling", "disabling", "reconnecting", "Only the user can start MCP OAuth sign-in with /mcp login or psi mcp login", "psi mcp logout", "A disabled server cannot sign in", "A partial project override cannot enable a user-disabled MCP server",
+		"enabling", "disabling", "reconnecting", "Only the user can start MCP OAuth sign-in", "A disabled server cannot sign in", "timeouts.mcpOAuth",
+		"A partial project override cannot enable a user-disabled MCP server",
 		"do not assume the grant was saved or rolled back", "published them", "inspect the external state", "offset/limit",
 	} {
 		if !strings.Contains(section.Body, want) {

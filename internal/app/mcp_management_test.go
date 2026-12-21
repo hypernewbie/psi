@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/terminal"
 )
@@ -197,7 +198,7 @@ func TestMCPOAuthCancelSettlesWorker(t *testing.T) {
 			}
 			var out bytes.Buffer
 			lifecycle := &terminalLifecycle{console: console}
-			if err := runMCPOAuthConsent(lifecycle, "demo", login, &out); !errors.Is(err, tc.result) {
+			if err := runMCPOAuthConsent(lifecycle, "demo", login, &out, (config.MCPOAuthTimeouts{}).WithDefaults()); !errors.Is(err, tc.result) {
 				t.Fatalf("sign-in returned %v, want worker result %v", err, tc.result)
 			}
 			if confirmed := out.String() == "Signed in to MCP server demo.\n"; confirmed != (tc.result == nil) {
@@ -229,15 +230,16 @@ func TestMCPOAuthStopsWaitingForUnresponsiveWorker(t *testing.T) {
 					<-release
 					return nil // Do not report success if this result arrives too late.
 				}
+				timeouts := config.MCPOAuthTimeouts{Consent: 2 * time.Second, Cleanup: 3 * time.Second}
 				start := time.Now()
 				var out bytes.Buffer
-				err := runMCPOAuthConsent(&terminalLifecycle{console: console}, "demo", login, &out)
+				err := runMCPOAuthConsent(&terminalLifecycle{console: console}, "demo", login, &out, timeouts)
 				if !errors.Is(err, errMCPOAuthUnconfirmed) || out.Len() != 0 {
 					t.Fatalf("unresponsive login returned %v, confirmation = %t", err, out.Len() != 0)
 				}
-				want := mcpOAuthCleanupTimeout
+				want := timeouts.Cleanup
 				if !cancelInput {
-					want += mcpOAuthConsentTimeout
+					want += timeouts.Consent
 				}
 				if elapsed := time.Since(start); elapsed != want {
 					t.Fatalf("synthetic elapsed time = %v, want %v", elapsed, want)
@@ -268,7 +270,7 @@ func TestMCPManagementCLILogoutWithoutGrant(t *testing.T) {
 
 func TestMCPOAuthSlashLogoutRoutesWithoutConsole(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "agent")
-	input := newUserMCPInput(t.TempDir(), profile)
+	input := newUserMCPInput(t.TempDir(), profile, config.Settings{})
 	writeAppFile(t, input.UserPath, `{"mcpServers":{"demo":{"url":"https://example.test/mcp","enabled":false,"oauth":{}}}}`)
 	manager := mcp.NewManager(mcp.Options{Input: input})
 	t.Cleanup(manager.Stop)

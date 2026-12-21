@@ -97,9 +97,9 @@ server text stay out. `--no-mcp` disables the client for one run.
 This is not a full MCP host. Legacy SSE, prompts, resources, resource
 subscriptions, sampling, elicitation, roots, tasks, MCP Apps, codemode, and
 `tool_search` are absent. OAuth supports dynamic registration and preregistered
-clients for user Streamable HTTP entries. Standalone and interactive login and
-local logout are available; refresh and remote revocation are not. Project
-`!command` needs the user-only
+clients for user Streamable HTTP entries. Psi can refresh a saved grant and
+attempts remote revocation after local logout when an endpoint was saved.
+Project `!command` needs the user-only
 `mcp.allowProjectCommands` opt-in. Startup never waits for a server. A malformed
 file keeps the previous accepted config; an invalid entry is withdrawn. Results
 are bounded, and interrupted calls are never replayed. See

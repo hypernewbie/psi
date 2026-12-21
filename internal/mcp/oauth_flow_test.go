@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hypernewbie/psi/internal/tools"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -122,7 +123,7 @@ func TestOAuthProjectEntryCannotSupplyOrInheritOAuth(t *testing.T) {
 }
 
 func saveOAuthGrant(ctx context.Context, path, name string, grant oauthGrant) error {
-	lease, err := acquireOAuthGrant(ctx, path, name, oauthStoreLockTimeout)
+	lease, err := acquireOAuthGrant(ctx, path, name, time.Second)
 	if err != nil {
 		return err
 	}
@@ -499,6 +500,22 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if info, err := os.Stat(authPath); err != nil || checkOAuthStoreTarget(authPath, info) != nil {
 		t.Fatalf("saved grant access = %v, %v", info, err)
 	}
+	// Changing a dial budget reconnects only the OAuth target. The new
+	// connection must use the existing grant without starting consent.
+	reloaded := input
+	reloaded.OAuthTimeouts.Dial = 7 * time.Second
+	manager.Reload(reloaded)
+	snapshot = awaitMCPTestSnapshot(t, manager, func(current *Snapshot) bool {
+		next, found := current.Find(tool.Name)
+		return found && next.Epoch != tool.Epoch
+	})
+	if sibling, ok := snapshot.Find(siblingTool.Name); !ok || sibling.Epoch != siblingTool.Epoch {
+		t.Fatal("OAuth timeout reload disturbed the sibling")
+	}
+	if registrations.Load() != 1 || authorizations.Load() != 1 || exchanges.Load() != 1 {
+		t.Fatal("OAuth timeout reload started a new grant")
+	}
+
 	// A same-name, same-URL plain entry must not inherit the OAuth session.
 	plainConfig := bytes.Replace(configData, []byte(`"oauth":{},`), nil, 1)
 	if bytes.Equal(plainConfig, configData) {

@@ -18,10 +18,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/tools"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func defaultOAuthTestInput() Input {
+	return Input{OAuthTimeouts: (config.MCPOAuthTimeouts{}).WithDefaults()}
+}
 
 type oauthPreregFixture struct {
 	t          *testing.T
@@ -322,7 +328,7 @@ func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 		f.mu.Unlock()
 		scope := strings.Fields(authQuery.Get("scope"))
 		sort.Strings(scope)
-		if strings.Join(scope, " ") != "read write" {
+		if strings.Join(scope, " ") != "offline_access read write" {
 			t.Fatalf("discovered scope = %q", authQuery.Get("scope"))
 		}
 	})
@@ -354,7 +360,7 @@ func TestOAuthRedirectListenerUsesConfiguredHostAndFixedPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer attempt.close()
+	defer attempt.close(time.Second)
 	u, err := url.Parse(attempt.callbackURL)
 	if err != nil || u.Hostname() != "localhost" || u.Path != "/callback" || u.Port() == "" || u.Port() == "0" {
 		t.Fatal("callback did not use the configured localhost redirect")
@@ -362,7 +368,7 @@ func TestOAuthRedirectListenerUsesConfiguredHostAndFixedPort(t *testing.T) {
 	port := attempt.listener.Addr().(*net.TCPAddr).Port
 	fixed, err := newOAuthLoginAttempt(nil, Server{OAuth: &OAuthConfig{RedirectPort: port}}, 2, "", nil)
 	if err == nil {
-		fixed.close()
+		fixed.close(time.Second)
 		t.Fatal("fixed callback port was reused instead of failing")
 	}
 }
@@ -375,7 +381,7 @@ func TestOAuthRedirectLocalhostRefusesOccupiedIPv6Port(t *testing.T) {
 	defer listener.Close()
 	server := Server{OAuth: &OAuthConfig{RedirectHost: "localhost", RedirectPort: listener.Addr().(*net.TCPAddr).Port}}
 	if attempt, err := newOAuthLoginAttempt(nil, server, 1, "", nil); err == nil {
-		attempt.close()
+		attempt.close(time.Second)
 		t.Fatal("localhost login accepted an occupied IPv6 callback port")
 	}
 }
@@ -404,7 +410,7 @@ func TestOAuthDiscoveryPathMetadataAndIssuer(t *testing.T) {
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	client, _ := oauthBackendClient(oauthLoopback, Options{})
+	client, _ := oauthBackendClient(oauthLoopback, Options{Input: defaultOAuthTestInput()})
 	discovery, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/deep/mcp", OAuth: &OAuthConfig{}}, nil, client)
 	if err != nil || discovery == nil {
 		t.Fatalf("path discovery = %+v, %v", discovery, err)
@@ -413,7 +419,7 @@ func TestOAuthDiscoveryPathMetadataAndIssuer(t *testing.T) {
 		t.Fatalf("path discovery selected %+v", discovery)
 	}
 	s256.Store(false)
-	client, _ = oauthBackendClient(oauthLoopback, Options{})
+	client, _ = oauthBackendClient(oauthLoopback, Options{Input: defaultOAuthTestInput()})
 	if _, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/deep/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
 		t.Fatal("discovery accepted metadata without S256")
 	}
@@ -443,7 +449,7 @@ func TestOAuthDiscoveryRejectsIssuerMismatch(t *testing.T) {
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	client, _ := oauthBackendClient(oauthLoopback, Options{})
+	client, _ := oauthBackendClient(oauthLoopback, Options{Input: defaultOAuthTestInput()})
 	if _, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
 		t.Fatal("discovery accepted a mismatched issuer")
 	}
@@ -466,7 +472,7 @@ func TestOAuthDiscoveryCanceled(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
-	client, _ := oauthBackendClient(oauthLoopback, Options{})
+	client, _ := oauthBackendClient(oauthLoopback, Options{Input: defaultOAuthTestInput()})
 	if _, err := validateOAuthDiscovery(ctx, Server{Name: "demo", URL: server.URL + "/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
 		t.Fatal("canceled discovery succeeded")
 	}
@@ -502,6 +508,7 @@ func TestOAuthNetworkPostRequiresValidation(t *testing.T) {
 func TestOAuthNetworkDifferentPublicOrigins(t *testing.T) {
 	dialed := []string{}
 	transport := oauthGuardedTransport(oauthPublic, Options{
+		Input: defaultOAuthTestInput(),
 		resolve: func(_ context.Context, host string) ([]net.IPAddr, error) {
 			switch host {
 			case "resource.example":
@@ -544,7 +551,7 @@ func TestOAuthDiscoveryRejectsOversizedMetadata(t *testing.T) {
 		_, _ = w.Write([]byte(`"}`))
 	}))
 	defer server.Close()
-	client, _ := oauthBackendClient(oauthLoopback, Options{})
+	client, _ := oauthBackendClient(oauthLoopback, Options{Input: defaultOAuthTestInput()})
 	// Check the transport directly: malformed metadata would also fail discovery
 	// if the byte limit were missing.
 	resp, err := client.Get(server.URL)

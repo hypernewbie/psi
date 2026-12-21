@@ -238,6 +238,17 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	pending.waitScreen("MCP sign-in cancelled.")
 	pending.finish()
 
+	// Keep discovery stalled and verify the explicit CLI reads user settings.
+	settingsPath := filepath.Join(agentDir, "settings.json")
+	settings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, settingsPath, `{"timeouts":{"mcpOAuth":{"consent":1}}}`)
+	timedOut := start("mcp", "login", "demo")
+	timedOut.wait("MCP sign-in timed out")
+	timedOut.finishExitCode(1)
+	writeAppFile(t, settingsPath, string(settings))
 	fixture.stallDiscovery.Store(false)
 
 	loginCLI := func() {
@@ -311,13 +322,13 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	q.waitScreen("Signed in to MCP server demo.")
 	managementTurnExpect(t, q, provider.requests, true, "MCP_OAUTH|hello")
 
-	// Interactive logout removes only the local grant.
+	// Interactive logout removes the local grant and attempts revocation.
 	q.write("/mcp logout demo\r")
 	q.waitScreen("Removed MCP OAuth grant for demo.")
 	q.write("/quit\r")
 	q.finish()
-	if fixture.revocations.Load() != 0 {
-		t.Fatal("local logout contacted the authorization server")
+	if fixture.revocations.Load() == 0 {
+		t.Fatal("interactive logout did not request revocation")
 	}
 
 	q = start(appArgs...)

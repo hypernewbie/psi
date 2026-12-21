@@ -52,6 +52,12 @@ func baseHTTPTransport(roots *x509.CertPool) *http.Transport {
 	}
 }
 
+func (c *connection) oauthOptions() Options {
+	opts := c.manager.opts
+	opts.OAuthTimeouts = c.oauthTimeouts
+	return opts
+}
+
 func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) sdk.Transport {
 	if _, err := validateEndpoint(server.URL); err != nil {
 		return &errorTransport{err: err}
@@ -60,7 +66,7 @@ func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oau
 	if server.OAuth != nil {
 		// OAuth traffic must not use an environment proxy: the proxy would
 		// resolve the destination remotely and defeat the address checks.
-		base = oauthGuardedTransport(oauthPolicyForResource(server.URL), m.opts)
+		base = oauthGuardedTransport(oauthPolicyForResource(server.URL), conn.oauthOptions())
 	} else {
 		base = baseHTTPTransport(m.opts.roots)
 		base.Proxy = http.ProxyFromEnvironment

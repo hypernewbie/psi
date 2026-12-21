@@ -17,6 +17,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/mcp"
 )
 
@@ -343,7 +344,7 @@ func TestMCPCommandListsLoadedEmptySnapshotWithoutRereading(t *testing.T) {
 func TestReadMCPConfigRowsPreservesUserOnProjectError(t *testing.T) {
 	for _, kind := range []string{"malformed", "file symlink", "directory symlink", "oversized"} {
 		t.Run(kind, func(t *testing.T) {
-			input := newMCPInput(t.TempDir(), t.TempDir(), projectUntrusted, false)
+			input := newMCPInput(t.TempDir(), t.TempDir(), projectUntrusted, config.Settings{})
 			writeAppFile(t, input.UserPath, `{"mcpServers":{"user-demo":{"command":"fixture"}}}`)
 			class := "io"
 			switch kind {

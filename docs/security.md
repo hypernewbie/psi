@@ -79,9 +79,9 @@ Diagnostic views do not show OAuth URLs, tokens, or scopes. Only an explicit
 `psi mcp login` or `/mcp login` starts consent. The callback listener binds
 to loopback. Psi masks the redirect paste field and discards it when sign-in
 ends.
-Discovery, registration, and exchange use a separate HTTP client without
-configured MCP headers or bearer tokens. OAuth does not use environment
-proxies. Public endpoints require HTTPS and public addresses. Psi checks the
+Discovery, registration, exchange, refresh, and revocation use a separate
+HTTP client. It sends neither the MCP headers nor the MCP bearer
+authorization header. OAuth does not use environment proxies. Public endpoints require HTTPS and public addresses. Psi checks the
 resolved addresses before dialing. OAuth backend responses are bounded and
 redirects are refused. Psi does not retry a registration or token exchange
 if the response is lost, even when both operations use the same URL.
@@ -91,10 +91,11 @@ not header or environment variable names.
 `<agentDir>/mcp-auth.json` stores grants in plaintext. On Unix, access is
 owner-only. On Windows, the grant file has a protected user-only DACL. Psi
 refuses a symlinked parent or file, permissive access, and invalid store
-contents, including duplicate record or field names. Login and logout use a
-per-server and a whole-store lease. Logout
-removes local access only. It cannot revoke remote access or unsend an
-in-flight request.
+contents, including duplicate record or field names. Login, refresh, and
+logout hold a per-server lease. Changes to the store also take a whole-store
+lease. Logout removes the local grant before any revocation request.
+Revocation failure does not restore local access. An accepted request does
+not prove that the remote session ended or unsend an in-flight request.
 
 See [MCP servers](mcp.md) for limits, process cleanup, and the exact subset.
 
