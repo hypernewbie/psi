@@ -274,7 +274,11 @@ func runMCPLoginCLI(cwd, agentDir, name string) (loginErr error) {
 		return err
 	}
 	input.ReadAvailable = true
-	manager := mcp.NewManager(mcp.Options{Input: input})
+	disabled, err := newMCPDisabledStore(agentDir).list(cwd)
+	if err != nil {
+		return fmt.Errorf("cannot check MCP project disable preferences")
+	}
+	manager := mcp.NewManager(mcp.Options{Input: input, ProjectDisabled: disabled})
 	defer func() { loginErr = errors.Join(loginErr, stopMCPOAuthCLI(manager, input.OAuthTimeouts.Cleanup)) }()
 	if err := manager.PrepareLogin(name); err != nil {
 		return err

@@ -417,6 +417,9 @@ func (m *Manager) prepareTarget(name string, requireEnabled bool) error {
 	if len(m.servers) != 0 {
 		return configErr("busy", "MCP manager already has a login target")
 	}
+	if requireEnabled && m.projectDisabled[name] {
+		return configErr("permission", "MCP server is disabled for this project")
+	}
 	state := &serverState{cfg: *server, status: serverStateFailed, errClass: "login-required", epoch: m.nextEpochLocked()}
 	if !server.Enabled {
 		state.status = serverStateDisabled
@@ -440,6 +443,10 @@ func (m *Manager) Login(parent context.Context, name string, interaction OAuthIn
 	if m.stopped || state == nil || state.cfg.Source != "user" || state.cfg.OAuth == nil || !state.cfg.Enabled || !m.policyAllows(state.cfg) {
 		m.mu.Unlock()
 		return configErr("permission", "MCP OAuth login is not permitted for this server")
+	}
+	if state.cfg.ProjectDisabled {
+		m.mu.Unlock()
+		return configErr("permission", "MCP server is disabled for this project")
 	}
 	if state.loginDone != nil || state.setupActive || state.logoutActive {
 		m.mu.Unlock()
@@ -583,7 +590,7 @@ func (m *Manager) Logout(ctx context.Context, name string) (LogoutStatus, error)
 	epoch := state.epoch
 	state.status = serverStateFailed
 	state.errClass = ""
-	if !server.Enabled {
+	if !serverActive(server) {
 		state.status = serverStateDisabled
 	}
 	m.publishLocked()
@@ -604,7 +611,7 @@ func (m *Manager) Logout(ctx context.Context, name string) (LogoutStatus, error)
 	// Local removal is final even if remote revocation later fails. A
 	// replacement definition must not inherit this logout's status.
 	m.mu.Lock()
-	if !m.stopped && m.servers[name] == state && state.epoch == epoch && state.cfg.Enabled {
+	if !m.stopped && m.servers[name] == state && state.epoch == epoch && serverActive(state.cfg) {
 		state.errClass = "login-required"
 		m.publishLocked()
 	}

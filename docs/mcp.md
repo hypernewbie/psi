@@ -149,8 +149,11 @@ OAuth fields:
   use HTTP for local development.
 - A change to any OAuth field is connection-defining and reconnects the server.
 
-The login command starts a single targeted exchange for the current effective
-user entry. It binds the callback listener before constructing the redirect
+The login command starts a single targeted exchange for a user HTTP entry.
+Sign-in respects `enabled:false` and the saved disable preference for the
+current project. Standalone login reads user configuration only. If it cannot
+read the project's saved disable preferences, it refuses to sign in. Login
+binds the callback listener before constructing the redirect
 URI, uses PKCE with S256 and a random state, and accepts the callback or a
 pasted full redirect URL when the browser cannot reach psi. The authorization
 URL is shown only in the transient terminal UI. The paste field is masked
@@ -410,8 +413,8 @@ extend the hard deadline, which is ten times the call timeout.
 
 ## Startup and status
 
-MCP work never blocks the terminal loop. psi starts servers in background
-workers. The first model request can proceed without MCP tools; new tools
+psi starts servers in background workers without blocking the terminal loop.
+The first model request can proceed without MCP tools; new tools
 appear at a later request boundary. `/mcp` opens the interactive server list;
 `/mcp status` always prints text. Both show server scope, name, transport, state,
 reason, discovered and exposed counts, deferred/hidden counts where relevant,

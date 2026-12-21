@@ -494,7 +494,22 @@ var safeMCPConfigMessages = buildSafeMCPConfigMessages()
 
 func buildSafeMCPConfigMessages() map[string]bool {
 	messages := []string{
-		"OAuth and auth are not supported",
+		"auth is not supported",
+		"project entries cannot configure OAuth",
+		"OAuth is supported only for user HTTP entries",
+		"public OAuth MCP URLs must use https",
+		"oauth issuer is not permitted",
+		"Authorization header cannot be combined with OAuth",
+		"oauth must be an object with unique fields",
+		"oauth clientId must be a non-empty string",
+		"oauth clientSecret must be a non-empty string",
+		"oauth issuer must be a non-empty string",
+		"oauth scopes must be an array of strings",
+		"oauth scopes must contain unique valid scope tokens",
+		"oauth redirectHost must be 127.0.0.1 or localhost",
+		"oauth redirectPort must be an integer between 0 and 65535",
+		"unknown oauth field",
+		"oauth clientSecret requires clientId",
 		"type must be a string",
 		"legacy SSE transport is not supported",
 		"unsupported transport type",

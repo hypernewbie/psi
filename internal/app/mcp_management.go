@@ -290,7 +290,9 @@ func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
 		} else {
 			printMCPLogoutStatus(out, parts[1], status)
 		}
-		r.draw(r.lifecycle.console)
+		if r.lifecycle != nil && r.lifecycle.console != nil {
+			r.draw(r.lifecycle.console)
+		}
 		return false, nil
 	}
 	if len(parts) != 1 || (parts[0] != "add" && parts[0] != "remove") {

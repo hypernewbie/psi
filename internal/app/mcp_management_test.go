@@ -146,7 +146,7 @@ func TestMCPManagementCLIOAuthFlag(t *testing.T) {
 	agentDir := filepath.Join(dir, "agent")
 	t.Chdir(dir)
 	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
-	handled, err := runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--oauth", "demo", "http://127.0.0.1:4321/mcp"}, "test", io.Discard)
+	handled, err := runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--oauth", "demo", "http://127.0.0.1:4321/mcp"}, "test", io.Discard, io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("oauth add handled=%v err=%v", handled, err)
 	}
@@ -160,7 +160,7 @@ func TestMCPManagementCLIOAuthFlag(t *testing.T) {
 		{"mcp", "login", "--oauth", "demo"},
 		{"mcp", "logout", "--scope=user", "demo"},
 	} {
-		handled, err := runMCPCLI(args, "test", io.Discard)
+		handled, err := runMCPCLI(args, "test", io.Discard, io.Discard)
 		if !handled || err == nil {
 			t.Fatalf("args %q: handled=%t, want an error", args, handled)
 		}
@@ -255,7 +255,7 @@ func TestMCPManagementCLILogoutWithoutGrant(t *testing.T) {
 	writeAppFile(t, filepath.Join(agentDir, "mcp.json"), `{"mcpServers":{"demo":{"url":"https://example.test/mcp","oauth":{}}}}`)
 
 	var out bytes.Buffer
-	handled, err := runMCPCLI([]string{"mcp", "logout", "demo"}, "test", &out)
+	handled, err := runMCPCLI([]string{"mcp", "logout", "demo"}, "test", &out, io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("logout handled=%v err=%v", handled, err)
 	}
@@ -264,6 +264,24 @@ func TestMCPManagementCLILogoutWithoutGrant(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(agentDir, "mcp-auth.json")); !os.IsNotExist(err) {
 		t.Fatalf("logout must not create a missing grant store: %v", err)
+	}
+}
+
+func TestMCPOAuthSlashLogoutRoutesWithoutConsole(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "agent")
+	input := newUserMCPInput(t.TempDir(), profile, config.Settings{})
+	writeAppFile(t, input.UserPath, `{"mcpServers":{"demo":{"url":"https://example.test/mcp","enabled":false,"oauth":{}}}}`)
+	manager := mcp.NewManager(mcp.Options{Input: input})
+	t.Cleanup(manager.Stop)
+	if err := manager.PrepareLogout("demo"); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &runtime{mcpAccount: &mcpAccount{current: manager}}
+	var out bytes.Buffer
+	quit, err := r.handleMCPCommand("logout demo", &out)
+	if err != nil || quit || out.String() != "MCP server demo is already signed out.\n" {
+		t.Fatalf("/mcp logout: quit=%v, err=%v, output=%q", quit, err, out.String())
 	}
 }
 

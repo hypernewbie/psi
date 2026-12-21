@@ -314,7 +314,7 @@ func privateOAuthStoreParent(path string) (absolute, parent string, info os.File
 }
 
 func checkOAuthStoreTarget(path string, expected os.FileInfo) error {
-	file, info, err := openEditTarget(path)
+	file, info, err := OpenManagementFile(path)
 	if err != nil || file == nil || expected == nil || !os.SameFile(expected, info) {
 		if file != nil {
 			_ = file.Close()

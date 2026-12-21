@@ -196,6 +196,17 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 		q.privateOutput = true
 		return q
 	}
+	preferences := newMCPDisabledStore(agentDir)
+	if err := preferences.set(work, "demo", true); err != nil {
+		t.Fatal(err)
+	}
+	blocked := start("mcp", "login", "demo")
+	blocked.wait("MCP server is disabled for this project")
+	blocked.finishExitCode(1)
+	if err := preferences.set(work, "demo", false); err != nil {
+		t.Fatal(err)
+	}
+
 	// A premature paste must not block cancellation while discovery is stalled.
 	fixture.stallDiscovery.Store(true)
 	pending := start("mcp", "login", "demo")
@@ -239,9 +250,9 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	appArgs := []string{"--deny-project", "--no-context-files", "--no-skills", "--no-themes", "--no-session"}
 	q := start(appArgs...)
 	q.prompt()
-	q.write("/mcp\r")
-	q.waitScreen("[auth: ready]")
 	managementTurnExpect(t, q, provider.requests, true, "MCP_OAUTH|hello")
+	q.write("/mcp status\r")
+	q.wait("[auth: ready]") // The text row can wrap in the 80-column viewport.
 
 	// The saved grant survives a complete process restart without a new
 	// registration or exchange.

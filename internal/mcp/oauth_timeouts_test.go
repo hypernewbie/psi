@@ -16,6 +16,25 @@ import (
 	"golang.org/x/oauth2"
 )
 
+func TestOAuthLoginRespectsProjectDisable(t *testing.T) {
+	input := Input{UserPath: writeTestFile(t, t.TempDir(), "mcp.json", `{"mcpServers":{"demo":{"url":"https://example.test/mcp","oauth":{}}}}`)}
+	manager := NewManager(Options{Input: input, ProjectDisabled: map[string]bool{"demo": true}})
+	t.Cleanup(manager.Stop)
+	if err := manager.PrepareLogin("demo"); ErrorClass(err) != "permission" {
+		t.Fatalf("standalone login preparation for disabled server returned %v", err)
+	}
+
+	manager.Reload(input)
+	manager.applyReload(dequeueManagementTestReload(t, manager))
+	interact := func(context.Context, string, <-chan OAuthResult, func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
+		t.Fatal("disabled server reached consent")
+		return nil, nil
+	}
+	if err := manager.Login(t.Context(), "demo", interact); ErrorClass(err) != "permission" {
+		t.Fatalf("interactive login for disabled server returned %v", err)
+	}
+}
+
 func TestOAuthLogoutStopsWaitingForLogin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const budget = 2 * time.Second

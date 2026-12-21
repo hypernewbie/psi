@@ -392,7 +392,7 @@ func TestMCPRetryStale(t *testing.T) {
 			t.Fatal("target state missing")
 		}
 		epoch := state.epoch
-		_, conn, err := manager.connect(t.Context(), state, epoch, state.cfg, input)
+		_, conn, err := manager.connect(t.Context(), state, epoch, state.cfg, input, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

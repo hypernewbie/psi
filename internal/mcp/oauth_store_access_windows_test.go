@@ -95,7 +95,7 @@ func TestOAuthStoreDACLProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 	setOAuthUnsafeDACL(t, unsafePath)
-	unsafe, info, err := openEditTarget(unsafePath)
+	unsafe, info, err := OpenManagementFile(unsafePath)
 	if err != nil || unsafe == nil {
 		t.Fatalf("open unsafe fixture: %v", err)
 	}

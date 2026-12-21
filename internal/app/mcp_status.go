@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	mcpSlashUsage            = "usage: /mcp [status|add|remove|enable|disable|reconnect]"
+	mcpSlashUsage            = "usage: /mcp [status|add|remove|enable|disable|reconnect|login|logout]"
 	mcpPendingEditNotice     = "MCP management edit already in progress."
 	mcpPreferenceWriteError  = "cannot save MCP project disable preference"
 	mcpSavedNotAppliedNotice = "preference saved, not applied"
@@ -54,6 +54,8 @@ func mcpFailureReason(class string) string {
 		return "blocked by policy; the project is untrusted or project commands are disabled"
 	case "auth":
 		return "the server rejected authentication"
+	case "login-required":
+		return "OAuth sign-in required; use /mcp login <name>"
 	case "certificate":
 		return "TLS certificate verification failed"
 	case "timeout":
@@ -156,6 +158,9 @@ func mcpServerDetailLines(detail mcp.ServerDetail) []string {
 	lines = append(lines, terminal.SanitizeStatusRow(fmt.Sprintf("tools: %d discovered · %d exposed · %d deferred · %d hidden",
 		status.Discovered, status.Exposed, status.Deferred, status.Hidden)))
 	lines = append(lines, terminal.SanitizeStatusRow("state: "+status.State))
+	if status.Auth != "" {
+		lines = append(lines, "auth: "+status.Auth)
+	}
 	if status.ErrorDetail != "" {
 		lines = append(lines, terminal.SanitizeStatusRow("detail: "+status.ErrorDetail))
 	}
@@ -246,6 +251,9 @@ func (r *runtime) printMCPStatus(out io.Writer) {
 		line := fmt.Sprintf("  %-8s %-20s %-6s %-12s %d discovered, %d exposed", mcpScopeName(server.Source), server.Name, server.Transport, server.State, server.Discovered, server.Exposed)
 		if server.ErrorClass != "" {
 			line += " (" + server.ErrorClass + ")"
+		}
+		if server.Auth != "" {
+			line += " [auth: " + server.Auth + "]"
 		}
 		if server.RefreshWarning != "" {
 			line += " [refresh: " + server.RefreshWarning + "]"
