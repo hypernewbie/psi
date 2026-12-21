@@ -116,6 +116,17 @@ func runChoicePicker(console *terminal.Console, lifecycle *terminalLifecycle, pi
 }
 
 func runChoicePickerWithViewport(console *terminal.Console, lifecycle *terminalLifecycle, picker *terminal.ChoicePicker, bounded bool) (index int, cancelled bool, err error) {
+	return runChoicePickerLoop(console, lifecycle, picker, bounded, nil, nil)
+}
+
+// runChoicePickerLive adds an optional refresh tick to the shared picker loop.
+// A nil tick disables refresh, so fixed menus use the same input and signal
+// handling as the startup choices.
+func runChoicePickerLive(console *terminal.Console, lifecycle *terminalLifecycle, picker *terminal.ChoicePicker, bounded bool, tick <-chan time.Time, refresh func() bool) (index int, cancelled bool, err error) {
+	return runChoicePickerLoop(console, lifecycle, picker, bounded, tick, refresh)
+}
+
+func runChoicePickerLoop(console *terminal.Console, lifecycle *terminalLifecycle, picker *terminal.ChoicePicker, bounded bool, tick <-chan time.Time, refresh func() bool) (index int, cancelled bool, err error) {
 	selectable := true
 	draw := func() {
 		snapshot := console.GetPresentation()
@@ -144,8 +155,72 @@ func runChoicePickerWithViewport(console *terminal.Console, lifecycle *terminalL
 	}()
 	var lastInput terminal.Input
 	defer lastInput.Release()
+	handleInput := func(input terminal.Input, ok bool) (done bool, selected int, cancelled bool, err error) {
+		if !ok {
+			return true, -1, true, errors.New("terminal input closed during startup choice")
+		}
+		lastInput = input
+		if input.Err != nil {
+			return true, -1, true, input.Err
+		}
+		if len(input.Reply) > 0 {
+			return false, 0, false, nil
+		}
+		if input.Resize {
+			resizeWait.Request()
+			return false, 0, false, nil
+		}
+		if input.Paste || input.PasteStart || input.PasteEnd {
+			return false, 0, false, nil
+		}
+		switch string(input.Key) {
+		case "\x1b", string([]byte{3}), string([]byte{4}):
+			return true, -1, true, nil
+		case "\x1b[A", "\x1bOA":
+			picker.Move(-1)
+			draw()
+		case "\x1b[B", "\x1bOB":
+			picker.Move(1)
+			draw()
+		case "\x1b[5~":
+			picker.Move(-5)
+			draw()
+		case "\x1b[6~":
+			picker.Move(5)
+			draw()
+		case "\r":
+			if bounded {
+				// A resize can arrive before its deferred redraw. Do not
+				// accept a choice until it fits the current viewport.
+				draw()
+				if err := console.Err(); err != nil {
+					return true, -1, true, err
+				}
+				if !selectable {
+					return false, 0, false, nil
+				}
+			}
+			return true, picker.Selected, false, nil
+		}
+		if err := console.Err(); err != nil {
+			return true, -1, true, err
+		}
+		return false, 0, false, nil
+	}
 	for {
+		// Release the previous owned input before waiting or refreshing.
 		lastInput.Release()
+		// Buffered input wins over a refresh tick so an Enter typed before a
+		// replacement row was drawn stays with the displayed choice.
+		select {
+		case input, ok := <-console.Inputs:
+			done, selected, cancelled, err := handleInput(input, ok)
+			if done || err != nil {
+				return selected, cancelled, err
+			}
+			continue
+		default:
+		}
 		select {
 		case <-resizeWait.timeout:
 			if resizeWait.Fallback() {
@@ -155,54 +230,16 @@ func runChoicePickerWithViewport(console *terminal.Console, lifecycle *terminalL
 				}
 			}
 		case input, ok := <-console.Inputs:
-			if !ok {
-				return -1, true, errors.New("terminal input closed during startup choice")
+			done, selected, cancelled, err := handleInput(input, ok)
+			if done || err != nil {
+				return selected, cancelled, err
 			}
-			lastInput = input
-			if input.Err != nil {
-				return -1, true, input.Err
-			}
-			if len(input.Reply) > 0 {
-				continue
-			}
-			if input.Resize {
-				resizeWait.Request()
-				continue
-			}
-			if input.Paste || input.PasteStart || input.PasteEnd {
-				continue
-			}
-			switch string(input.Key) {
-			case "\x1b", string([]byte{3}), string([]byte{4}):
-				return -1, true, nil
-			case "\x1b[A", "\x1bOA":
-				picker.Move(-1)
+		case <-tick:
+			if refresh != nil && refresh() {
 				draw()
-			case "\x1b[B", "\x1bOB":
-				picker.Move(1)
-				draw()
-			case "\x1b[5~":
-				picker.Move(-5)
-				draw()
-			case "\x1b[6~":
-				picker.Move(5)
-				draw()
-			case "\r":
-				if bounded {
-					// A resize can arrive before its deferred redraw. Do not
-					// accept a choice until it fits the current viewport.
-					draw()
-					if err := console.Err(); err != nil {
-						return -1, true, err
-					}
-					if !selectable {
-						continue
-					}
+				if err := console.Err(); err != nil {
+					return -1, true, err
 				}
-				return picker.Selected, false, nil
-			}
-			if err := console.Err(); err != nil {
-				return -1, true, err
 			}
 		case sig := <-lifecycle.signals:
 			if isResize(sig) {

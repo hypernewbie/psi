@@ -248,10 +248,16 @@ consent. psi has no extension runtime, skill-file flag, or prompt templates,
 so the Pi flags that load them do not exist. MCP servers use
 `<agentDir>/mcp.json` and trusted `.pi/mcp.json`; `--no-mcp` disables the
 client for one run. Use `psi mcp` or `psi mcp list` to list saved servers and
-check their health. Use `psi mcp add/remove` to edit a selected scope without
+check their health. The check does not start servers disabled for the current
+project. Use `psi mcp add/remove` to edit a selected scope without
 connecting from the CLI. Use `--name=-demo` in place of the positional name
-for names that begin with a hyphen. `/mcp add` and `/mcp remove` edit and apply
-entries in the interactive session. Project edits do not grant trust. See
+for names that begin with a hyphen. In the interactive app, `/mcp` opens the
+server list, `/mcp status` always prints text, `/mcp add` and `/mcp remove`
+manage entries, and `/mcp enable|disable <name>` or `/mcp reconnect <name|all>`
+work without the panel. Project disables are stored per exact canonical working
+directory in `<agentDir>/mcp-disabled.json`; `enabled:false` in `mcp.json`
+remains a hard off for every project. Removing a server also attempts to clear
+its project preference best-effort. Project edits do not grant trust. See
 [MCP servers](mcp.md).
 
 ## Prompts and process

@@ -261,7 +261,7 @@ func TestMCPChromeAcceptance(t *testing.T) {
 	q.prompt()
 	readyDeadline := time.Now().Add(180 * time.Second)
 	for {
-		q.write("/mcp\r")
+		q.write("/mcp status\r")
 		q.prompt()
 		if strings.Contains(q.screen.Text(), "chrome-devtools") && strings.Contains(q.screen.Text(), "ready") {
 			break

@@ -213,7 +213,7 @@ func TestActualAppMCPLauncherFailureDoesNotBlockChat(t *testing.T) {
 			q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-context-files", "--no-skills", "--no-themes")
 			child := acceptMCPFailureChild(t, listener)
 			q.prompt()
-			q.write("/mcp\r")
+			q.write("/mcp status\r")
 			q.wait("connecting")
 			q.prompt()
 			if mode == "exit" {
@@ -229,7 +229,7 @@ func TestActualAppMCPLauncherFailureDoesNotBlockChat(t *testing.T) {
 			if strings.Contains(string(data), "mcp__failure__") {
 				t.Fatalf("uninitialized tools reached provider: %s", data)
 			}
-			q.write("/mcp\r")
+			q.write("/mcp status\r")
 			q.wait("failure")
 			q.prompt()
 			q.write("/quit\r")

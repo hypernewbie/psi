@@ -29,24 +29,33 @@ func TestConfigMergePartialOverride(t *testing.T) {
 				"args": ["server.js"],
 				"env": {"TOKEN": "user-token"},
 				"enabled": true
-			}
+			},
+			"exposed": {"command": "node", "enabled": true}
 		}
 	}`)
 	project := writeTestFile(t, dir, "project.json", `{
 		"mcpServers": {
-			"files": {"enabled": false, "exposure": "direct", "toolExposure": {"read_*": "hidden"}}
+			"files": {"enabled": false, "exposure": "direct", "toolExposure": {"read_*": "hidden"}},
+			"exposed": {"exposure": "direct"}
 		}
 	}`)
 	cfg, err := LoadConfig(user, project, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Servers) != 1 {
+	if len(cfg.Servers) != 2 {
 		t.Fatalf("servers = %d", len(cfg.Servers))
 	}
-	server := cfg.Servers[0]
+	byName := map[string]Server{}
+	for _, item := range cfg.Servers {
+		byName[item.Name] = item
+	}
+	server := byName["files"]
 	if server.Enabled {
 		t.Error("partial override did not disable the server")
+	}
+	if server.Source != "user" || server.EnabledSource != "project" {
+		t.Errorf("sources = source %q, enabled %q; want user/project", server.Source, server.EnabledSource)
 	}
 	if server.Command != "node" || server.Env["TOKEN"] != "user-token" {
 		t.Errorf("partial override lost the user connection definition: %+v", server)
@@ -59,6 +68,13 @@ func TestConfigMergePartialOverride(t *testing.T) {
 	}
 	if len(server.ToolRules) != 1 || server.ToolRules[0].Pattern != "read_*" {
 		t.Errorf("tool rules = %+v", server.ToolRules)
+	}
+	exposed := byName["exposed"]
+	if !exposed.Enabled || exposed.Source != "user" || exposed.EnabledSource != "user" {
+		t.Errorf("exposure-only override changed scopes: %+v", exposed)
+	}
+	if exposed.Exposure != ExposureDirect {
+		t.Errorf("exposure-only override exposure = %q", exposed.Exposure)
 	}
 }
 

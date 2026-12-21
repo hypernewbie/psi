@@ -160,7 +160,7 @@ func TestActualAppMCPManagementStdio(t *testing.T) {
 		return strings.Contains(strings.Join(strings.Fields(screen), " "), "user demo stdio ready")
 	})
 	panelRemoveMCP(t, q, "user", "demo")
-	q.write("/mcp\r")
+	q.write("/mcp status\r")
 	q.waitScreen("mcp: no servers configured")
 	managementTurn(t, q, provider.requests, false)
 	panelAddStdioMCP(t, q, "user", "demo", fixture, []string{"-test.run=^TestMCPManagementStdioFixture$", "--", mcpManagementFixtureArgument}, "Saved. MCP live configuration is updating")
@@ -357,8 +357,8 @@ func TestActualAppMCPManagementRemovalOnReloadError(t *testing.T) {
 			t.Fatalf("expected MCP reload diagnostic: %s", q.screen.Text())
 		default:
 		}
-		q.write("/mcp\r")
-		q.wait("mcp: no servers configured")
+		q.write("/mcp status\r")
+		q.wait("Use /mcp add to add a server")
 		q.prompt()
 	}
 	q.write("/quit\r")

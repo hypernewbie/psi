@@ -50,10 +50,12 @@ listings. Saved commands, arguments, and URLs remain in the selected JSON
 config file. Use file permissions appropriate for those values. When editing
 an existing file, management refuses the replacement if it cannot verify
 that ownership, permissions, and supported access controls match.
-`psi mcp`, `psi mcp list`, and `/mcp` may read an untrusted project's regular
+`psi mcp` and `psi mcp list` may read an untrusted project's regular
 `.pi/mcp.json` to show server names and transports. They do not apply its
-overrides, resolve its values, or start its servers. CLI health checks can
-start permitted servers and run their configured interpolation commands.
+overrides, resolve its values, or start its servers. Interactive `/mcp` status
+only reports whether an untrusted project's file exists. CLI health checks
+can start permitted servers and run their configured interpolation commands.
+They skip servers disabled for the current project.
 
 Saving a project MCP file does not grant trust. It can activate the server only
 when the existing project trust policy permits it.

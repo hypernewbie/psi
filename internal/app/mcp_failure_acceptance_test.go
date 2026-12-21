@@ -84,7 +84,7 @@ func TestActualAppMCPCallFailureKeepsSessionUsable(t *testing.T) {
 				q.prompt()
 				lastReply = 3
 			}
-			q.write("/mcp\r")
+			q.write("/mcp status\r")
 			q.wait("failure")
 			q.prompt()
 			q.write("ordinary chat after failure\r")
@@ -115,7 +115,7 @@ func waitMCPFailureReady(t *testing.T, q *reviewPTY) {
 			t.Fatal("failure fixture never became ready")
 		default:
 		}
-		q.write("/mcp\r")
+		q.write("/mcp status\r")
 		q.wait("mcp:")
 		q.prompt()
 		for _, line := range strings.Split(q.screen.Text(), "\n") {
