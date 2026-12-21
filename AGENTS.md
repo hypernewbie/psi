@@ -69,6 +69,14 @@ If documentation or prompt changes are unnecessary, explain why in the change su
 
 Contributor procedures that are not `psi --docs` topics are indexed in [docs/development/README.md](docs/development/README.md).
 
+## CLI flags
+
+- Register Psi startup and MCP management flags on a fresh `flag.FlagSet` and parse arguments through the shared `internal/argv.Parse` adapter. Do not add another argument scanner, arity map, or getopt-style bundler.
+- Register each flag name and alias once on the set; read value arity from the `flag.FlagSet` registrations (`IsBoolFlag` for booleans). New and changed flags need focused regression tests for missing values, aliases, ordering, optional operands, and the `--` boundary.
+- Preserve interspersed flags and messages, both optional operand forms for `--docs` and `--list-models`, and the `--` separator. A required value cannot be missing, `--`, or another registered flag; keep the inline `--flag=value` escape for those values.
+- Treat arguments after `--` as an opaque tail for prompts or child processes. Do not trim, split, reorder, or interpret child arguments. Keep MCP management syntax errors fixed and safe: never forward parser diagnostics or supplied tokens and values.
+- Keep CLI help in `internal/app/app.go` and the usage in [docs/cli.md](docs/cli.md) and [docs/mcp.md](docs/mcp.md) aligned with the implementation. Update prompt guidance and prompt fixtures when documented syntax or behavior changes.
+
 ## Psionic architecture
 
 - Keep all Psionic-specific Go code, including tests, under `cmd/psionic/`. Do not place Psionic-specific Go files in Psi directories or Psi Go files in the Psionic tree.
