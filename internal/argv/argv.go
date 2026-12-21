@@ -12,8 +12,9 @@ import (
 // flag.FlagSet.
 type Rules struct {
 	// Optional maps a registered option name to a predicate for its separate
-	// operand. A bare double-dash option consumes the next token only when the
-	// predicate accepts it; otherwise the option receives an empty operand.
+	// operand. A bare double-dash option consumes the next token only if it is
+	// not -- and the predicate accepts it. Otherwise the option receives an
+	// empty operand.
 	// Bare single-dash forms are rejected. Inline =value operands pass through
 	// unchanged.
 	Optional map[string]func(next string) bool
@@ -85,7 +86,7 @@ func Parse(fs *flag.FlagSet, args []string, rules Rules) (Remainder, error) {
 				return Remainder{}, fmt.Errorf("flag %s needs an explicit =value or --%s", optionSpelling(hyphens, name), name)
 			}
 			options = append(options, arg)
-			if i+1 < len(args) && acceptsNext(args[i+1]) {
+			if i+1 < len(args) && args[i+1] != "--" && acceptsNext(args[i+1]) {
 				i++
 				options = append(options, args[i])
 			} else {

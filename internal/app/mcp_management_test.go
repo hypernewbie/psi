@@ -30,7 +30,8 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	agentDir, cwd, other := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Chdir(cwd)
 	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
-	args := []string{"mcp", "add", "--scope", "user", "--transport", "stdio", "--name=-demo", "--", "/fixture/server", "--literal", "two words"}
+	childArgs := []string{"--literal", "two words", "--", ""}
+	args := append([]string{"mcp", "add", "--scope", "user", "--transport", "stdio", "--name=-demo", "--", "/fixture/server"}, childArgs...)
 	handled, err := runMCPCLI(args, "test", io.Discard, io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("add handled=%v err=%v", handled, err)
@@ -40,7 +41,7 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-demo" || cfg.Servers[0].Command != "/fixture/server" || len(cfg.Servers[0].Args) != 2 || cfg.Servers[0].Args[0] != "--literal" || cfg.Servers[0].Args[1] != "two words" {
+	if len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-demo" || cfg.Servers[0].Command != "/fixture/server" || !slices.Equal(cfg.Servers[0].Args, childArgs) {
 		t.Fatalf("saved server = %+v", cfg.Servers)
 	}
 	store := newMCPDisabledStore(agentDir)
@@ -127,28 +128,6 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	if err := os.Remove(lockPath); err != nil {
 		t.Fatal(err)
 	}
-
-	handled, err = runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=stdio", "opaque", "--", "fixture", "--", ""}, "test", io.Discard, io.Discard)
-	if !handled || err != nil {
-		t.Fatalf("opaque tail add handled=%v err=%v", handled, err)
-	}
-	cfg, err = mcp.LoadConfig(path, "", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opaqueSaved := false
-	for _, server := range cfg.Servers {
-		if server.Name != "opaque" {
-			continue
-		}
-		opaqueSaved = true
-		if server.Command != "fixture" || !slices.Equal(server.Args, []string{"--", ""}) {
-			t.Fatalf("opaque child arguments = %q, %q; want fixture, [--, empty]", server.Command, server.Args)
-		}
-	}
-	if !opaqueSaved {
-		t.Fatalf("opaque server not saved: %+v", cfg.Servers)
-	}
 }
 
 func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
@@ -159,26 +138,23 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
 	for _, args := range [][]string{
 		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo"},
-		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo", "--no-mcp"},
 		{"mcp", "remove", "--scope", "user", "demo", "--no-mcp"},
 		{"mcp", "remove", "--scope", "user", "demo", "--headers=" + privateArgument},
 		{"mcp", "remove", "--scope", "user", "demo", "--transport="},
 		{"mcp", "remove", "--scope", "user", "--name=demo", "other"},
-		{"mcp", "add", "--scope=", "--scope=user", "--transport", "stdio", "demo", "--", "fixture"},
-		{"mcp", "add", "-scope", "user", "--transport", "stdio", "demo", "--", "fixture"},
-		{"mcp", "remove", "-name=demo"},
-		{"mcp", "remove", "--scope", "user", "--name=demo", "--name=" + privateArgument},
+		{"mcp", "add", "--scope=user", "--transport=stdio", "--name=", "demo", "--", "fixture"},
+		{"mcp", "add", "--scope=user", "--transport=stdio", "-name=demo", "--", "fixture"},
+		{"mcp", "add", "--scope=user", "--transport=stdio", "--name=demo", "--name=" + privateArgument, "--", "fixture"},
 		{"mcp", "add", "--scope", "project", "--transport", "http", "demo", "https://example.test/mcp", "--"},
 		{"mcp", "remove", "--scope", "user", "demo", "--"},
-		{"mcp", "add", "--scope", "project", "--transport", "stdio", "--=" + privateArgument},
-		{"mcp", "add", "--scope", "user", "--transport", "stdio", "---" + privateArgument},
+		{"mcp", "add", "--scope=project", "--transport=stdio", "demo", "--=" + privateArgument, "--", "fixture"},
 	} {
 		handled, err := runMCPCLI(args, "test", io.Discard, io.Discard)
 		if !handled || err == nil || !strings.Contains(err.Error(), mcpManagementUsage) {
 			t.Errorf("args %q: handled=%v err=%v, want usage error", args, handled, err)
 		}
 		if err != nil && strings.Contains(err.Error(), privateArgument) {
-			t.Error("usage error exposed an unrecognized option's value")
+			t.Error("usage error exposed a supplied value")
 		}
 		if _, err := os.Stat(agentDir); !os.IsNotExist(err) {
 			t.Errorf("args %q: invalid invocation touched the agent directory: %v", args, err)

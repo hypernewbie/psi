@@ -141,9 +141,10 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 	var setErr error
 	fs := flag.NewFlagSet("psi mcp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	setOnce := func(destination *string, seen *bool, option string) func(string) error {
+	setOnce := func(destination *string, option string) func(string) error {
 		return func(value string) error {
-			if *seen {
+			// Only non-empty values are stored, so an empty destination is unset.
+			if *destination != "" {
 				setErr = fmt.Errorf("%s specified more than once", option)
 				return setErr
 			}
@@ -151,15 +152,13 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 				setErr = fmt.Errorf("%s needs a value", option)
 				return setErr
 			}
-			*seen = true
 			*destination = value
 			return nil
 		}
 	}
-	var scopeSeen, transportSeen, nameSeen bool
-	fs.Func("scope", "configuration scope", setOnce(&parsed.scope, &scopeSeen, "--scope"))
-	fs.Func("transport", "server transport", setOnce(&parsed.transport, &transportSeen, "--transport"))
-	fs.Func("name", "server name", setOnce(&parsed.name, &nameSeen, "--name"))
+	fs.Func("scope", "configuration scope", setOnce(&parsed.scope, "--scope"))
+	fs.Func("transport", "server transport", setOnce(&parsed.transport, "--transport"))
+	fs.Func("name", "server name", setOnce(&parsed.name, "--name"))
 	remainder, err := argv.Parse(fs, args, argv.Rules{LongOnly: true})
 	if err != nil {
 		if setErr != nil {
