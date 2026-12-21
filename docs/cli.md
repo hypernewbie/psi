@@ -10,7 +10,20 @@ psi [options] [messages...]
 ```
 
 Positional arguments are prompts. They are sent in order after the terminal
-starts. Use `--` before a prompt that begins with `-`.
+starts. Options may appear before or after messages. Use `--` before a prompt
+that begins with `-`; tokens after `--` are prompts and are not parsed as
+options (an `@file` prompt is still unsupported).
+
+A flag that requires a value takes the next argument unless it is missing, is
+`--`, or names another registered option (including an alias or an inline
+assignment such as `--no-mcp=false`). Use the inline `--flag=value` form
+for such values, for example `--name=--version` sets the display name to
+`--version` instead of reporting a missing value. Separate dash-leading values
+that do not name a registered option, such as `--name -demo`, still work. Bare
+`--docs` and `--list-models` take a separate value only when it starts with
+neither `-` nor `@`; inline values such as `--docs=cli`, `--docs=true`, and
+`-docs=cli` pass the value unchanged, while bare `-docs` and `-list-models`
+are rejected.
 
 ChatGPT and OpenAI Codex sign-in are interactive-only: select OpenAI or
 OpenAI Codex from `/login`, or enter `/login openai` / `/login openai-codex`

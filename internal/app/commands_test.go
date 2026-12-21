@@ -396,114 +396,85 @@ func TestRuntimeCommandsDirectly(t *testing.T) {
 	}
 }
 
-func TestCLISplitArgs(t *testing.T) {
-	tests := []struct {
-		name         string
-		args         []string
-		wantFlags    []string
-		wantMessages []string
-		wantErr      bool
-	}{
-		{
-			name:         "empty",
-			args:         []string{},
-			wantFlags:    nil,
-			wantMessages: nil,
-			wantErr:      false,
-		},
-		{
-			name:         "messages only",
-			args:         []string{"hello", "world"},
-			wantFlags:    nil,
-			wantMessages: []string{"hello", "world"},
-		},
-		{
-			name:         "flags only",
-			args:         []string{"--provider", "anthropic", "--model", "m"},
-			wantFlags:    []string{"--provider", "anthropic", "--model", "m"},
-			wantMessages: nil,
-		},
-		{
-			name:         "flags with equals",
-			args:         []string{"--provider=anthropic", "--model=m"},
-			wantFlags:    []string{"--provider=anthropic", "--model=m"},
-			wantMessages: nil,
-		},
-		{
-			name:         "interspersed messages and flags",
-			args:         []string{"msg1", "--offline", "msg2", "--provider", "anthropic", "msg3"},
-			wantFlags:    []string{"--offline", "--provider", "anthropic"},
-			wantMessages: []string{"msg1", "msg2", "msg3"},
-		},
-		{
-			name:         "--list-models without argument",
-			args:         []string{"--list-models"},
-			wantFlags:    []string{"--list-models="},
-			wantMessages: nil,
-		},
-		{
-			name:         "--list-models with argument",
-			args:         []string{"--list-models", "sonnet"},
-			wantFlags:    []string{"--list-models=sonnet"},
-			wantMessages: nil,
-		},
-		{
-			name:         "--list-models with equals",
-			args:         []string{"--list-models=haiku"},
-			wantFlags:    []string{"--list-models=haiku"},
-			wantMessages: nil,
-		},
-		{
-			name:         "--list-models followed by another flag",
-			args:         []string{"--list-models", "--offline"},
-			wantFlags:    []string{"--list-models=", "--offline"},
-			wantMessages: nil,
-		},
-		{
-			name:         "--list-models followed by @file (not consumed as list filter)",
-			args:         []string{"--list-models", "@fixture.txt"},
-			wantFlags:    []string{"--list-models="},
-			wantMessages: []string{"@fixture.txt"},
-		},
-		{
-			name:    "single dash is unknown",
-			args:    []string{"-", "--provider", "anthropic"},
-			wantErr: true,
-		},
-		{
-			name:         "double dash separator breaks option parsing",
-			args:         []string{"--provider", "anthropic", "--", "--not-a-flag", "final-message"},
-			wantFlags:    []string{"--provider", "anthropic"},
-			wantMessages: []string{"--not-a-flag", "final-message"},
-		},
-		{
-			name:    "print mode is rejected",
-			args:    []string{"--print"},
-			wantErr: true,
-		},
-		{
-			name:    "print shorthand is rejected",
-			args:    []string{"-p"},
-			wantErr: true,
-		},
+func TestCLIArgumentBoundaries(t *testing.T) {
+	t.Run("lone dash is unknown", func(t *testing.T) {
+		if _, _, err := Parse([]string{"-"}); err == nil {
+			t.Fatal("Parse(-) succeeded")
+		}
+	})
+	t.Run("print mode is rejected without echoing values", func(t *testing.T) {
+		const want = "Pi print mode is not supported; psi requires an interactive terminal"
+		for _, args := range [][]string{
+			{"-p"},
+			{"--print"},
+			{"--print=fixture-private-value"},
+			{"-p=fixture-private-value"},
+		} {
+			_, _, err := Parse(args)
+			if err == nil || err.Error() != want {
+				t.Errorf("Parse(%v) err = %v, want %q", args, err, want)
+			}
+		}
+	})
+	for _, args := range [][]string{
+		{"--docs", "@fixture.txt"},
+		{"--list-models", "@fixture.txt"},
+		{"--", "@fixture.txt"},
+	} {
+		if _, _, err := Parse(args); err == nil || !strings.Contains(err.Error(), "Pi @file arguments are not supported") {
+			t.Errorf("Parse(%v) err = %v, want @file rejection", args, err)
+		}
 	}
+	t.Run("literal docs topic true", func(t *testing.T) {
+		o, _, err := Parse([]string{"--docs=true"})
+		if err != nil || !o.Docs || o.DocsTopic != "true" {
+			t.Fatalf("Parse(--docs=true) docs=%v topic=%q err=%v", o.Docs, o.DocsTopic, err)
+		}
+	})
+	t.Run("single-dash optional boundaries", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-docs"},
+			{"-docs", "cli"},
+			{"-list-models"},
+			{"-list-models", "sonnet"},
+		} {
+			if _, _, err := Parse(args); err == nil {
+				t.Errorf("Parse(%v) succeeded, want bare single-dash optional rejected", args)
+			}
+		}
+		o, _, err := Parse([]string{"-docs=cli"})
+		if err != nil || !o.Docs || o.DocsTopic != "cli" {
+			t.Fatalf("Parse(-docs=cli) docs=%v topic=%q err=%v", o.Docs, o.DocsTopic, err)
+		}
+		o, _, err = Parse([]string{"-docs="})
+		if err != nil || !o.Docs || o.DocsTopic != "" {
+			t.Fatalf("Parse(-docs=) docs=%v topic=%q err=%v", o.Docs, o.DocsTopic, err)
+		}
+		o, _, err = Parse([]string{"-list-models=sonnet"})
+		if err != nil || !o.ListModels || o.ListModelsFilter != "sonnet" {
+			t.Fatalf("Parse(-list-models=sonnet) list=%v filter=%q err=%v", o.ListModels, o.ListModelsFilter, err)
+		}
+	})
+}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			flags, msgs, err := splitCLIArgs(tc.args)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("splitCLIArgs(%v) err = %v, wantErr = %v", tc.args, err, tc.wantErr)
-			}
-			if tc.wantErr {
-				return
-			}
-			if len(flags) != len(tc.wantFlags) || (len(flags) > 0 && !reflect.DeepEqual(flags, tc.wantFlags)) {
-				t.Errorf("flags = %v, want %v", flags, tc.wantFlags)
-			}
-			if len(msgs) != len(tc.wantMessages) || (len(msgs) > 0 && !reflect.DeepEqual(msgs, tc.wantMessages)) {
-				t.Errorf("messages = %v, want %v", msgs, tc.wantMessages)
-			}
-		})
+func TestCLIValueBoundary(t *testing.T) {
+	for _, next := range []string{"--no-mcp", "-na", "--docs=cli", "--"} {
+		args := []string{"--name", next}
+		_, _, err := Parse(args)
+		if err == nil || !strings.Contains(err.Error(), "name") || !strings.Contains(err.Error(), "needs a value") {
+			t.Errorf("Parse(%v) err = %v, want missing-value error naming name", args, err)
+		}
+	}
+	o, _, err := Parse([]string{"--name", "-demo"})
+	if err != nil || o.Name != "-demo" {
+		t.Fatalf("Parse(--name -demo) name=%q err=%v", o.Name, err)
+	}
+	o, _, err = Parse([]string{"--name=--version", "--no-mcp", "--no-mcp=false", "--", "--no-approve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Name != "--version" || o.NoMCP || o.AllowProj || o.DenyProj || !reflect.DeepEqual(o.Messages, []string{"--no-approve"}) {
+		t.Fatalf("explicit boundary options = %+v", o)
 	}
 }
 
