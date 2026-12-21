@@ -86,7 +86,8 @@ redirects are refused.
 `<agentDir>/mcp-auth.json` stores grants in plaintext. On Unix, access is
 owner-only. On Windows, the grant file has a protected user-only DACL. Psi
 refuses a symlinked parent or file, permissive access, and invalid store
-contents. Login and logout use a per-server and a whole-store lease. Logout
+contents, including duplicate record or field names. Login and logout use a
+per-server and a whole-store lease. Logout
 removes local access only. It cannot revoke remote access or unsend an
 in-flight request.
 

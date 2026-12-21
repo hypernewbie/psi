@@ -42,7 +42,10 @@ type OAuthResult struct {
 	Code   string
 	State  string
 	Issuer string
+	denied bool
 }
+
+var errOAuthAuthorizationDenied = errors.New("MCP OAuth authorization did not succeed")
 
 // OAuthInteraction is called only by Manager.Login after the user starts a
 // login. It receives the authorization URL and the loopback callback events.
@@ -60,11 +63,12 @@ type oauthLoginAttempt struct {
 	callback    chan OAuthResult
 	backend     *http.Client
 
-	mu            sync.Mutex
-	expectedState string
-	discovery     oauthDiscovery
-	pending       *oauthGrant
-	permit        atomic.Bool
+	mu               sync.Mutex
+	expectedState    string
+	callbackReceived bool
+	discovery        oauthDiscovery
+	pending          *oauthGrant
+	permit           atomic.Bool
 }
 
 func (c *connection) setupOAuthAttempt() *oauthLoginAttempt {
@@ -175,16 +179,21 @@ func (a *oauthLoginAttempt) handleCallback(w http.ResponseWriter, r *http.Reques
 	}
 	result, err := a.authorizationResult(query)
 	if err != nil {
-		http.Error(w, "Invalid OAuth callback.", http.StatusBadRequest)
+		if ErrorClass(err) == "busy" {
+			http.Error(w, "OAuth callback already received.", http.StatusConflict)
+		} else {
+			http.Error(w, "Invalid OAuth callback.", http.StatusBadRequest)
+		}
 		return
 	}
-	select {
-	case a.callback <- *result:
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
+	// Only one terminal result can claim the attempt. The channel has room
+	// for that result even if the interaction has already stopped waiting.
+	a.callback <- *result
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if result.denied {
+		_, _ = io.WriteString(w, "Authorization did not succeed. You can close this window.")
+	} else {
 		_, _ = io.WriteString(w, "Authorization received. You can close this window.")
-	default:
-		http.Error(w, "OAuth callback already received.", http.StatusConflict)
 	}
 }
 
@@ -194,14 +203,25 @@ func (a *oauthLoginAttempt) authorizationResult(query url.Values) (*OAuthResult,
 			return nil, configErr("oauth", "OAuth callback has duplicate parameters")
 		}
 	}
-	code, state := query.Get("code"), query.Get("state")
-	a.mu.Lock()
-	expectedState := a.expectedState
-	a.mu.Unlock()
-	if code == "" || state == "" || expectedState == "" || state != expectedState || query.Has("error") || query.Has("iss") && query.Get("iss") == "" {
-		return nil, configErr("oauth", "OAuth callback is invalid")
+	code, state, issuer := query.Get("code"), query.Get("state"), query.Get("iss")
+	denied := query.Has("error")
+	if denied == query.Has("code") || (denied && query.Get("error") == "") || (!denied && code == "") {
+		return nil, configErr("oauth", "OAuth callback must contain one code or error")
 	}
-	return &OAuthResult{Code: code, State: state, Issuer: query.Get("iss")}, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if state == "" || state != a.expectedState {
+		return nil, configErr("oauth", "OAuth callback state is invalid")
+	}
+	// Match the SDK's issuer policy for both success and error responses.
+	if a.discovery.issuerRequired != query.Has("iss") || (query.Has("iss") && (issuer == "" || issuer != a.discovery.issuer)) {
+		return nil, configErr("oauth", "OAuth callback issuer is invalid")
+	}
+	if a.callbackReceived {
+		return nil, configErr("busy", "OAuth callback already received")
+	}
+	a.callbackReceived = true
+	return &OAuthResult{Code: code, State: state, Issuer: issuer, denied: denied}, nil
 }
 
 func (a *oauthLoginAttempt) callbackHost() string {
@@ -214,6 +234,7 @@ func (a *oauthLoginAttempt) callbackHost() string {
 
 type oauthDiscovery struct {
 	issuer, resource, authorizationEndpoint, tokenEndpoint, registrationEndpoint string
+	issuerRequired                                                               bool
 }
 
 type oauthTokenRecord struct {
@@ -474,13 +495,29 @@ func decodeOAuthStore(data []byte) (oauthStore, error) {
 	if len(data) > maxOAuthStoreSize {
 		return invalid()
 	}
+	// Check decoded keys before the struct decoder can merge duplicate
+	// records. Like the struct decode, this makes temporary string copies.
+	root, err := parseJSON(data)
+	if err != nil || root.kind != jsonObject || hasDuplicateJSONValue(root) {
+		return invalid()
+	}
+	for _, field := range root.members {
+		switch field.key {
+		case "version":
+		case "servers":
+			for _, entry := range field.value.members {
+				if !canonicalOAuthRecordFields(entry.value) {
+					return invalid()
+				}
+			}
+		default:
+			return invalid()
+		}
+	}
 	var store oauthStore
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&store); err != nil || store.Version != oauthStoreVersion || store.Servers == nil {
-		return invalid()
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return invalid()
 	}
 	for name, grant := range store.Servers {
@@ -489,6 +526,18 @@ func decodeOAuthStore(data []byte) (oauthStore, error) {
 		store.Servers[name] = grant
 	}
 	return store, nil
+}
+
+// Server names are case-sensitive map keys. Within a record, accept only
+// lowercase ASCII field names so encoding/json cannot match a second spelling
+// of the same struct field. DisallowUnknownFields checks the schema itself.
+func canonicalOAuthRecordFields(record *jsonValue) bool {
+	for _, field := range record.members {
+		if strings.Trim(field.key, "abcdefghijklmnopqrstuvwxyz_") != "" || !canonicalOAuthRecordFields(field.value) {
+			return false
+		}
+	}
+	return true
 }
 
 type storedOAuthHandler struct {
@@ -565,6 +614,14 @@ func (h *explicitOAuthHandler) Authorize(ctx context.Context, request *http.Requ
 	if !validOAuthChallenge(response) {
 		return deny("login-required")
 	}
+	// Discovery uses only the challenge headers. The SDK drains the body on
+	// return, which would let a slow response hold up a completed exchange.
+	if response.Body != nil {
+		_ = response.Body.Close()
+	}
+	challenge := *response
+	challenge.Body = http.NoBody
+	response = &challenge
 	discovery, err := validateOAuthDiscovery(ctx, h.server, response.Header.Values("WWW-Authenticate"), h.attempt.backend)
 	if err != nil {
 		return deny("oauth")
@@ -575,6 +632,9 @@ func (h *explicitOAuthHandler) Authorize(ctx context.Context, request *http.Requ
 	if err := h.delegate.Authorize(ctx, request, response); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, errOAuthAuthorizationDenied) {
+			return deny("oauth-denied")
 		}
 		// SDK errors can contain token endpoint bodies or callback parameters.
 		return deny("oauth")
@@ -679,6 +739,9 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 			}
 			if result == nil {
 				return nil, configErr("login-required", "OAuth login returned no callback")
+			}
+			if result.denied {
+				return nil, errOAuthAuthorizationDenied
 			}
 			return &sdkauth.AuthorizationResult{Code: result.Code, State: result.State, Iss: result.Issuer}, nil
 		},
@@ -792,6 +855,7 @@ func validateOAuthDiscovery(ctx context.Context, server Server, challenges []str
 	return &oauthDiscovery{
 		issuer: issuer, resource: selected.Resource, authorizationEndpoint: metadata.AuthorizationEndpoint,
 		tokenEndpoint: metadata.TokenEndpoint, registrationEndpoint: metadata.RegistrationEndpoint,
+		issuerRequired: metadata.AuthorizationResponseIssParameterSupported,
 	}, nil
 }
 

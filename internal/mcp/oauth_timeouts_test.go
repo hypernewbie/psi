@@ -9,18 +9,6 @@ import (
 	"time"
 )
 
-func TestOAuthLoginRespectsProjectDisable(t *testing.T) {
-	input := Input{UserPath: writeTestFile(t, t.TempDir(), "mcp.json", `{"mcpServers":{"demo":{"url":"https://example.test/mcp","oauth":{}}}}`)}
-	manager := NewManager(Options{Input: input, ProjectDisabled: map[string]bool{"demo": true}})
-	defer manager.Stop()
-	if err := manager.PrepareLogin("demo"); ErrorClass(err) != "permission" {
-		t.Fatalf("login preparation for disabled server returned %v", err)
-	}
-	if err := manager.PrepareLogout("demo"); err != nil {
-		t.Fatalf("logout preparation for disabled server returned %v", err)
-	}
-}
-
 func TestOAuthLogoutStopsWaitingForReplacement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		manager := NewManager(Options{})

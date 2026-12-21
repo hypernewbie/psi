@@ -78,6 +78,14 @@ func privateOAuthDACL(file *os.File, directory bool) bool {
 	if err != nil || sd == nil || !sd.IsValid() {
 		return false
 	}
+	if !directory {
+		// Even a user-only DACL is not private if it can inherit other
+		// permissions from the parent after this check.
+		control, _, err := sd.Control()
+		if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+			return false
+		}
+	}
 	owner, _, err := sd.Owner()
 	if err != nil || owner == nil {
 		return false

@@ -84,6 +84,7 @@ Project override rules:
   merge credentials.
 - A partial project entry without `command`, `url`, or `type` may set only
   `enabled`, `exposure`, and `toolExposure`. Other fields reject that override.
+  A partial override cannot enable a user entry with `enabled:false`.
 
 ## OAuth for user HTTP servers
 
@@ -107,6 +108,8 @@ disable for the current project. It also refuses to sign in if it cannot
 read the disable preferences. The browser returns to an available port on
 `127.0.0.1`. If the browser does not open, open the link shown in the terminal
 and complete sign-in in the browser. Do not share the authorization link.
+If the authorization server returns a valid denial, sign-in ends without a
+new grant. Psi accepts only one result for each sign-in attempt.
 
 Esc or Ctrl+C requests cancellation. The sign-in deadline is five minutes.
 Psi then waits up to five seconds for the worker to settle. Standalone

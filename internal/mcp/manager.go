@@ -517,6 +517,8 @@ func (m *Manager) Login(parent context.Context, name string, interaction OAuthIn
 		// SDK handshake errors can contain server-controlled bodies and URLs.
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		} else if ErrorClass(err) == "oauth-denied" {
+			err = configErr("oauth-denied", "%s", errOAuthAuthorizationDenied)
 		} else {
 			class := ErrorClass(err)
 			err = configErr(class, "MCP OAuth login failed (%s)", class)

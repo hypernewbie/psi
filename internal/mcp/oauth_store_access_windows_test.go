@@ -122,3 +122,38 @@ func TestOAuthStoreDACLProtection(t *testing.T) {
 		t.Fatalf("verify private stage: %v", err)
 	}
 }
+
+func TestOAuthStoreWindowsRejectsUnprotectedFile(t *testing.T) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	userOnly := "D:P(A;;FA;;;" + user.User.Sid.String() + ")"
+	setOAuthTestDACL(t, dir, userOnly, user.User.Sid)
+	path := filepath.Join(dir, "mcp-auth.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"servers":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setOAuthTestDACL(t, path, userOnly, user.User.Sid)
+	if _, _, err := readOAuthStore(path); err != nil {
+		t.Fatalf("protected user-only store: %v", err)
+	}
+
+	sd, err := windows.SecurityDescriptorFromString(userOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep exactly the same user ACE but let the file inherit later changes.
+	const unprotect = windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, unprotect, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readOAuthStore(path); ErrorClass(err) != "access" {
+		t.Fatalf("unprotected user-only store returned %v, want access refusal", err)
+	}
+}

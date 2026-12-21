@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -43,9 +44,12 @@ func TestOAuthConfigIsUserHTTPOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := len(cfg.Servers) == 1 && cfg.Servers[0].OAuth != nil
-			if got != tc.wantOAuth {
-				t.Fatalf("OAuth accepted = %v, warnings = %v", got, cfg.Warnings)
+			if tc.wantOAuth {
+				if len(cfg.Servers) != 1 || cfg.Servers[0].OAuth == nil {
+					t.Fatal("valid OAuth entry was not loaded")
+				}
+			} else if len(cfg.Servers) != 0 || len(cfg.Warnings) != 1 {
+				t.Fatal("invalid OAuth entry was not rejected with a warning")
 			}
 		})
 	}
@@ -136,6 +140,61 @@ func TestOAuthStoreRefusesPermissiveTargetAndDirectory(t *testing.T) {
 	}
 }
 
+func TestProjectCannotStartUserDisabledMCPServers(t *testing.T) {
+	var requests atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(endpoint.Close)
+
+	profile := t.TempDir()
+	if err := os.Chmod(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := writeTestFile(t, profile, "user.json", `{"mcpServers":{
+		"stdio":{"command":"fixture-command","enabled":false},
+		"http":{"url":"`+endpoint.URL+`/plain","enabled":false},
+		"oauth":{"url":"`+endpoint.URL+`/mcp","oauth":{},"enabled":false}
+	}}`)
+	project := writeTestFile(t, profile, "project.json", `{"mcpServers":{
+		"stdio":{"enabled":true}, "http":{"enabled":true}, "oauth":{"enabled":true}
+	}}`)
+	authPath := filepath.Join(profile, "mcp-auth.json")
+	grant := oauthGrant{
+		ServerURL: endpoint.URL + "/mcp", Resource: endpoint.URL + "/mcp", Issuer: endpoint.URL,
+		ClientID: "fixture-client", TokenURL: endpoint.URL + "/token", AuthorizationURL: endpoint.URL + "/authorize",
+		RedirectURL: "http://127.0.0.1:4321/callback", Token: oauthTokenRecord{AccessToken: "fixture-token", TokenType: "Bearer"},
+	}
+	if err := saveOAuthGrant(t.Context(), authPath, "oauth", grant); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(Options{Input: Input{
+		UserPath: user, AuthPath: authPath, ProjectPath: project, ProjectTrusted: true, ReadAvailable: true,
+	}})
+	t.Cleanup(func() { manager.Stop(); manager.Wait() })
+	manager.Start()
+	for {
+		snapshot := manager.Snapshot()
+		if len(snapshot.Servers) == 3 {
+			for _, server := range snapshot.Servers {
+				if server.State != serverStateDisabled || server.EnabledSource != "user" || server.ConfigEnabled {
+					t.Errorf("trusted project enabled %s: %+v", server.Name, server)
+				}
+			}
+			if len(snapshot.Tools) != 0 || requests.Load() != 0 {
+				t.Fatal("disabled server published tools or contacted the endpoint")
+			}
+			break
+		}
+		select {
+		case <-manager.snapshotChange:
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		}
+	}
+}
+
 func TestOAuthDCRFlow(t *testing.T) {
 	resource := ""
 	var registrations, authorizations, exchanges, toolCalls atomic.Int32
@@ -145,11 +204,12 @@ func TestOAuthDCRFlow(t *testing.T) {
 	var insufficientScope atomic.Bool
 	var replacementPosts atomic.Int32
 	var prmRequests, metadataRequests atomic.Int32
-	var expectedChallenge, expectedResource, expectedRedirect string
+	var expectedResource string
+	var flowMu sync.Mutex
+	var expectedChallenge, expectedRedirect string
 	type registrationRequest struct {
 		RedirectURIs []string `json:"redirect_uris"`
 	}
-	var registration registrationRequest
 
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "oauth-fixture", Version: "1"}, nil)
 	mcpServer.AddTool(&sdk.Tool{Name: "test-tool", Description: "OAuth fixture", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
@@ -188,15 +248,19 @@ func TestOAuthDCRFlow(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
+		var registration registrationRequest
 		if err := json.NewDecoder(r.Body).Decode(&registration); err != nil || len(registration.RedirectURIs) != 1 {
 			http.Error(w, "invalid registration", http.StatusBadRequest)
 			return
 		}
-		expectedRedirect = registration.RedirectURIs[0]
-		if !strings.HasPrefix(expectedRedirect, "http://127.0.0.1:") || !strings.HasSuffix(expectedRedirect, "/callback") {
+		redirect := registration.RedirectURIs[0]
+		if !strings.HasPrefix(redirect, "http://127.0.0.1:") || !strings.HasSuffix(redirect, "/callback") {
 			http.Error(w, "invalid redirect", http.StatusBadRequest)
 			return
 		}
+		flowMu.Lock()
+		expectedRedirect = redirect
+		flowMu.Unlock()
 		registrations.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "psi-test-client", "token_endpoint_auth_method": "none", "redirect_uris": registration.RedirectURIs})
@@ -207,13 +271,16 @@ func TestOAuthDCRFlow(t *testing.T) {
 			http.Error(w, "resource mismatch", http.StatusBadRequest)
 			return
 		}
-		expectedChallenge = r.URL.Query().Get("code_challenge")
 		redirect, err := url.Parse(r.URL.Query().Get("redirect_uri"))
 		if err != nil || redirect.Scheme != "http" || redirect.Host == "" {
 			http.Error(w, "invalid redirect", http.StatusBadRequest)
 			return
 		}
-		if redirect.String() != expectedRedirect {
+		flowMu.Lock()
+		wantRedirect := expectedRedirect
+		expectedChallenge = r.URL.Query().Get("code_challenge")
+		flowMu.Unlock()
+		if redirect.String() != wantRedirect {
 			http.Error(w, "redirect mismatch", http.StatusBadRequest)
 			return
 		}
@@ -231,7 +298,10 @@ func TestOAuthDCRFlow(t *testing.T) {
 			return
 		}
 		hash := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
-		if base64.RawURLEncoding.EncodeToString(hash[:]) != expectedChallenge || r.Form.Get("resource") != expectedResource {
+		flowMu.Lock()
+		wantChallenge := expectedChallenge
+		flowMu.Unlock()
+		if base64.RawURLEncoding.EncodeToString(hash[:]) != wantChallenge || r.Form.Get("resource") != expectedResource {
 			http.Error(w, "invalid PKCE or resource", http.StatusBadRequest)
 			return
 		}
@@ -278,10 +348,11 @@ func TestOAuthDCRFlow(t *testing.T) {
 		replacementPosts.Add(1)
 		http.Error(w, "replacement fixture endpoint", http.StatusNotFound)
 	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	resource = server.URL + "/mcp"
+	server := httptest.NewUnstartedServer(mux)
+	resource = "http://" + server.Listener.Addr().String() + "/mcp"
 	expectedResource = strings.TrimSuffix(resource, "/mcp")
+	server.Start()
+	t.Cleanup(server.Close)
 
 	profile := t.TempDir()
 	if err := os.Chmod(profile, 0o700); err != nil {
@@ -331,8 +402,13 @@ func TestOAuthDCRFlow(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		_, _ = io.Copy(io.Discard, response.Body)
-		response.Body.Close()
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return nil, errors.New("fixture OAuth callback did not succeed")
+		}
+		if _, err := io.Copy(io.Discard, response.Body); err != nil {
+			return nil, err
+		}
 		select {
 		case result := <-callback:
 			return &result, nil
@@ -529,11 +605,11 @@ func TestOAuthDCRFlow(t *testing.T) {
 		t.Fatal("cancelled login published a tool")
 	}
 
-	// A corrupt store is never overwritten, even when a new grant succeeds.
-	if err := os.WriteFile(authPath, []byte("not-json"), 0o600); err != nil {
+	// An ambiguous store is never overwritten, even when a new grant succeeds.
+	corruptStore := []byte(`{"version":1,"servers":{},"servers":{}}`)
+	if err := os.WriteFile(authPath, corruptStore, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	corruptStore := []byte("not-json")
 	if err := fresh.Login(t.Context(), "demo", interaction); ErrorClass(err) != "store" {
 		t.Fatalf("login with a corrupt store returned %v, want store error", err)
 	}

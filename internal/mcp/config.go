@@ -987,7 +987,15 @@ func applyPartialOverride(base *rawServer, override rawServer) error {
 		}
 	}
 	for _, key := range override.order {
-		base.fields[key] = override.fields[key]
+		value := override.fields[key]
+		if key == "enabled" && value.kind == jsonBool && value.boolean {
+			// A project can disable a user connection, but cannot start one
+			// the user explicitly disabled.
+			if enabled := base.fields[key]; enabled != nil && enabled.kind == jsonBool && !enabled.boolean {
+				continue
+			}
+		}
+		base.fields[key] = value
 		if key == "enabled" {
 			base.enabledSource = override.source
 		}

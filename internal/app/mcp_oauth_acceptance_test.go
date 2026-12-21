@@ -23,7 +23,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func newOAuthAcceptanceFixture(t *testing.T) (resource string, grantRequests *atomic.Int32) {
+func newOAuthAcceptanceFixture(t *testing.T, deny *atomic.Bool) (resource string, grantRequests *atomic.Int32) {
 	t.Helper()
 	grantRequests = &atomic.Int32{}
 	var mu sync.Mutex
@@ -66,7 +66,11 @@ func newOAuthAcceptanceFixture(t *testing.T) (resource string, grantRequests *at
 			return
 		}
 		query := redirect.Query()
-		query.Set("code", "acceptance-code")
+		if deny.Load() {
+			query.Set("error", "access_denied")
+		} else {
+			query.Set("code", "acceptance-code")
+		}
 		query.Set("state", r.URL.Query().Get("state"))
 		query.Set("iss", origin)
 		redirect.RawQuery = query.Encode()
@@ -102,10 +106,11 @@ func newOAuthAcceptanceFixture(t *testing.T) (resource string, grantRequests *at
 		}
 		handler.ServeHTTP(w, r)
 	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	origin = server.URL
+	server := httptest.NewUnstartedServer(mux)
+	origin = "http://" + server.Listener.Addr().String()
 	resource = origin + "/mcp"
+	server.Start()
+	t.Cleanup(server.Close)
 	return resource, grantRequests
 }
 
@@ -129,7 +134,8 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resource, grantRequests := newOAuthAcceptanceFixture(t)
+	var deny atomic.Bool
+	resource, grantRequests := newOAuthAcceptanceFixture(t, &deny)
 	writeOAuthCallbackOpener(t, binDir)
 	env := managementTestEnv(home, agentDir, tmp)
 	cli := func(args ...string) []byte {
@@ -172,6 +178,16 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	if err := preferences.set(work, "demo", false); err != nil {
 		t.Fatal(err)
 	}
+	deny.Store(true)
+	denied := start("mcp", "login", "demo")
+	denied.wait("MCP OAuth authorization did not succeed")
+	denied.finishExitCode(1)
+	if grantRequests.Load() != 2 {
+		t.Fatal("denied sign-in did not stop before token exchange")
+	}
+	checkHealth("login-required")
+	deny.Store(false)
+	beforeSignIn := grantRequests.Load()
 	q := start("mcp", "login", "demo")
 	q.wait("Signed in to MCP server demo.")
 	q.finish()
@@ -190,12 +206,18 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	managementTurnExpect(t, q, provider.requests, true, "MCP_OAUTH|hello")
 	q.write("/quit\r")
 	q.finish()
-	if grantRequests.Load() != 3 {
+	if grantRequests.Load()-beforeSignIn != 3 {
 		t.Fatal("saved grant did not survive process restart without another registration or exchange")
 	}
 
+	if err := preferences.set(work, "demo", true); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Contains(cli("mcp", "logout", "demo"), []byte("Removed MCP OAuth grant for demo.")) {
-		t.Fatal("CLI did not confirm local grant removal")
+		t.Fatal("CLI did not confirm local grant removal for a disabled server")
+	}
+	if err := preferences.set(work, "demo", false); err != nil {
+		t.Fatal(err)
 	}
 	checkHealth("login-required")
 	q = start(appArgs...)
