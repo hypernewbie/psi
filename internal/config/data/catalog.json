@@ -3408,7 +3408,8 @@
         "low": null,
         "max": "max",
         "medium": null,
-        "minimal": null
+        "minimal": null,
+        "xhigh": null
       },
       "compat": {
         "maxTokensField": "max_tokens",
@@ -3466,7 +3467,8 @@
         "low": "low",
         "max": "max",
         "medium": null,
-        "minimal": null
+        "minimal": null,
+        "xhigh": null
       },
       "compat": {
         "maxTokensField": "max_tokens",
