@@ -33,8 +33,9 @@ type modelsDevModalities struct {
 }
 
 type modelsDevCapabilities struct {
-	Tools     modelsDevToolCapability `json:"tools"`
-	Reasoning modelsDevReasoning      `json:"reasoning"`
+	Tools         modelsDevToolCapability `json:"tools"`
+	Reasoning     modelsDevReasoning      `json:"reasoning"`
+	SystemUpdates *bool                   `json:"system_updates"`
 }
 
 type modelsDevToolCapability struct {
@@ -74,6 +75,12 @@ type modelsDevAPI struct {
 	SDK     *struct {
 		AISDK string `json:"aisdk"`
 	} `json:"sdk"`
+	Capabilities struct {
+		Tools struct {
+			// Nil means unreported; an empty array reports no updates.
+			Updates []string `json:"updates"`
+		} `json:"tools"`
+	} `json:"capabilities"`
 }
 
 type modelsDevCost struct {
@@ -152,6 +159,7 @@ type sourceModel struct {
 	Reasoning        bool
 	ReasoningToggle  *bool
 	ReasoningOptions []reasoningOption
+	SystemUpdates    *bool
 	ImageInput       bool
 	ContextWindow    int // zero when upstream omitted or zeroed the limit
 	MaxTokens        int
@@ -161,9 +169,10 @@ type sourceModel struct {
 }
 
 type sourceAPI struct {
-	Protocol string
-	BaseURL  string
-	AISDK    string
+	Protocol    string
+	BaseURL     string
+	AISDK       string
+	ToolUpdates []string
 }
 
 type reasoningOption struct {
@@ -225,6 +234,7 @@ func normalizeModelsDevModel(raw modelsDevModel) (*sourceModel, error) {
 		Status:        raw.Status,
 		ToolCall:      raw.Capabilities.Tools.Supported,
 		Reasoning:     raw.Capabilities.Reasoning.Supported,
+		SystemUpdates: raw.Capabilities.SystemUpdates,
 		ContextWindow: intValue(raw.Limit.Context),
 		MaxTokens:     intValue(raw.Limit.Output),
 		LimitInput:    raw.Limit.Input,
@@ -260,7 +270,10 @@ func normalizeModelsDevModel(raw modelsDevModel) (*sourceModel, error) {
 		if entry.SDK != nil {
 			aisdk = entry.SDK.AISDK
 		}
-		model.APIs = append(model.APIs, sourceAPI{Protocol: protocol, BaseURL: entry.BaseURL, AISDK: aisdk})
+		model.APIs = append(model.APIs, sourceAPI{
+			Protocol: protocol, BaseURL: entry.BaseURL, AISDK: aisdk,
+			ToolUpdates: entry.Capabilities.Tools.Updates,
+		})
 	}
 	return model, nil
 }

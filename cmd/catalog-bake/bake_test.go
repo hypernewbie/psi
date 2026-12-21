@@ -679,6 +679,40 @@ func TestOpenCodeGoRouting(t *testing.T) {
 	}
 }
 
+func TestOpenCodeGoKimiMidConvoCapabilities(t *testing.T) {
+	const input = `{"opencode-go":{"models":{
+		"original":{"id":"kimi-k3","type":"chat","capabilities":{"tools":{"supported":true},"system_updates":true},
+			"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1","capabilities":{"tools":{"updates":["add"]}}}}},
+		"fast":{"id":"kimi-k3.1-pro-fast","type":"chat","capabilities":{"tools":{"supported":true},"system_updates":false},
+			"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1","capabilities":{"tools":{"updates":[]}}}}},
+		"missing":{"id":"kimi-k3.2","type":"chat","capabilities":{"tools":{"supported":true}},
+			"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}
+	}}}`
+	var catalog modelsDevCatalog
+	if err := json.Unmarshal([]byte(input), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	rows := buildRows(t, catalog, []*providerDef{opencodeGoProvider()})["opencode-go"]
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"kimi-k3", true},
+		{"kimi-k3.1-pro-fast", false},
+		{"kimi-k3.2", true},
+	} {
+		row := rowByID(rows, tc.id)
+		if row == nil {
+			t.Fatalf("missing %s", tc.id)
+		}
+		for _, key := range []string{"supportsMidConvoSystemMessages", "supportsMidConvoToolAdditions"} {
+			if got, present := compatBool(row, key); !present || got != tc.want {
+				t.Errorf("%s %s = %t (present=%t), want %t", tc.id, key, got, present, tc.want)
+			}
+		}
+	}
+}
+
 func TestOpenRouterSelection(t *testing.T) {
 	listing := openRouterListing{Data: []openRouterModel{
 		orRow("anthropic/claude-sonnet-4.5", true, withORReasoning(false, "none", "low", "high")),

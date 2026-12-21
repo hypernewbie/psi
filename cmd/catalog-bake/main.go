@@ -14,7 +14,8 @@ Fetch the public models.dev and OpenRouter catalogs and write catalog.json and
 catalog-source.json into a new directory.
 
 For the DeepSeek thinking format, supported upstream effort levels and toggle
-settings take precedence over fallback defaults.
+settings take precedence over fallback defaults. For OpenCode Go Kimi K3,
+reported system and tool update capabilities take precedence over family defaults.
 
 The parent directory must already exist. The target directory must not exist.
 A successful run publishes both files together. It applies reviewed token-limit

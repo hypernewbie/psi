@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/providerregistry"
@@ -468,9 +469,10 @@ var openCodeLongCacheRetentionUnsupported = map[string]bool{
 }
 
 type openCodeRoute struct {
-	api     string
-	baseURL string
-	compat  map[string]any
+	api         string
+	baseURL     string
+	compat      map[string]any
+	toolUpdates []string
 }
 
 func findOpenCodeRoute(source *sourceModel) (openCodeRoute, error) {
@@ -487,7 +489,7 @@ func findOpenCodeRoute(source *sourceModel) (openCodeRoute, error) {
 			case "generate-content":
 				return openCodeRoute{api: "google-generative-ai", baseURL: api.BaseURL}, nil
 			case "chat-completions":
-				route := openCodeRoute{api: "openai-completions", baseURL: api.BaseURL}
+				route := openCodeRoute{api: "openai-completions", baseURL: api.BaseURL, toolUpdates: api.ToolUpdates}
 				if api.AISDK == "@ai-sdk/alibaba" {
 					route.compat = map[string]any{"cacheControlFormat": "anthropic"}
 				}
@@ -544,6 +546,11 @@ func opencodeGoProvider() *providerDef {
 			}
 			if api == "openai-completions" {
 				compat = mergeCompatValues(compat, map[string]any{"maxTokensField": "max_tokens"})
+				if isKimiK3FamilyID(model.ID) {
+					// Keep the K3 defaults only for capabilities the source omits.
+					compat["supportsMidConvoSystemMessages"] = source.SystemUpdates == nil || *source.SystemUpdates
+					compat["supportsMidConvoToolAdditions"] = route.toolUpdates == nil || slices.Contains(route.toolUpdates, "add")
+				}
 				if openCodeLongCacheRetentionUnsupported["opencode-go:"+model.ID] {
 					compat = mergeCompatValues(compat, map[string]any{"supportsLongCacheRetention": false})
 				}
@@ -598,12 +605,6 @@ func opencodeGoProvider() *providerDef {
 				if model.ID == "qwen3.8-flash" {
 					mergeCompat(model, map[string]any{"allowEmptySignature": true})
 				}
-			}
-			if model.API == "openai-completions" && isKimiK3FamilyID(model.ID) {
-				mergeCompat(model, map[string]any{
-					"supportsMidConvoSystemMessages": true,
-					"supportsMidConvoToolAdditions":  true,
-				})
 			}
 			enableOpenAIMidConvoSystemMessages(model, true)
 		},
