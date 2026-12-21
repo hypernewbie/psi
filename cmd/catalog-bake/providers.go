@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/providerregistry"
@@ -468,9 +469,10 @@ var openCodeLongCacheRetentionUnsupported = map[string]bool{
 }
 
 type openCodeRoute struct {
-	api     string
-	baseURL string
-	compat  map[string]any
+	api         string
+	baseURL     string
+	compat      map[string]any
+	toolUpdates []string
 }
 
 func findOpenCodeRoute(source *sourceModel) (openCodeRoute, error) {
@@ -487,7 +489,7 @@ func findOpenCodeRoute(source *sourceModel) (openCodeRoute, error) {
 			case "generate-content":
 				return openCodeRoute{api: "google-generative-ai", baseURL: api.BaseURL}, nil
 			case "chat-completions":
-				route := openCodeRoute{api: "openai-completions", baseURL: api.BaseURL}
+				route := openCodeRoute{api: "openai-completions", baseURL: api.BaseURL, toolUpdates: api.ToolUpdates}
 				if api.AISDK == "@ai-sdk/alibaba" {
 					route.compat = map[string]any{"cacheControlFormat": "anthropic"}
 				}
@@ -544,6 +546,11 @@ func opencodeGoProvider() *providerDef {
 			}
 			if api == "openai-completions" {
 				compat = mergeCompatValues(compat, map[string]any{"maxTokensField": "max_tokens"})
+				if isKimiK3FamilyID(model.ID) {
+					// Keep the K3 defaults only for capabilities the source omits.
+					compat["supportsMidConvoSystemMessages"] = source.SystemUpdates == nil || *source.SystemUpdates
+					compat["supportsMidConvoToolAdditions"] = route.toolUpdates == nil || slices.Contains(route.toolUpdates, "add")
+				}
 				if openCodeLongCacheRetentionUnsupported["opencode-go:"+model.ID] {
 					compat = mergeCompatValues(compat, map[string]any{"supportsLongCacheRetention": false})
 				}
@@ -555,11 +562,6 @@ func opencodeGoProvider() *providerDef {
 			}
 			if api == "google-generative-ai" {
 				if levelMap := googleThinkingLevels(model.ID, source); levelMap != nil {
-					model.ThinkingLevelMap = levelMap
-				}
-			}
-			if model.ID == "deepseek-v4.1-flash" {
-				if levelMap := effortThinkingLevelMap(sourceEfforts(source)); levelMap != nil {
 					model.ThinkingLevelMap = levelMap
 				}
 			}
@@ -603,12 +605,6 @@ func opencodeGoProvider() *providerDef {
 				if model.ID == "qwen3.8-flash" {
 					mergeCompat(model, map[string]any{"allowEmptySignature": true})
 				}
-			}
-			if model.API == "openai-completions" && isKimiK3FamilyID(model.ID) {
-				mergeCompat(model, map[string]any{
-					"supportsMidConvoSystemMessages": true,
-					"supportsMidConvoToolAdditions":  true,
-				})
 			}
 			enableOpenAIMidConvoSystemMessages(model, true)
 		},
@@ -978,8 +974,8 @@ func qwenTokenPlanProvider() *providerDef {
 				// so a model with the toggle supports off even when its effort
 				// values lack "none" (pi 1685f685f). Effort-only models keep
 				// off unavailable.
-				if levelMap["off"] == nil && sourceHasReasoningToggle(source) {
-					delete(levelMap, "off")
+				if levelMap["off"] == nil && source.ReasoningToggle != nil && *source.ReasoningToggle {
+					levelMap = setThinkingToggle(levelMap, true)
 				}
 				model.ThinkingLevelMap = levelMap
 			} else {
@@ -1113,18 +1109,6 @@ func mistralProvider() *providerDef {
 			}}
 		},
 	}
-}
-
-func sourceHasReasoningToggle(source *sourceModel) bool {
-	if source == nil {
-		return false
-	}
-	for _, option := range source.ReasoningOptions {
-		if option.kind == "toggle" {
-			return true
-		}
-	}
-	return false
 }
 
 // sourceHasReasoningBudgetRange reports a stated budget ceiling, which is
