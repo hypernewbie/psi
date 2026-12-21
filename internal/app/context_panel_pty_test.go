@@ -1,0 +1,98 @@
+//go:build unix
+
+package app
+
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/hypernewbie/psi/internal/session"
+)
+
+// TestContextPanelBinary proves /context against the built binary on a seeded
+// offline session. The fixture stays isolated: temp HOME, agent, sessions, and
+// workspace; no credentials, personal profile, provider, or MCP server.
+func TestContextPanelBinary(t *testing.T) {
+	if *reviewBinary == "" {
+		t.Skip("set -psi-test-binary to run the binary context panel proof")
+	}
+	home, work, agentDir, sessions := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	store, err := session.New(session.OpenOptions{Cwd: work, SessionDir: sessions, AgentDir: agentDir, Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := "abcdef"
+	if _, err := store.AppendMessage(session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "",
+		Sections:   map[string]*string{"rules": &rules},
+		ToolsAdded: []session.Tool{{Name: "read", Description: "", Parameters: json.RawMessage(`{}`)}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	userID, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: "abcd"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	q := startReviewPTY(t, home, work, agentDir,
+		"--deny-project", "--no-mcp", "--no-skills", "--no-context-files", "--session", store.File())
+	q.prompt()
+	q.write("/context\r")
+	promptRow := regexp.MustCompile(`System prompt\s+2(\s|$)`)
+	toolRow := regexp.MustCompile(`Tool definitions\s+16(\s|$)`)
+	userRow := regexp.MustCompile(`User messages\s+11(\s|$)`)
+	q.waitScreenMatch("context panel", func(screen string) bool {
+		return strings.Contains(screen, "Context · ") &&
+			strings.Contains(screen, "Basis: estimated") &&
+			strings.Contains(screen, "Composition total 29") &&
+			strings.Contains(screen, "Headline 29") &&
+			promptRow.MatchString(screen) && toolRow.MatchString(screen) && userRow.MatchString(screen)
+	})
+	q.write("\x1b[B")
+	q.waitScreenMatch("tool definitions selected", func(screen string) bool {
+		return strings.Contains(screen, "→ Tool definitions")
+	})
+	q.write("\r")
+	groupScreen := func(screen string) bool {
+		return strings.Contains(screen, "Context › Tool definitions") &&
+			!strings.Contains(screen, "Context › Tool definitions ›") &&
+			strings.Contains(screen, "built-in / other") && strings.Contains(screen, "MCP")
+	}
+	q.waitScreenMatch("tool definition groups", groupScreen)
+	q.write("\r")
+	q.waitScreenMatch("built-in tools", func(screen string) bool {
+		return strings.Contains(screen, "Context › Tool definitions › built-in / other") &&
+			strings.Contains(screen, "read  16 tokens")
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("back to definition groups", groupScreen)
+	q.write("\x1b[D")
+	rootScreen := func(screen string) bool {
+		return strings.Contains(screen, "Context · ") &&
+			strings.Contains(screen, "Headline 29") &&
+			!strings.Contains(screen, "Context ›")
+	}
+	q.waitScreenMatch("back to root", rootScreen)
+	q.write("\x1b[B")
+	q.waitScreenMatch("user messages selected", func(screen string) bool {
+		return strings.Contains(screen, "→ User messages")
+	})
+	q.write("\r")
+	q.waitScreenMatch("saved user entry", func(screen string) bool {
+		return strings.Contains(screen, "Context › User messages") &&
+			strings.Contains(screen, userID) &&
+			strings.Contains(screen, "user  11 tokens")
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("back to root from user messages", rootScreen)
+	q.write("\x1b")
+	q.waitScreenMatch("panel closed", func(screen string) bool {
+		return !strings.Contains(screen, "Composition total") && !strings.Contains(screen, "Context ›")
+	})
+	q.write("/hotkeys\r")
+	q.waitScreen("Keys (fixed")
+	q.write("/quit\r")
+	q.finish()
+}

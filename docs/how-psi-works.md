@@ -78,6 +78,12 @@ A section that returns after removal regains its position without an extra
 reset record. Unknown section names in imported sessions follow the known
 sections in alphabetical order. Their values are retained.
 
+Run `/context` to inspect the current composition: system prompt sections,
+recorded tool definitions split into built-in/other and MCP, message and image
+categories, compaction summary, edit and hidden aggregates, and the native
+auto-compaction threshold. See
+[Use psi in the terminal](usage.md#inspect-context-composition).
+
 Pi uses insertion order when it replays sections. psi deliberately uses the
 fixed order instead, including after reload, restart, and compaction.
 

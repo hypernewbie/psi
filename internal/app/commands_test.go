@@ -31,11 +31,19 @@ func TestCommandMetadataDescribesAuthenticationCommands(t *testing.T) {
 // The command table mirrors Pi's BUILTIN_SLASH_COMMANDS. Unknown commands
 // remain ordinary prompt text.
 func TestCommandTable(t *testing.T) {
-	cmds := []string{"settings", "model", "thinking", "name", "session", "usage", "hotkeys", "clone", "trust", "login", "logout", "new", "compact", "resume", "reload", "mcp", "quit", "ac", "autocompact", "loop", "loop-stop"}
+	cmds := []string{"settings", "model", "thinking", "name", "session", "usage", "context", "hotkeys", "clone", "trust", "login", "logout", "new", "compact", "resume", "reload", "mcp", "quit", "ac", "autocompact", "loop", "loop-stop"}
 	for _, c := range cmds {
 		if _, ok := terminal.ParseCommand("/" + c); !ok {
 			t.Errorf("parser rejects /%s", c)
 		}
+	}
+	// /context takes no argument: the deep view uses the panel's cursor keys,
+	// so a spelling with text stays ordinary prompt text.
+	if cmd, ok := terminal.ParseCommand("/context"); !ok || cmd.Name != "context" || cmd.Arg != "" {
+		t.Errorf("/context parse = %+v/%t", cmd, ok)
+	}
+	if _, ok := terminal.ParseCommand("/context all"); ok {
+		t.Error("/context all must remain ordinary prompt text")
 	}
 	// /usage keeps the provider argument for the async report handler.
 	if cmd, ok := terminal.ParseCommand("/usage zai"); !ok || cmd.Name != "usage" || cmd.Arg != "zai" {

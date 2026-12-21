@@ -334,6 +334,20 @@ func (s *Store) projectionCacheValidLocked() bool {
 	return s.projection != nil && s.projectionLeaf == s.leafID
 }
 
+// ContextSnapshot is one read-only view of the active context captured under
+// the store lock. The projection header, active path, entry IDs, and usage
+// tuple all describe the same leaf; the entry and message slices are shared
+// and must be treated as read-only by callers. EntryIDs holds every session
+// entry ID without touching sibling entry bodies.
+type ContextSnapshot struct {
+	Projection   *Projection
+	Path         []*Entry
+	EntryIDs     []string
+	UsageTokens  int
+	UsageEntryID string
+	HasUsage     bool
+}
+
 // Projection builds or reuses the provenance-preserving context. Callers get a
 // snapshot header: later appends grow the internal cache without changing the
 // slices already returned. The entry/message values are shared and read-only.
@@ -348,11 +362,43 @@ func (s *Store) Projection() (*Projection, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := RestoreModelState(path)
-	ctx := BuildContextEntries(path)
-	s.projection = projectEntries(ctx, state)
+	return s.projectionForPathLocked(path), nil
+}
+
+// projectionForPathLocked shares the cache-miss build between Projection and
+// ContextSnapshot. Caller holds s.mu and passes the already-resolved path.
+func (s *Store) projectionForPathLocked(path []*Entry) *Projection {
+	if s.projectionCacheValidLocked() {
+		return s.projectionViewLocked()
+	}
+	s.projection = nil
+	s.projection = projectEntries(BuildContextEntries(path), RestoreModelState(path))
 	s.projectionLeaf = s.leafID
-	return s.projectionViewLocked(), nil
+	return s.projectionViewLocked()
+}
+
+// ContextSnapshot returns the active path, its projection, and the usable
+// provider usage anchor in one locked view. On a path error it returns no
+// snapshot. Measurement happens after this call, without the store lock.
+func (s *Store) ContextSnapshot() (*ContextSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.pathLocked()
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &ContextSnapshot{
+		Projection: s.projectionForPathLocked(path),
+		Path:       path,
+		EntryIDs:   make([]string, 0, len(s.entries)),
+	}
+	for _, entry := range s.entries {
+		if entry != nil {
+			snapshot.EntryIDs = append(snapshot.EntryIDs, entry.ID())
+		}
+	}
+	snapshot.UsageTokens, snapshot.UsageEntryID, snapshot.HasUsage = lastContextUsage(path)
+	return snapshot, nil
 }
 
 // ProjectionIfCached returns the current projection only if one is already
@@ -407,6 +453,12 @@ func (s *Store) LastContextUsage() (int, string, bool) {
 	if err != nil {
 		return 0, "", false
 	}
+	return lastContextUsage(path)
+}
+
+// lastContextUsage scans one already-resolved active path for the newest
+// usable provider usage anchor after the latest compaction or context edit.
+func lastContextUsage(path []*Entry) (int, string, bool) {
 	latestInvalidating := -1
 	for i, e := range path {
 		if e.Kind == "compaction" || e.Kind == "context_edit" {

@@ -227,7 +227,10 @@ func TestActualAppPTYResize(t *testing.T) {
 					continue
 				}
 				stats := rows[statsIndex]
-				if terminal.CellWidth(stats) != width-1 {
+				// The VT model trims trailing spaces. At tiny widths the caption
+				// can fill the wrap-safe row and leave no room for the model side,
+				// so a shorter stats row is valid as long as it never overflows.
+				if terminal.CellWidth(stats) > width-1 {
 					continue
 				}
 				if index == 0 {

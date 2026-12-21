@@ -145,3 +145,66 @@ func TestLastContextTokens(t *testing.T) {
 		}
 	})
 }
+
+func TestContextSnapshotMissingLeafReturnsNoSnapshot(t *testing.T) {
+	store, err := New(OpenOptions{Cwd: "/tmp/ws", Persist: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(AgentMessage{Role: "user", User: &UserMessage{Role: "user", Content: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	store.leafID = "missing-leaf-id"
+	store.mu.Unlock()
+	snapshot, err := store.ContextSnapshot()
+	if err == nil {
+		t.Fatal("ContextSnapshot succeeded with a missing leaf")
+	}
+	if snapshot != nil {
+		t.Fatalf("ContextSnapshot returned a partial snapshot: %+v", snapshot)
+	}
+}
+
+func TestContextSnapshotEntryIDsIncludeInactiveBranches(t *testing.T) {
+	store, err := New(OpenOptions{Cwd: "/tmp/ws", Persist: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := store.AppendMessage(AgentMessage{Role: "user", User: &UserMessage{Role: "user", Content: "root"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainLeaf, err := store.AppendMessage(AgentMessage{Role: "user", User: &UserMessage{Role: "user", Content: "main"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Branch(root); err != nil {
+		t.Fatal(err)
+	}
+	sibling, err := store.AppendMessage(AgentMessage{Role: "user", User: &UserMessage{Role: "user", Content: "sibling"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Branch(mainLeaf); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := store.ContextSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := map[string]bool{}
+	for _, entry := range snapshot.Path {
+		active[entry.ID()] = true
+	}
+	all := map[string]bool{}
+	for _, id := range snapshot.EntryIDs {
+		all[id] = true
+	}
+	if !active[root] || !active[mainLeaf] || active[sibling] {
+		t.Fatalf("active=%v root=%s main=%s sibling=%s", active, root, mainLeaf, sibling)
+	}
+	if !all[root] || !all[mainLeaf] || !all[sibling] {
+		t.Fatalf("EntryIDs=%v missing inactive branch", snapshot.EntryIDs)
+	}
+}

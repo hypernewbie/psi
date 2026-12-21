@@ -34,6 +34,7 @@ var commandSpecs = []CommandSpec{
 	{Name: "name", Description: "Set session display name"},
 	{Name: "session", Description: "Show session info and stats"},
 	{Name: "usage", Description: "Show provider usage with account choices", ArgumentHint: "[provider]"},
+	{Name: "context", Description: "Show what is using the context window"},
 	{Name: "hotkeys", Description: "Show all keyboard shortcuts"},
 	{Name: "clone", Description: "Duplicate the current session at the current position"},
 	{Name: "trust", Description: "Save project trust decision for future sessions"},
