@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hypernewbie/psi/internal/lockfile"
+	"github.com/hypernewbie/psi/internal/mcp"
 )
 
 const (
@@ -75,26 +76,17 @@ func mcpDisabledProjectKey(cwd string) (string, error) {
 	return canonical, nil
 }
 
-// readMCPDisabledFile returns the regular file's identity and data. A missing
-// file returns a nil identity. A symlink or other non-regular target is
-// refused before opening, and the opened file must be the same one.
+// readMCPDisabledFile returns the opened file's identity and bounded data.
+// A missing file returns a nil identity and no data.
 func readMCPDisabledFile(path string) (os.FileInfo, []byte, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
-	}
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, nil, errMCPDisabledState
-	}
-	file, err := os.Open(path)
+	file, info, err := mcp.OpenManagementFile(path)
 	if err != nil {
 		return nil, nil, errMCPDisabledState
 	}
-	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-		return nil, nil, errMCPDisabledState
+	if file == nil {
+		return nil, nil, nil
 	}
+	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, int64(maxMCPDisabledBytes)+1))
 	if err != nil || len(data) > maxMCPDisabledBytes {
 		return nil, nil, errMCPDisabledData

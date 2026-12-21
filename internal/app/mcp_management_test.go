@@ -19,7 +19,7 @@ import (
 
 func TestMCPManagementHelpIsVisible(t *testing.T) {
 	help := helpText("test")
-	for _, want := range []string{"psi mcp or psi mcp list", "Servers disabled for this project are not checked", "psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp opens the server list", "/mcp status", "/mcp add and /mcp remove", "/mcp enable|disable <name>", "/mcp reconnect <name|all>", "mcp-disabled.json", "enabled:false wins as a hard off", "Use --name=<name>"} {
+	for _, want := range []string{"psi mcp or psi mcp list", "Servers disabled for this project are not checked", "psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp opens the server list", "/mcp status", "/mcp add and /mcp remove", "/mcp enable|disable <name>", "/mcp reconnect <name|all>", "<agentDir>/mcp-disabled.json", "enabled:false wins as a hard off", "Use --name=<name>"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help text missing %q", want)
 		}

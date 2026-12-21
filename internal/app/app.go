@@ -489,7 +489,7 @@ MCP management: psi mcp add --scope user|project --transport stdio <name> -- <co
                 psi mcp remove --scope user|project <name>
 Use --name=<name> in place of the positional name if it begins with a hyphen.
 /mcp opens the server list; /mcp status prints text; /mcp add and /mcp remove manage entries. /mcp enable|disable <name> and /mcp reconnect <name|all> work without the panel.
-Project disable preferences are stored per canonical working directory in $PI_AGENT_DIR/mcp-disabled.json; config enabled:false wins as a hard off. Removing a server also attempts to clear its project preference. See --docs mcp for keys, safe detail, and trust behavior.
+Project disable preferences are stored per canonical working directory in <agentDir>/mcp-disabled.json; config enabled:false wins as a hard off. Removing a server also attempts to clear its project preference. See --docs mcp for keys, safe detail, and trust behavior.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.

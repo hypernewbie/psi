@@ -362,7 +362,8 @@ While the list is open, it owns the editor and pauses REPL/bridge input;
 background MCP setup continues. Up/Down move the selection, Page Up/Page Down
 scroll, Enter opens the selected row, and Esc backs out one level or returns to
 the editor. Paste input is ignored. Resize, suspend, interruption, and shutdown
-use the normal picker handling; too little space shows an enlarge notice. The
+use the normal picker handling. A pending shutdown cancels the picker before a
+buffered Enter can confirm a choice. Too little space shows an enlarge notice. The
 list refreshes from immutable snapshots while idle, preserves selection by raw
 server name, clamps when a row disappears, and keeps notices in the context
 line. Warnings and global notes are bounded in the list; `/mcp status` prints

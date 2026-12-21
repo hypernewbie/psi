@@ -155,6 +155,29 @@ func runChoicePickerLoop(console *terminal.Console, lifecycle *terminalLifecycle
 	}()
 	var lastInput terminal.Input
 	defer lastInput.Release()
+	handleSignal := func(sig os.Signal) (bool, error) {
+		if isResize(sig) {
+			resizeWait.Request()
+			return false, nil
+		}
+		done, err := handleBootstrapSignal(lifecycle, sig, draw)
+		if err != nil {
+			return done, err
+		}
+		return done, console.Err()
+	}
+	drainSignals := func() (bool, error) {
+		for {
+			select {
+			case sig := <-lifecycle.signals:
+				if done, err := handleSignal(sig); done || err != nil {
+					return done, err
+				}
+			default:
+				return false, nil
+			}
+		}
+	}
 	handleInput := func(input terminal.Input, ok bool) (done bool, selected int, cancelled bool, err error) {
 		if !ok {
 			return true, -1, true, errors.New("terminal input closed during startup choice")
@@ -189,6 +212,11 @@ func runChoicePickerLoop(console *terminal.Console, lifecycle *terminalLifecycle
 			picker.Move(5)
 			draw()
 		case "\r":
+			// The blocking select can receive Enter while shutdown is also
+			// ready. Cancel the picker before accepting the confirmation.
+			if done, err := drainSignals(); done || err != nil {
+				return true, -1, true, err
+			}
 			if bounded {
 				// A resize can arrive before its deferred redraw. Do not
 				// accept a choice until it fits the current viewport.
@@ -210,8 +238,11 @@ func runChoicePickerLoop(console *terminal.Console, lifecycle *terminalLifecycle
 	for {
 		// Release the previous owned input before waiting or refreshing.
 		lastInput.Release()
-		// Buffered input wins over a refresh tick so an Enter typed before a
-		// replacement row was drawn stays with the displayed choice.
+		// Buffered typing must not starve terminal signals. It still wins
+		// over a refresh so it stays with the displayed choice.
+		if done, err := drainSignals(); done || err != nil {
+			return -1, true, err
+		}
 		select {
 		case input, ok := <-console.Inputs:
 			done, selected, cancelled, err := handleInput(input, ok)
@@ -242,19 +273,8 @@ func runChoicePickerLoop(console *terminal.Console, lifecycle *terminalLifecycle
 				}
 			}
 		case sig := <-lifecycle.signals:
-			if isResize(sig) {
-				resizeWait.Request()
-				continue
-			}
-			done, signalErr := handleBootstrapSignal(lifecycle, sig, draw)
-			if signalErr != nil {
-				return -1, true, signalErr
-			}
-			if err := console.Err(); err != nil {
+			if done, err := handleSignal(sig); done || err != nil {
 				return -1, true, err
-			}
-			if done {
-				return -1, true, nil
 			}
 		}
 	}

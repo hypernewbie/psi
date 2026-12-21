@@ -261,6 +261,25 @@ func TestMCPDisabledStoreInterleaving(t *testing.T) {
 	}
 }
 
+func TestMCPDisabledStoreRejectsReplacementWithSameBytes(t *testing.T) {
+	path := newMCPDisabledStore(t.TempDir()).path
+	contents := []byte("{}\n")
+	writeMCPDisabledRaw(t, path, contents)
+	beforeInfo, beforeData, err := readMCPDisabledFile(path)
+	if err != nil || beforeInfo == nil || !bytes.Equal(beforeData, contents) {
+		t.Fatalf("initial preference read: info=%v, bytes=%q, err=%v", beforeInfo, beforeData, err)
+	}
+
+	// Keep the old file so the replacement must have a different identity.
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	writeMCPDisabledRaw(t, path, contents)
+	if err := recheckMCPDisabledTarget(path, beforeInfo, beforeData); !errors.Is(err, errMCPDisabledState) {
+		t.Fatalf("recheck = %v, want refusal despite identical bytes", err)
+	}
+}
+
 func TestMCPDisabledStoreRefusesInvalidData(t *testing.T) {
 	cases := []struct {
 		name    string

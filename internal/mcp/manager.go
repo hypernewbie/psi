@@ -447,7 +447,7 @@ func (m *Manager) prepareReloadResolutions(cfg *Config, input Input) map[string]
 	resolutions := make(map[string]reloadResolution)
 	for _, server := range cfg.Servers {
 		old, ok := previous[server.Name]
-		if !ok || !old.Enabled || !server.Enabled || !sameConnectionConfig(old, server) {
+		if !ok || !sameConnectionConfig(old, server) {
 			continue
 		}
 		if serverUsesCommand(server) || !serverNeedsInterpolation(server) {
@@ -689,10 +689,10 @@ func (m *Manager) scheduleSetupLocked(state *serverState) {
 
 func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Context) {
 	m.mu.Lock()
-	input, server, result := m.setupGateLocked(state, epoch)
+	input, server, allowed := m.setupGateLocked(state, epoch)
 	resolved, resolvedValid := state.resolved, state.resolvedValid
 	m.mu.Unlock()
-	if result != setupGateAllowed {
+	if !allowed {
 		return
 	}
 	ctx, cancel := setupContext(parent, server.Timeout, m.opts.SetupBudget)
@@ -705,8 +705,7 @@ func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Cont
 			return
 		}
 		m.mu.Lock()
-		_, _, result := m.setupGateLocked(state, epoch)
-		stillCurrent := result == setupGateAllowed
+		_, _, stillCurrent := m.setupGateLocked(state, epoch)
 		if stillCurrent {
 			state.resolved = resolved
 			state.resolvedValid = true
@@ -719,7 +718,7 @@ func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Cont
 	var conn *connection
 	var err error
 	for attempt := 0; attempt < maxDiscoveryTries; attempt++ {
-		input, _, ok := m.setupGate(state, epoch)
+		input, ok := m.setupGate(state, epoch)
 		if !ok {
 			return
 		}
@@ -745,34 +744,25 @@ func setupContext(parent context.Context, configuredTimeout, setupBudget time.Du
 	return context.WithTimeout(parent, configuredTimeout)
 }
 
-type setupGateResult uint8
-
-const (
-	setupGateEnded setupGateResult = iota
-	setupGateDenied
-	setupGateAllowed
-)
-
-// setupGateLocked classifies a setup worker under m.mu. A stopped manager,
-// replaced state, retired epoch or inactive target ends silently. A current
-// target whose policy no longer allows setup is withdrawn and published.
-func (m *Manager) setupGateLocked(state *serverState, epoch uint64) (Input, Server, setupGateResult) {
+// setupGateLocked permits work only for the current active epoch. If its
+// policy now denies setup, it withdraws the target and publishes the reason.
+func (m *Manager) setupGateLocked(state *serverState, epoch uint64) (Input, Server, bool) {
 	if m.stopped || m.servers[state.cfg.Name] != state || state.epoch != epoch || !serverActive(state.cfg) {
-		return Input{}, Server{}, setupGateEnded
+		return Input{}, Server{}, false
 	}
 	if !policyAllowsInput(m.input, state.cfg) {
 		m.withdrawLocked(state, "permission")
 		m.publishLocked()
-		return m.input, state.cfg, setupGateDenied
+		return Input{}, Server{}, false
 	}
-	return m.input, state.cfg, setupGateAllowed
+	return m.input, state.cfg, true
 }
 
-func (m *Manager) setupGate(state *serverState, epoch uint64) (Input, Server, bool) {
+func (m *Manager) setupGate(state *serverState, epoch uint64) (Input, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	input, server, result := m.setupGateLocked(state, epoch)
-	return input, server, result == setupGateAllowed
+	input, _, allowed := m.setupGateLocked(state, epoch)
+	return input, allowed
 }
 
 func (m *Manager) waitDiscoveryRetry(ctx context.Context, conn *connection, attempt int, err error) bool {

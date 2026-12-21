@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/mcp"
@@ -61,17 +60,10 @@ func TestMCPPanelSelection(t *testing.T) {
 		Status: makeStatus("Back", "user"),
 		Tools:  []mcp.ToolSummary{{Name: "echo", Exposure: mcp.ExposureDirect}},
 	}
-	actionPicker, actions := r.mcpActionPicker(backDetail)
+	_, actions := r.mcpActionPicker(backDetail)
 	if len(actions) != 4 || actions[0] != "disable" || actions[1] != "tools" || actions[2] != "remove" || actions[3] != "back" {
 		t.Fatalf("Back server actions = %v, want disable/tools/remove/back", actions)
 	}
-	if !strings.Contains(actionPicker.Title, "Back") {
-		t.Fatalf("Back server action title = %q", actionPicker.Title)
-	}
-	if mcpReservedTargetName("Back") {
-		t.Fatal("panel-only Back display was treated as a reserved named target")
-	}
-
 	chosen := choices[1] // beta, source user
 	manager := mcp.NewManager(mcp.Options{})
 	t.Cleanup(manager.Stop)

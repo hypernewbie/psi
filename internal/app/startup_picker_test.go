@@ -844,17 +844,21 @@ func TestStartupPickerChoiceNavigationAndSignals(t *testing.T) {
 		}
 	})
 
-	t.Run("signal resize redraws and shutdown signal errors", func(t *testing.T) {
+	t.Run("queued shutdown cancels a buffered confirmation", func(t *testing.T) {
 		console, _, lifecycle, cleanup := testPickerConsole(t)
 		defer cleanup()
 
-		picker := makeChoicePicker(3, 0)
+		// Queue events directly so their order does not depend on the pipe reader.
+		console.Pause()
+		inputs := make(chan terminal.Input, 1)
+		console.Inputs = inputs
+		inputs <- terminal.Input{Key: []byte("\r")}
 		lifecycle.signals <- syscall.SIGWINCH
 		lifecycle.signals <- syscall.SIGTERM
 
-		idx, cancelled, err := runChoicePicker(console, lifecycle, picker)
-		if err == nil || !cancelled || idx != -1 {
-			t.Fatalf("expected shutdown error: idx=%d cancelled=%v err=%v", idx, cancelled, err)
+		idx, cancelled, err := runChoicePickerWithViewport(console, lifecycle, makeChoicePicker(3, 0), true)
+		if !errors.Is(err, errTerminalShutdown) || !cancelled || idx != -1 {
+			t.Fatalf("expected shutdown without confirmation: idx=%d cancelled=%v err=%v", idx, cancelled, err)
 		}
 	})
 }
