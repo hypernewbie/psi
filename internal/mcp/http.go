@@ -40,14 +40,9 @@ type httpTransportConfig struct {
 	client  *http.Client
 }
 
-func (m *Manager) newHTTPTransport(server Server, conn *connection) sdk.Transport {
-	if _, err := validateEndpoint(server.URL); err != nil {
-		return &errorTransport{err: err}
-	}
-	base := &http.Transport{
-		Proxy:                  http.ProxyFromEnvironment,
-		DialContext:            (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: m.opts.roots},
+func baseHTTPTransport(roots *x509.CertPool) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 		TLSHandshakeTimeout:    5 * time.Second,
 		ResponseHeaderTimeout:  10 * time.Second,
 		MaxResponseHeaderBytes: maxHTTPHeader,
@@ -55,23 +50,47 @@ func (m *Manager) newHTTPTransport(server Server, conn *connection) sdk.Transpor
 		IdleConnTimeout:   90 * time.Second,
 		ForceAttemptHTTP2: true,
 	}
+}
+
+func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) sdk.Transport {
+	if _, err := validateEndpoint(server.URL); err != nil {
+		return &errorTransport{err: err}
+	}
+	var base *http.Transport
+	if server.OAuth != nil {
+		// OAuth traffic must not use an environment proxy: the proxy would
+		// resolve the destination remotely and defeat the address checks.
+		base = oauthGuardedTransport(oauthPolicyForResource(server.URL), m.opts)
+	} else {
+		base = baseHTTPTransport(m.opts.roots)
+		base.Proxy = http.ProxyFromEnvironment
+		base.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
 	conn.closeIdleConnections = base.CloseIdleConnections
 	headers := make(map[string]string, len(server.Headers))
 	for name, value := range server.Headers {
 		headers[name] = value
 	}
 	client := &http.Client{
-		Transport: &headerRoundTripper{base: base, headers: headers, conn: conn},
+		Transport: &headerRoundTripper{base: base, headers: headers, conn: conn, oauth: server.OAuth != nil},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("MCP HTTP redirects are not supported")
 		},
 	}
-	return &sdk.StreamableClientTransport{
+	streamable := &sdk.StreamableClientTransport{
 		Endpoint:     server.URL,
 		HTTPClient:   client,
 		MaxRetries:   -1,
 		MaxEventSize: maxHTTPBody,
 	}
+	if server.OAuth != nil {
+		handler, err := newOAuthHandler(server, conn, attempt, authPath)
+		if err != nil {
+			return &errorTransport{err: err}
+		}
+		streamable.OAuthHandler = handler
+	}
+	return streamable
 }
 
 func validateEndpoint(raw string) (*url.URL, error) {
@@ -194,6 +213,7 @@ type headerRoundTripper struct {
 	base    http.RoundTripper
 	headers map[string]string
 	conn    *connection
+	oauth   bool
 }
 
 func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -256,7 +276,14 @@ func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	if req.Method == http.MethodPost && baseObs != nil {
 		if claimObs != nil {
 			status := classifyHTTPStatus(resp.StatusCode, req.Method, req.Header.Get("Mcp-Session-Id"), isSSE)
-			claimObs.claim(resp.StatusCode, observedClass(resp.StatusCode, status.class))
+			class := observedClass(resp.StatusCode, status.class)
+			if t.oauth {
+				class = oauthResponseClass(resp.StatusCode, resp.Header.Values("WWW-Authenticate"), class)
+			}
+			claimObs.claim(resp.StatusCode, class)
+			if class == "login-required" && claimObs.method == "tools/call" {
+				t.conn.manager.markLoginRequired(t.conn)
+			}
 		}
 	} else {
 		t.recordConnectionResponse(req, resp, isSSE)
@@ -278,6 +305,16 @@ func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 		}}
 	}
 	return resp, nil
+}
+
+func oauthResponseClass(status int, challenges []string, fallback string) string {
+	if status == http.StatusUnauthorized {
+		return "login-required"
+	}
+	if status == http.StatusForbidden && hasBearerChallenge(challenges, "insufficient_scope") {
+		return "login-required"
+	}
+	return fallback
 }
 
 type httpStatusClass struct {
@@ -328,12 +365,24 @@ func observedClass(status int, class string) string {
 
 func (t *headerRoundTripper) recordConnectionResponse(req *http.Request, resp *http.Response, isSSE bool) {
 	status := classifyHTTPStatus(resp.StatusCode, req.Method, req.Header.Get("Mcp-Session-Id"), isSSE)
+	if t.oauth && status.class == "auth" {
+		if attempt := t.conn.setupOAuthAttempt(); attempt != nil && attempt == oauthSetupRequest(req.Context()) && attempt.permit.Load() && validOAuthChallenge(resp) {
+			status.class = ""
+		} else {
+			status.class = oauthResponseClass(resp.StatusCode, resp.Header.Values("WWW-Authenticate"), status.class)
+		}
+	}
 	if status.transient {
 		t.conn.recordRetryAfter(resp.Header.Values("Retry-After"))
 		t.conn.transient.Store(true)
 	}
 	if status.class != "" {
 		t.conn.latchClass(status.class)
+		// A rejected background tools/list invalidates published tools just
+		// like a rejected listener. Unpublished connections fail setup above.
+		if status.class == "login-required" {
+			t.conn.manager.markLoginRequired(t.conn)
+		}
 	}
 	if status.listenerUnavailable {
 		t.conn.listenerUnavailable.Store(true)
@@ -473,7 +522,7 @@ func (c *connection) markListenerChecked() {
 
 func (c *connection) terminalClass() string {
 	switch c.latchedClass() {
-	case "auth", "certificate", "timeout", "rate-limit", "server", "limit", "session-lost", "listener":
+	case "auth", "login-required", "oauth", "certificate", "timeout", "rate-limit", "server", "limit", "session-lost", "listener":
 		return c.latchedClass()
 	}
 	return ""

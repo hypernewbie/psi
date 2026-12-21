@@ -62,6 +62,9 @@ type ExposureRule struct {
 	Exposure Exposure
 }
 
+// OAuthConfig enables dynamic OAuth registration for a user HTTP MCP server.
+type OAuthConfig struct{}
+
 // Server is one validated MCP server entry.
 type Server struct {
 	Name        string
@@ -71,6 +74,7 @@ type Server struct {
 	Cwd         string
 	Env         map[string]string
 	URL         string
+	OAuth       *OAuthConfig
 	Headers     map[string]string
 	Enabled     bool
 	Description string
@@ -482,7 +486,13 @@ var safeMCPConfigMessages = buildSafeMCPConfigMessages()
 
 func buildSafeMCPConfigMessages() map[string]bool {
 	messages := []string{
-		"OAuth and auth are not supported",
+		"auth is not supported",
+		"project entries cannot configure OAuth",
+		"OAuth is supported only for user HTTP entries",
+		"public OAuth MCP URLs must use https",
+		"Authorization header cannot be combined with OAuth",
+		"oauth must be an object with unique fields",
+		"unknown oauth field",
 		"type must be a string",
 		"legacy SSE transport is not supported",
 		"unsupported transport type",
@@ -700,8 +710,8 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 		EnvSource:    map[string]string{},
 		HeaderSource: map[string]string{},
 	}
-	if raw.has("oauth") || raw.has("auth") {
-		return Server{}, configErr("unsupported", "OAuth and auth are not supported")
+	if raw.has("auth") {
+		return Server{}, configErr("unsupported", "auth is not supported")
 	}
 	if value := raw.fields["autoEnableCodemode"]; value != nil {
 		// Compatibility-only field. Keep parsing; discovery ignores it.
@@ -757,6 +767,23 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 			return Server{}, err
 		}
 	}
+	if raw.has("oauth") {
+		if raw.source == "project" {
+			return Server{}, configErr("unsupported", "project entries cannot configure OAuth")
+		}
+		oauth, err := parseOAuthConfig(raw.fields["oauth"])
+		if err != nil {
+			return Server{}, err
+		}
+		if server.Transport != TransportHTTP {
+			return Server{}, configErr("unsupported", "OAuth is supported only for user HTTP entries")
+		}
+		policy := oauthPolicyForResource(server.URL)
+		if policy == oauthPublic && !strings.HasPrefix(server.URL, "https://") {
+			return Server{}, configErr("config", "public OAuth MCP URLs must use https")
+		}
+		server.OAuth = oauth
+	}
 	if value := raw.fields["args"]; value != nil {
 		if value.kind != jsonArray {
 			return Server{}, configErr("config", "args must be an array of strings")
@@ -811,6 +838,13 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 			headerNames[lower] = true
 			server.Headers[member.key] = member.value.str
 			server.HeaderSource[member.key] = raw.source
+		}
+		if server.OAuth != nil {
+			for name := range server.Headers {
+				if strings.EqualFold(name, "Authorization") {
+					return Server{}, configErr("config", "Authorization header cannot be combined with OAuth")
+				}
+			}
 		}
 	}
 	if value := raw.fields["enabled"]; value != nil {
@@ -883,6 +917,16 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 		}
 	}
 	return server, nil
+}
+
+func parseOAuthConfig(value *jsonValue) (*OAuthConfig, error) {
+	if value == nil || value.kind != jsonObject || value.dup {
+		return nil, configErr("config", "oauth must be an object with unique fields")
+	}
+	if len(value.members) != 0 {
+		return nil, configErr("config", "unknown oauth field")
+	}
+	return &OAuthConfig{}, nil
 }
 
 func isCommand(value string) bool { return strings.HasPrefix(strings.TrimSpace(value), "!") }

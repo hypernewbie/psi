@@ -75,6 +75,21 @@ instructions. psi keeps it out of the system prompt and treats result text as
 data. psi does not write an MCP log; only a bounded in-memory stderr tail is
 kept. Header and environment values are not shown by `/mcp` or `psi mcp list`.
 
+Diagnostic views do not show OAuth URLs, tokens, or scopes. Only an explicit
+`psi mcp login` starts consent. The callback listener binds to loopback.
+Discovery, registration, and exchange use a separate HTTP client without
+configured MCP headers or bearer tokens. OAuth does not use environment
+proxies. Public endpoints require HTTPS and public addresses. Psi checks the
+resolved addresses before dialing. OAuth backend responses are bounded and
+redirects are refused.
+
+`<agentDir>/mcp-auth.json` stores grants in plaintext. On Unix, access is
+owner-only. On Windows, the grant file has a protected user-only DACL. Psi
+refuses a symlinked parent or file, permissive access, and invalid store
+contents. Login and logout use a per-server and a whole-store lease. Logout
+removes local access only. It cannot revoke remote access or unsend an
+in-flight request.
+
 See [MCP servers](mcp.md) for limits, process cleanup, and the exact subset.
 
 ## Shell and environment

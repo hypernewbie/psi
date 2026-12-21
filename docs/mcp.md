@@ -3,7 +3,7 @@
 psi can use tools from Model Context Protocol (MCP) servers over stdio or
 streamable HTTP. This is a tool-call client, not a full MCP host. It does not
 run MCP Apps, JavaScript, codemode, prompts, resources, sampling, elicitation,
-roots, tasks, or OAuth.
+roots, or tasks. OAuth is available for user-configured Streamable HTTP servers.
 
 ## Configure servers
 
@@ -73,8 +73,10 @@ Entry rules:
   special.
 - Server names must match `^[A-Za-z0-9_-]+$`. Names that differ only in `-` and
   `_` share a tool namespace; the later conflicting name is rejected.
-- `oauth`, `auth`, and legacy SSE are unsupported. `autoEnableCodemode` is
-  accepted for compatibility but ignored.
+- `oauth: {}` enables dynamic OAuth registration for a user HTTP server.
+  A project entry cannot set `oauth`. Do not combine `oauth` with an
+  `Authorization` header. `auth` and legacy SSE are unsupported.
+  `autoEnableCodemode` is accepted for compatibility but ignored.
 
 Project override rules:
 
@@ -82,6 +84,47 @@ Project override rules:
   merge credentials.
 - A partial project entry without `command`, `url`, or `type` may set only
   `enabled`, `exposure`, and `toolExposure`. Other fields reject that override.
+
+## OAuth for user HTTP servers
+
+Use the standalone CLI to add a server, sign in, or remove a grant:
+
+```sh
+psi mcp add --scope user --transport http --oauth demo https://example.test/mcp
+psi mcp login demo
+psi mcp list
+psi mcp logout demo
+```
+
+`--oauth` writes `"oauth": {}` to `<agentDir>/mcp.json`. The authorization
+server must advertise dynamic client registration. Preregistered clients
+and custom OAuth fields are not supported. A public MCP URL must use HTTPS.
+A loopback MCP server can use HTTP with loopback OAuth endpoints.
+
+Only `psi mcp login` starts consent. It requires a terminal and reads only
+user MCP entries. It refuses a user entry with `enabled:false` or a saved
+disable for the current project. It also refuses to sign in if it cannot
+read the disable preferences. The browser returns to an available port on
+`127.0.0.1`. If the browser does not open, open the link shown in the terminal
+and complete sign-in in the browser. Do not share the authorization link.
+
+Esc or Ctrl+C requests cancellation. The sign-in deadline is five minutes.
+Psi then waits up to five seconds for the worker to settle. Standalone
+teardown has a separate five-second wait. An unconfirmed result does not
+mean the grant was saved or rolled back. Cancellation cannot interrupt a
+filesystem operation already in progress.
+
+The grant file is `<agentDir>/mcp-auth.json`, separate from provider
+`auth.json`. It is plaintext with private access controls. Grants are
+bound to the server name and resource URL. A missing, expired, or rejected
+grant requires sign-in. Startup, health checks, and model calls do not start
+consent. Psi does not refresh the grant or replay a rejected tool call.
+
+Logout removes the matching local grant, even when the server is disabled.
+It does not contact the authorization server or revoke remote access. Use
+the provider's account controls to revoke remote access. Logout cannot undo
+requests already in flight. Log out before changing or removing an OAuth
+entry, or restore the matching user entry to remove its grant later.
 
 ## Interpolate secrets
 
@@ -293,7 +336,7 @@ psi mcp add --scope project --transport http demo https://example.test/mcp
 psi mcp remove --scope user demo
 ```
 
-Choose `user` or `project` for every command. The project scope writes under
+Choose `user` or `project` for `add` and `remove`. The project scope writes under
 the current working directory's `.pi` directory. The server name, stdio
 command, and HTTP URL cannot be empty. Psi rejects empty values for these
 fields before it creates a config directory. Arguments after the stdio
@@ -402,7 +445,7 @@ separate refresh/listener notes. A failed row gets a fixed class explanation;
 the detail adds only a small allowlist of fixed psi-authored config messages
 capped at 200 bytes on a UTF-8 boundary. Never included are URLs, header names
 or values, environment names or values, command lines, server text, stderr,
-SDK exceptions, numeric HTTP codes, or OAuth advice. Config warnings include
+SDK exceptions, numeric HTTP codes, or authorization URLs. Config warnings include
 validated server names with fixed labels and substitute fixed text for
 unchecked input. Global notes report disable-preference read failure, project
 presence, reload error with safe detail, next-request availability, `/mcp add`,
@@ -609,7 +652,7 @@ creation, and does not use a shell. Other servers and chat remain usable.
 
 - `codemode` tools are declared directly instead of becoming a script tool.
 - `deferred` tools and `tool_search` are not available.
-- `mcp_servers` prompt sections, resource tools, OAuth, and `mcp.log` are not
+- `mcp_servers` prompt sections, resource tools, and `mcp.log` are not
   available. Use `psi mcp` or `psi mcp list` to check saved servers. Use
   `psi mcp add/remove`, `/mcp add/remove`, or the interactive server list and
   named forms to manage them. These are user actions, not model tools.

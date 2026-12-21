@@ -94,9 +94,11 @@ pauses REPL and bridge input, not background setup. Safe detail is limited to
 fixed psi-authored messages; URLs, headers, environment values, commands, and
 server text stay out. `--no-mcp` disables the client for one run.
 
-This is not a full MCP host. Legacy SSE, OAuth, prompts, resources, resource
+This is not a full MCP host. Legacy SSE, prompts, resources, resource
 subscriptions, sampling, elicitation, roots, tasks, MCP Apps, codemode, and
-`tool_search` are absent. Project `!command` needs the user-only
+`tool_search` are absent. OAuth supports dynamic client registration for user
+Streamable HTTP entries. Standalone login and local logout are available;
+refresh and remote revocation are not. Project `!command` needs the user-only
 `mcp.allowProjectCommands` opt-in. Startup never waits for a server. A malformed
 file keeps the previous accepted config; an invalid entry is withdrawn. Results
 are bounded, and interrupted calls are never replayed. See

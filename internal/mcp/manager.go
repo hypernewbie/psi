@@ -40,6 +40,7 @@ const (
 // Input is the immutable policy for one reload generation.
 type Input struct {
 	UserPath             string
+	AuthPath             string
 	ProjectPath          string
 	ProjectTrusted       bool
 	AllowProjectCommands bool
@@ -64,13 +65,20 @@ type Options struct {
 	// now and sleep are test seams for retry policy. Production leaves them nil.
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) bool
+	// resolve and dial are test seams for the guarded OAuth network path.
+	resolve func(context.Context, string) ([]net.IPAddr, error)
+	dial    func(context.Context, string, string) (net.Conn, error)
 }
 
 // ServerStatus is the safe status shown by /mcp.
 type ServerStatus struct {
-	Name           string
-	Transport      string
-	State          string
+	Name      string
+	Transport string
+	State     string
+	// Auth reports the OAuth state without exposing URLs, scopes, or tokens.
+	// It is "ready" for an authorized ready server, "login-required" when
+	// that is the failure cause, and empty otherwise.
+	Auth           string
 	Discovered     int
 	Exposed        int
 	Deferred       int
@@ -166,6 +174,9 @@ type serverState struct {
 	conn                *connection
 	catalog             []Tool
 	setupCancel         context.CancelFunc
+	loginCancel         context.CancelFunc
+	loginDone           chan struct{}
+	logoutActive        bool
 	setupActive         bool
 	resolved            Server
 	resolvedValid       bool
@@ -188,6 +199,7 @@ type connection struct {
 	catalog  []Tool
 
 	mu                   sync.Mutex
+	oauthAttempt         *oauthLoginAttempt
 	tokens               map[string]*callState
 	errClass             atomic.Value
 	closed               atomic.Bool
@@ -358,6 +370,241 @@ func (m *Manager) enqueueReloadLocked(management bool) {
 	m.reloads <- reloadRequest{generation: m.generation, input: m.input, management: !m.fullReloadPending}
 }
 
+// PrepareLogin loads only this manager's user configuration and installs one
+// OAuth target without starting a background setup, other servers, or project
+// entries. It is used by the standalone CLI before Manager.Login.
+func (m *Manager) PrepareLogin(name string) error {
+	return m.prepareTarget(name, true)
+}
+
+// PrepareLogout loads only user configuration and installs one OAuth target
+// so a matching grant can be removed without starting a connection or a
+// browser. Disabled entries are allowed.
+func (m *Manager) PrepareLogout(name string) error {
+	return m.prepareTarget(name, false)
+}
+
+func (m *Manager) prepareTarget(name string, requireEnabled bool) error {
+	if !serverNamePattern.MatchString(name) {
+		return configErr("config", "invalid MCP server name")
+	}
+	cfg, err := LoadConfig(m.input.UserPath, "", false)
+	if err != nil {
+		return err
+	}
+	var server *Server
+	for i := range cfg.Servers {
+		if cfg.Servers[i].Name == name {
+			server = &cfg.Servers[i]
+			break
+		}
+	}
+	if server == nil {
+		return configErr("missing", "MCP OAuth server is not configured in user scope")
+	}
+	if server.Source != "user" || server.OAuth == nil || (requireEnabled && !server.Enabled) {
+		return configErr("permission", "MCP OAuth login is not permitted for this server")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.started || m.stopped {
+		return configErr("busy", "MCP manager is already running")
+	}
+	if len(m.servers) != 0 {
+		return configErr("busy", "MCP manager already has a login target")
+	}
+	if requireEnabled && m.projectDisabled[name] {
+		return configErr("permission", "MCP server is disabled for this project")
+	}
+	state := &serverState{cfg: *server, status: serverStateFailed, errClass: "login-required", epoch: m.nextEpochLocked()}
+	if !server.Enabled {
+		state.status = serverStateDisabled
+		state.errClass = ""
+	}
+	m.servers[name] = state
+	m.order = []string{name}
+	m.publishLocked()
+	return nil
+}
+
+func (m *Manager) Login(parent context.Context, name string, interaction OAuthInteraction) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if interaction == nil {
+		return configErr("login-required", "OAuth login interaction is unavailable")
+	}
+	m.mu.Lock()
+	state := m.servers[name]
+	if m.stopped || state == nil || state.cfg.Source != "user" || state.cfg.OAuth == nil || !state.cfg.Enabled || !m.policyAllows(state.cfg) {
+		m.mu.Unlock()
+		return configErr("permission", "MCP OAuth login is not permitted for this server")
+	}
+	if state.cfg.ProjectDisabled {
+		m.mu.Unlock()
+		return configErr("permission", "MCP server is disabled for this project")
+	}
+	if state.loginDone != nil || state.setupActive || state.logoutActive {
+		m.mu.Unlock()
+		return configErr("busy", "MCP OAuth login is already in progress")
+	}
+	server, input := state.cfg, m.input
+	m.withdrawLocked(state, "")
+	state.status, state.errClass = serverStateConnecting, ""
+	epoch := state.epoch
+	ctx, cancel := context.WithCancel(parent)
+	stopManager := context.AfterFunc(m.ctx, cancel)
+	done := make(chan struct{})
+	state.loginCancel = cancel
+	state.loginDone = done
+	state.setupActive = true
+	m.pending++
+	m.publishLocked()
+	m.mu.Unlock()
+
+	defer m.workerDone()
+	defer func() {
+		stopManager()
+		cancel()
+		m.mu.Lock()
+		// Withdrawal can advance the epoch before the login worker stops.
+		// Clear its ownership without altering any replacement setup.
+		if state.epoch == epoch {
+			state.setupActive = false
+		}
+		state.loginCancel = nil
+		state.loginDone = nil
+		close(done)
+		m.mu.Unlock()
+	}()
+
+	// Hold the server lease across consent and publication. Otherwise logout
+	// in another process can remove a grant that this login later recreates.
+	lease, err := acquireOAuthGrant(ctx, input.AuthPath, name, oauthStoreLockTimeout)
+	if err != nil {
+		m.setupFailed(state, epoch, err)
+		return err
+	}
+	defer lease.unlock()
+	attempt, err := newOAuthLoginAttempt(m, server, epoch, input.AuthPath, interaction)
+	if err != nil {
+		m.setupFailed(state, epoch, err)
+		return err
+	}
+	defer attempt.close()
+	// The consent UI sets the parent deadline. Do not apply the ordinary
+	// setup timeout to a human authorization attempt.
+	resolved, err := Resolve(ctx, server, input.AllowProjectCommands)
+	if err != nil {
+		m.setupFailed(state, epoch, err)
+		return err
+	}
+	m.mu.Lock()
+	if m.stopped || m.servers[name] != state || state.epoch != epoch {
+		m.mu.Unlock()
+		return context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		m.setupFailed(state, epoch, err)
+		return err
+	}
+	state.resolved, state.resolvedValid = resolved, true
+	m.mu.Unlock()
+
+	_, conn, err := m.connect(ctx, state, epoch, resolved, input, attempt)
+	if err != nil {
+		// SDK handshake errors can contain server-controlled bodies and URLs.
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		} else {
+			class := ErrorClass(err)
+			err = configErr(class, "MCP OAuth login failed (%s)", class)
+		}
+		m.setupFailed(state, epoch, err)
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		conn.closeAsync()
+		m.setupFailed(state, epoch, err)
+		return err
+	}
+	attempt.permit.Store(false)
+	if err := savePendingOAuthGrant(ctx, attempt, lease); err != nil {
+		conn.closeAsync()
+		m.setupFailed(state, epoch, err)
+		return err
+	}
+	conn.disarmOAuthAttempt()
+	m.publishConnection(ctx, state, epoch, conn)
+	m.mu.Lock()
+	published := state.conn == conn && state.status == serverStateReady
+	m.mu.Unlock()
+	if !published {
+		return configErr("login-required", "MCP OAuth grant saved, but the server did not become ready")
+	}
+	return nil
+}
+
+// Logout removes the local grant for one user OAuth server. A disabled or
+// disconnected entry still permits local removal. The store leases serialize
+// removal with other processes that are signing in.
+func (m *Manager) Logout(ctx context.Context, name string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	state := m.servers[name]
+	if m.stopped || state == nil || state.cfg.Source != "user" || state.cfg.OAuth == nil {
+		m.mu.Unlock()
+		return false, configErr("permission", "MCP OAuth logout is not permitted for this server")
+	}
+	if state.logoutActive {
+		m.mu.Unlock()
+		return false, configErr("busy", "MCP OAuth logout is already in progress")
+	}
+	server, input := state.cfg, m.input
+	done := state.loginDone
+	state.logoutActive = true
+	defer func() {
+		m.mu.Lock()
+		if m.servers[name] == state {
+			state.logoutActive = false
+		}
+		m.mu.Unlock()
+	}()
+	m.withdrawLocked(state, "")
+	epoch := state.epoch
+	state.status = serverStateFailed
+	state.errClass = ""
+	if !serverActive(server) {
+		state.status = serverStateDisabled
+	}
+	m.publishLocked()
+	m.mu.Unlock()
+	if done != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, oauthCleanupTimeout)
+		defer cancel()
+		select {
+		case <-done:
+		case <-waitCtx.Done():
+			return false, fmt.Errorf("MCP sign-in has not stopped; logout did not remove the grant: %w", waitCtx.Err())
+		}
+	}
+	grant, err := deleteOAuthGrant(ctx, input.AuthPath, name, server, oauthStoreLockTimeout)
+	if err != nil {
+		return false, err
+	}
+	// A replacement definition must not inherit this logout's status.
+	m.mu.Lock()
+	if !m.stopped && m.servers[name] == state && state.epoch == epoch && serverActive(state.cfg) {
+		state.errClass = "login-required"
+		m.publishLocked()
+	}
+	m.mu.Unlock()
+	return grant != nil, nil
+}
+
 // Reload schedules a fresh config read. It never waits for I/O.
 func (m *Manager) Reload(input Input) {
 	m.reload(input, false)
@@ -380,6 +627,7 @@ func (m *Manager) ReloadAfterRemoval(input Input, scope, name string, preference
 	if m.stopped {
 		return
 	}
+	m.cancelLoginsLocked()
 	m.input = input
 	if preferenceCleared {
 		delete(m.projectDisabled, name)
@@ -399,8 +647,20 @@ func (m *Manager) reload(input Input, management bool) {
 	if m.stopped {
 		return
 	}
+	m.cancelLoginsLocked()
 	m.input = input
 	m.enqueueReloadLocked(management)
+}
+
+func (m *Manager) cancelLoginsLocked() {
+	for _, state := range m.servers {
+		if state.loginCancel == nil {
+			continue
+		}
+		m.withdrawLocked(state, "")
+		state.status = serverStateConnecting
+		state.errClass = ""
+	}
 }
 
 func (m *Manager) applyReload(req reloadRequest) {
@@ -429,10 +689,8 @@ func (m *Manager) applyReload(req reloadRequest) {
 	m.publishLocked()
 }
 
-// prepareReloadResolutions re-resolves only unchanged connections that use
-// env/header interpolation. Commands stay in setup so an explicit reload
-// still runs them exactly once. This work is outside the manager lock because
-// a command can take its full ten-second budget.
+// Recheck environment references on unchanged connections. Commands stay
+// in setup so an explicit reload runs them exactly once.
 func (m *Manager) prepareReloadResolutions(cfg *Config, input Input) map[string]reloadResolution {
 	m.mu.Lock()
 	previous := make(map[string]Server, len(cfg.Servers))
@@ -473,10 +731,6 @@ func serverNeedsInterpolation(server Server) bool {
 		}
 	}
 	return false
-}
-
-func resolvedValuesEqual(a, b Server) bool {
-	return maps.Equal(a.Env, b.Env) && maps.Equal(a.Headers, b.Headers)
 }
 
 // applyPolicyLossLocked withdraws connections that the current policy can no
@@ -571,7 +825,7 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 				newServers[server.Name] = old
 				continue
 			}
-			if !old.resolvedValid || !resolvedValuesEqual(old.resolved, resolution.resolved) {
+			if !old.resolvedValid || !maps.Equal(old.resolved.Env, resolution.resolved.Env) || !maps.Equal(old.resolved.Headers, resolution.resolved.Headers) {
 				m.withdrawLocked(old, "")
 				old.cfg = server
 				old.catalog = nil
@@ -654,7 +908,7 @@ func recomputeExposure(catalog []Tool, server Server) []Tool {
 // Keep connection-defining fields separate: env and headers are not interchangeable.
 func sameConnectionConfig(a, b Server) bool {
 	return a.Transport == b.Transport && a.Command == b.Command && slices.Equal(a.Args, b.Args) &&
-		a.Cwd == b.Cwd && a.URL == b.URL && maps.Equal(a.Env, b.Env) && maps.Equal(a.Headers, b.Headers) &&
+		a.Cwd == b.Cwd && a.URL == b.URL && (a.OAuth == nil) == (b.OAuth == nil) && maps.Equal(a.Env, b.Env) && maps.Equal(a.Headers, b.Headers) &&
 		a.Source == b.Source && a.ProjectCommand == b.ProjectCommand
 }
 
@@ -722,7 +976,7 @@ func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Cont
 		if !ok {
 			return
 		}
-		_, conn, err = m.connect(ctx, state, epoch, resolved, input)
+		_, conn, err = m.connect(ctx, state, epoch, resolved, input, nil)
 		if err == nil {
 			break
 		}
@@ -802,7 +1056,7 @@ func sleepContext(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-func (m *Manager) connect(ctx context.Context, state *serverState, epoch uint64, server Server, input Input) (*sdk.ClientSession, *connection, error) {
+func (m *Manager) connect(ctx context.Context, state *serverState, epoch uint64, server Server, input Input, attempt *oauthLoginAttempt) (*sdk.ClientSession, *connection, error) {
 	connCtx, cancel := context.WithCancel(context.Background())
 	conn := &connection{
 		manager:         m,
@@ -814,6 +1068,7 @@ func (m *Manager) connect(ctx context.Context, state *serverState, epoch uint64,
 		listCh:          make(chan struct{}, 1),
 		tokens:          map[string]*callState{},
 		listenerChecked: make(chan struct{}),
+		oauthAttempt:    attempt,
 	}
 	conn.errClass.Store("")
 	if !policyAllowsInput(input, server) {
@@ -834,6 +1089,9 @@ func (m *Manager) connect(ctx context.Context, state *serverState, epoch uint64,
 	})
 	client.AddSendingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
 		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			if attempt := conn.setupOAuthAttempt(); attempt != nil && (method == "initialize" || method == "tools/list") {
+				ctx = withOAuthSetupRequest(ctx, attempt)
+			}
 			if obs := requestObservationFrom(ctx); obs != nil && obs.method == method {
 				ctx = withOutboundObservation(ctx, obs)
 			}
@@ -842,7 +1100,7 @@ func (m *Manager) connect(ctx context.Context, state *serverState, epoch uint64,
 	})
 	var transport sdk.Transport
 	if server.Transport == TransportHTTP {
-		transport = m.newHTTPTransport(server, conn)
+		transport = m.newHTTPTransport(server, conn, attempt, input.AuthPath)
 	} else {
 		transport = newStdioTransport(server, input.Cwd)
 	}
@@ -1009,6 +1267,7 @@ func (m *Manager) publishConnection(setupCtx context.Context, state *serverState
 		state.conn.closeAsyncLocked()
 	}
 	state.conn = conn
+	state.setupActive = false
 	state.status = serverStateReady
 	state.errClass = ""
 	state.errDetail = ""
@@ -1039,6 +1298,8 @@ func (m *Manager) setupFailed(state *serverState, epoch uint64, err error) {
 	state.catalog = nil
 	state.refreshWarning = ""
 	state.listenerUnavailable = false
+	// A caller observing the final status may immediately start a login.
+	state.setupActive = false
 	state.status = serverStateFailed
 	state.errClass = ErrorClass(err)
 	if state.errClass == "" {
@@ -1057,6 +1318,10 @@ func (m *Manager) nextEpochLocked() uint64 {
 
 func (m *Manager) withdrawLocked(state *serverState, reason string) {
 	state.epoch = m.nextEpochLocked()
+	if state.loginCancel != nil {
+		state.loginCancel()
+		state.loginCancel = nil
+	}
 	if state.setupCancel != nil {
 		state.setupCancel()
 		state.setupCancel = nil
@@ -1085,6 +1350,20 @@ func (m *Manager) withdrawLocked(state *serverState, reason string) {
 			state.errClass = "permission"
 		}
 	}
+}
+
+func (m *Manager) markLoginRequired(conn *connection) {
+	m.mu.Lock()
+	state := m.servers[conn.server]
+	if state == nil || state.conn != conn || conn.closing.Load() || conn.retired.Load() {
+		m.mu.Unlock()
+		return
+	}
+	m.withdrawLocked(state, "")
+	state.status = serverStateFailed
+	state.errClass = "login-required"
+	m.publishLocked()
+	m.mu.Unlock()
 }
 
 func (m *Manager) connectionLost(conn *connection, err error) {
@@ -1285,6 +1564,14 @@ func (m *Manager) publishLocked() {
 		status.ErrorDetail = state.errDetail
 		status.RefreshWarning = state.refreshWarning
 		status.NotificationsUnavailable = state.listenerUnavailable
+		if state.cfg.OAuth != nil {
+			switch {
+			case status.State == serverStateReady:
+				status.Auth = "ready"
+			case status.State == serverStateFailed && status.ErrorClass == "login-required":
+				status.Auth = "login-required"
+			}
+		}
 		for _, tool := range state.catalog {
 			if !declared(tool) {
 				switch tool.Exposure {
@@ -1509,6 +1796,9 @@ func (m *Manager) Stop() {
 		m.mu.Lock()
 		m.stopped = true
 		for _, state := range m.servers {
+			if state.loginCancel != nil {
+				state.loginCancel()
+			}
 			if state.setupCancel != nil {
 				state.setupCancel()
 			}
@@ -1527,10 +1817,39 @@ func (m *Manager) Stop() {
 	})
 }
 
+// StopAndWait bounds how long a one-shot caller waits for shutdown. If the
+// deadline expires, the manager still owns its workers and continues cleanup.
+func (m *Manager) StopAndWait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Stop()
+		m.waitWorkers(ctx)
+	}()
+	select {
+	case <-done:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Wait observes all owned workers and process cleanup.
 func (m *Manager) Wait() {
+	m.waitWorkers(context.Background())
+}
+
+func (m *Manager) waitWorkers(ctx context.Context) {
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() {
+			m.mu.Lock()
+			m.idle.Broadcast()
+			m.mu.Unlock()
+		})
+		defer stop()
+	}
 	m.mu.Lock()
-	for m.pending > 0 {
+	for m.pending > 0 && ctx.Err() == nil {
 		m.idle.Wait()
 	}
 	m.mu.Unlock()
