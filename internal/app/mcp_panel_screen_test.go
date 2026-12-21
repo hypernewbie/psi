@@ -43,12 +43,8 @@ func mcpPanelSelectedLine(text, name string) (string, bool) {
 }
 
 func mcpPanelSelectedOption(text, option string) bool {
-	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, "→") && strings.Contains(line, option) {
-			return true
-		}
-	}
-	return false
+	_, ok := mcpPanelSelectedLine(text, option)
+	return ok
 }
 
 func mcpPanelTextHasRow(text, row string) bool {

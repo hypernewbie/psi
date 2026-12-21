@@ -61,18 +61,36 @@ func TestMCPDisabledRoundTrip(t *testing.T) {
 	if strings.TrimSpace(string(raw)) != "{}" {
 		t.Fatalf("cleared store = %q, want {}", raw)
 	}
-	var cleared map[string][]string
-	if err := json.Unmarshal(raw, &cleared); err != nil || cleared == nil || len(cleared) != 0 {
-		t.Fatalf("cleared store decoded = %#v (err %v), want empty object", cleared, err)
-	}
 
 	before := mcpTestFileIdentity(t, path)
 	if err := store.set(work, "alpha", false); err != nil {
 		t.Fatalf("second clear: %v", err)
 	}
-	after := mcpTestFileIdentity(t, path)
-	if !os.SameFile(before, after) {
-		t.Fatal("clearing an absent choice replaced the preference file")
+	mcpDisabledAssertUnchanged(t, path, before, raw)
+}
+
+func TestMCPDisabledStoreEmptyAndEquivalentKeys(t *testing.T) {
+	store := newMCPDisabledStore(t.TempDir())
+	work := t.TempDir()
+	alias := canonicalTrustPath(work) + string(filepath.Separator)
+	other := filepath.Join(work, "other")
+	data := fmt.Sprintf(`{%s:["alpha"],%s:[]}`, mcpDisabledJSONKey(t, alias), mcpDisabledJSONKey(t, other))
+	writeMCPDisabledRaw(t, store.path, []byte(data))
+	before := mcpTestFileIdentity(t, store.path)
+	if err := store.set(work, "beta", false); err != nil {
+		t.Fatal(err)
+	}
+	mcpDisabledAssertUnchanged(t, store.path, before, []byte(data))
+
+	if err := store.set(work, "beta", true); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := store.list(work)
+	if err != nil || len(listed) != 2 || !listed["alpha"] || !listed["beta"] {
+		t.Fatalf("preferences after updating alongside an empty project = %#v, %v", listed, err)
+	}
+	if entries := readMCPDisabledEntries(t, store.path); len(entries) != 1 || len(entries[canonicalTrustPath(work)]) != 2 {
+		t.Fatalf("expected only the canonical project after pruning: %#v", entries)
 	}
 }
 

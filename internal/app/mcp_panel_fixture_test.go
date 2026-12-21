@@ -28,7 +28,6 @@ type mcpPanelHTTPFixture struct {
 }
 
 type mcpPanelEndpoint struct {
-	fixture *mcpPanelHTTPFixture
 	path    string
 	server  *sdk.Server
 	handler http.Handler
@@ -39,11 +38,9 @@ type mcpPanelEndpoint struct {
 	initializes   atomic.Int64
 	cancelledInit atomic.Int64
 	toolLists     atomic.Int64
-	toolCalls     atomic.Int64
 	initEvents    chan int64
 	cancelEvents  chan int64
 	listEvents    chan int64
-	callEvents    chan int64
 
 	gateMu      sync.Mutex
 	gateArmed   bool
@@ -109,12 +106,10 @@ func (f *mcpPanelHTTPFixture) endpoint(path string, withEcho bool) *mcpPanelEndp
 		return endpoint
 	}
 	endpoint := &mcpPanelEndpoint{
-		fixture:      f,
 		path:         path,
 		initEvents:   make(chan int64, 64),
 		cancelEvents: make(chan int64, 64),
 		listEvents:   make(chan int64, 64),
-		callEvents:   make(chan int64, 64),
 	}
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "panel-fixture" + strings.ReplaceAll(path, "/", "-"), Version: "1"}, nil)
 	if withEcho {
@@ -180,8 +175,6 @@ func (e *mcpPanelEndpoint) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "tools/list":
 		signalMCPPanelEvent(e.listEvents, e.toolLists.Add(1))
-	case "tools/call":
-		signalMCPPanelEvent(e.callEvents, e.toolCalls.Add(1))
 	}
 	e.handler.ServeHTTP(w, r)
 }
@@ -283,9 +276,4 @@ func (e *mcpPanelEndpoint) WaitInitializeCancelled(t *testing.T, want int64) {
 func (e *mcpPanelEndpoint) WaitToolList(t *testing.T, want int64) {
 	t.Helper()
 	waitMCPPanelEvent(t, "tools/list request on "+e.path, e.listEvents, e.toolLists.Load, want)
-}
-
-func (e *mcpPanelEndpoint) WaitToolCall(t *testing.T, want int64) {
-	t.Helper()
-	waitMCPPanelEvent(t, "tools/call request on "+e.path, e.callEvents, e.toolCalls.Load, want)
 }

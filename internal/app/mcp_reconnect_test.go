@@ -128,6 +128,8 @@ func TestMCPPanelRetry(t *testing.T) {
 		r.stopMCP()
 		r.waitMCP(5 * time.Second)
 	})
+	// With no published rows /mcp prints text instead of opening the list.
+	targetA.WaitInitialize(t, 1)
 	_, out, send, finish := startBumpREPL(t, r)
 	screen := newMCPPanelScreen(out)
 
@@ -158,9 +160,7 @@ func TestMCPPanelRetry(t *testing.T) {
 
 	writeAppFile(t, configPath, `{"mcpServers":{`+fixture.ServerEntry("target", "/target-b")+`}}`)
 	send("\x1b[B")
-	waitMCPPanelScreen(t, screen, "reload action selected", func(text string) bool {
-		return strings.Contains(text, mcpPanelTitle) && mcpPanelSelectedOption(text, "Reload configuration")
-	})
+	waitMCPPanelScreenOptionSelected(t, screen, "reload action selected", "Reload configuration")
 	send("\r")
 	waitMCPPanelScreen(t, screen, "reload scheduled notice", func(text string) bool {
 		return strings.Contains(text, mcpPanelTitle) && strings.Contains(text, mcpReloadScheduledNotice)
@@ -174,9 +174,7 @@ func TestMCPPanelRetry(t *testing.T) {
 	})
 
 	send("\x1b")
-	waitMCPPanelScreen(t, screen, "editor after retry panel", func(string) bool {
-		return semanticEditorReady(screen.model)
-	})
+	waitMCPPanelScreenEditor(t, screen, "editor after retry panel")
 	send("/quit\r")
 	finish()
 }

@@ -118,17 +118,15 @@ func parseMCPDisabledFile(data []byte) (map[string][]string, error) {
 		return nil, errMCPDisabledData
 	}
 	entries := map[string][]string{}
-	seenKeys := map[string]bool{}
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
 			return nil, errMCPDisabledData
 		}
 		key, ok := keyToken.(string)
-		if !ok || seenKeys[key] || !validMCPDisabledProjectKey(key) {
+		if _, duplicate := entries[key]; !ok || duplicate || !validMCPDisabledProjectKey(key) {
 			return nil, errMCPDisabledData
 		}
-		seenKeys[key] = true
 		valueToken, err := decoder.Token()
 		if err != nil {
 			return nil, errMCPDisabledData
@@ -309,18 +307,20 @@ func (s *mcpDisabledStore) set(cwd, name string, disabled bool) error {
 			union[storedName] = true
 		}
 	}
-	semanticChange := (disabled && !union[name]) || (!disabled && union[name])
-	collapse := matches > 1 || (matches == 1 && !canonicalMatch)
-	if !semanticChange && !collapse {
+	// Clearing an absent choice must not rewrite even an aliased key.
+	if !disabled && !union[name] {
+		return nil
+	}
+	if disabled && union[name] && matches == 1 && canonicalMatch {
 		return nil
 	}
 
 	next := make(map[string][]string, len(entries)+1)
 	for stored, names := range entries {
-		if trustPathsEqual(stored, key) {
-			continue
+		// Prune empty projects rather than encoding a nil slice as JSON null.
+		if len(names) > 0 && !trustPathsEqual(stored, key) {
+			next[stored] = names
 		}
-		next[stored] = names
 	}
 	if disabled {
 		union[name] = true

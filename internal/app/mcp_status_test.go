@@ -110,7 +110,7 @@ func TestMCPStatusReasonTable(t *testing.T) {
 
 func TestMCPStatusSafeMessagesWarningsAndRecovery(t *testing.T) {
 	fixture := newMCPPanelHTTPFixture(t)
-	fixture.Endpoint("/healthy")
+	healthy := fixture.Endpoint("/healthy")
 	fixture.Endpoint("/recovered")
 	badServer := sdk.NewServer(&sdk.Implementation{Name: "bad-schema-fixture", Version: "1"}, nil)
 	badTool := &sdk.Tool{Name: "PRIVATE_TOOL_CANARY", Description: "canary", InputSchema: map[string]any{"type": "object"}}
@@ -139,6 +139,7 @@ func TestMCPStatusSafeMessagesWarningsAndRecovery(t *testing.T) {
 		r.stopMCP()
 		r.waitMCP(5 * time.Second)
 	})
+	healthy.WaitInitialize(t, 1)
 	_, out, send, finish := startBumpREPL(t, r)
 	screen := newMCPPanelScreen(out)
 
@@ -357,14 +358,13 @@ func TestMCPStatusProjectPresenceRefreshesOnReloadAction(t *testing.T) {
 	_, out, send, finish := startBumpREPL(t, r)
 	screen := newMCPPanelScreen(out)
 	send("/mcp\r")
-	waitMCPPanelScreen(t, screen, "trusted-looking list", func(text string) bool {
-		return strings.Contains(text, mcpPanelTitle) && mcpPanelTextContainsSelected(text, "alpha")
-	})
+	waitMCPPanelScreenSelected(t, screen, "list before creating project config", "alpha")
+	if strings.Contains(screen.text(), ".pi/mcp.json is present") {
+		t.Fatal("reported a project config before it existed")
+	}
 	writeAppFile(t, filepath.Join(r.store.Cwd(), ".pi", "mcp.json"), `{"mcpServers":{"PRIVATE_PROJECT_SERVER":{"command":"PRIVATE_PROJECT_COMMAND"}}}`)
 	send("\x1b[B")
-	waitMCPPanelScreen(t, screen, "reload action selected", func(text string) bool {
-		return strings.Contains(text, mcpPanelTitle) && mcpPanelSelectedOption(text, "Reload configuration")
-	})
+	waitMCPPanelScreenOptionSelected(t, screen, "reload action selected", "Reload configuration")
 	send("\r")
 	waitMCPPanelScreen(t, screen, "project presence note after reload", func(text string) bool {
 		return strings.Contains(text, mcpPanelTitle) &&
@@ -375,16 +375,9 @@ func TestMCPStatusProjectPresenceRefreshesOnReloadAction(t *testing.T) {
 		t.Fatalf("reload presence note leaked project contents: %q", frame)
 	}
 	send("\x1b")
-	waitMCPPanelScreen(t, screen, "editor after reload presence", func(string) bool {
-		return semanticEditorReady(screen.model)
-	})
+	waitMCPPanelScreenEditor(t, screen, "editor after reload presence")
 	send("/quit\r")
 	finish()
-}
-
-func mcpPanelTextContainsSelected(text, name string) bool {
-	_, ok := mcpPanelSelectedLine(text, name)
-	return ok
 }
 
 func TestMCPStatusLongNamesAndControls(t *testing.T) {

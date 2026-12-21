@@ -105,12 +105,9 @@ func TestActualMCPPanelProjectToggle(t *testing.T) {
 	q.write("\r")
 	q.waitScreenMatch("beta disabled row", func(text string) bool {
 		return strings.Contains(text, mcpPanelTitle) &&
-			mcpPanelTextHasRow(text, "beta · disabled · disabled for this project") &&
-			func() bool {
-				_, ok := mcpPanelSelectedLine(text, "beta")
-				return ok
-			}()
+			mcpPanelSelectedOption(text, "beta · disabled · disabled for this project")
 	})
+	beta.WaitInitializeCancelled(t, 1)
 
 	preferencePath := filepath.Join(agentDir, "mcp-disabled.json")
 	entries := mcpPanelReadDisabled(t, preferencePath)
@@ -254,6 +251,8 @@ func TestMCPPanelLive(t *testing.T) {
 	})
 	q.write("\r")
 	q.write("\x1b")
+	// Keep the terminal small until the picker has processed Enter and Esc.
+	waitScreenState(q, "editor at small size", semanticEditorReady)
 	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 40, Cols: 80}); err != nil {
 		t.Fatal(err)
 	}

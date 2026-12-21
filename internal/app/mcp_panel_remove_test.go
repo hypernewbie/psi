@@ -34,7 +34,6 @@ func mcpRemoveAssertBytes(t *testing.T, path string, want []byte) {
 
 type mcpRemoveOverlapSetup struct {
 	r                *runtime
-	fixture          *mcpPanelHTTPFixture
 	userEP           *mcpPanelEndpoint
 	projectEP        *mcpPanelEndpoint
 	userPath         string
@@ -86,7 +85,7 @@ func setupMCPRemoveOverlap(t *testing.T) *mcpRemoveOverlapSetup {
 		t.Fatalf("preference entries = %#v, want overlap", entries)
 	}
 	return &mcpRemoveOverlapSetup{
-		r: r, fixture: fixture, userEP: userEP, projectEP: projectEP,
+		r: r, userEP: userEP, projectEP: projectEP,
 		userPath: userPath, projectPath: projectPath, preferencePath: preferencePath,
 		userBaseline: userBaseline, projectBaseline: projectBaseline,
 		preferenceBefore: preferenceBefore,
