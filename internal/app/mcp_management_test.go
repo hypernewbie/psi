@@ -2,11 +2,14 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -159,6 +162,46 @@ func TestMCPManagementCLIOAuthFlag(t *testing.T) {
 		if !handled || err == nil {
 			t.Fatalf("args %q: handled=%t, want an error", args, handled)
 		}
+	}
+}
+
+func TestMCPOAuthCancelSettlesWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		keys   string
+		result error
+	}{
+		{name: "saved during cancel", keys: "\x03"},
+		{name: "failed during submission", keys: "draft\r\x03", result: errors.New("grant save failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			console := authCommandConsole(t)
+			console.Pause()
+			keys := tc.keys
+			if goruntime.GOOS == "windows" {
+				// Ctrl+Z must not pause input on a system without job control.
+				keys = "\x1a" + keys
+			}
+			inputs := make(chan terminal.Input, len(keys))
+			for _, key := range []byte(keys) {
+				inputs <- terminal.Input{Key: []byte{key}}
+			}
+			close(inputs)
+			console.Inputs = inputs
+			login := func(ctx context.Context, _ string, _ mcp.OAuthInteraction) error {
+				// A save already in progress can settle after the cancel request.
+				<-ctx.Done()
+				return tc.result
+			}
+			var out bytes.Buffer
+			lifecycle := &terminalLifecycle{console: console}
+			if err := runMCPOAuthConsent(lifecycle, "demo", login, &out); !errors.Is(err, tc.result) {
+				t.Fatalf("sign-in returned %v, want worker result %v", err, tc.result)
+			}
+			if confirmed := out.String() == "Signed in to MCP server demo.\n"; confirmed != (tc.result == nil) {
+				t.Fatalf("sign-in confirmation = %v, worker result = %v", confirmed, tc.result)
+			}
+		})
 	}
 }
 

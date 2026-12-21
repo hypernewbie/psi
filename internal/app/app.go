@@ -492,8 +492,9 @@ MCP management: psi mcp add --scope user|project --transport stdio <name> -- <co
                 psi mcp remove --scope user|project <name>
 Use --name=<name> in place of the positional name if it begins with a hyphen.
 /mcp opens the server list; /mcp status prints text; /mcp add and /mcp remove manage entries. /mcp enable|disable <name> and /mcp reconnect <name|all> work without the panel.
-/mcp login <name> and /mcp logout <name> manage OAuth grants for user HTTP servers.
 Project disable preferences are stored per canonical working directory in <agentDir>/mcp-disabled.json; config enabled:false wins as a hard off. Removing a server also attempts to clear its project preference. See --docs mcp for keys, safe detail, and trust behavior.
+/mcp login <name> and /mcp logout <name> manage OAuth grants for user HTTP servers.
+MCP login requires a terminal. Esc or Ctrl+C requests cancellation but does not undo a saved grant.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
@@ -805,6 +806,7 @@ type runtime struct {
 	selector                 *Selector
 	settingsPicker           *terminal.SettingsPicker
 	login                    *loginPrompt
+	suppressPaste            bool // discard a masked login paste through PasteEnd, even after sign-in settles
 	selectorDraft            string
 	selectorCursor           int
 	selectorRestoreOnSuccess bool
@@ -2032,9 +2034,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	var activeLoop *agent.Loop
 	// login owns one interactive OAuth sign-in. The done and updates
 	// channels are nil while no attempt owns the REPL, which disables
-	// their select cases. suppressPaste discards a paste transaction that
-	// started under login mode through its PasteEnd, even when the login
-	// settles first.
+	// their select cases.
 	var login *oauthLoginSession
 	var loginDone <-chan oauthLoginResult
 	var loginUpdates <-chan oauthLoginUpdate
@@ -2052,7 +2052,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.quota = nil
 		}
 	}()
-	var suppressPaste bool
 	var shell *shellLifetime
 	var shellResults <-chan shellResult
 	var pendingShells []pendingShell
@@ -2296,7 +2295,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if wasSecret || login.pasteOpen {
 			// A paste event may already be queued even if the REPL has not
 			// processed PasteStart. Discard it through PasteEnd.
-			suppressPaste = true
+			r.suppressPaste = true
 			login.pasteOpen = false
 		}
 		login.cancel()
@@ -2327,7 +2326,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if wasSecret || owned.pasteOpen {
 			// A paste event may already be queued even if the REPL has not
 			// processed PasteStart. Discard it through PasteEnd.
-			suppressPaste = true
+			r.suppressPaste = true
 			owned.pasteOpen = false
 		}
 		switch {
@@ -4234,17 +4233,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 				continue
 			}
 			if login != nil && input.PasteStart {
-				suppressPaste = true
+				r.suppressPaste = true
 			}
-			if suppressPaste {
+			if r.suppressPaste {
 				if input.PasteStart || input.Paste || input.PasteEnd {
 					if input.PasteEnd {
-						suppressPaste = false
+						r.suppressPaste = false
 					}
 					continue
 				}
 				// A normal key means no interrupted paste remains queued.
-				suppressPaste = false
+				r.suppressPaste = false
 			}
 			if login != nil {
 				// Login mode never reaches the editor: Esc and Ctrl+C
@@ -5039,6 +5038,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 					continue
 				}
 				quit, err := r.command(cmd, out)
+				// A blocking picker can suspend and resume with a new input reader.
+				inputs = console.Inputs
 				if cmd.Name == "reload" && err == nil && watch != nil {
 					watch.SetSelected(r.selectedUserThemePath())
 				}

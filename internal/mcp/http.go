@@ -40,6 +40,18 @@ type httpTransportConfig struct {
 	client  *http.Client
 }
 
+func baseHTTPTransport(roots *x509.CertPool) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		TLSHandshakeTimeout:    5 * time.Second,
+		ResponseHeaderTimeout:  10 * time.Second,
+		MaxResponseHeaderBytes: maxHTTPHeader,
+		// Bound the lifetime of a socket returned to the pool after cancellation.
+		IdleConnTimeout:   90 * time.Second,
+		ForceAttemptHTTP2: true,
+	}
+}
+
 func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) sdk.Transport {
 	if _, err := validateEndpoint(server.URL); err != nil {
 		return &errorTransport{err: err}
@@ -50,17 +62,9 @@ func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oau
 		// resolve the destination remotely and defeat the address checks.
 		base = oauthGuardedTransport(oauthPolicyForResource(server.URL), m.opts)
 	} else {
-		base = &http.Transport{
-			Proxy:                  http.ProxyFromEnvironment,
-			DialContext:            (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: m.opts.roots},
-			TLSHandshakeTimeout:    5 * time.Second,
-			ResponseHeaderTimeout:  10 * time.Second,
-			MaxResponseHeaderBytes: maxHTTPHeader,
-			// Bound the lifetime of a socket returned to the pool after cancellation.
-			IdleConnTimeout:   90 * time.Second,
-			ForceAttemptHTTP2: true,
-		}
+		base = baseHTTPTransport(m.opts.roots)
+		base.Proxy = http.ProxyFromEnvironment
+		base.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
 	conn.closeIdleConnections = base.CloseIdleConnections
 	headers := make(map[string]string, len(server.Headers))

@@ -932,12 +932,7 @@ func parseOAuthConfig(value *jsonValue) (*OAuthConfig, error) {
 		return nil, configErr("config", "oauth must be an object with unique fields")
 	}
 	oauth := &OAuthConfig{RedirectHost: "127.0.0.1"}
-	seen := map[string]bool{}
 	for _, member := range value.members {
-		if seen[member.key] {
-			return nil, configErr("config", "oauth has duplicate fields")
-		}
-		seen[member.key] = true
 		switch member.key {
 		case "clientId":
 			if member.value.kind != jsonString || member.value.str == "" || len(member.value.str) > 1024 || hasControl(member.value.str) {
@@ -968,7 +963,7 @@ func parseOAuthConfig(value *jsonValue) (*OAuthConfig, error) {
 				oauth.Scopes = append(oauth.Scopes, item.str)
 			}
 		case "redirectHost":
-			if member.value.kind != jsonString || (member.value.str != "127.0.0.1" && member.value.str != "localhost") {
+			if member.value.kind != jsonString || !validRedirectHost(member.value.str) {
 				return nil, configErr("config", "oauth redirectHost must be 127.0.0.1 or localhost")
 			}
 			oauth.RedirectHost = member.value.str
@@ -1004,12 +999,13 @@ func validOAuthScopeToken(value string) bool {
 	if value == "" || len(value) > 1024 {
 		return false
 	}
+	// RFC 6749 §3.3 permits visible ASCII except double quote and backslash.
+	// Spaces separate scope tokens and cannot appear within one.
 	for i := 0; i < len(value); i++ {
 		c := value[i]
-		if c == 0x21 || c >= 0x23 && c <= 0x5b || c >= 0x5d && c <= 0x7e {
-			continue
+		if c < '!' || c > '~' || c == '"' || c == '\\' {
+			return false
 		}
-		return false
 	}
 	return true
 }
@@ -1128,10 +1124,7 @@ func Resolve(ctx context.Context, server Server, allowProjectCommands bool) (Ser
 	resolved := server
 	if server.OAuth != nil {
 		oauth := *server.OAuth
-		oauth.Scopes = append([]string(nil), server.OAuth.Scopes...)
-		if server.OAuth.Scopes != nil && oauth.Scopes == nil {
-			oauth.Scopes = []string{}
-		}
+		oauth.Scopes = slices.Clone(server.OAuth.Scopes)
 		if oauth.ClientSecret != "" {
 			out, err := resolveValue(ctx, oauth.ClientSecret, false, allowProjectCommands)
 			if err != nil {

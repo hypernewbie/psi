@@ -155,6 +155,12 @@ URI, uses PKCE with S256 and a random state, and accepts the callback or a
 pasted full redirect URL when the browser cannot reach psi. The authorization
 URL is shown only in the transient terminal UI. The human consent deadline is
 five minutes. The paste field is masked and is not saved or recalled.
+If sign-in ends during a paste, psi discards the rest of that paste.
+
+Esc or Ctrl+C requests cancellation. If cancellation stops the save, psi
+keeps the previous grant and does not publish new tools. If the save
+finishes first, cancellation does not undo it. The result tells you if psi
+saved the grant but could not connect.
 
 OAuth grants are stored in `<agentDir>/mcp-auth.json`. This is a separate
 plaintext file, not provider `auth.json`. It is versioned, bounded, keyed by
@@ -442,6 +448,8 @@ trust. In the current session, removal withdraws the selected scope's live
 server before the background reload. A reload error does not restore it.
 Check `/mcp` or `/mcp status` for the error or for a same-name server from the
 other scope. A panel edit keeps unchanged servers' routes and retry budgets.
+An OAuth login does not restart other servers. While sign-in is in progress,
+psi refuses a second login for the same server.
 If a full `/reload` is already pending, it still applies to the latest config.
 Use `/reload` or `/mcp reconnect all` for manual file changes. See
 [Server list and project disables](#server-list-and-project-disables) and

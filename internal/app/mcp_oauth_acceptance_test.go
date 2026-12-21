@@ -18,9 +18,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/term"
 )
 
 type oauthAcceptanceFixture struct {
@@ -251,28 +253,28 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	writeOAuthOpener(t, binDir, "fail", urlFile)
 	q = start(appArgs...)
 	q.prompt()
-	q.write("/mcp login demo\r")
-	q.waitScreen("The browser did not open")
-	// The launch-failed UI appears only after the fixture opener has exited.
-	authorizationURL, err := os.ReadFile(urlFile)
-	if err != nil {
-		t.Fatal("opener did not capture the authorization URL")
+	startManualLogin := func() string {
+		t.Helper()
+		q.write("/mcp login demo\r")
+		q.waitScreen("The browser did not open")
+		// The launch-failed UI appears only after the fixture opener has exited.
+		authorizationURL, err := os.ReadFile(urlFile)
+		if err != nil {
+			t.Fatal("opener did not capture the authorization URL")
+		}
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		response, err := client.Get(string(authorizationURL))
+		if err != nil {
+			t.Fatal("fixture authorization request failed")
+		}
+		defer response.Body.Close()
+		location := response.Header.Get("Location")
+		if location == "" {
+			t.Fatal("authorization server returned no redirect")
+		}
+		return location
 	}
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	request, err := http.NewRequest(http.MethodGet, string(authorizationURL), nil)
-	if err != nil {
-		t.Fatal("invalid fixture authorization URL")
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		t.Fatal("fixture authorization request failed")
-	}
-	location := response.Header.Get("Location")
-	response.Body.Close()
-	if location == "" {
-		t.Fatal("authorization server returned no redirect")
-	}
-	q.write(location + "\r")
+	q.write(startManualLogin() + "\r")
 	q.waitScreen("Signed in to MCP server demo.")
 	managementTurnExpect(t, q, provider.requests, true, "MCP_OAUTH|hello")
 
@@ -284,6 +286,64 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	if fixture.revocations.Load() == 0 {
 		t.Fatal("interactive logout did not request revocation")
 	}
+
+	q = start(appArgs...)
+	q.prompt()
+	// Cancellation can also beat a queued PasteStart. Ordinary keys must
+	// work immediately after the discarded transaction.
+	startManualLogin()
+	if err := q.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	q.waitScreen("MCP sign-in cancelled.")
+	q.write("\x1b[200~PRIVATE-QUEUED\x1b[201~new-draft")
+	q.waitScreen("new-draft")
+	if bytes.Contains(q.raw.Bytes(), []byte("PRIVATE-")) {
+		t.Fatal("cancelled sign-in exposed a queued paste to the editor")
+	}
+	q.write("\x03")
+
+	location := startManualLogin()
+	if err := q.cmd.Process.Signal(syscall.SIGTSTP); err != nil {
+		t.Fatal(err)
+	}
+	q.wait("\x1b[?2004l") // bracketed paste disabled before releasing the terminal
+	// Wait for the child to stop before sending SIGCONT. The terminal must
+	// already be back in its original mode while the process is stopped.
+	if _, err := syscall.Wait4(q.cmd.Process.Pid, nil, syscall.WUNTRACED, nil); err != nil {
+		t.Fatal(err)
+	}
+	state, err := term.GetState(int(q.tty.Fd()))
+	if err != nil || !sameTermState(state, q.original) {
+		t.Fatalf("consent suspension did not restore terminal settings: %v", err)
+	}
+	if err := q.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	q.wait("\x1b[?2004h")
+	q.wait("The browser did not open")
+
+	// The browser can finish while the decoder is still collecting a masked
+	// paste. Neither the paste nor its remaining chunks belong to the prompt.
+	q.write("\x1b[200~PRIVATE-PASTE")
+	callback, err := http.Get(location)
+	if err != nil {
+		t.Fatal("fixture callback failed")
+	}
+	callback.Body.Close()
+	q.waitScreen("Signed in to MCP server demo.")
+	q.write("PRIVATE-TAIL\x1b[201~next-draft")
+	q.waitScreen("next-draft")
+	if bytes.Contains(q.raw.Bytes(), []byte("PRIVATE-")) {
+		t.Fatal("callback exposed a masked paste to the editor")
+	}
+	q.write("\x03/mcp logout demo\r")
+	q.waitScreen("Removed MCP OAuth grant for demo.")
+	startManualLogin()
+	if err := q.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	q.finish()
 
 	// The CLI login/logout path also needs no browser or ready connection.
 	writeOAuthOpener(t, binDir, "auto", urlFile)

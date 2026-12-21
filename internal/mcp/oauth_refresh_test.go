@@ -393,7 +393,10 @@ func TestOAuthConfigurationPolicy(t *testing.T) {
 	invalid := []string{
 		`{"clientSecret":"secret"}`,
 		`{"issuer":"http://auth.example"}`,
+		`{"clientId":"first","clientId":"second"}`,
 		`{"scopes":["bad scope"]}`,
+		`{"scopes":["bad\"scope"]}`,
+		`{"scopes":["bad\\scope"]}`,
 		`{"scopes":["read","read"]}`,
 		`{"redirectHost":"[::1]"}`,
 		`{"redirectPort":-1}`,

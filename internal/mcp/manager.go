@@ -530,7 +530,7 @@ func (m *Manager) Login(parent context.Context, name string, interaction OAuthIn
 	published := state.conn == conn && state.status == serverStateReady
 	m.mu.Unlock()
 	if !published {
-		return configErr("login-required", "MCP OAuth login did not publish the server")
+		return configErr("login-required", "MCP OAuth grant saved, but the server did not become ready")
 	}
 	return nil
 }
@@ -687,10 +687,8 @@ func (m *Manager) applyReload(req reloadRequest) {
 	m.publishLocked()
 }
 
-// prepareReloadResolutions re-resolves only unchanged connections that use
-// env/header interpolation. Commands stay in setup so an explicit reload
-// still runs them exactly once. This work is outside the manager lock because
-// a command can take its full ten-second budget.
+// Recheck environment references on unchanged connections. Commands stay
+// in setup so an explicit reload runs them exactly once.
 func (m *Manager) prepareReloadResolutions(cfg *Config, input Input) map[string]reloadResolution {
 	m.mu.Lock()
 	previous := make(map[string]Server, len(cfg.Servers))
@@ -730,12 +728,7 @@ func serverNeedsInterpolation(server Server) bool {
 			return true
 		}
 	}
-	if server.OAuth != nil && server.OAuth.ClientSecret != "" {
-		if variablePattern.MatchString(server.OAuth.ClientSecret) || isCommand(server.OAuth.ClientSecret) {
-			return true
-		}
-	}
-	return false
+	return server.OAuth != nil && variablePattern.MatchString(server.OAuth.ClientSecret)
 }
 
 func resolvedValuesEqual(a, b Server) bool {
@@ -904,7 +897,7 @@ func serverUsesCommand(server Server) bool {
 			return true
 		}
 	}
-	return false
+	return server.OAuth != nil && isCommand(server.OAuth.ClientSecret)
 }
 
 func recomputeExposure(catalog []Tool, server Server) []Tool {

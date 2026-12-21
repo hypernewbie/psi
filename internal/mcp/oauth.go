@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -637,21 +636,30 @@ type storedOAuthTokenSource struct {
 }
 
 func (s *storedOAuthTokenSource) Token() (*oauth2.Token, error) {
+	token, _, err := s.tokenOrExpiredGrant()
+	if err != nil || token != nil {
+		return token, err
+	}
+	return s.refresh()
+}
+
+// Return a usable token or the expired grant that can be refreshed.
+func (s *storedOAuthTokenSource) tokenOrExpiredGrant() (*oauth2.Token, *oauthGrant, error) {
 	grant, err := readOAuthGrant(s.authPath, s.server.Name, s.server.URL)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if grant == nil || !oauthGrantMatchesPolicy(*grant, s.server) {
-		return nil, s.loginRequired("MCP OAuth grant is missing for this server")
+		return nil, nil, s.loginRequired("MCP OAuth grant is missing for this server")
 	}
 	token := grant.token()
 	if token.Valid() {
-		return token, nil
+		return token, nil, nil
 	}
 	if token.RefreshToken == "" {
-		return nil, s.loginRequired("MCP OAuth grant expired and cannot be refreshed")
+		return nil, nil, s.loginRequired("MCP OAuth grant expired and cannot be refreshed")
 	}
-	return s.refresh()
+	return nil, grant, nil
 }
 
 // Another process may have rotated or removed the grant after the first
@@ -670,19 +678,9 @@ func (s *storedOAuthTokenSource) refresh() (*oauth2.Token, error) {
 	if !lease.valid() {
 		return nil, configErr("lock", "MCP OAuth grant lock changed")
 	}
-	grant, err := readOAuthGrant(s.authPath, s.server.Name, s.server.URL)
-	if err != nil {
-		return nil, err
-	}
-	if grant == nil || !oauthGrantMatchesPolicy(*grant, s.server) {
-		return nil, s.loginRequired("MCP OAuth grant is missing for this server")
-	}
-	token := grant.token()
-	if token.Valid() {
-		return token, nil
-	}
-	if token.RefreshToken == "" {
-		return nil, s.loginRequired("MCP OAuth grant expired and cannot be refreshed")
+	token, grant, err := s.tokenOrExpiredGrant()
+	if err != nil || token != nil {
+		return token, err
 	}
 	refreshed, err := refreshOAuthGrant(ctx, *grant, s.server, s.conn.manager.opts)
 	if err != nil {
@@ -1326,48 +1324,41 @@ func validOAuthEndpoint(raw string, policy oauthNetworkPolicy) bool {
 }
 
 func oauthGuardedTransport(policy oauthNetworkPolicy, opts Options) *http.Transport {
-	return &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			ips, err := checkedOAuthAddresses(ctx, host, policy, opts)
-			if err != nil {
-				return nil, err
-			}
-			dial := opts.dial
-			if dial == nil {
-				dial = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
-			}
-			// Reserve part of the shared deadline for the remaining checked
-			// addresses. A silent first address must not starve the next one.
-			deadline, _ := ctx.Deadline()
-			for i, ip := range ips {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				budget := time.Until(deadline) / time.Duration(len(ips)-i)
-				attempt, stop := context.WithTimeout(ctx, budget)
-				var conn net.Conn
-				conn, err = dial(attempt, network, net.JoinHostPort(ip.IP.String(), port))
-				stop()
-				if err == nil {
-					return conn, nil
-				}
-			}
+	transport := baseHTTPTransport(opts.roots)
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
 			return nil, err
-		},
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: opts.roots},
-		TLSHandshakeTimeout:    5 * time.Second,
-		ResponseHeaderTimeout:  10 * time.Second,
-		MaxResponseHeaderBytes: 1 << 20,
-		IdleConnTimeout:        90 * time.Second,
-		ForceAttemptHTTP2:      true,
+		}
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		ips, err := checkedOAuthAddresses(ctx, host, policy, opts)
+		if err != nil {
+			return nil, err
+		}
+		dial := opts.dial
+		if dial == nil {
+			dial = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+		}
+		// Reserve part of the shared deadline for the remaining checked
+		// addresses. A silent first address must not starve the next one.
+		deadline, _ := ctx.Deadline()
+		for i, ip := range ips {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			budget := time.Until(deadline) / time.Duration(len(ips)-i)
+			attempt, stop := context.WithTimeout(ctx, budget)
+			var conn net.Conn
+			conn, err = dial(attempt, network, net.JoinHostPort(ip.IP.String(), port))
+			stop()
+			if err == nil {
+				return conn, nil
+			}
+		}
+		return nil, err
 	}
+	return transport
 }
 
 func oauthBackendClient(policy oauthNetworkPolicy, opts Options) *http.Client {
