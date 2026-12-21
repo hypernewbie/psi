@@ -558,11 +558,6 @@ func opencodeGoProvider() *providerDef {
 					model.ThinkingLevelMap = levelMap
 				}
 			}
-			if model.ID == "deepseek-v4.1-flash" {
-				if levelMap := effortThinkingLevelMap(sourceEfforts(source)); levelMap != nil {
-					model.ThinkingLevelMap = levelMap
-				}
-			}
 			if model.ID == "claude-sonnet-4-5" || model.ID == "claude-sonnet-4" {
 				model.ContextWindow = 200000
 			}
@@ -978,8 +973,8 @@ func qwenTokenPlanProvider() *providerDef {
 				// so a model with the toggle supports off even when its effort
 				// values lack "none" (pi 1685f685f). Effort-only models keep
 				// off unavailable.
-				if levelMap["off"] == nil && sourceHasReasoningToggle(source) {
-					delete(levelMap, "off")
+				if levelMap["off"] == nil && source.ReasoningToggle != nil && *source.ReasoningToggle {
+					levelMap = setThinkingToggle(levelMap, true)
 				}
 				model.ThinkingLevelMap = levelMap
 			} else {
@@ -1113,18 +1108,6 @@ func mistralProvider() *providerDef {
 			}}
 		},
 	}
-}
-
-func sourceHasReasoningToggle(source *sourceModel) bool {
-	if source == nil {
-		return false
-	}
-	for _, option := range source.ReasoningOptions {
-		if option.kind == "toggle" {
-			return true
-		}
-	}
-	return false
 }
 
 // sourceHasReasoningBudgetRange reports a stated budget ceiling, which is

@@ -43,7 +43,9 @@ type modelsDevToolCapability struct {
 
 type modelsDevReasoning struct {
 	Supported bool `json:"supported"`
-	Toggle    bool `json:"toggle"`
+	// A missing toggle leaves the adapter's default in effect; false can
+	// explicitly mark a model as always thinking.
+	Toggle *bool `json:"toggle"`
 	// Effort is present when the upstream states effort values. A JSON null
 	// value carries no level and is ignored later, but its presence still makes
 	// this an effort-capable model.
@@ -148,6 +150,7 @@ type sourceModel struct {
 	Status           string
 	ToolCall         bool
 	Reasoning        bool
+	ReasoningToggle  *bool
 	ReasoningOptions []reasoningOption
 	ImageInput       bool
 	ContextWindow    int // zero when upstream omitted or zeroed the limit
@@ -164,7 +167,7 @@ type sourceAPI struct {
 }
 
 type reasoningOption struct {
-	kind   string // "toggle", "effort", or "budget"
+	kind   string // "effort" or "budget"
 	values []*string
 }
 
@@ -236,9 +239,7 @@ func normalizeModelsDevModel(raw modelsDevModel) (*sourceModel, error) {
 		}
 	}
 	if model.Reasoning {
-		if raw.Capabilities.Reasoning.Toggle {
-			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "toggle"})
-		}
+		model.ReasoningToggle = raw.Capabilities.Reasoning.Toggle
 		if raw.Capabilities.Reasoning.Effort != nil {
 			model.ReasoningOptions = append(model.ReasoningOptions, reasoningOption{kind: "effort", values: raw.Capabilities.Reasoning.Effort})
 		}

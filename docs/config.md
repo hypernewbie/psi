@@ -182,6 +182,12 @@ URLs and SHA-256 digests, each provider's source kind, and the catalog digest.
 The two files are byte-identical when the input bytes and provenance values are
 identical. A live run uses new timestamps.
 
+For Chat Completions rows that use the DeepSeek thinking format, the baker
+reads the upstream effort levels where the adapter permits effort control. It
+handles the separate on/off toggle independently. A missing value can use a
+reviewed fallback; a supplied toggle or usable effort list takes precedence.
+OpenRouter keeps its own fallback because it uses a different request format.
+
 The command does not modify `internal/config/data/`. Replacing the embedded
 catalog is a separate reviewed change that checks the generated output,
 resolved defaults, and the tracked data diff.
