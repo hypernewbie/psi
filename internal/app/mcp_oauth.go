@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hypernewbie/psi/internal/mcp"
+	"github.com/hypernewbie/psi/internal/secretmem"
 	"github.com/hypernewbie/psi/internal/terminal"
 	"golang.org/x/term"
 )
@@ -22,14 +23,85 @@ const (
 
 var errMCPOAuthUnconfirmed = errors.New("MCP sign-in did not finish cleanup; the result is unconfirmed")
 
+type mcpOAuthUI struct {
+	console       *terminal.Console
+	name          string
+	link          string
+	browserFailed bool
+	processing    bool
+	inputError    string
+}
+
+func (u *mcpOAuthUI) rows() []string {
+	width := u.console.StatusWidth()
+	wrap := func(text string) []string {
+		if text == "" {
+			return nil
+		}
+		return terminal.LayoutDraft([]rune(terminal.SanitizeStatusRow(text)), 0, max(1, width-1)).Rows
+	}
+	rows := wrap("MCP sign-in: " + u.name)
+	if u.link != "" {
+		rows = append(rows, wrap(u.link)...)
+	}
+	switch {
+	case u.processing:
+		rows = append(rows, wrap("Completing sign-in…")...)
+	case u.link != "":
+		if u.browserFailed {
+			rows = append(rows, wrap("The browser did not open. Open the link above manually.")...)
+		}
+		rows = append(rows, wrap("Or paste the full redirect URL below, then press Enter.")...)
+	default:
+		rows = append(rows, wrap("Starting sign-in…")...)
+	}
+	if u.inputError != "" {
+		rows = append(rows, wrap(u.inputError)...)
+	}
+	rows = append(rows, wrap("Esc requests cancellation. The session does not save the authorization URL.")...)
+	return rows
+}
+
+func (u *mcpOAuthUI) draw() {
+	u.console.SetPicker(u.rows(), terminal.PickerSecret)
+	u.console.Draw()
+}
+
+func (u *mcpOAuthUI) clear() {
+	u.console.DiscardSecret()
+	u.console.ClearPickerRows()
+	u.console.Draw()
+}
+
+// runMCPOAuthLogin owns one blocking consent UI. The main REPL or the
+// standalone CLI lends the terminal for the duration; the MCP worker talks
+// through channels so a callback can settle while the masked paste field is
+// active.
+func runMCPOAuthLogin(manager *mcp.Manager, name string, lifecycle *terminalLifecycle, out io.Writer) error {
+	if manager == nil || lifecycle == nil || lifecycle.console == nil || lifecycle.console.In == nil {
+		return fmt.Errorf("MCP OAuth login requires the interactive terminal")
+	}
+	console := lifecycle.console
+	output, ok := console.Out.(*os.File)
+	if !ok || !term.IsTerminal(int(output.Fd())) || !term.IsTerminal(int(console.In.Fd())) {
+		return fmt.Errorf("MCP OAuth login requires the interactive terminal")
+	}
+	return runMCPOAuthConsent(lifecycle, name, manager.Login, out)
+}
+
 func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(context.Context, string, mcp.OAuthInteraction) error, out io.Writer) (loginErr error) {
 	console := lifecycle.console
 	ctx, cancel := context.WithTimeout(context.Background(), mcpOAuthConsentTimeout)
 	defer cancel()
 
+	ui := &mcpOAuthUI{console: console, name: name}
 	link := make(chan string, 1)
 	browserFailed := make(chan struct{}, 1)
-	interaction := func(workerCtx context.Context, authorizationURL string, callback <-chan mcp.OAuthResult) (*mcp.OAuthResult, error) {
+	// Transfer ownership only to a waiting parser, never to an abandoned queue.
+	paste := make(chan []byte)
+	pasteErr := make(chan error, 1)
+
+	interaction := func(workerCtx context.Context, authorizationURL string, callback <-chan mcp.OAuthResult, parse func([]byte) (*mcp.OAuthResult, error)) (*mcp.OAuthResult, error) {
 		select {
 		case link <- authorizationURL:
 		case <-workerCtx.Done():
@@ -37,46 +109,53 @@ func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(co
 		}
 		go func() {
 			if err := launchOAuthLoginBrowser(workerCtx, nil, authorizationURL); err != nil {
-				browserFailed <- struct{}{}
+				select {
+				case browserFailed <- struct{}{}:
+				default:
+				}
 			}
 		}()
-		select {
-		case result := <-callback:
-			return &result, nil
-		case <-workerCtx.Done():
-			return nil, workerCtx.Err()
+		for {
+			select {
+			case result := <-callback:
+				return &result, nil
+			case raw := <-paste:
+				result, err := parse(raw)
+				secretmem.Wipe(raw[:cap(raw)])
+				if err != nil {
+					select {
+					case pasteErr <- err:
+					case <-workerCtx.Done():
+					}
+					continue
+				}
+				return result, nil
+			case <-workerCtx.Done():
+				return nil, workerCtx.Err()
+			}
 		}
 	}
-	loginDone := make(chan error, 1)
-	go func() { loginDone <- login(ctx, name, interaction) }()
 
-	var authorizationURL string
-	var launchFailed bool
-	draw := func() {
-		lifecycle.redrawPicker(func(width int) []string {
-			rows := []string{"MCP sign-in: " + terminal.SanitizeStatusRow(name)}
-			if authorizationURL == "" {
-				rows = append(rows, "Starting sign-in…")
-			} else {
-				if launchFailed {
-					rows = append(rows, "The browser did not open. Open this link manually:")
-				}
-				rows = append(rows, terminal.LayoutDraft([]rune(terminal.SanitizeStatusRow(authorizationURL)), 0, max(1, width-1)).Rows...)
-			}
-			return append(rows, "Esc or Ctrl+C requests cancellation.")
-		})
-	}
-	draw()
+	loginDone := make(chan error, 1)
+	go func() {
+		loginDone <- login(ctx, name, interaction)
+	}()
+
+	console.BeginSecret()
+	ui.draw()
+	// Keep the UI responsive even if the worker is still discovering the
+	// server or a browser callback won the race with a manual paste.
+	var submit chan<- []byte
+	var pending []byte
 	defer func() {
-		console.ClearPickerRows()
-		console.Draw()
-		if loginErr == nil {
+		secretmem.Wipe(pending[:cap(pending)])
+		ui.clear()
+		if loginErr == nil && out != nil {
 			fmt.Fprintln(out, terminal.Sanitize("Signed in to MCP server "+name+"."))
 		}
 	}()
-
-	// A cancellation request does not roll back a committed grant. Give a
-	// settling worker bounded time to report its actual result.
+	// Cancellation requests a stop, not a rollback. A grant save may have
+	// already won. Only a terminal failure or shutdown overrides the result.
 	stop := func(terminalErr error) error {
 		cancel()
 		timer := time.NewTimer(mcpOAuthCleanupTimeout)
@@ -85,32 +164,41 @@ func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(co
 		select {
 		case result = <-loginDone:
 		case <-timer.C:
+			// Prefer a result already available at the deadline.
 			select {
 			case result = <-loginDone:
 			default:
 				result = errMCPOAuthUnconfirmed
 			}
 		}
-		if terminalErr == nil {
-			return result
+		if terminalErr != nil {
+			if errors.Is(result, errMCPOAuthUnconfirmed) {
+				return errors.Join(terminalErr, result)
+			}
+			return terminalErr
 		}
-		if errors.Is(result, errMCPOAuthUnconfirmed) {
-			return errors.Join(terminalErr, result)
-		}
-		return terminalErr
+		return result
 	}
 	redraw := func() {
 		console.RequestFullRedraw()
-		draw()
+		ui.draw()
 	}
 
 	for {
 		select {
-		case authorizationURL = <-link:
-			draw()
+		case submit <- pending:
+			submit, pending = nil, nil // The worker owns the buffer now.
+		case authorizationURL := <-link:
+			ui.link = authorizationURL
+			ui.draw()
 		case <-browserFailed:
-			launchFailed = true
-			draw()
+			ui.browserFailed = true
+			ui.draw()
+		case err := <-pasteErr:
+			ui.inputError = terminal.Sanitize(err.Error())
+			ui.processing = false
+			console.BeginSecret()
+			ui.draw()
 		case err := <-loginDone:
 			return err
 		case <-ctx.Done():
@@ -125,23 +213,52 @@ func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(co
 			}
 			if input.Resize {
 				redraw()
+				input.Release()
+				continue
 			}
-			key := byte(0)
-			if !input.Paste && len(input.Key) == 1 {
-				key = input.Key[0]
+			if len(input.Reply) > 0 {
+				input.Release()
+				continue
 			}
-			input.Release()
-			switch key {
-			case '\x1b', '\x03': // Esc, Ctrl+C
-				return stop(nil)
-			case '\x1a': // Ctrl+Z (Unix job control)
-				if goruntime.GOOS != "windows" {
-					if err := lifecycle.Suspend(); err != nil {
-						return stop(err)
-					}
-					redraw()
+			if !input.Paste && len(input.Key) == 1 && input.Key[0] == 26 { // Ctrl+Z
+				input.Release()
+				// Windows cannot suspend. Do not release its input reader.
+				if goruntime.GOOS == "windows" {
+					continue
 				}
+				if err := lifecycle.Suspend(); err != nil {
+					return stop(err)
+				}
+				redraw()
+				continue
 			}
+			if ui.processing {
+				if !input.Paste && (string(input.Key) == "\x1b" || string(input.Key) == "\x03") {
+					input.Release()
+					return stop(nil)
+				}
+				input.Release()
+				continue
+			}
+			submitted, cancelled, err := console.HandleSecret(input)
+			input.Release()
+			if err != nil {
+				ui.inputError = err.Error()
+				ui.draw()
+				continue
+			}
+			if cancelled {
+				return stop(nil)
+			}
+			if !submitted {
+				ui.draw()
+				continue
+			}
+			pending = console.EndSecret()
+			submit = paste
+			ui.processing = true
+			ui.inputError = ""
+			ui.draw()
 		case sig := <-lifecycle.signals:
 			if done, err := handleBootstrapSignal(lifecycle, sig, redraw); done {
 				return stop(err)
@@ -152,13 +269,13 @@ func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(co
 
 func runMCPLoginCLI(cwd, agentDir, name string) (loginErr error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		return errors.New("noninteractive input: MCP OAuth login needs a terminal")
+		return fmt.Errorf("noninteractive input: MCP OAuth login needs a terminal")
 	}
 	input := newUserMCPInput(cwd, agentDir)
 	input.ReadAvailable = true
 	disabled, err := newMCPDisabledStore(agentDir).list(cwd)
 	if err != nil {
-		return errors.New("cannot check MCP project disable preferences")
+		return fmt.Errorf("cannot check MCP project disable preferences")
 	}
 	manager := mcp.NewManager(mcp.Options{Input: input, ProjectDisabled: disabled})
 	defer func() { loginErr = errors.Join(loginErr, stopMCPOAuthCLI(manager)) }()
@@ -179,13 +296,13 @@ func runMCPLoginCLI(cwd, agentDir, name string) (loginErr error) {
 	// The console owns the transient picker and the transcript. Writing to
 	// stdout directly lets the final picker teardown erase the result.
 	out := terminal.RawOutput{W: console}
-	if err := runMCPOAuthConsent(lifecycle, name, manager.Login, out); err != nil {
+	if err := runMCPOAuthLogin(manager, name, lifecycle, out); err != nil {
 		if errors.Is(err, context.Canceled) {
 			fmt.Fprintln(out, "MCP sign-in cancelled.")
 			return nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return errors.New("MCP sign-in timed out")
+			return fmt.Errorf("MCP sign-in timed out")
 		}
 		return err
 	}
@@ -208,15 +325,19 @@ func runMCPLogoutCLI(cwd, agentDir, name string, out io.Writer) (logoutErr error
 	if err := manager.PrepareLogout(name); err != nil {
 		return err
 	}
-	removed, err := manager.Logout(context.Background(), name)
+	status, err := manager.Logout(context.Background(), name)
 	if err != nil {
 		return err
 	}
+	printMCPLogoutStatus(out, name, status)
+	return nil
+}
+
+func printMCPLogoutStatus(out io.Writer, name string, removed bool) {
 	name = terminal.Sanitize(name)
 	if removed {
 		fmt.Fprintln(out, "Removed MCP OAuth grant for "+name+". The authorization server was not contacted.")
 	} else {
 		fmt.Fprintln(out, "MCP server "+name+" is already signed out.")
 	}
-	return nil
 }

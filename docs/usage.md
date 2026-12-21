@@ -330,6 +330,11 @@ without starting them. `psi mcp add` and `psi mcp remove` edit files without
 connecting. `--no-mcp` disables the client for one run. These are user actions,
 not model capabilities. See [MCP servers](mcp.md).
 
+For a user HTTP server with `oauth`, use `/mcp login <name>` or
+`psi mcp login <name>` when status reports `auth: login-required`. The terminal
+provides a masked field for pasting the full redirect URL. `/mcp logout <name>`
+and `psi mcp logout <name>` remove the local grant.
+
 ## Adjust the terminal
 
 psi is inline in the terminal by default. `--tui-mode regular` and `--mode text`

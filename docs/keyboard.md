@@ -50,6 +50,7 @@ Commands (bounded inline completion and searchable editor pickers; no fullscreen
 - `/resume` — search workspace sessions; same-session selection is a no-op
 - `/reload` — reload themes, display settings, prompt inputs, skills, queue modes, and the local model catalog without changing the selected model; re-read MCP configuration in the background
 - `/mcp [status|add|remove|enable|disable|reconnect]` — open the server list and project toggle panel, print text status with `/mcp status`, or manage servers with the named forms
+- `/mcp login <name>` and `/mcp logout <name>` — manage OAuth grants for user HTTP servers
 - `/quit` — release the terminal first, then settle and exit
 - `/ac`, `/autocompact`, `/loop`, and `/loop-stop` — embedded adaptive-compaction and loop extensions
 - `/skill:name [args]` — invoke a skill with reproducible input (`psi.input`). The transcript shows `[skill] name (ctrl+o to expand)` with the arguments in a separate user row; `Ctrl+O` expands or collapses the body. An unknown, unreadable, or oversized skill is refused instead of sent as text

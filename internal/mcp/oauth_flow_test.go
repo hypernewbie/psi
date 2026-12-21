@@ -55,6 +55,28 @@ func TestOAuthConfigIsUserHTTPOnly(t *testing.T) {
 	}
 }
 
+func TestOAuthReloadRunsClientSecretCommandOnce(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "runs")
+	t.Setenv("PSI_TEST_MCP_MARKER", filepath.ToSlash(marker))
+	// An empty result makes setup fail before any network access. Reload must
+	// run the command during setup only, not again during comparison.
+	user := writeTestFile(t, dir, "mcp.json", `{"mcpServers":{"demo":{"url":"https://example.invalid/mcp","oauth":{
+		"clientId":"fixture", "clientSecret":"!printf x >> \"$PSI_TEST_MCP_MARKER\""
+	}}}}`)
+	input := Input{UserPath: user, Cwd: dir, ReadAvailable: true}
+	manager := NewManager(Options{Input: input})
+	defer manager.Stop()
+	for _, want := range []string{"x", "xx"} {
+		manager.Reload(input)
+		manager.applyReload(<-manager.reloads)
+		manager.Wait()
+		if got, err := os.ReadFile(marker); err != nil || string(got) != want {
+			t.Fatalf("client secret command runs = %q, want %q (error: %v)", got, want, err)
+		}
+	}
+}
+
 func TestOAuthProjectEntryCannotSupplyOrInheritOAuth(t *testing.T) {
 	dir := t.TempDir()
 	user := writeTestFile(t, dir, "user.json", `{"mcpServers":{"demo":{"url":"http://127.0.0.1:1234/mcp","oauth":{}}}}`)
@@ -418,7 +440,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 		t.Fatalf("startup without consent made %d OAuth requests", got)
 	}
 
-	interaction := func(ctx context.Context, authorizationURL string, callback <-chan OAuthResult) (*OAuthResult, error) {
+	interaction := func(ctx context.Context, authorizationURL string, callback <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, authorizationURL, nil)
 		if err != nil {
 			return nil, err
@@ -617,7 +639,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	loginCtx, cancelLogin := context.WithCancel(t.Context())
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- fresh.Login(loginCtx, "demo", func(ctx context.Context, _ string, _ <-chan OAuthResult) (*OAuthResult, error) {
+		firstDone <- fresh.Login(loginCtx, "demo", func(ctx context.Context, _ string, _ <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
 			close(entered)
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -674,7 +696,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	loginCtx, cancelLogin = context.WithCancel(t.Context())
 	firstDone = make(chan error, 1)
 	go func() {
-		firstDone <- fresh.Login(loginCtx, "demo", func(ctx context.Context, _ string, _ <-chan OAuthResult) (*OAuthResult, error) {
+		firstDone <- fresh.Login(loginCtx, "demo", func(ctx context.Context, _ string, _ <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
 			close(entered)
 			<-ctx.Done()
 			return nil, ctx.Err()

@@ -274,9 +274,10 @@ its project preference best-effort. Project edits do not grant trust. See
 [MCP servers](mcp.md).
 
 Use `--oauth` with a user HTTP add to enable dynamic client registration.
-Run `psi mcp login <name>` in a terminal to sign in. Run
-`psi mcp logout <name>` to remove the local grant. Logout needs neither a
-browser nor a ready connection, and does not revoke remote access.
+Run `psi mcp login <name>` or `/mcp login <name>` in a terminal to sign in.
+Run `psi mcp logout <name>` or `/mcp logout <name>` to remove the local
+grant. Logout needs neither a browser nor a ready connection. It does not
+revoke remote access.
 
 ## Prompts and process
 

@@ -73,7 +73,8 @@ Entry rules:
   special.
 - Server names must match `^[A-Za-z0-9_-]+$`. Names that differ only in `-` and
   `_` share a tool namespace; the later conflicting name is rejected.
-- `oauth: {}` enables dynamic OAuth registration for a user HTTP server.
+- `oauth` enables OAuth for a user HTTP server. An empty object selects
+  dynamic registration.
   A project entry cannot set `oauth`. Do not combine `oauth` with an
   `Authorization` header. `auth` and legacy SSE are unsupported.
   `autoEnableCodemode` is accepted for compatibility but ignored.
@@ -97,17 +98,30 @@ psi mcp list
 psi mcp logout demo
 ```
 
-`--oauth` writes `"oauth": {}` to `<agentDir>/mcp.json`. The authorization
-server must advertise dynamic client registration. Preregistered clients
-and custom OAuth fields are not supported. A public MCP URL must use HTTPS.
-A loopback MCP server can use HTTP with loopback OAuth endpoints.
+`--oauth` writes `"oauth": {}` to `<agentDir>/mcp.json` and selects dynamic
+client registration. For a preregistered client, set `clientId` in `oauth`.
+A public MCP URL must use HTTPS. A loopback MCP server can use HTTP with
+loopback OAuth endpoints.
 
-Only `psi mcp login` starts consent. It requires a terminal and reads only
-user MCP entries. It refuses a user entry with `enabled:false` or a saved
-disable for the current project. It also refuses to sign in if it cannot
-read the disable preferences. The browser returns to an available port on
-`127.0.0.1`. If the browser does not open, open the link shown in the terminal
-and complete sign-in in the browser. Do not share the authorization link.
+OAuth fields:
+
+- `clientId` selects a preregistered client. `clientSecret` requires `clientId`
+  and accepts `${NAME}` or a whole-value `!command`.
+- `issuer` pins the authorization-server issuer. A preregistered client
+  defaults the pin to the resource origin. For an issuer with a different
+  origin or a path, set its exact URL.
+- Omit `scopes` to use discovery. Set `scopes: []` to request no scope, or
+  provide the exact list to request.
+- `redirectHost` is `127.0.0.1` (default) or `localhost`. `redirectPort`
+  defaults to `0`, which selects an available port. A fixed port that is
+  busy fails before the browser opens. The listener binds only to loopback.
+
+Only `psi mcp login <name>` and `/mcp login <name>` start consent. Sign-in
+requires a terminal and refuses disabled entries. Standalone login reads
+only user MCP entries and refuses unreadable project disable preferences.
+If the browser cannot return to psi, paste the full redirect URL into the
+masked prompt. The field is not saved or recalled. If sign-in ends during
+a paste, psi discards the rest of that paste.
 If the authorization server returns a valid denial, sign-in ends without a
 new grant. Psi accepts only one result for each sign-in attempt.
 
@@ -119,7 +133,8 @@ filesystem operation already in progress.
 
 The grant file is `<agentDir>/mcp-auth.json`, separate from provider
 `auth.json`. It is plaintext with private access controls. Grants are
-bound to the server name and resource URL. A missing, expired, or rejected
+bound to the server name, resource URL, client identity, and OAuth settings.
+Psi does not copy a preregistered secret into the grant. A missing, expired, or rejected
 grant requires sign-in. If the new grant has expired when Psi checks it
 before replacement, sign-in fails and the previous grant stays on disk.
 Startup, health checks, and model calls do not start consent. A tool call
@@ -127,7 +142,8 @@ or catalog refresh that receives a plain HTTP 403 reports a permission
 denial, not a request to sign in again. Psi does not refresh the grant or
 replay a rejected tool call.
 
-Logout removes the matching local grant, even when the server is disabled.
+`psi mcp logout <name>` and `/mcp logout <name>` remove the matching local
+grant, even when the server is disabled.
 It does not contact the authorization server or revoke remote access. Use
 the provider's account controls to revoke remote access. Logout cannot undo
 requests already in flight. Log out before changing or removing an OAuth
@@ -361,7 +377,8 @@ file if it cannot verify that the replacement preserves its access controls.
 In the interactive app, use `/mcp` for the server list, `/mcp status` for text
 status, or `/mcp add` and `/mcp remove` for the add/remove flows. Select the
 scope and follow the prompts. Enter one stdio argument per prompt or enter the
-HTTP URL. Remove requires confirmation. Enlarge the terminal if the picker
+HTTP URL. For a user HTTP entry, choose OAuth to use browser sign-in. Then
+run `/mcp login <name>`. Remove requires confirmation. Enlarge the terminal if the picker
 cannot show a selection. Untrusted project edits save without activation and do
 not grant trust. In the current session, removal withdraws the selected scope's
 live server before the background reload. A reload error does not restore that

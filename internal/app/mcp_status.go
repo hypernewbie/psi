@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	mcpSlashUsage            = "usage: /mcp [status|add|remove|enable|disable|reconnect]"
+	mcpSlashUsage            = "usage: /mcp [status|add|remove|enable|disable|reconnect|login|logout]"
 	mcpPendingEditNotice     = "MCP management edit already in progress."
 	mcpPreferenceWriteError  = "cannot save MCP project disable preference"
 	mcpSavedNotAppliedNotice = "preference saved, not applied"
@@ -55,7 +55,7 @@ func mcpFailureReason(class string) string {
 	case "auth":
 		return "the server rejected authentication"
 	case "login-required":
-		return "OAuth sign-in required; use psi mcp login <name>"
+		return "OAuth sign-in required; use /mcp login <name>"
 	case "certificate":
 		return "TLS certificate verification failed"
 	case "timeout":

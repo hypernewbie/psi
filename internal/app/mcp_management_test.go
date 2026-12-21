@@ -27,7 +27,7 @@ func TestMCPManagementHelpIsVisible(t *testing.T) {
 		"psi mcp or psi mcp list", "Servers disabled for this project are not checked", "Use --name=<name>",
 		"psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http",
 		"psi mcp remove --scope user|project", "psi mcp add --scope user --transport http --oauth",
-		"psi mcp login <name>", "psi mcp logout <name>", "MCP logout removes the local grant only",
+		"psi mcp login <name>", "psi mcp logout <name>", "/mcp login <name>", "/mcp logout <name>",
 		"/mcp opens the server list", "/mcp status", "/mcp add and /mcp remove",
 		"/mcp enable|disable <name>", "/mcp reconnect <name|all>", "<agentDir>/mcp-disabled.json", "enabled:false wins as a hard off",
 	} {
@@ -174,7 +174,7 @@ func TestMCPOAuthCancelSettlesWorker(t *testing.T) {
 		result error
 	}{
 		{name: "saved during cancel", keys: "\x03"},
-		{name: "failed during cancel", keys: "\x03", result: errors.New("grant save failed")},
+		{name: "failed during submission", keys: "draft\r\x03", result: errors.New("grant save failed")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			console := authCommandConsole(t)
@@ -263,6 +263,24 @@ func TestMCPManagementCLILogoutWithoutGrant(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(agentDir, "mcp-auth.json")); !os.IsNotExist(err) {
 		t.Fatalf("logout must not create a missing grant store: %v", err)
+	}
+}
+
+func TestMCPOAuthSlashLogoutRoutesWithoutConsole(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "agent")
+	input := newUserMCPInput(t.TempDir(), profile)
+	writeAppFile(t, input.UserPath, `{"mcpServers":{"demo":{"url":"https://example.test/mcp","enabled":false,"oauth":{}}}}`)
+	manager := mcp.NewManager(mcp.Options{Input: input})
+	t.Cleanup(manager.Stop)
+	if err := manager.PrepareLogout("demo"); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &runtime{mcpAccount: &mcpAccount{current: manager}}
+	var out bytes.Buffer
+	quit, err := r.handleMCPCommand("logout demo", &out)
+	if err != nil || quit || out.String() != "MCP server demo is already signed out.\n" {
+		t.Fatalf("/mcp logout: quit=%v, err=%v, output=%q", quit, err, out.String())
 	}
 }
 

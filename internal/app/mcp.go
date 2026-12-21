@@ -258,12 +258,8 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 			}
 			r.printMCPStatus(out)
 			return false, nil
-		case "add", "remove":
-			if len(parts) != 1 {
-				fmt.Fprintln(out, mcpSlashUsage)
-				return false, nil
-			}
-			quit, err := r.runMCPPanel(parts[0], out)
+		case "add", "remove", "login", "logout":
+			quit, err := r.runMCPPanel(arg, out)
 			if errors.Is(err, errTerminalShutdown) {
 				return true, nil
 			}

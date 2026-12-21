@@ -3,8 +3,10 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/hypernewbie/psi/internal/lockfile"
@@ -48,21 +51,24 @@ type OAuthResult struct {
 var errOAuthAuthorizationDenied = errors.New("MCP OAuth authorization did not succeed")
 
 // OAuthInteraction is called only by Manager.Login after the user starts a
-// login. It receives the authorization URL and the loopback callback events.
-type OAuthInteraction func(context.Context, string, <-chan OAuthResult) (*OAuthResult, error)
+// login. It receives the authorization URL, the local callback event stream,
+// and a parser for a manually pasted redirect. The parser is the same one used
+// for the loopback callback, so pasted input follows the same validation.
+type OAuthInteraction func(context.Context, string, <-chan OAuthResult, func([]byte) (*OAuthResult, error)) (*OAuthResult, error)
 
 type oauthLoginAttempt struct {
-	manager     *Manager
-	server      Server
-	epoch       uint64
-	authPath    string
-	interaction OAuthInteraction
-	listener    net.Listener
-	httpServer  *http.Server
-	callbackURL string
-	callback    chan OAuthResult
-	backend     *http.Client
-	delegate    *sdkauth.AuthorizationCodeHandler // Set before the transport starts using the attempt.
+	manager       *Manager
+	server        Server
+	epoch         uint64
+	authPath      string
+	interaction   OAuthInteraction
+	listener      net.Listener
+	extraListener net.Listener
+	httpServer    *http.Server
+	callbackURL   string
+	callback      chan OAuthResult
+	backend       *http.Client
+	delegate      *sdkauth.AuthorizationCodeHandler // Set before the transport starts using the attempt.
 
 	mu               sync.Mutex
 	expectedState    string
@@ -96,20 +102,42 @@ func oauthSetupRequest(ctx context.Context) *oauthLoginAttempt {
 }
 
 func newOAuthLoginAttempt(manager *Manager, server Server, epoch uint64, authPath string, interaction OAuthInteraction) (*oauthLoginAttempt, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	redirectHost, redirectPort := "127.0.0.1", 0
+	if server.OAuth != nil {
+		if server.OAuth.RedirectHost != "" {
+			redirectHost = server.OAuth.RedirectHost
+		}
+		redirectPort = server.OAuth.RedirectPort
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", redirectPort)))
 	if err != nil {
 		return nil, configErr("oauth", "cannot start the OAuth callback listener")
 	}
 
+	port := listener.Addr().(*net.TCPAddr).Port
+	var extraListener net.Listener
+	if redirectHost == "localhost" {
+		// Browsers may resolve localhost to either loopback family. Bind the
+		// other family when the host supports it; never bind a wildcard.
+		extraListener, err = net.Listen("tcp6", net.JoinHostPort("::1", fmt.Sprintf("%d", port)))
+		if err != nil && !errors.Is(err, syscall.EAFNOSUPPORT) && !errors.Is(err, syscall.EADDRNOTAVAIL) {
+			// Do not hand off localhost if a different listener owns its IPv6 port.
+			_ = listener.Close()
+			return nil, configErr("oauth", "cannot reserve the localhost callback port")
+		}
+	}
 	attempt := &oauthLoginAttempt{
 		manager: manager, server: server, epoch: epoch, authPath: authPath, interaction: interaction,
-		listener: listener, callback: make(chan OAuthResult, 1),
-		callbackURL: "http://" + listener.Addr().String() + "/callback",
+		listener: listener, extraListener: extraListener, callback: make(chan OAuthResult, 1),
+		callbackURL: "http://" + net.JoinHostPort(redirectHost, fmt.Sprintf("%d", port)) + "/callback",
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", attempt.handleCallback)
 	attempt.httpServer = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
 	go func() { _ = attempt.httpServer.Serve(listener) }()
+	if extraListener != nil {
+		go func() { _ = attempt.httpServer.Serve(extraListener) }()
+	}
 	attempt.permit.Store(true)
 	return attempt, nil
 }
@@ -165,6 +193,9 @@ func (a *oauthLoginAttempt) close() {
 	}
 	if a.listener != nil {
 		_ = a.listener.Close()
+	}
+	if a.extraListener != nil {
+		_ = a.extraListener.Close()
 	}
 }
 
@@ -225,6 +256,21 @@ func (a *oauthLoginAttempt) authorizationResult(query url.Values) (*OAuthResult,
 	return &OAuthResult{Code: code, State: state, Issuer: issuer, denied: denied}, nil
 }
 
+func (a *oauthLoginAttempt) parseManualRedirect(input []byte) (*OAuthResult, error) {
+	if len(input) == 0 || len(input) > 8192 || bytes.ContainsAny(input, "\r\n") {
+		return nil, configErr("oauth", "Paste the full OAuth redirect URL")
+	}
+	u, err := url.Parse(string(input))
+	if err != nil || u.Scheme != "http" || u.Host != a.callbackHost() || u.Path != "/callback" || u.RawQuery == "" || u.Fragment != "" || u.User != nil {
+		return nil, configErr("oauth", "Paste the full OAuth redirect URL")
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil, configErr("oauth", "Paste the full OAuth redirect URL")
+	}
+	return a.authorizationResult(query)
+}
+
 func (a *oauthLoginAttempt) callbackHost() string {
 	parsed, err := url.Parse(a.callbackURL)
 	if err != nil {
@@ -246,18 +292,23 @@ type oauthTokenRecord struct {
 }
 
 type oauthGrant struct {
-	ServerURL        string `json:"server_url"`
-	Issuer           string `json:"issuer"`
-	Resource         string `json:"resource"`
-	ClientID         string `json:"client_id"`
-	TokenURL         string `json:"token_url"`
-	AuthorizationURL string `json:"authorization_url,omitempty"`
-	RegistrationURL  string `json:"registration_url,omitempty"`
+	ServerURL            string `json:"server_url"`
+	Issuer               string `json:"issuer"`
+	Resource             string `json:"resource"`
+	ClientID             string `json:"client_id"`
+	Preregistered        bool   `json:"preregistered,omitempty"`
+	ConfiguredSecretHash string `json:"configured_secret_hash,omitempty"`
+	ConfiguredPort       int    `json:"configured_port,omitempty"`
+	ConfiguredIssuer     string `json:"configured_issuer,omitempty"`
+	TokenURL             string `json:"token_url"`
+	AuthorizationURL     string `json:"authorization_url,omitempty"`
+	RegistrationURL      string `json:"registration_url,omitempty"`
 	// Accept these fields from earlier development builds, but do not write them.
 	TokenAuthMethods []string         `json:"token_auth_methods,omitempty"`
 	GrantedScopes    []string         `json:"granted_scopes,omitempty"`
 	RedirectURL      string           `json:"redirect_url"`
 	RequestedScopes  []string         `json:"requested_scopes"`
+	ScopesConfigured bool             `json:"scopes_configured,omitempty"`
 	Token            oauthTokenRecord `json:"token"`
 }
 
@@ -349,7 +400,7 @@ func validOAuthGrantRecord(grant oauthGrant, serverURL string) bool {
 		!validLoopbackCallback(grant.RedirectURL) || grant.Token.AccessToken == "" || !strings.EqualFold(grant.Token.TokenType, "Bearer") {
 		return false
 	}
-	return true
+	return !grant.ScopesConfigured || grant.RequestedScopes != nil
 }
 
 func validOAuthResource(serverURL, resource string) bool {
@@ -366,8 +417,12 @@ func validOAuthResource(serverURL, resource string) bool {
 
 func validLoopbackCallback(raw string) bool {
 	u, err := validateEndpoint(raw)
-	return err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "" &&
+	return err == nil && u.Scheme == "http" && validRedirectHost(u.Hostname()) && u.Port() != "" &&
 		u.EscapedPath() == "/callback" && u.RawQuery == "" && !u.ForceQuery
+}
+
+func validRedirectHost(host string) bool {
+	return host == "127.0.0.1" || host == "localhost"
 }
 
 type oauthGrantLease struct {
@@ -484,7 +539,7 @@ func deleteOAuthGrant(ctx context.Context, path, name string, server Server, loc
 		if !ok {
 			return false, nil
 		}
-		if !validOAuthGrantRecord(grant, server.URL) {
+		if !validOAuthGrantRecord(grant, server.URL) || !oauthGrantMatchesIdentity(grant, server) {
 			return false, configErr("changed", "MCP OAuth grant belongs to a different server definition")
 		}
 		delete(grants, name)
@@ -562,7 +617,7 @@ func (s *storedOAuthTokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, err
 	}
-	if grant == nil {
+	if grant == nil || !oauthGrantMatchesPolicy(*grant, s.server) {
 		return nil, s.loginRequired("MCP OAuth grant is missing for this server")
 	}
 	token := grant.token()
@@ -708,7 +763,7 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 			conn.latchClass(ErrorClass(err))
 			return nil, err
 		}
-		if grant == nil {
+		if grant == nil || !oauthGrantMatchesPolicy(*grant, server) {
 			conn.latchClass("login-required")
 			return nil, configErr("login-required", "MCP OAuth grant is missing for this server")
 		}
@@ -743,7 +798,7 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 			if attempt.interaction == nil {
 				return nil, configErr("login-required", "OAuth login interaction is unavailable")
 			}
-			result, err := attempt.interaction(ctx, args.URL, attempt.callback)
+			result, err := attempt.interaction(ctx, args.URL, attempt.callback, attempt.parseManualRedirect)
 			if err != nil {
 				return nil, err
 			}
@@ -769,20 +824,39 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 				return nil, configErr("oauth", "OAuth server returned no usable bearer grant")
 			}
 			scope, _ := token.Extra("scope").(string)
+			requested := oauthConfig.Scopes
+			if server.OAuth.Scopes != nil {
+				// The SDK builds a set; its iteration order is not user policy.
+				requested = slices.Clone(server.OAuth.Scopes)
+			}
 			attempt.pending = &oauthGrant{
 				ServerURL: server.URL, Issuer: attempt.discovery.issuer, Resource: attempt.discovery.resource,
 				ClientID: oauthConfig.ClientID, TokenURL: oauthConfig.Endpoint.TokenURL,
+				Preregistered: server.OAuth.ClientID != "", ConfiguredPort: server.OAuth.RedirectPort,
+				ConfiguredIssuer: server.OAuth.Issuer, ConfiguredSecretHash: configuredSecretHash(server.OAuth.ClientSecret),
 				AuthorizationURL: attempt.discovery.authorizationEndpoint, RegistrationURL: attempt.discovery.registrationEndpoint,
-				RedirectURL: oauthConfig.RedirectURL, RequestedScopes: oauthConfig.Scopes,
+				RedirectURL: oauthConfig.RedirectURL, RequestedScopes: requested, ScopesConfigured: server.OAuth.Scopes != nil,
 				Token: oauthTokenRecord{AccessToken: token.AccessToken, TokenType: token.TokenType, Expiry: token.Expiry, Scope: scope},
 			}
 			return &loginTokenSource{pending: token, stored: handler.stored}, nil
 		},
 	}
-	config.DynamicClientRegistrationConfig = &sdkauth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
-		RedirectURIs: []string{attempt.callbackURL}, TokenEndpointAuthMethod: "none",
-		GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}, ClientName: "psi",
-	}}
+	if server.OAuth.ClientID != "" {
+		preregistered := &oauthex.ClientCredentials{ClientID: server.OAuth.ClientID, Issuer: oauthIssuerPin(server)}
+		if server.OAuth.ClientSecret != "" {
+			preregistered.ClientSecretAuth = &oauthex.ClientSecretAuth{ClientSecret: server.OAuth.ClientSecret}
+		}
+		config.PreregisteredClient = preregistered
+	} else {
+		config.DynamicClientRegistrationConfig = &sdkauth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
+			RedirectURIs: []string{attempt.callbackURL}, TokenEndpointAuthMethod: "none",
+			GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}, ClientName: "psi",
+		}}
+	}
+	if server.OAuth.Scopes != nil {
+		scopes := slices.Clone(server.OAuth.Scopes)
+		config.ScopeFilter = func([]string) []string { return scopes }
+	}
 	delegate, err := sdkauth.NewAuthorizationCodeHandler(config)
 	if err != nil {
 		return nil, configErr("oauth", "cannot initialize OAuth authorization")
@@ -806,6 +880,55 @@ func (s *loginTokenSource) Token() (*oauth2.Token, error) {
 		return s.pending, nil
 	}
 	return s.stored.Token()
+}
+
+func configuredSecretHash(secret string) string {
+	if secret == "" {
+		return ""
+	}
+	// Bind reuse to the configured credential without storing a reusable copy.
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(secret)))
+}
+
+func oauthGrantMatchesPolicy(grant oauthGrant, server Server) bool {
+	return oauthGrantMatchesIdentity(grant, server) && grant.ConfiguredSecretHash == configuredSecretHash(server.OAuth.ClientSecret)
+}
+
+// Logout matches the saved definition without having to resolve the client
+// secret again. The source is checked before the manager calls the store.
+func oauthGrantMatchesIdentity(grant oauthGrant, server Server) bool {
+	cfg := server.OAuth
+	if grant.ServerURL != server.URL || cfg == nil || grant.Preregistered != (cfg.ClientID != "") || grant.ConfiguredPort != cfg.RedirectPort || grant.ConfiguredIssuer != cfg.Issuer {
+		return false
+	}
+	if pin := oauthIssuerPin(server); pin != "" && grant.Issuer != pin {
+		return false
+	}
+	if cfg.ClientID != "" && grant.ClientID != cfg.ClientID {
+		return false
+	}
+	if grant.ScopesConfigured != (cfg.Scopes != nil) || (cfg.Scopes != nil && !slices.Equal(grant.RequestedScopes, cfg.Scopes)) {
+		return false
+	}
+	redirect, err := url.Parse(grant.RedirectURL)
+	redirectHost := cfg.RedirectHost
+	if redirectHost == "" {
+		redirectHost = "127.0.0.1"
+	}
+	return err == nil && redirect.Hostname() == redirectHost && (cfg.RedirectPort == 0 || redirect.Port() == fmt.Sprintf("%d", cfg.RedirectPort))
+}
+
+func oauthIssuerPin(server Server) string {
+	if server.OAuth == nil {
+		return ""
+	}
+	if server.OAuth.Issuer != "" {
+		return server.OAuth.Issuer
+	}
+	if server.OAuth.ClientID != "" {
+		return resourceOrigin(server.URL)
+	}
+	return ""
 }
 
 func validateOAuthDiscovery(ctx context.Context, server Server, challenges []string, client *http.Client) (*oauthDiscovery, error) {
@@ -853,7 +976,14 @@ func validateOAuthDiscovery(ctx context.Context, server Server, challenges []str
 		metadata.AuthorizationEndpoint == "" || metadata.TokenEndpoint == "" {
 		return nil, errors.New("authorization-server metadata was rejected")
 	}
-	if metadata.RegistrationEndpoint == "" {
+	if pin := oauthIssuerPin(server); pin != "" && metadata.Issuer != pin {
+		return nil, errors.New("authorization-server issuer does not match the configured pin")
+	}
+	requiresRegistration := server.OAuth == nil || server.OAuth.ClientID == ""
+	if !requiresRegistration && !preregisteredAuthMethodsAllowed(server.OAuth.ClientSecret != "", metadata.TokenEndpointAuthMethodsSupported) {
+		return nil, errors.New("preregistered client authentication method is not supported")
+	}
+	if requiresRegistration && metadata.RegistrationEndpoint == "" {
 		return nil, errors.New("authorization server has no registration endpoint")
 	}
 	for _, endpoint := range []string{metadata.AuthorizationEndpoint, metadata.TokenEndpoint} {
@@ -861,17 +991,36 @@ func validateOAuthDiscovery(ctx context.Context, server Server, challenges []str
 			return nil, errors.New("authorization endpoint is not permitted")
 		}
 	}
-	if !validOAuthEndpoint(metadata.RegistrationEndpoint, policy) {
+	if metadata.RegistrationEndpoint != "" && !validOAuthEndpoint(metadata.RegistrationEndpoint, policy) {
 		return nil, errors.New("registration endpoint is not permitted")
 	}
 	if cache != nil {
-		cache.allowPost(metadata.RegistrationEndpoint)
+		if requiresRegistration {
+			cache.allowPost(metadata.RegistrationEndpoint)
+		}
+		cache.discoveryComplete()
 	}
 	return &oauthDiscovery{
 		issuer: issuer, resource: selected.Resource, authorizationEndpoint: metadata.AuthorizationEndpoint,
 		tokenEndpoint: metadata.TokenEndpoint, registrationEndpoint: metadata.RegistrationEndpoint,
 		issuerRequired: metadata.AuthorizationResponseIssParameterSupported,
 	}, nil
+}
+
+func preregisteredAuthMethodsAllowed(hasSecret bool, methods []string) bool {
+	if hasSecret {
+		return containsString(methods, "client_secret_post") || containsString(methods, "client_secret_basic")
+	}
+	return containsString(methods, "none") || containsString(methods, "client_secret_post")
+}
+
+func resourceOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.Path, u.RawPath, u.RawQuery, u.Fragment, u.User = "", "", "", "", nil
+	return u.String()
 }
 
 type oauthPRMCandidate struct {
@@ -1017,6 +1166,12 @@ func (t *oauthBackendTransport) allowPost(rawURL string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.postURL = oauthRequestURL(rawURL)
+	t.metadataFrozen = true
+}
+
+func (t *oauthBackendTransport) discoveryComplete() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.metadataFrozen = true
 }
 
