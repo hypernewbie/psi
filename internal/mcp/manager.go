@@ -17,6 +17,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/tools"
 )
@@ -46,6 +47,7 @@ type Input struct {
 	AllowProjectCommands bool
 	Cwd                  string
 	ReadAvailable        bool
+	OAuthTimeouts        config.MCPOAuthTimeouts
 }
 
 // Options configures one manager.
@@ -198,6 +200,7 @@ type connection struct {
 	lastList time.Time
 	catalog  []Tool
 
+	oauthTimeouts        config.MCPOAuthTimeouts // captured at connection setup
 	mu                   sync.Mutex
 	oauthAttempt         *oauthLoginAttempt
 	tokens               map[string]*callState
@@ -280,11 +283,12 @@ type Manager struct {
 	lastEpoch  uint64
 	// Keep a full reload pending through coalescing, even after the worker
 	// has dequeued it. An edit still supplies the newest input.
-	fullReloadPending bool
-	reloadErr         string
-	reloadDetail      string
-	warnings          []string
-	input             Input
+	fullReloadPending    bool
+	reloadErr            string
+	reloadDetail         string
+	warnings             []string
+	input                Input
+	appliedOAuthTimeouts config.MCPOAuthTimeouts
 	// projectDisabled is manager-owned and read only under mu.
 	projectDisabled map[string]bool
 	started         bool
@@ -437,7 +441,7 @@ func (m *Manager) Login(parent context.Context, name string, interaction OAuthIn
 		m.mu.Unlock()
 		return configErr("permission", "MCP OAuth login is not permitted for this server")
 	}
-	if state.loginCancel != nil || state.setupActive || state.logoutActive {
+	if state.loginDone != nil || state.setupActive || state.logoutActive {
 		m.mu.Unlock()
 		return configErr("busy", "MCP OAuth login is already in progress")
 	}
@@ -459,19 +463,22 @@ func (m *Manager) Login(parent context.Context, name string, interaction OAuthIn
 	defer func() {
 		stopManager()
 		cancel()
-		close(done)
 		m.mu.Lock()
-		if m.servers[name] == state && state.epoch == epoch {
+		// Withdrawal can advance the epoch before the login worker stops.
+		// Clear its ownership without altering any replacement setup.
+		if state.epoch == epoch {
 			state.setupActive = false
-			state.loginCancel = nil
-			state.loginDone = nil
 		}
+		state.loginCancel = nil
+		state.loginDone = nil
+		close(done)
 		m.mu.Unlock()
 	}()
 
 	// Hold the server lease across consent and publication. Otherwise logout
 	// in another process can remove a grant that this login later recreates.
-	lease, err := acquireOAuthGrant(ctx, input.AuthPath, name)
+	timeouts := input.OAuthTimeouts.WithDefaults()
+	lease, err := acquireOAuthGrant(ctx, input.AuthPath, name, timeouts.StoreLock)
 	if err != nil {
 		m.setupFailed(state, epoch, err)
 		return err
@@ -482,30 +489,32 @@ func (m *Manager) Login(parent context.Context, name string, interaction OAuthIn
 		m.setupFailed(state, epoch, err)
 		return err
 	}
-	defer attempt.close()
-	// Consent has its own deadline. Do not apply the ordinary setup timeout
-	// to a human authorization attempt; the callback UI and the bounded OAuth
-	// HTTP client supply the interactive budget.
-	setupCtx, setupCancel := context.WithCancel(ctx)
-	defer setupCancel()
-	resolved, err := Resolve(setupCtx, server, input.AllowProjectCommands)
+	defer attempt.close(timeouts.CallbackShutdown)
+	// The consent UI sets the parent deadline. Do not apply the ordinary
+	// setup timeout to a human authorization attempt.
+	resolved, err := Resolve(ctx, server, input.AllowProjectCommands)
 	if err != nil {
 		m.setupFailed(state, epoch, err)
 		return err
 	}
 	m.mu.Lock()
-	if m.stopped || m.servers[name] != state || state.epoch != epoch || ctx.Err() != nil {
+	if m.stopped || m.servers[name] != state || state.epoch != epoch {
 		m.mu.Unlock()
 		return context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		m.setupFailed(state, epoch, err)
+		return err
 	}
 	state.resolved, state.resolvedValid = resolved, true
 	m.mu.Unlock()
 
-	_, conn, err := m.connect(setupCtx, state, epoch, resolved, input, attempt)
+	_, conn, err := m.connect(ctx, state, epoch, resolved, input, attempt)
 	if err != nil {
 		// SDK handshake errors can contain server-controlled bodies and URLs.
-		if setupCtx.Err() != nil {
-			err = setupCtx.Err()
+		if ctx.Err() != nil {
+			err = ctx.Err()
 		} else {
 			class := ErrorClass(err)
 			err = configErr(class, "MCP OAuth login failed (%s)", class)
@@ -513,19 +522,19 @@ func (m *Manager) Login(parent context.Context, name string, interaction OAuthIn
 		m.setupFailed(state, epoch, err)
 		return err
 	}
-	if err := setupCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		conn.closeAsync()
 		m.setupFailed(state, epoch, err)
 		return err
 	}
 	attempt.permit.Store(false)
-	if err := savePendingOAuthGrant(setupCtx, attempt, lease); err != nil {
+	if err := savePendingOAuthGrant(ctx, attempt, lease); err != nil {
 		conn.closeAsync()
 		m.setupFailed(state, epoch, err)
 		return err
 	}
 	conn.disarmOAuthAttempt()
-	m.publishConnection(setupCtx, state, epoch, conn)
+	m.publishConnection(ctx, state, epoch, conn)
 	m.mu.Lock()
 	published := state.conn == conn && state.status == serverStateReady
 	m.mu.Unlock()
@@ -559,7 +568,8 @@ func (m *Manager) Logout(ctx context.Context, name string) (LogoutStatus, error)
 		m.mu.Unlock()
 		return LogoutStatus{}, configErr("busy", "MCP OAuth logout is already in progress")
 	}
-	server, authPath := state.cfg, m.input.AuthPath
+	server, input := state.cfg, m.input
+	timeouts := input.OAuthTimeouts.WithDefaults()
 	done := state.loginDone
 	state.logoutActive = true
 	defer func() {
@@ -579,13 +589,15 @@ func (m *Manager) Logout(ctx context.Context, name string) (LogoutStatus, error)
 	m.publishLocked()
 	m.mu.Unlock()
 	if done != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, timeouts.Cleanup)
+		defer cancel()
 		select {
 		case <-done:
-		case <-ctx.Done():
-			return LogoutStatus{}, ctx.Err()
+		case <-waitCtx.Done():
+			return LogoutStatus{}, fmt.Errorf("MCP sign-in has not stopped; logout did not remove the grant: %w", waitCtx.Err())
 		}
 	}
-	grant, err := deleteOAuthGrant(ctx, authPath, name, server)
+	grant, err := deleteOAuthGrant(ctx, input.AuthPath, name, server, timeouts.StoreLock)
 	if err != nil {
 		return LogoutStatus{}, err
 	}
@@ -600,7 +612,9 @@ func (m *Manager) Logout(ctx context.Context, name string) (LogoutStatus, error)
 	if grant == nil {
 		return LogoutStatus{Revocation: LogoutRevocationNotNeeded}, nil
 	}
-	return LogoutStatus{Removed: true, Revocation: revokeOAuthGrant(ctx, *grant, server, m.opts)}, nil
+	opts := m.opts
+	opts.Input = input
+	return LogoutStatus{Removed: true, Revocation: revokeOAuthGrant(ctx, *grant, server, opts)}, nil
 }
 
 // Reload schedules a fresh config read. It never waits for I/O.
@@ -764,6 +778,9 @@ func (m *Manager) acceptConfigLocked(cfg *Config, input Input, resolutions map[s
 }
 
 func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions map[string]reloadResolution, management bool) {
+	timeouts := input.OAuthTimeouts.WithDefaults()
+	timeoutsChanged := timeouts != m.appliedOAuthTimeouts
+	m.appliedOAuthTimeouts = timeouts
 	newServers := make(map[string]*serverState, len(cfg.Servers))
 	newOrder := make([]string, 0, len(cfg.Servers))
 	for _, server := range cfg.Servers {
@@ -802,6 +819,7 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 		}
 		hasCommand := serverUsesCommand(server)
 		changed := !sameConnectionConfig(old.cfg, server) || ((hasCommand || old.status == serverStateFailed) && !management) ||
+			(timeoutsChanged && server.OAuth != nil) ||
 			(!input.ProjectTrusted && old.cfg.Source == "project") ||
 			(!input.AllowProjectCommands && old.cfg.ProjectCommand)
 		if changed {
@@ -1077,6 +1095,7 @@ func (m *Manager) connect(ctx context.Context, state *serverState, epoch uint64,
 		tokens:          map[string]*callState{},
 		listenerChecked: make(chan struct{}),
 		oauthAttempt:    attempt,
+		oauthTimeouts:   input.OAuthTimeouts.WithDefaults(),
 	}
 	conn.errClass.Store("")
 	if !policyAllowsInput(input, server) {
@@ -1834,10 +1853,39 @@ func (m *Manager) Stop() {
 	})
 }
 
+// StopAndWait bounds how long a one-shot caller waits for shutdown. If the
+// deadline expires, the manager still owns its workers and continues cleanup.
+func (m *Manager) StopAndWait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Stop()
+		m.waitWorkers(ctx)
+	}()
+	select {
+	case <-done:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Wait observes all owned workers and process cleanup.
 func (m *Manager) Wait() {
+	m.waitWorkers(context.Background())
+}
+
+func (m *Manager) waitWorkers(ctx context.Context) {
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() {
+			m.mu.Lock()
+			m.idle.Broadcast()
+			m.mu.Unlock()
+		})
+		defer stop()
+	}
 	m.mu.Lock()
-	for m.pending > 0 {
+	for m.pending > 0 && ctx.Err() == nil {
 		m.idle.Wait()
 	}
 	m.mu.Unlock()

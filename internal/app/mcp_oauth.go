@@ -7,18 +7,18 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	goruntime "runtime"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/secretmem"
 	"github.com/hypernewbie/psi/internal/terminal"
 	"golang.org/x/term"
 )
 
-// mcpOAuthConsentTimeout bounds one human consent attempt. It is independent
-// of the MCP server timeout and network-operation budgets.
-const mcpOAuthConsentTimeout = 5 * time.Minute
+var errMCPOAuthUnconfirmed = errors.New("MCP sign-in did not finish cleanup; the result is unconfirmed")
 
 type mcpOAuthUI struct {
 	console       *terminal.Console
@@ -74,7 +74,7 @@ func (u *mcpOAuthUI) clear() {
 // standalone CLI lends the terminal for the duration; the MCP worker talks
 // through channels so a callback can settle while the masked paste field is
 // active.
-func runMCPOAuthLogin(manager *mcp.Manager, name string, lifecycle *terminalLifecycle, out io.Writer) error {
+func runMCPOAuthLogin(manager *mcp.Manager, name string, lifecycle *terminalLifecycle, out io.Writer, timeouts config.MCPOAuthTimeouts) error {
 	if manager == nil || lifecycle == nil || lifecycle.console == nil || lifecycle.console.In == nil {
 		return fmt.Errorf("MCP OAuth login requires the interactive terminal")
 	}
@@ -83,12 +83,13 @@ func runMCPOAuthLogin(manager *mcp.Manager, name string, lifecycle *terminalLife
 	if !ok || !term.IsTerminal(int(output.Fd())) || !term.IsTerminal(int(console.In.Fd())) {
 		return fmt.Errorf("MCP OAuth login requires the interactive terminal")
 	}
-	return runMCPOAuthConsent(lifecycle, name, manager.Login, out)
+	return runMCPOAuthConsent(lifecycle, name, manager.Login, out, timeouts)
 }
 
-func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(context.Context, string, mcp.OAuthInteraction) error, out io.Writer) (loginErr error) {
+func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(context.Context, string, mcp.OAuthInteraction) error, out io.Writer, timeouts config.MCPOAuthTimeouts) (loginErr error) {
 	console := lifecycle.console
-	ctx, cancel := context.WithTimeout(context.Background(), mcpOAuthConsentTimeout)
+	timeouts = timeouts.WithDefaults()
+	ctx, cancel := context.WithTimeout(context.Background(), timeouts.Consent)
 	defer cancel()
 
 	ui := &mcpOAuthUI{console: console, name: name}
@@ -155,8 +156,23 @@ func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(co
 	// already won. Only a terminal failure or shutdown overrides the result.
 	stop := func(terminalErr error) error {
 		cancel()
-		result := <-loginDone
+		timer := time.NewTimer(timeouts.Cleanup)
+		defer timer.Stop()
+		var result error
+		select {
+		case result = <-loginDone:
+		case <-timer.C:
+			// Prefer a result already available at the deadline.
+			select {
+			case result = <-loginDone:
+			default:
+				result = errMCPOAuthUnconfirmed
+			}
+		}
 		if terminalErr != nil {
+			if errors.Is(result, errMCPOAuthUnconfirmed) {
+				return errors.Join(terminalErr, result)
+			}
 			return terminalErr
 		}
 		return result
@@ -184,13 +200,7 @@ func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(co
 		case err := <-loginDone:
 			return err
 		case <-ctx.Done():
-			// Allow bounded worker cleanup after the consent deadline.
-			select {
-			case err := <-loginDone:
-				return err
-			case <-time.After(5 * time.Second):
-				return ctx.Err()
-			}
+			return stop(nil)
 		case input, ok := <-console.Inputs:
 			if !ok {
 				return stop(errors.New("terminal input closed during MCP sign-in"))
@@ -255,9 +265,19 @@ func runMCPOAuthConsent(lifecycle *terminalLifecycle, name string, login func(co
 	}
 }
 
-func runMCPLoginCLI(cwd, agentDir, name string) error {
+func runMCPLoginCLI(cwd, agentDir, name string) (loginErr error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return fmt.Errorf("noninteractive input: MCP OAuth login needs a terminal")
+	}
+	input, err := loadMCPOAuthInput(cwd, agentDir)
+	if err != nil {
+		return err
+	}
+	input.ReadAvailable = true
+	manager := mcp.NewManager(mcp.Options{Input: input})
+	defer func() { loginErr = errors.Join(loginErr, stopMCPOAuthCLI(manager, input.OAuthTimeouts.Cleanup)) }()
+	if err := manager.PrepareLogin(name); err != nil {
+		return err
 	}
 	tty, _, err := terminal.Acquire()
 	if err != nil {
@@ -270,20 +290,10 @@ func runMCPLoginCLI(cwd, agentDir, name string) error {
 	signal.Notify(signals, handledSignals()...)
 	defer signal.Stop(signals)
 	lifecycle := &terminalLifecycle{tty: tty, console: console, signals: signals}
-	input := newUserMCPInput(cwd, agentDir)
-	input.ReadAvailable = true
-	manager := mcp.NewManager(mcp.Options{Input: input})
-	defer func() {
-		manager.Stop()
-		manager.Wait()
-	}()
-	if err := manager.PrepareLogin(name); err != nil {
-		return err
-	}
 	// The console owns the transient picker and the transcript. Writing to
 	// stdout directly lets the final picker teardown erase the result.
 	out := terminal.RawOutput{W: console}
-	if err := runMCPOAuthLogin(manager, name, lifecycle, out); err != nil {
+	if err := runMCPOAuthLogin(manager, name, lifecycle, out, input.OAuthTimeouts); err != nil {
 		if errors.Is(err, context.Canceled) {
 			fmt.Fprintln(out, "MCP sign-in cancelled.")
 			return nil
@@ -296,12 +306,30 @@ func runMCPLoginCLI(cwd, agentDir, name string) error {
 	return nil
 }
 
-func runMCPLogoutCLI(cwd, agentDir, name string, out io.Writer) error {
-	manager := mcp.NewManager(mcp.Options{Input: newUserMCPInput(cwd, agentDir)})
-	defer func() {
-		manager.Stop()
-		manager.Wait()
-	}()
+func loadMCPOAuthInput(cwd, agentDir string) (mcp.Input, error) {
+	loaded, err := config.LoadSettings(filepath.Join(agentDir, "settings.json"), "", false)
+	if err != nil {
+		return mcp.Input{}, err
+	}
+	return newUserMCPInput(cwd, agentDir, loaded.Settings), nil
+}
+
+func stopMCPOAuthCLI(manager *mcp.Manager, budget time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	if err := manager.StopAndWait(ctx); err != nil {
+		return fmt.Errorf("MCP OAuth manager cleanup did not finish: %w", err)
+	}
+	return nil
+}
+
+func runMCPLogoutCLI(cwd, agentDir, name string, out io.Writer) (logoutErr error) {
+	input, err := loadMCPOAuthInput(cwd, agentDir)
+	if err != nil {
+		return err
+	}
+	manager := mcp.NewManager(mcp.Options{Input: input})
+	defer func() { logoutErr = errors.Join(logoutErr, stopMCPOAuthCLI(manager, input.OAuthTimeouts.Cleanup)) }()
 	if err := manager.PrepareLogout(name); err != nil {
 		return err
 	}

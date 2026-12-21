@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hypernewbie/psi/internal/tools"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -321,8 +322,9 @@ func TestOAuthDCRFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	authPath := filepath.Join(profile, "mcp-auth.json")
+	input := Input{UserPath: configPath, AuthPath: authPath, Cwd: profile, ReadAvailable: true}
 	newManager := func() *Manager {
-		return NewManager(Options{Input: Input{UserPath: configPath, AuthPath: authPath, Cwd: profile, ReadAvailable: true}, Version: "test"})
+		return NewManager(Options{Input: input, Version: "test"})
 	}
 	manager := newManager()
 	manager.Start()
@@ -381,6 +383,30 @@ func TestOAuthDCRFlow(t *testing.T) {
 	}
 	if info, err := os.Stat(authPath); err != nil || checkOAuthStoreTarget(authPath, info) != nil {
 		t.Fatalf("saved grant access = %v, %v", info, err)
+	}
+	// Dial settings are captured by the transport. A reload replaces that
+	// transport without restarting siblings or obtaining a new grant.
+	reloaded := input
+	reloaded.OAuthTimeouts.Dial = 7 * time.Second
+	manager.Reload(reloaded)
+	reloadCtx, cancelReload := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelReload()
+	for {
+		snapshot := manager.Snapshot()
+		if next, ok := snapshot.Find(tool.Name); ok && next.Epoch != tool.Epoch {
+			if sibling, ok := snapshot.Find(siblingTool.Name); !ok || sibling.Epoch != siblingTool.Epoch {
+				t.Fatal("OAuth timeout reload disturbed a non-OAuth sibling")
+			}
+			break
+		}
+		select {
+		case <-manager.snapshotChange:
+		case <-reloadCtx.Done():
+			t.Fatal("OAuth timeout reload did not reconnect with the saved grant")
+		}
+	}
+	if registrations.Load() != 1 || authorizations.Load() != 1 || exchanges.Load() != 1 {
+		t.Fatal("OAuth timeout reload started a new grant")
 	}
 	manager.Stop()
 	manager.Wait()

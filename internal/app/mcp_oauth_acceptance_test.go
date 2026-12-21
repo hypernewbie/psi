@@ -205,6 +205,18 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	pending.write("\x03")
 	pending.waitScreen("MCP sign-in cancelled.")
 	pending.finish()
+
+	// Keep discovery stalled and let a non-default consent deadline expire.
+	settingsPath := filepath.Join(agentDir, "settings.json")
+	settings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, settingsPath, `{"timeouts":{"mcpOAuth":{"consent":1}}}`)
+	timedOut := start("mcp", "login", "demo")
+	timedOut.wait("MCP sign-in timed out")
+	timedOut.finishExitCode(1)
+	writeAppFile(t, settingsPath, string(settings))
 	fixture.stallDiscovery.Store(false)
 
 	loginCLI := func() {

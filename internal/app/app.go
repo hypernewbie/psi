@@ -495,6 +495,7 @@ Use --name=<name> in place of the positional name if it begins with a hyphen.
 Project disable preferences are stored per canonical working directory in <agentDir>/mcp-disabled.json; config enabled:false wins as a hard off. Removing a server also attempts to clear its project preference. See --docs mcp for keys, safe detail, and trust behavior.
 /mcp login <name> and /mcp logout <name> manage OAuth grants for user HTTP servers.
 MCP login requires a terminal. Esc or Ctrl+C requests cancellation but does not undo a saved grant.
+Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.

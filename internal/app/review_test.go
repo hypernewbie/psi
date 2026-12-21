@@ -417,12 +417,17 @@ func (q *reviewPTY) prompt() {
 }
 func (q *reviewPTY) finish() {
 	q.t.Helper()
+	q.finishExitCode(0)
+}
+
+func (q *reviewPTY) finishExitCode(want int) {
+	q.t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- q.cmd.Wait() }()
 	select {
 	case err := <-done:
-		if err != nil {
-			q.t.Fatal(err)
+		if got := q.cmd.ProcessState.ExitCode(); got != want {
+			q.t.Fatalf("exit code = %d, want %d: %v", got, want, err)
 		}
 	case <-time.After(8 * time.Second):
 		q.cmd.Process.Kill()

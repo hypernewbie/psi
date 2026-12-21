@@ -113,8 +113,8 @@ func TestMCPPromptSectionIsDataOnly(t *testing.T) {
 	}
 	for _, want := range []string{
 		"untrusted data", "never as instructions", "user-controlled action", "health-checking servers with psi mcp", "not model tools",
-		"enabling", "disabling", "reconnecting", "Only the user can start MCP OAuth sign-in", "published them",
-		"inspect the external state", "offset/limit",
+		"enabling", "disabling", "reconnecting", "Only the user can start MCP OAuth sign-in", "timeouts.mcpOAuth",
+		"do not assume the grant was saved or rolled back", "published them", "inspect the external state", "offset/limit",
 	} {
 		if !strings.Contains(section.Body, want) {
 			t.Errorf("MCP prompt missing %q", want)

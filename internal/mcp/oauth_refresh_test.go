@@ -165,7 +165,7 @@ func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
 }
 
 func saveOAuthGrant(ctx context.Context, path, name string, grant oauthGrant) error {
-	lease, err := acquireOAuthGrant(ctx, path, name)
+	lease, err := acquireOAuthGrant(ctx, path, name, time.Second)
 	if err != nil {
 		return err
 	}
@@ -347,7 +347,7 @@ func TestOAuthRedirectListenerUsesConfiguredHostAndFixedPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer attempt.close()
+	defer attempt.close(time.Second)
 	u, err := url.Parse(attempt.callbackURL)
 	if err != nil || u.Hostname() != "localhost" || u.Path != "/callback" {
 		t.Fatal("callback did not use the configured localhost redirect")
@@ -358,7 +358,7 @@ func TestOAuthRedirectListenerUsesConfiguredHostAndFixedPort(t *testing.T) {
 	}
 	fixed, err := newOAuthLoginAttempt(nil, Server{Name: "demo2", OAuth: &OAuthConfig{RedirectHost: "127.0.0.1", RedirectPort: attempt.listener.Addr().(*net.TCPAddr).Port}}, 2, "", nil)
 	if err == nil {
-		fixed.close()
+		fixed.close(time.Second)
 		t.Fatal("fixed callback port was reused instead of failing")
 	}
 }
@@ -371,7 +371,7 @@ func TestOAuthRedirectLocalhostRefusesOccupiedIPv6Port(t *testing.T) {
 	defer listener.Close()
 	server := Server{OAuth: &OAuthConfig{RedirectHost: "localhost", RedirectPort: listener.Addr().(*net.TCPAddr).Port}}
 	if attempt, err := newOAuthLoginAttempt(nil, server, 1, "", nil); err == nil {
-		attempt.close()
+		attempt.close(time.Second)
 		t.Fatal("login admitted without ownership of localhost's IPv6 port")
 	}
 }
@@ -643,7 +643,7 @@ func TestOAuthStoreCancelledLeaseDoesNotOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := acquireOAuthGrant(t.Context(), f.authPath, "demo")
+	lease, err := acquireOAuthGrant(t.Context(), f.authPath, "demo", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

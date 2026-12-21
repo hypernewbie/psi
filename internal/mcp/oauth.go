@@ -157,7 +157,7 @@ func (a *oauthLoginAttempt) replace(ctx context.Context, temporary, target strin
 	return os.Rename(temporary, target)
 }
 
-func (a *oauthLoginAttempt) close() {
+func (a *oauthLoginAttempt) close(grace time.Duration) {
 	if a == nil {
 		return
 	}
@@ -168,7 +168,7 @@ func (a *oauthLoginAttempt) close() {
 		}
 	}
 	if a.httpServer != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), grace)
 		err := a.httpServer.Shutdown(ctx)
 		cancel()
 		if err != nil {
@@ -409,10 +409,11 @@ type oauthGrantLease struct {
 	parentInfo   os.FileInfo
 	valid        func() bool
 	unlock       func()
+	lockWait     time.Duration
 }
 
-func lockOAuthStore(ctx context.Context, path string) (func(), func() bool, error) {
-	unlock, valid, err := lockfile.Acquire(ctx, path, lockfile.Options{Wait: 5 * time.Second})
+func lockOAuthStore(ctx context.Context, path string, wait time.Duration) (func(), func() bool, error) {
+	unlock, valid, err := lockfile.Acquire(ctx, path, lockfile.Options{Wait: wait})
 	switch {
 	case err == nil:
 		return unlock, valid, nil
@@ -425,7 +426,7 @@ func lockOAuthStore(ctx context.Context, path string) (func(), func() bool, erro
 	}
 }
 
-func acquireOAuthGrant(ctx context.Context, path, name string) (*oauthGrantLease, error) {
+func acquireOAuthGrant(ctx context.Context, path, name string, lockWait time.Duration) (*oauthGrantLease, error) {
 	if path == "" || !serverNamePattern.MatchString(name) {
 		return nil, configErr("store", "MCP OAuth store path is unavailable")
 	}
@@ -433,11 +434,11 @@ func acquireOAuthGrant(ctx context.Context, path, name string) (*oauthGrantLease
 	if err != nil {
 		return nil, err
 	}
-	unlock, valid, err := lockOAuthStore(ctx, absolute+"."+name+".lock")
+	unlock, valid, err := lockOAuthStore(ctx, absolute+"."+name+".lock", lockWait)
 	if err != nil {
 		return nil, err
 	}
-	return &oauthGrantLease{absolute, parent, info, valid, unlock}, nil
+	return &oauthGrantLease{path: absolute, parent: parent, parentInfo: info, valid: valid, unlock: unlock, lockWait: lockWait}, nil
 }
 
 // saveOAuthGrantLocked writes the store while the caller holds the per-server
@@ -460,7 +461,7 @@ func saveOAuthGrantLocked(ctx context.Context, lease *oauthGrantLease, name stri
 // write. A false result from edit leaves the existing file untouched.
 func editOAuthStore(ctx context.Context, lease *oauthGrantLease, replace func(string, string) error, edit func(map[string]oauthGrant) (bool, error)) error {
 	absolute, parent, parentInfo := lease.path, lease.parent, lease.parentInfo
-	unlock, valid, err := lockOAuthStore(ctx, absolute+".lock")
+	unlock, valid, err := lockOAuthStore(ctx, absolute+".lock", lease.lockWait)
 	if err != nil {
 		return err
 	}
@@ -498,8 +499,8 @@ func editOAuthStore(ctx context.Context, lease *oauthGrantLease, replace func(st
 	}, replace)
 }
 
-func deleteOAuthGrant(ctx context.Context, path, name string, server Server) (*oauthGrant, error) {
-	lease, err := acquireOAuthGrant(ctx, path, name)
+func deleteOAuthGrant(ctx context.Context, path, name string, server Server, lockWait time.Duration) (*oauthGrant, error) {
+	lease, err := acquireOAuthGrant(ctx, path, name, lockWait)
 	if err != nil {
 		return nil, err
 	}
@@ -668,9 +669,11 @@ func (s *storedOAuthTokenSource) refresh() (*oauth2.Token, error) {
 	if s.conn == nil || s.conn.ctx.Err() != nil {
 		return nil, context.Canceled
 	}
-	ctx, cancel := context.WithTimeout(s.conn.ctx, 20*time.Second)
+	opts := s.conn.oauthOptions()
+	timeouts := opts.OAuthTimeouts.WithDefaults()
+	ctx, cancel := context.WithTimeout(s.conn.ctx, timeouts.Refresh)
 	defer cancel()
-	lease, err := acquireOAuthGrant(ctx, s.authPath, s.server.Name)
+	lease, err := acquireOAuthGrant(ctx, s.authPath, s.server.Name, timeouts.StoreLock)
 	if err != nil {
 		return nil, err
 	}
@@ -682,7 +685,7 @@ func (s *storedOAuthTokenSource) refresh() (*oauth2.Token, error) {
 	if err != nil || token != nil {
 		return token, err
 	}
-	refreshed, err := refreshOAuthGrant(ctx, *grant, s.server, s.conn.manager.opts)
+	refreshed, err := refreshOAuthGrant(ctx, *grant, s.server, opts)
 	if err != nil {
 		if ErrorClass(err) == "login-required" {
 			return nil, s.loginRequired("MCP OAuth refresh was rejected; sign in again")
@@ -710,7 +713,12 @@ func refreshOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opt
 	if transport, ok := client.Transport.(*oauthBackendTransport); ok {
 		transport.allowPost(grant.TokenURL)
 	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
+	// oauth2 turns body read errors into plain text. Own the request deadline
+	// here so we can tell a timed-out body from an invalid token response.
+	requestCtx, cancel := context.WithTimeout(ctx, client.Timeout)
+	defer cancel()
+	client.Timeout = 0
+	requestCtx = context.WithValue(requestCtx, oauth2.HTTPClient, client)
 	secret := grant.ClientSecret
 	if grant.Preregistered {
 		secret = server.OAuth.ClientSecret
@@ -720,9 +728,9 @@ func refreshOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opt
 		Endpoint:    oauth2.Endpoint{AuthURL: grant.AuthorizationURL, TokenURL: grant.TokenURL, AuthStyle: grant.AuthStyle},
 		RedirectURL: grant.RedirectURL, Scopes: grant.RequestedScopes,
 	}
-	token, err := config.TokenSource(ctx, grant.token()).Token()
+	token, err := config.TokenSource(requestCtx, grant.token()).Token()
 	if err != nil {
-		return oauthGrant{}, classifyOAuthRefreshError(ctx, err)
+		return oauthGrant{}, classifyOAuthRefreshError(requestCtx, err)
 	}
 	if !token.Valid() {
 		return oauthGrant{}, configErr("oauth", "MCP OAuth refresh returned no usable bearer token")
@@ -750,11 +758,13 @@ func classifyOAuthRefreshError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	if ctx.Err() != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return configErr("timeout", "MCP OAuth refresh timed out")
-		}
+	if errors.Is(ctx.Err(), context.Canceled) {
 		return ctx.Err()
+	}
+	var networkErr net.Error
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &networkErr) && networkErr.Timeout()) {
+		return configErr("timeout", "MCP OAuth refresh timed out")
 	}
 	var retrieveErr *oauth2.RetrieveError
 	if errors.As(err, &retrieveErr) {
@@ -881,7 +891,8 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 		}
 		return &storedOAuthHandler{source: &storedOAuthTokenSource{server: server, conn: conn, authPath: authPath}, conn: conn}, nil
 	}
-	client := oauthBackendClient(policy, conn.manager.opts)
+	opts := conn.oauthOptions()
+	client := oauthBackendClient(policy, opts)
 	attempt.backend = client
 	config := &sdkauth.AuthorizationCodeHandlerConfig{
 		RedirectURL:         attempt.callbackURL,
@@ -892,7 +903,10 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 			if err != nil || !validOAuthEndpoint(args.URL, policy) || !sameOAuthAuthorizationEndpoint(args.URL, attempt.discovery.authorizationEndpoint) || len(args.URL) > 16<<10 {
 				return nil, configErr("oauth", "authorization endpoint is not permitted")
 			}
-			if _, err := checkedOAuthAddresses(ctx, parsed.Hostname(), policy, conn.manager.opts); err != nil {
+			addressCtx, cancel := context.WithTimeout(ctx, opts.OAuthTimeouts.WithDefaults().Dial)
+			_, err = checkedOAuthAddresses(addressCtx, parsed.Hostname(), policy, opts)
+			cancel()
+			if err != nil {
 				return nil, configErr("oauth", "authorization endpoint address is not permitted")
 			}
 			redirect := parsed.Query().Get("redirect_uri")
@@ -1325,20 +1339,21 @@ func validOAuthEndpoint(raw string, policy oauthNetworkPolicy) bool {
 
 func oauthGuardedTransport(policy oauthNetworkPolicy, opts Options) *http.Transport {
 	transport := baseHTTPTransport(opts.roots)
+	dialBudget := opts.OAuthTimeouts.WithDefaults().Dial
+	dial := opts.dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext // The attempt context owns the deadline.
+	}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, dialBudget)
 		defer cancel()
 		ips, err := checkedOAuthAddresses(ctx, host, policy, opts)
 		if err != nil {
 			return nil, err
-		}
-		dial := opts.dial
-		if dial == nil {
-			dial = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 		}
 		// Reserve part of the shared deadline for the remaining checked
 		// addresses. A silent first address must not starve the next one.
@@ -1363,7 +1378,7 @@ func oauthGuardedTransport(policy oauthNetworkPolicy, opts Options) *http.Transp
 
 func oauthBackendClient(policy oauthNetworkPolicy, opts Options) *http.Client {
 	transport := &oauthBackendTransport{base: oauthGuardedTransport(policy, opts), policy: policy}
-	return &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("OAuth redirects are not supported") }}
+	return &http.Client{Transport: transport, Timeout: opts.OAuthTimeouts.WithDefaults().Request, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("OAuth redirects are not supported") }}
 }
 
 func resolveOAuthHost(ctx context.Context, host string, opts Options) ([]net.IPAddr, error) {
@@ -1382,9 +1397,10 @@ func oauthIPAllowed(ip net.IP, policy oauthNetworkPolicy) bool {
 }
 
 func checkedOAuthAddresses(ctx context.Context, host string, policy oauthNetworkPolicy, opts Options) ([]net.IPAddr, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	ips, err := resolveOAuthHost(ctx, host, opts)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil || len(ips) == 0 {
 		return nil, errors.New("OAuth endpoint did not resolve")
 	}

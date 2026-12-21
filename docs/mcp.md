@@ -153,14 +153,62 @@ The login command starts a single targeted exchange for the current effective
 user entry. It binds the callback listener before constructing the redirect
 URI, uses PKCE with S256 and a random state, and accepts the callback or a
 pasted full redirect URL when the browser cannot reach psi. The authorization
-URL is shown only in the transient terminal UI. The human consent deadline is
-five minutes. The paste field is masked and is not saved or recalled.
+URL is shown only in the transient terminal UI. The paste field is masked
+and is not saved or recalled.
 If sign-in ends during a paste, psi discards the rest of that paste.
 
 Esc or Ctrl+C requests cancellation. If cancellation stops the save, psi
 keeps the previous grant and does not publish new tools. If the save
 finishes first, cancellation does not undo it. The result tells you if psi
-saved the grant but could not connect.
+saved the grant but could not connect. If the worker does not finish within
+the cleanup limit, psi reports that the result is unconfirmed.
+
+### MCP OAuth timeouts
+
+Set `timeouts.mcpOAuth` in user `<agentDir>/settings.json`. This policy applies
+to all MCP OAuth servers, in the editor and the standalone CLI. A project
+settings file cannot override it. Do not put the policy in `mcp.json`.
+
+```json
+{
+  "timeouts": {
+    "mcpOAuth": {
+      "consent": 300,
+      "refresh": 20,
+      "request": 15,
+      "dial": 5,
+      "storeLock": 5,
+      "cleanup": 5,
+      "callbackShutdown": 1
+    }
+  }
+}
+```
+
+| Setting | Default (seconds) | Limit |
+| --- | ---: | --- |
+| `consent` | 300 | One explicit sign-in before psi requests cancellation |
+| `refresh` | 20 | One token refresh, including the lease and save |
+| `request` | 15 | One OAuth backend HTTP request, including the response body |
+| `dial` | 5 | Address resolution and connection attempts together, or a standalone browser endpoint address check |
+| `storeLock` | 5 | Each grant lease or store lease acquisition |
+| `cleanup` | 5 | Each wait for a canceled sign-in, standalone login or logout teardown, or pending sign-in during logout |
+| `callbackShutdown` | 1 | Grace period before psi closes the loopback callback connections |
+
+Values are positive numbers of seconds. Fractions are allowed if they fit in
+a duration of at least one nanosecond. Omitted fields use the defaults. Invalid
+values or unknown fields in `mcpOAuth` fail settings loading. A shorter
+operation deadline still applies. The browser launcher, TLS handshake, HTTP
+response headers, and ordinary MCP setup and tool calls keep their own limits.
+
+Use `/reload` to apply changes in the editor. OAuth servers can reconnect with
+the same saved grants. Changing timeouts does not start consent. If logout
+cannot wait for sign-in to stop, it does not remove the grant or attempt
+revocation. Stopping the wait does not interrupt an OS call already in progress
+or undo a completed save. Standalone login can wait once for sign-in cleanup
+and once more for manager teardown.
+
+### Saved grants
 
 OAuth grants are stored in `<agentDir>/mcp-auth.json`. This is a separate
 plaintext file, not provider `auth.json`. It is versioned, bounded, keyed by

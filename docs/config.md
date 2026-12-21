@@ -265,4 +265,8 @@ OAuth configuration belongs to a user HTTP server entry in `mcp.json`, under
 the `oauth` object. Project entries cannot set it. A grant is stored separately
 in `<agentDir>/mcp-auth.json`; do not put tokens in `mcp.json`, `auth.json`, or
 `settings.json`. The store is plaintext and requires a private agent directory.
-See [MCP servers](mcp.md) for fields, scope semantics, and login limits.
+See [MCP servers](mcp.md) for fields and scope semantics.
+
+Set `timeouts.mcpOAuth` in the user `<agentDir>/settings.json` to change
+[MCP OAuth timeouts](mcp.md#mcp-oauth-timeouts). The settings apply to all MCP
+OAuth servers. A project settings file cannot override them.

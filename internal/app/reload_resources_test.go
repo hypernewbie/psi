@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/session"
@@ -62,7 +63,7 @@ func TestReloadResourcesHonorsDisabledOptions(t *testing.T) {
 	}
 }
 
-func TestReloadResourcesInstallsMCPOptInTransactionally(t *testing.T) {
+func TestReloadResourcesInstallsMCPPolicyTransactionally(t *testing.T) {
 	cwd, agentDir := t.TempDir(), t.TempDir()
 	store, err := session.New(session.OpenOptions{Cwd: cwd, AgentDir: agentDir})
 	if err != nil {
@@ -70,23 +71,23 @@ func TestReloadResourcesInstallsMCPOptInTransactionally(t *testing.T) {
 	}
 	r := &runtime{store: store, agentDir: agentDir, projectTrust: projectTrusted, settings: config.Settings{DefaultTools: []string{"read"}}}
 	settingsPath := filepath.Join(agentDir, "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(`{"mcp":{"allowProjectCommands":true}}`), 0600); err != nil {
+	if err := os.WriteFile(settingsPath, []byte(`{"mcp":{"allowProjectCommands":true},"timeouts":{"mcpOAuth":{"cleanup":2.5}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.reloadResources(); err != nil {
 		t.Fatal(err)
 	}
-	if !r.settings.MCPAllowProjectCommands {
-		t.Fatal("MCP opt-in was not installed")
+	if !r.settings.MCPAllowProjectCommands || r.mcpInput().OAuthTimeouts.Cleanup != 2500*time.Millisecond {
+		t.Fatal("MCP policy was not installed")
 	}
-	if err := os.WriteFile(settingsPath, []byte(`{"mcp":`), 0600); err != nil {
+	if err := os.WriteFile(settingsPath, []byte(`{"mcp":{"allowProjectCommands":false},"timeouts":{"mcpOAuth":{"cleanup":0}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.reloadResources(); err == nil {
 		t.Fatal("malformed settings must fail the reload")
 	}
-	if !r.settings.MCPAllowProjectCommands {
-		t.Fatal("failed reload changed the MCP opt-in")
+	if !r.settings.MCPAllowProjectCommands || r.mcpInput().OAuthTimeouts.Cleanup != 2500*time.Millisecond {
+		t.Fatal("failed reload changed the MCP policy")
 	}
 }
 

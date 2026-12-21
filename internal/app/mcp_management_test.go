@@ -14,8 +14,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/terminal"
 )
@@ -195,12 +197,53 @@ func TestMCPOAuthCancelSettlesWorker(t *testing.T) {
 			}
 			var out bytes.Buffer
 			lifecycle := &terminalLifecycle{console: console}
-			if err := runMCPOAuthConsent(lifecycle, "demo", login, &out); !errors.Is(err, tc.result) {
+			if err := runMCPOAuthConsent(lifecycle, "demo", login, &out, config.MCPOAuthTimeouts{}); !errors.Is(err, tc.result) {
 				t.Fatalf("sign-in returned %v, want worker result %v", err, tc.result)
 			}
 			if confirmed := out.String() == "Signed in to MCP server demo.\n"; confirmed != (tc.result == nil) {
 				t.Fatalf("sign-in confirmation = %v, worker result = %v", confirmed, tc.result)
 			}
+		})
+	}
+}
+
+func TestMCPOAuthStopsWaitingForUnresponsiveWorker(t *testing.T) {
+	for _, cancelInput := range []bool{true, false} {
+		name := "consent timeout"
+		if cancelInput {
+			name = "explicit cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			console := authCommandConsole(t)
+			console.Pause()
+			synctest.Test(t, func(t *testing.T) {
+				inputs := make(chan terminal.Input, 1)
+				if cancelInput {
+					inputs <- terminal.Input{Key: []byte("\x03")}
+				}
+				console.Inputs = inputs
+				release := make(chan struct{})
+				defer close(release)
+				login := func(ctx context.Context, _ string, _ mcp.OAuthInteraction) error {
+					<-ctx.Done()
+					<-release
+					return nil // Do not report success if this result arrives too late.
+				}
+				timeouts := config.MCPOAuthTimeouts{Consent: 2 * time.Second, Cleanup: 3 * time.Second}
+				start := time.Now()
+				var out bytes.Buffer
+				err := runMCPOAuthConsent(&terminalLifecycle{console: console}, "demo", login, &out, timeouts)
+				if !errors.Is(err, errMCPOAuthUnconfirmed) || out.Len() != 0 {
+					t.Fatalf("unresponsive login returned %v, confirmation = %t", err, out.Len() != 0)
+				}
+				want := timeouts.Cleanup
+				if !cancelInput {
+					want += timeouts.Consent
+				}
+				if elapsed := time.Since(start); elapsed != want {
+					t.Fatalf("synthetic elapsed time = %v, want %v", elapsed, want)
+				}
+			})
 		})
 	}
 }

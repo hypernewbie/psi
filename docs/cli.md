@@ -263,7 +263,8 @@ Use `--oauth` with a user HTTP add to enable OAuth. Sign in with
 `psi mcp login <name>` or `/mcp login <name>` in a terminal. Sign out with
 `psi mcp logout <name>` or `/mcp logout <name>`. Logout removes the matching
 local grant without a browser or ready connection, then attempts revocation
-once if available. See [MCP servers](mcp.md).
+once if available. Configure shared OAuth deadlines in user `settings.json`
+under `timeouts.mcpOAuth`. See [MCP servers](mcp.md).
 
 ## Prompts and process
 

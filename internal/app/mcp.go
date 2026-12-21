@@ -86,24 +86,25 @@ func (r *runtime) mcpManager() *mcp.Manager {
 
 // mcpInput captures immutable policy for one manager generation.
 func (r *runtime) mcpInput() mcp.Input {
-	input := newMCPInput(r.store.Cwd(), r.agentDir, r.projectTrust, r.settings.MCPAllowProjectCommands)
+	input := newMCPInput(r.store.Cwd(), r.agentDir, r.projectTrust, r.settings)
 	input.ReadAvailable = slices.Contains(r.settings.DefaultTools, tools.Read)
 	return input
 }
 
-func newMCPInput(cwd, agentDir string, trust projectTrustDecision, allowProjectCommands bool) mcp.Input {
-	input := newUserMCPInput(cwd, agentDir)
+func newMCPInput(cwd, agentDir string, trust projectTrustDecision, settings config.Settings) mcp.Input {
+	input := newUserMCPInput(cwd, agentDir, settings)
 	input.ProjectPath = filepath.Join(cwd, ".pi", "mcp.json")
 	input.ProjectTrusted = trust.allowsMCP()
-	input.AllowProjectCommands = allowProjectCommands
+	input.AllowProjectCommands = settings.MCPAllowProjectCommands
 	return input
 }
 
-func newUserMCPInput(cwd, agentDir string) mcp.Input {
+func newUserMCPInput(cwd, agentDir string, settings config.Settings) mcp.Input {
 	return mcp.Input{
-		UserPath: filepath.Join(agentDir, "mcp.json"),
-		AuthPath: filepath.Join(agentDir, "mcp-auth.json"),
-		Cwd:      cwd,
+		UserPath:      filepath.Join(agentDir, "mcp.json"),
+		AuthPath:      filepath.Join(agentDir, "mcp-auth.json"),
+		Cwd:           cwd,
+		OAuthTimeouts: settings.MCPOAuthTimeouts.WithDefaults(),
 	}
 }
 
