@@ -17,7 +17,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/hypernewbie/psi/internal/tools"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -321,8 +320,9 @@ func serverURL(r *http.Request) string {
 }
 
 func TestOAuthDiscoveryRejectsIssuerMismatch(t *testing.T) {
+	var reachedIssuer atomic.Bool
 	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"resource": serverURL(r) + "/mcp", "authorization_servers": []string{serverURL(r)},
@@ -330,6 +330,7 @@ func TestOAuthDiscoveryRejectsIssuerMismatch(t *testing.T) {
 	})
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		reachedIssuer.Store(true)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"issuer": serverURL(r) + "/other", "authorization_endpoint": serverURL(r) + "/authorize",
 			"token_endpoint": serverURL(r) + "/token", "registration_endpoint": serverURL(r) + "/register",
@@ -342,18 +343,19 @@ func TestOAuthDiscoveryRejectsIssuerMismatch(t *testing.T) {
 	if _, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
 		t.Fatal("discovery accepted a mismatched issuer")
 	}
+	if !reachedIssuer.Load() {
+		t.Fatal("discovery failed before checking issuer metadata")
+	}
 }
 
 func TestOAuthDiscoveryCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-time.After(30 * time.Second):
-		}
+		cancel()
+		<-r.Context().Done()
 	}))
 	defer server.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
 	client := oauthBackendClient(oauthLoopback, Options{})
 	if _, err := validateOAuthDiscovery(ctx, Server{Name: "demo", URL: server.URL + "/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
 		t.Fatal("canceled discovery succeeded")

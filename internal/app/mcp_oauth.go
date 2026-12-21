@@ -22,12 +22,10 @@ const mcpOAuthConsentTimeout = 5 * time.Minute
 
 type mcpOAuthUI struct {
 	console       *terminal.Console
-	lifecycle     *terminalLifecycle
 	name          string
 	link          string
 	browserFailed bool
 	processing    bool
-	status        string
 	inputError    string
 }
 
@@ -47,8 +45,6 @@ func (u *mcpOAuthUI) rows() []string {
 		rows = append(rows, wrap(u.link)...)
 	}
 	switch {
-	case u.status != "":
-		rows = append(rows, wrap(u.status)...)
 	case u.processing:
 		rows = append(rows, wrap("Completing sign-in…")...)
 	case u.link != "":
@@ -87,7 +83,7 @@ func (u *mcpOAuthUI) clear() {
 // standalone CLI lends the terminal for the duration; the MCP worker talks
 // through channels so a callback can settle while the masked paste field is
 // active.
-func runMCPOAuthLogin(parent context.Context, manager *mcp.Manager, name string, console *terminal.Console, lifecycle *terminalLifecycle, out io.Writer) error {
+func runMCPOAuthLogin(parent context.Context, manager *mcp.Manager, name string, console *terminal.Console, lifecycle *terminalLifecycle, out io.Writer) (loginErr error) {
 	if manager == nil || console == nil || console.In == nil || lifecycle == nil {
 		return fmt.Errorf("MCP OAuth login requires the interactive terminal")
 	}
@@ -98,7 +94,7 @@ func runMCPOAuthLogin(parent context.Context, manager *mcp.Manager, name string,
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
-	ui := &mcpOAuthUI{console: console, lifecycle: lifecycle, name: name}
+	ui := &mcpOAuthUI{console: console, name: name}
 	link := make(chan string, 1)
 	browserFailed := make(chan struct{}, 1)
 	// Transfer ownership only to a waiting parser, never to an abandoned queue.
@@ -147,15 +143,26 @@ func runMCPOAuthLogin(parent context.Context, manager *mcp.Manager, name string,
 
 	console.BeginSecret()
 	ui.draw()
-	defer ui.clear()
+	// Keep the UI responsive even if the worker is still discovering the
+	// server or a browser callback won the race with a manual paste.
+	var submit chan<- []byte
+	var pending []byte
+	defer func() {
+		secretmem.Wipe(pending[:cap(pending)])
+		ui.clear()
+		if loginErr == nil && out != nil {
+			fmt.Fprintln(out, terminal.Sanitize("Signed in to MCP server "+name+"."))
+		}
+	}()
 	deadline := time.NewTimer(mcpOAuthConsentTimeout)
 	defer deadline.Stop()
 
 	for {
 		select {
+		case submit <- pending:
+			submit, pending = nil, nil // The worker owns the buffer now.
 		case authorizationURL := <-link:
 			ui.link = authorizationURL
-			ui.status = ""
 			ui.draw()
 		case <-browserFailed:
 			ui.browserFailed = true
@@ -166,14 +173,8 @@ func runMCPOAuthLogin(parent context.Context, manager *mcp.Manager, name string,
 			console.BeginSecret()
 			ui.draw()
 		case err := <-loginDone:
-			if err == nil {
-				if out != nil {
-					fmt.Fprintln(out, terminal.Sanitize("Signed in to MCP server "+name+"."))
-				}
-			}
 			return err
 		case <-deadline.C:
-			ui.status = "Sign-in timed out."
 			cancel()
 			select {
 			case <-loginDone:
@@ -230,20 +231,11 @@ func runMCPOAuthLogin(parent context.Context, manager *mcp.Manager, name string,
 				ui.draw()
 				continue
 			}
-			secret := console.EndSecret()
+			pending = console.EndSecret()
+			submit = paste
 			ui.processing = true
 			ui.inputError = ""
-			ui.status = ""
 			ui.draw()
-			select {
-			case paste <- secret:
-			case err := <-loginDone:
-				secretmem.Wipe(secret[:cap(secret)])
-				return err
-			case <-ctx.Done():
-				secretmem.Wipe(secret[:cap(secret)])
-				return ctx.Err()
-			}
 		case sig := <-lifecycle.signals:
 			if isResize(sig) {
 				console.RequestFullRedraw()
@@ -295,9 +287,12 @@ func runMCPLoginCLI(cwd, agentDir, name string) error {
 	if err := manager.PrepareLogin(name); err != nil {
 		return err
 	}
-	if err := runMCPOAuthLogin(context.Background(), manager, name, console, lifecycle, os.Stdout); err != nil {
+	// The console owns the transient picker and the transcript. Writing to
+	// stdout directly lets the final picker teardown erase the result.
+	out := terminal.RawOutput{W: console}
+	if err := runMCPOAuthLogin(context.Background(), manager, name, console, lifecycle, out); err != nil {
 		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(os.Stdout, "MCP sign-in cancelled.")
+			fmt.Fprintln(out, "MCP sign-in cancelled.")
 			return nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {

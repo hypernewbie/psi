@@ -402,6 +402,20 @@ type oauthGrantLease struct {
 	unlock       func()
 }
 
+func lockOAuthStore(ctx context.Context, path string) (func(), func() bool, error) {
+	unlock, valid, err := lockfile.Acquire(ctx, path, lockfile.Options{Wait: 5 * time.Second})
+	switch {
+	case err == nil:
+		return unlock, valid, nil
+	case ctx.Err() != nil:
+		return nil, nil, ctx.Err()
+	case errors.Is(err, lockfile.ErrBusy):
+		return nil, nil, configErr("busy", "MCP OAuth store is locked by another process")
+	default:
+		return nil, nil, configErr("lock", "cannot lock the MCP OAuth store")
+	}
+}
+
 func acquireOAuthGrant(ctx context.Context, path, name string) (*oauthGrantLease, error) {
 	if path == "" || !serverNamePattern.MatchString(name) {
 		return nil, configErr("store", "MCP OAuth store path is unavailable")
@@ -410,25 +424,26 @@ func acquireOAuthGrant(ctx context.Context, path, name string) (*oauthGrantLease
 	if err != nil {
 		return nil, err
 	}
-	unlock, valid, err := lockfile.Acquire(ctx, absolute+"."+name+".lock", lockfile.Options{})
+	unlock, valid, err := lockOAuthStore(ctx, absolute+"."+name+".lock")
 	if err != nil {
-		return nil, configErr("busy", "MCP OAuth grant is locked")
+		return nil, err
 	}
 	return &oauthGrantLease{absolute, parent, info, valid, unlock}, nil
 }
 
 // saveOAuthGrantLocked writes the store while the caller holds the per-server
 // grant lease. The whole-store lease is held only for the short read/merge/write.
-func saveOAuthGrantLocked(ctx context.Context, absolute, parent string, parentInfo os.FileInfo, name string, grant oauthGrant, attempt *oauthLoginAttempt, grantValid func() bool) error {
+func saveOAuthGrantLocked(ctx context.Context, lease *oauthGrantLease, name string, grant oauthGrant, attempt *oauthLoginAttempt) error {
+	absolute, parent, parentInfo := lease.path, lease.parent, lease.parentInfo
 	if !validOAuthGrantRecord(grant, grant.ServerURL) {
 		return configErr("store", "invalid MCP OAuth grant")
 	}
-	unlock, valid, err := lockfile.Acquire(ctx, absolute+".lock", lockfile.Options{Wait: 5 * time.Second})
+	unlock, valid, err := lockOAuthStore(ctx, absolute+".lock")
 	if err != nil {
-		return configErr("busy", "MCP OAuth store is locked")
+		return err
 	}
 	defer unlock()
-	if !grantValid() || !valid() {
+	if !lease.valid() || !valid() {
 		return configErr("lock", "MCP OAuth store lock changed")
 	}
 	before, err := readEditTarget(absolute, true)
@@ -461,7 +476,7 @@ func saveOAuthGrantLocked(ctx context.Context, absolute, parent string, parentIn
 	}
 	storeValid := func() bool {
 		current, err := os.Lstat(parent)
-		return err == nil && os.SameFile(parentInfo, current) && checkOAuthStoreDirectory(parent, current) == nil && valid() && grantValid()
+		return err == nil && os.SameFile(parentInfo, current) && checkOAuthStoreDirectory(parent, current) == nil && valid() && lease.valid()
 	}
 	if err := writeEditedConfigWithStage(absolute, parent, parentInfo, before, output, storeValid, func(file *os.File, info os.FileInfo, prepare bool) error {
 		if prepare {
@@ -475,24 +490,18 @@ func saveOAuthGrantLocked(ctx context.Context, absolute, parent string, parentIn
 }
 
 func deleteOAuthGrant(ctx context.Context, path, name string, server Server) (*oauthGrant, error) {
-	if path == "" || !serverNamePattern.MatchString(name) {
-		return nil, configErr("store", "MCP OAuth store path is unavailable")
-	}
-	absolute, parent, parentInfo, err := privateOAuthStoreParent(path)
+	lease, err := acquireOAuthGrant(ctx, path, name)
 	if err != nil {
 		return nil, err
 	}
-	grantUnlock, grantValid, err := lockfile.Acquire(ctx, absolute+"."+name+".lock", lockfile.Options{Wait: 5 * time.Second})
+	defer lease.unlock()
+	absolute, parent, parentInfo := lease.path, lease.parent, lease.parentInfo
+	unlock, valid, err := lockOAuthStore(ctx, absolute+".lock")
 	if err != nil {
-		return nil, configErr("busy", "MCP OAuth grant is locked")
-	}
-	defer grantUnlock()
-	unlock, valid, err := lockfile.Acquire(ctx, absolute+".lock", lockfile.Options{Wait: 5 * time.Second})
-	if err != nil {
-		return nil, configErr("busy", "MCP OAuth store is locked")
+		return nil, err
 	}
 	defer unlock()
-	if !grantValid() || !valid() {
+	if !lease.valid() || !valid() {
 		return nil, configErr("lock", "MCP OAuth store lock changed")
 	}
 	before, err := readEditTarget(absolute, true)
@@ -526,7 +535,7 @@ func deleteOAuthGrant(ctx context.Context, path, name string, server Server) (*o
 	defer secretmem.Wipe(output)
 	storeValid := func() bool {
 		current, err := os.Lstat(parent)
-		return err == nil && os.SameFile(parentInfo, current) && checkOAuthStoreDirectory(parent, current) == nil && valid() && grantValid()
+		return err == nil && os.SameFile(parentInfo, current) && checkOAuthStoreDirectory(parent, current) == nil && valid() && lease.valid()
 	}
 	if err := writeEditedConfigWithStage(absolute, parent, parentInfo, before, output, storeValid, func(file *os.File, info os.FileInfo, prepare bool) error {
 		if prepare {
@@ -659,33 +668,33 @@ func (s *storedOAuthTokenSource) Token() (*oauth2.Token, error) {
 	if token.RefreshToken == "" {
 		return nil, s.loginRequired("MCP OAuth grant expired and cannot be refreshed")
 	}
+	return s.refresh()
+}
+
+// Another process may have rotated or removed the grant after the first
+// read. Only the record read under the lease may authorize a refresh.
+func (s *storedOAuthTokenSource) refresh() (*oauth2.Token, error) {
 	if s.conn == nil || s.conn.ctx.Err() != nil {
 		return nil, context.Canceled
 	}
-	absolute, parent, parentInfo, err := privateOAuthStoreParent(s.authPath)
+	ctx, cancel := context.WithTimeout(s.conn.ctx, 20*time.Second)
+	defer cancel()
+	lease, err := acquireOAuthGrant(ctx, s.authPath, s.server.Name)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	stopConn := context.AfterFunc(s.conn.ctx, cancel)
-	defer stopConn()
-	grantUnlock, grantValid, err := lockfile.Acquire(ctx, absolute+"."+s.server.Name+".lock", lockfile.Options{Wait: 5 * time.Second})
-	if err != nil {
-		return nil, configErr("busy", "MCP OAuth grant is locked")
-	}
-	defer grantUnlock()
-	if !grantValid() {
+	defer lease.unlock()
+	if !lease.valid() {
 		return nil, configErr("lock", "MCP OAuth grant lock changed")
 	}
-	grant, err = readOAuthGrant(s.authPath, s.server.Name, s.server.URL)
+	grant, err := readOAuthGrant(s.authPath, s.server.Name, s.server.URL)
 	if err != nil {
 		return nil, err
 	}
 	if grant == nil || !oauthGrantMatchesPolicy(*grant, s.server) {
 		return nil, s.loginRequired("MCP OAuth grant is missing for this server")
 	}
-	token = grant.token()
+	token := grant.token()
 	if token.Valid() {
 		return token, nil
 	}
@@ -699,7 +708,7 @@ func (s *storedOAuthTokenSource) Token() (*oauth2.Token, error) {
 		}
 		return nil, err
 	}
-	if err := saveOAuthGrantLocked(ctx, absolute, parent, parentInfo, s.server.Name, refreshed, nil, grantValid); err != nil {
+	if err := saveOAuthGrantLocked(ctx, lease, s.server.Name, refreshed, nil); err != nil {
 		return nil, configErr("store", "MCP OAuth refresh could not be saved; a new login may be required")
 	}
 	return refreshed.token(), nil
@@ -734,8 +743,8 @@ func refreshOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opt
 	if err != nil {
 		return oauthGrant{}, classifyOAuthRefreshError(ctx, err)
 	}
-	if token == nil || token.AccessToken == "" {
-		return oauthGrant{}, configErr("oauth", "MCP OAuth refresh returned no bearer token")
+	if !token.Valid() {
+		return oauthGrant{}, configErr("oauth", "MCP OAuth refresh returned no usable bearer token")
 	}
 	updated := grant
 	updated.Token.AccessToken = token.AccessToken
@@ -1349,14 +1358,18 @@ func oauthGuardedTransport(policy oauthNetworkPolicy, opts Options) *http.Transp
 			if dial == nil {
 				dial = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 			}
-			// All answers have passed policy. Try another on TCP failure;
-			// no HTTP request has been sent and the total deadline is unchanged.
-			for _, ip := range ips {
+			// Reserve part of the shared deadline for the remaining checked
+			// addresses. A silent first address must not starve the next one.
+			deadline, _ := ctx.Deadline()
+			for i, ip := range ips {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
+				budget := time.Until(deadline) / time.Duration(len(ips)-i)
+				attempt, stop := context.WithTimeout(ctx, budget)
 				var conn net.Conn
-				conn, err = dial(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+				conn, err = dial(attempt, network, net.JoinHostPort(ip.IP.String(), port))
+				stop()
 				if err == nil {
 					return conn, nil
 				}
@@ -1433,5 +1446,5 @@ func savePendingOAuthGrant(ctx context.Context, attempt *oauthLoginAttempt, leas
 	if grant == nil {
 		return configErr("oauth", "OAuth login did not produce a grant")
 	}
-	return saveOAuthGrantLocked(ctx, lease.path, lease.parent, lease.parentInfo, attempt.server.Name, *grant, attempt, lease.valid)
+	return saveOAuthGrantLocked(ctx, lease, attempt.server.Name, *grant, attempt)
 }

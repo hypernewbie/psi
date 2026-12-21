@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hypernewbie/psi/internal/lockfile"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 )
@@ -36,6 +35,7 @@ type oauthRefreshFixture struct {
 	invalidGrant   atomic.Bool
 	refreshAccess  atomic.Int32
 	refreshStatus  atomic.Int32
+	shortExpiry    atomic.Bool
 	revokeStatus   atomic.Int32
 }
 
@@ -111,7 +111,11 @@ func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
 			}
 			f.validAccess.Store(access)
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "refresh_token": refresh, "scope": "tools"})
+			expires := 3600
+			if f.shortExpiry.Load() {
+				expires = 1 // Inside oauth2.Token.Valid's expiry margin.
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": expires, "refresh_token": refresh, "scope": "tools"})
 			return
 		}
 		f.exchanges.Add(1)
@@ -120,7 +124,14 @@ func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
 	})
 	mux.HandleFunc("/revoke", func(w http.ResponseWriter, r *http.Request) {
 		f.revocations.Add(1)
-		_ = r.ParseForm()
+		if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("client_id") != "fixture-client" ||
+			r.PostForm.Get("token_type_hint") != "refresh_token" || r.PostForm.Get("token") == "" ||
+			r.PostForm.Has("client_secret") || r.Header.Get("Authorization") != "" {
+			t.Error("invalid public-client revocation request")
+		}
+		if grant, err := readOAuthGrant(f.authPath, "demo", f.resource); err != nil || grant != nil {
+			t.Error("revocation did not follow local grant removal")
+		}
 		status := int(f.revokeStatus.Load())
 		if status == 0 {
 			status = http.StatusOK
@@ -159,7 +170,7 @@ func saveOAuthGrant(ctx context.Context, path, name string, grant oauthGrant) er
 		return err
 	}
 	defer lease.unlock()
-	return saveOAuthGrantLocked(ctx, lease.path, lease.parent, lease.parentInfo, name, grant, nil, lease.valid)
+	return saveOAuthGrantLocked(ctx, lease, name, grant, nil)
 }
 
 func (f *oauthRefreshFixture) saveGrant(expired bool) {
@@ -224,6 +235,26 @@ func TestOAuthRefreshRotationAndStore(t *testing.T) {
 	}
 }
 
+func TestOAuthRelistRejectsStaleGrant(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(false)
+	manager := f.manager()
+	manager.Start()
+	t.Cleanup(func() { manager.Stop(); manager.Wait() })
+	waitHTTPServerState(t, manager, "demo", serverStateReady)
+	manager.mu.Lock()
+	conn := manager.servers["demo"].conn
+	manager.mu.Unlock()
+	f.validAccess.Store("revoked")
+	if _, err := conn.listWithRetry(t.Context()); err == nil {
+		t.Fatal("relist succeeded with a rejected grant")
+	}
+	snapshot := manager.Snapshot()
+	if _, ok := snapshot.Find("mcp__demo__test_tool"); ok || snapshot.Servers[0].Auth != "login-required" {
+		t.Fatal("rejected grant during relist did not withdraw the route and require login")
+	}
+}
+
 func TestOAuthInvalidGrantRequiresLogin(t *testing.T) {
 	f := newOAuthRefreshFixture(t)
 	f.invalidGrant.Store(true)
@@ -257,6 +288,9 @@ func TestOAuthLogoutRemovesThenRevokes(t *testing.T) {
 	if !status.Removed || status.Revocation != LogoutRevocationAccepted {
 		t.Fatalf("logout status = %+v", status)
 	}
+	if manager.Snapshot().Servers[0].Auth != "login-required" {
+		t.Fatal("signed-out server does not report login-required")
+	}
 	if f.revocations.Load() != 1 {
 		t.Fatalf("revocation count = %d, want 1", f.revocations.Load())
 	}
@@ -287,29 +321,6 @@ func TestOAuthStoreRoundTripKeepsScopeMode(t *testing.T) {
 	got, err := readOAuthGrant(f.authPath, "demo", f.resource)
 	if err != nil || got == nil || !got.ScopesConfigured || got.RequestedScopes == nil || len(got.RequestedScopes) != 0 {
 		t.Fatal("empty configured scope did not round trip")
-	}
-}
-
-func TestOAuthRevocationBodyAndStyle(t *testing.T) {
-	f := newOAuthRefreshFixture(t)
-	f.saveGrant(false)
-	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
-	if err != nil || grant == nil {
-		t.Fatal(err)
-	}
-	// The fixture advertises token auth "none"; the request must carry the
-	// refresh token and never a client secret.
-	request, err := http.NewRequest(http.MethodPost, grant.RevocationURL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = request
-	status := revokeOAuthGrant(t.Context(), *grant, Server{URL: f.resource, OAuth: &OAuthConfig{}}, Options{})
-	if status != LogoutRevocationAccepted {
-		t.Fatalf("revocation status = %q", status)
-	}
-	if f.revocations.Load() != 1 {
-		t.Fatalf("revocation count = %d", f.revocations.Load())
 	}
 }
 
@@ -402,6 +413,7 @@ func TestOAuthConfigurationPolicy(t *testing.T) {
 }
 
 func TestOAuthNetworkPublicPolicy(t *testing.T) {
+	var firstDeadline time.Time
 	resolveCalls := 0
 	dialAddress := ""
 	transport := oauthGuardedTransport(oauthPublic, Options{
@@ -431,9 +443,14 @@ func TestOAuthNetworkPublicPolicy(t *testing.T) {
 			resolveCalls++
 			return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}, {IP: net.ParseIP("8.8.8.8")}}, nil
 		},
-		dial: func(_ context.Context, _, address string) (net.Conn, error) {
+		dial: func(ctx context.Context, _, address string) (net.Conn, error) {
+			deadline, _ := ctx.Deadline()
 			if address == "1.1.1.1:443" {
-				return nil, net.ErrClosed
+				firstDeadline = deadline
+				return nil, context.DeadlineExceeded
+			}
+			if firstDeadline.IsZero() || !firstDeadline.Before(deadline) {
+				t.Fatal("first address can consume the entire fallback budget")
 			}
 			dialAddress = address
 			left, right := net.Pipe()
@@ -454,24 +471,16 @@ func TestOAuthNetworkPublicPolicy(t *testing.T) {
 func TestOAuthRefreshConcurrentSingleFlight(t *testing.T) {
 	f := newOAuthRefreshFixture(t)
 	f.saveGrant(true)
-	sibling, err := readOAuthGrant(f.authPath, "demo", f.resource)
-	if err != nil || sibling == nil {
-		t.Fatal(err)
-	}
-	if err := saveOAuthGrant(t.Context(), f.authPath, "other", *sibling); err != nil {
-		t.Fatal(err)
-	}
 	manager := f.manager()
 	server := Server{Name: "demo", Transport: TransportHTTP, URL: f.resource, OAuth: &OAuthConfig{RedirectHost: "127.0.0.1"}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	conn := &connection{manager: manager, ctx: ctx}
+	conn := &connection{manager: manager, ctx: t.Context()}
 	source := &storedOAuthTokenSource{server: server, conn: conn, authPath: f.authPath}
 	results := make(chan string, 2)
 	errs := make(chan error, 2)
+	// Both callers have already observed expiry before either takes the lease.
 	for range 2 {
 		go func() {
-			token, err := source.Token()
+			token, err := source.refresh()
 			if err != nil {
 				errs <- err
 				return
@@ -487,8 +496,6 @@ func TestOAuthRefreshConcurrentSingleFlight(t *testing.T) {
 			}
 		case err := <-errs:
 			t.Fatal(err)
-		case <-time.After(5 * time.Second):
-			t.Fatal("concurrent refresh did not finish")
 		}
 	}
 	if f.refreshes.Load() != 1 {
@@ -508,15 +515,8 @@ func TestOAuthLogoutDoesNotResurrectAndKeepsSibling(t *testing.T) {
 	}
 	manager := f.manager()
 	server := Server{Name: "demo", Transport: TransportHTTP, URL: f.resource, OAuth: &OAuthConfig{RedirectHost: "127.0.0.1"}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	conn := &connection{manager: manager, ctx: ctx}
+	conn := &connection{manager: manager, ctx: t.Context()}
 	source := &storedOAuthTokenSource{server: server, conn: conn, authPath: f.authPath}
-	done := make(chan error, 1)
-	go func() {
-		_, err := source.Token()
-		done <- err
-	}()
 	if err := manager.PrepareLogout("demo"); err != nil {
 		t.Fatal(err)
 	}
@@ -527,10 +527,9 @@ func TestOAuthLogoutDoesNotResurrectAndKeepsSibling(t *testing.T) {
 	if !status.Removed {
 		t.Fatalf("logout status = %+v", status)
 	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("concurrent refresh did not finish")
+	// Model logout winning the lease after a caller observed expiry.
+	if _, err := source.refresh(); ErrorClass(err) != "login-required" || f.refreshes.Load() != 0 {
+		t.Fatal("stale refresh did not honor local grant removal")
 	}
 	if grant, err := readOAuthGrant(f.authPath, "demo", f.resource); err != nil || grant != nil {
 		t.Fatal("logout was resurrected")
@@ -616,8 +615,13 @@ func TestOAuthRefreshServerFailureKeepsGrant(t *testing.T) {
 	if _, err := source.Token(); ErrorClass(err) != "server" {
 		t.Fatalf("503 refresh returned %v, want server error", err)
 	}
-	if f.refreshes.Load() != 1 {
-		t.Fatalf("503 refresh requested %d times, want 1", f.refreshes.Load())
+	f.refreshStatus.Store(0)
+	f.shortExpiry.Store(true)
+	if _, err := source.Token(); ErrorClass(err) != "oauth" {
+		t.Fatal("refresh accepted an already unusable bearer token")
+	}
+	if f.refreshes.Load() != 2 {
+		t.Fatalf("two failed refreshes made %d requests", f.refreshes.Load())
 	}
 	after, err := os.ReadFile(f.authPath)
 	if err != nil || !bytes.Equal(before, after) {
@@ -625,7 +629,7 @@ func TestOAuthRefreshServerFailureKeepsGrant(t *testing.T) {
 	}
 }
 
-func TestOAuthStoreBusyLeaseDoesNotOverwrite(t *testing.T) {
+func TestOAuthStoreCancelledLeaseDoesNotOverwrite(t *testing.T) {
 	f := newOAuthRefreshFixture(t)
 	f.saveGrant(false)
 	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
@@ -636,19 +640,16 @@ func TestOAuthStoreBusyLeaseDoesNotOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	absolute, err := filepath.Abs(f.authPath)
+	lease, err := acquireOAuthGrant(t.Context(), f.authPath, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock, valid, err := lockfile.Acquire(context.Background(), absolute+".demo.lock", lockfile.Options{})
-	if err != nil || !valid() {
-		t.Fatal(err)
-	}
-	defer unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if err := saveOAuthGrant(ctx, f.authPath, "demo", *grant); ErrorClass(err) != "busy" {
-		t.Fatalf("save under a busy grant lease returned %v, want busy", err)
+	defer lease.unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	grant.Token.AccessToken = "replacement"
+	if err := saveOAuthGrant(ctx, f.authPath, "demo", *grant); ErrorClass(err) != "cancelled" {
+		t.Fatalf("cancelled save under a busy grant lease returned %v, want cancellation", err)
 	}
 	after, err := os.ReadFile(f.authPath)
 	if err != nil || !bytes.Equal(before, after) {

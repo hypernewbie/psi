@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/hypernewbie/psi/internal/tools"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -485,8 +484,8 @@ func TestOAuthDCRFlow(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first login did not reach its interaction")
+	case err := <-firstDone:
+		t.Fatalf("first login ended before interaction: %v", err)
 	}
 	beforeDCR = registrations.Load()
 	if info, err := os.Lstat(authPath + ".demo.lock"); err != nil || !info.IsDir() {
@@ -499,13 +498,8 @@ func TestOAuthDCRFlow(t *testing.T) {
 		t.Fatal("overlapping login started a second registration")
 	}
 	cancelLogin()
-	select {
-	case err := <-firstDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelled login returned %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancelled login did not return")
+	if err := <-firstDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled login returned %v", err)
 	}
 	afterStore, err := os.ReadFile(authPath)
 	if err != nil || !bytes.Equal(beforeStore, afterStore) {
@@ -547,8 +541,8 @@ func TestOAuthDCRFlow(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("replacement login did not reach its interaction")
+	case err := <-firstDone:
+		t.Fatalf("replacement login ended before interaction: %v", err)
 	}
 	if err := os.WriteFile(configPath, []byte(`{"mcpServers":{"demo":{"url":"`+strings.TrimSuffix(resource, "/mcp")+`/replacement","oauth":{},"exposure":"direct"}}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -556,13 +550,8 @@ func TestOAuthDCRFlow(t *testing.T) {
 	fresh.Reload(Input{UserPath: configPath, AuthPath: authPath, Cwd: profile, ReadAvailable: true})
 	waitHTTPServerState(t, fresh, "demo", serverStateFailed)
 	defer cancelLogin()
-	select {
-	case err := <-firstDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("replaced login returned %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("replaced login did not return")
+	if err := <-firstDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("replaced login returned %v", err)
 	}
 	if replacementPosts.Load() != 0 || len(fresh.Snapshot().Tools) != 0 {
 		t.Fatalf("replacement target setup count=%d tools=%d", replacementPosts.Load(), len(fresh.Snapshot().Tools))

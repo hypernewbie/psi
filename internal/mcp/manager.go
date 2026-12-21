@@ -570,6 +570,7 @@ func (m *Manager) Logout(ctx context.Context, name string) (LogoutStatus, error)
 		m.mu.Unlock()
 	}()
 	m.withdrawLocked(state, "")
+	epoch := state.epoch
 	state.status = serverStateFailed
 	state.errClass = ""
 	if !server.Enabled {
@@ -588,10 +589,18 @@ func (m *Manager) Logout(ctx context.Context, name string) (LogoutStatus, error)
 	if err != nil {
 		return LogoutStatus{}, err
 	}
-	if grant == nil {
-		return LogoutStatus{Revocation: "not-needed"}, nil
+	// Local removal is final even if remote revocation later fails. A
+	// replacement definition must not inherit this logout's status.
+	m.mu.Lock()
+	if !m.stopped && m.servers[name] == state && state.epoch == epoch && state.cfg.Enabled {
+		state.errClass = "login-required"
+		m.publishLocked()
 	}
-	status := LogoutStatus{Removed: true, Revocation: "unavailable"}
+	m.mu.Unlock()
+	if grant == nil {
+		return LogoutStatus{Revocation: LogoutRevocationNotNeeded}, nil
+	}
+	status := LogoutStatus{Removed: true, Revocation: LogoutRevocationUnavailable}
 	if grant.RevocationURL != "" {
 		status.Revocation = revokeOAuthGrant(ctx, *grant, server, m.opts)
 	}

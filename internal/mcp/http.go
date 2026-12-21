@@ -388,7 +388,9 @@ func (t *headerRoundTripper) recordConnectionResponse(req *http.Request, resp *h
 	}
 	if status.class != "" {
 		t.conn.latchClass(status.class)
-		if status.class == "login-required" && req.Method == http.MethodGet {
+		// A rejected background tools/list invalidates published tools just
+		// like a rejected listener. Unpublished connections fail setup above.
+		if status.class == "login-required" {
 			t.conn.manager.markLoginRequired(t.conn)
 		}
 	}

@@ -26,6 +26,7 @@ import (
 type oauthAcceptanceFixture struct {
 	server         *httptest.Server
 	resource       string
+	stallDiscovery atomic.Bool
 	registrations  atomic.Int32
 	authorizations atomic.Int32
 	exchanges      atomic.Int32
@@ -46,6 +47,10 @@ func newOAuthAcceptanceFixture(t *testing.T) *oauthAcceptanceFixture {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+		if f.stallDiscovery.Load() {
+			<-r.Context().Done()
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"resource": f.resource, "authorization_servers": []string{serverOrigin(f.server.URL)},
@@ -189,13 +194,36 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 		q.privateOutput = true
 		return q
 	}
-	q := start("mcp", "login", "demo")
-	q.waitScreen("Signed in to MCP server demo.")
-	q.finish()
+	// A premature paste must not block cancellation while discovery is stalled.
+	fixture.stallDiscovery.Store(true)
+	pending := start("mcp", "login", "demo")
+	pending.waitScreen("Starting sign-in")
+	pending.write("incomplete\r")
+	pending.waitScreen("Completing sign-in")
+	pending.write("\x03")
+	pending.waitScreen("MCP sign-in cancelled.")
+	pending.finish()
+	fixture.stallDiscovery.Store(false)
+
+	loginCLI := func() {
+		t.Helper()
+		q := start("mcp", "login", "demo")
+		q.wait("Signed in to MCP server demo.")
+		q.finish()
+		// Check the final screen, not an intermediate frame before picker cleanup.
+		q.tty.Close()
+		for chunk := range q.chunks {
+			q.screen.Feed(chunk)
+		}
+		if !strings.Contains(q.screen.Text(), "Signed in to MCP server demo.") {
+			t.Fatal("CLI erased the sign-in confirmation on exit")
+		}
+	}
+	loginCLI()
 	checkHealth("ready")
 
 	appArgs := []string{"--deny-project", "--no-context-files", "--no-skills", "--no-themes", "--no-session"}
-	q = start(appArgs...)
+	q := start(appArgs...)
 	q.prompt()
 	q.write("/mcp\r")
 	q.waitScreen("[auth: ready]")
@@ -259,9 +287,7 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 
 	// The CLI login/logout path also needs no browser or ready connection.
 	writeOAuthOpener(t, binDir, "auto", urlFile)
-	q = start("mcp", "login", "demo")
-	q.waitScreen("Signed in to MCP server demo.")
-	q.finish()
+	loginCLI()
 	cliLogout := exec.Command(*reviewBinary, "mcp", "logout", "demo")
 	cliLogout.Dir, cliLogout.Env = work, env
 	logoutOutput, err := cliLogout.CombinedOutput()
