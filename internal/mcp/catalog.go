@@ -93,7 +93,7 @@ func buildCatalog(server Server, epoch uint64, tools []*sdk.Tool) ([]Tool, error
 			continue
 		}
 		if seenRaw[tool.Name] {
-			return nil, configErr("catalog", "server %s returned duplicate tool %q", server.Name, tool.Name)
+			return nil, configErr("catalog", "server returned duplicate tool")
 		}
 		seenRaw[tool.Name] = true
 		schema, err := normalizeSchema(tool.InputSchema)
@@ -112,7 +112,7 @@ func buildCatalog(server Server, epoch uint64, tools []*sdk.Tool) ([]Tool, error
 			name = suffixedName(item.base, server.Name, item.raw.Name)
 		}
 		if owner, ok := seenNames[name]; ok && owner != item.raw.Name {
-			return nil, configErr("catalog", "server %s produced a tool name collision", server.Name)
+			return nil, configErr("catalog", "server produced a tool name collision")
 		}
 		seenNames[name] = item.raw.Name
 		out = append(out, Tool{

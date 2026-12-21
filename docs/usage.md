@@ -168,7 +168,9 @@ submission cancels the confirmation and follows its normal path.
   apply to the next run. It refreshes the local model catalog, including
   `models.json`, without changing the selected model. If `models.json` is
   malformed or unreadable, psi warns and keeps the previous catalog. It also
-  re-reads MCP configuration in the background unless MCP is disabled. It
+  re-reads MCP configuration in the background unless MCP is disabled. The
+  `/mcp` server list's Reload configuration row and `/mcp reconnect all` also
+  perform a full MCP reload without reloading themes or skills. It
   does not change keybindings or reload built-in tool, shell, or web settings.
 
 Startup selection uses `--provider`, `--model`, and `--thinking`; see
@@ -281,15 +283,29 @@ configuration, limits, and the network guard.
 
 MCP servers are configured in `<agentDir>/mcp.json` and, for a trusted
 project, `.pi/mcp.json`. psi starts them in the background, so the first
-request can proceed before they are ready. Use `/mcp` to check status, or
-`/mcp add` and `/mcp remove` to manage entries in the user or project scope.
-Stdio arguments are entered separately; HTTP entries use a URL. Saving applies
-the change without requiring `/reload`. An untrusted project edit saves but
-does not activate the server or grant trust. `psi mcp` or `psi mcp list`
-checks the saved servers outside the app. It starts enabled servers to report
-health, but lists untrusted project entries without starting them. The CLI
-forms `psi mcp add` and `psi mcp remove` edit files without connecting.
-`--no-mcp` disables the client for one run. See [MCP servers](mcp.md).
+request can proceed before they are ready. Run `/mcp` for the interactive
+server list, `/mcp status` for text status, `/mcp add` and `/mcp remove` for
+entries, and `/mcp enable|disable <name>` / `/mcp reconnect <name|all>` without
+the panel. `enabled:false` in config is a hard off for every project and wins
+over a project disable. Project disables are user-local preferences in
+`<agentDir>/mcp-disabled.json`, keyed by the exact canonical working directory;
+worktrees and child directories are separate. The idle list pauses REPL and
+bridge input while open, not background setup. Enabling or disabling writes the
+preference before applying it; a bad store reports a fixed warning and is never
+overwritten. Another running session sees preference changes on its next
+manager creation or restart. Removing a server clears its project preference
+best-effort after the config edit; cleanup failure warns without undoing the
+removal. Reconnect and full reload can rerun `!command` interpolation for
+eligible servers and report `scheduled`, not connected. Untrusted project
+edits save without activation and do not grant trust; the presence of
+`.pi/mcp.json` is reported without reading its contents, and approval needs a
+restart. Safe detail includes only fixed psi-authored messages; URLs, headers,
+values, server text, and stderr stay out. Use `/reload` or `/mcp reconnect all`
+after manual file edits. Outside the app, `psi mcp` and `psi mcp list` start
+eligible servers to check health. They list disabled and untrusted servers
+without starting them. `psi mcp add` and `psi mcp remove` edit files without
+connecting. `--no-mcp` disables the client for one run. These are user actions,
+not model capabilities. See [MCP servers](mcp.md).
 
 ## Adjust the terminal
 

@@ -38,11 +38,14 @@ type mcpManagementResult struct {
 	scope   string
 	name    string
 	remove  bool
-	err     error
+	// preferenceCleared reports that removal cleanup cleared this cwd/name.
+	// It is independent of the config edit result.
+	preferenceCleared bool
+	err               error
 }
 
 // Handle only standalone MCP commands. Other input remains a prompt or flag.
-func runMCPCLI(args []string, version string, out io.Writer) (bool, error) {
+func runMCPCLI(args []string, version string, out, stderr io.Writer) (bool, error) {
 	if len(args) == 0 || args[0] != "mcp" {
 		return false, nil
 	}
@@ -101,6 +104,9 @@ func runMCPCLI(args []string, version string, out io.Writer) (bool, error) {
 			return true, err
 		}
 		fmt.Fprintf(out, "Removed MCP server %s from %s scope.\n", name, parsed.scope)
+		if err := newMCPDisabledStore(agentDir).set(cwd, name, false); err != nil {
+			fmt.Fprintln(stderr, mcpPreferenceCleanupWarn)
+		}
 	}
 	return true, nil
 }
@@ -213,14 +219,14 @@ func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
 		return false, nil
 	}
 	if len(parts) != 1 || (parts[0] != "add" && parts[0] != "remove") {
-		fmt.Fprintln(out, terminal.Sanitize("usage: /mcp [add|remove]"))
+		fmt.Fprintln(out, mcpSlashUsage)
 		return false, nil
 	}
 	if r.lifecycle == nil || r.lifecycle.console == nil {
 		return false, fmt.Errorf("MCP management requires the interactive terminal")
 	}
 	if r.mcpEditPending {
-		fmt.Fprintln(out, "MCP management edit already in progress.")
+		fmt.Fprintln(out, mcpPendingEditNotice)
 		return false, nil
 	}
 	var err error
@@ -316,6 +322,77 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 	return r.startMCPManagementEdit(scope, server.Name, server, false)
 }
 
+func mcpRemovalScopeValid(scope string) bool {
+	return scope == "user" || scope == "project"
+}
+
+func mcpRemovalConfirmation(scope, name string) (*terminal.ChoicePicker, string, []string) {
+	display := terminal.SanitizeStatusRow(name)
+	title := "Remove " + display + "?"
+	contextLines := []string{
+		"scope: " + scope + " mcp.json",
+		"removal also attempts to clear this project's disable preference for " + display,
+		"a same-name server in another scope can become active",
+	}
+	picker := &terminal.ChoicePicker{
+		Title:    title,
+		Context:  strings.Join(contextLines, "\n"),
+		Options:  []terminal.ChoiceOption{{Label: "Remove"}, {Label: "Cancel", Current: true}},
+		Selected: 1,
+	}
+	return picker, title, contextLines
+}
+
+// mcpRemoveConfirmationFits requires the full title and context at one row
+// each plus at least one visible choice in the current picker budget.
+func mcpRemoveConfirmationFits(console *terminal.Console, picker *terminal.ChoicePicker, title string, contextLines []string) bool {
+	if console == nil || picker == nil {
+		return false
+	}
+	width, budget := console.PickerSize()
+	if width < 2 || budget < 1+len(contextLines)+1 {
+		return false
+	}
+	limit := width - 1
+	if limit <= terminal.CellWidth("→   ") {
+		return false
+	}
+	if terminal.CellWidth(title) > limit {
+		return false
+	}
+	for _, line := range contextLines {
+		if terminal.CellWidth(line) > limit {
+			return false
+		}
+	}
+	_, selectable := picker.RowsWithin(width, budget, false)
+	return selectable
+}
+
+func (r *runtime) confirmMCPRemoval(scope, name string) (confirmed bool, notice string, err error) {
+	if !mcpRemovalScopeValid(scope) {
+		return false, mcpRemovalStaleNotice, nil
+	}
+	if r.lifecycle == nil || r.lifecycle.console == nil {
+		return false, "", fmt.Errorf("MCP management requires the interactive terminal")
+	}
+	picker, title, contextLines := mcpRemovalConfirmation(scope, name)
+	if !mcpRemoveConfirmationFits(r.lifecycle.console, picker, title, contextLines) {
+		return false, mcpRemovalTooSmallNotice, nil
+	}
+	selected, cancelled, err := r.chooseMCPOption(picker)
+	if err != nil || cancelled {
+		return false, "", err
+	}
+	if selected != 0 {
+		return false, "", nil
+	}
+	if !mcpRemoveConfirmationFits(r.lifecycle.console, picker, title, contextLines) {
+		return false, mcpRemovalTooSmallNotice, nil
+	}
+	return true, "", nil
+}
+
 func (r *runtime) removeMCPFromPanel(out io.Writer) error {
 	scope, ok, err := r.chooseMCPScope()
 	if err != nil || !ok {
@@ -343,10 +420,16 @@ func (r *runtime) removeMCPFromPanel(out io.Writer) error {
 		return err
 	}
 	name := names[selected]
-	confirm := &terminal.ChoicePicker{Title: "Remove " + terminal.Sanitize(name) + "?", Options: []terminal.ChoiceOption{{Label: "Remove"}, {Label: "Cancel", Current: true}}, Selected: 1}
-	choice, cancelled, err := r.chooseMCPOption(confirm)
-	if err != nil || cancelled || choice != 0 {
+	confirmed, notice, err := r.confirmMCPRemoval(scope, name)
+	if err != nil {
 		return err
+	}
+	if notice != "" {
+		fmt.Fprintln(out, terminal.Sanitize(notice))
+		return nil
+	}
+	if !confirmed {
+		return nil
 	}
 	return r.startMCPManagementEdit(scope, name, mcp.Server{}, true)
 }
@@ -355,12 +438,14 @@ func (r *runtime) startMCPManagementEdit(scope, name string, server mcp.Server, 
 	if r.mcpEditResults == nil {
 		return fmt.Errorf("MCP management is unavailable")
 	}
-	path, err := mcpManagementPath(scope, r.store.Cwd(), r.agentDir)
+	cwd := r.store.Cwd()
+	agentDir := r.agentDir
+	path, err := mcpManagementPath(scope, cwd, agentDir)
 	if err != nil {
 		return err
 	}
 	if !remove {
-		if err := ensureMCPManagementParent(scope, r.store.Cwd(), r.agentDir); err != nil {
+		if err := ensureMCPManagementParent(scope, cwd, agentDir); err != nil {
 			return err
 		}
 	}
@@ -368,18 +453,60 @@ func (r *runtime) startMCPManagementEdit(scope, name string, server mcp.Server, 
 	if manager == nil {
 		return fmt.Errorf("MCP is not available in this session")
 	}
-	result := mcpManagementResult{manager: manager, session: r.store.Header().ID, cwd: r.store.Cwd(), scope: scope, name: name, remove: remove}
+	result := mcpManagementResult{manager: manager, session: r.store.Header().ID, cwd: cwd, scope: scope, name: name, remove: remove}
 	results := r.mcpEditResults
 	r.mcpEditPending = true
 	go func() {
 		if remove {
 			result.err = mcp.RemoveServer(context.Background(), path, name)
+			if result.err == nil {
+				// The config removal and preference cleanup are two writes,
+				// not a transaction. Cleanup only follows a successful remove.
+				if err := newMCPDisabledStore(agentDir).set(cwd, name, false); err == nil {
+					result.preferenceCleared = true
+				}
+			}
 		} else {
 			result.err = mcp.AddServer(context.Background(), path, server)
 		}
 		results <- result
 	}()
 	return nil
+}
+
+// settleMCPEdit clears the pending edit exactly once and applies the result to
+// the current runtime when the session, cwd and manager still match.
+func (r *runtime) settleMCPEdit(result mcpManagementResult) (terminal.NoticeKind, string) {
+	r.mcpEditPending = false
+	warning := ""
+	if result.remove && result.err == nil && !result.preferenceCleared {
+		warning = mcpPreferenceCleanupWarn
+	}
+	var kind terminal.NoticeKind
+	var text string
+	switch {
+	case result.err != nil:
+		kind = terminal.NoticeError
+		text = "MCP config edit failed (" + mcp.ErrorClass(result.err) + ")."
+	case r.store == nil || result.session != r.store.Header().ID || result.cwd != r.store.Cwd() || result.manager != r.mcpManager():
+		kind = terminal.NoticeInfo
+		text = "Saved, not activated: the session changed before the edit completed."
+	case result.scope == "project" && !r.projectTrust.allowsMCP():
+		kind = terminal.NoticeInfo
+		text = "Saved, not activated: this project is not trusted."
+	default:
+		kind = terminal.NoticeInfo
+		if result.remove {
+			result.manager.ReloadAfterRemoval(r.mcpInput(), result.scope, result.name, result.preferenceCleared)
+		} else {
+			result.manager.ReloadManagement(r.mcpInput())
+		}
+		text = "Saved. MCP live configuration is updating; use /mcp to check connection status."
+	}
+	if warning != "" {
+		return kind, warning + "\n" + text
+	}
+	return kind, text
 }
 
 func readMCPSecretField(console *terminal.Console, lifecycle *terminalLifecycle, title string) ([]byte, bool, error) {

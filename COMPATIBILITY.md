@@ -79,11 +79,20 @@ psi reads `~/.pi/agent/mcp.json` and, for a trusted project, `.pi/mcp.json`.
 It supports stdio and streamable HTTP, Pi tool names and schemas, direct
 `codemode` declaration, `direct`/`deferred`/`hidden` exposure, `toolExposure`,
 `${NAME}` and whole-value `!command` interpolation in `env`/`headers`. It
-supports `psi mcp` / `psi mcp list` health checks, `psi mcp add/remove` for
-user and project scopes, and `/mcp add/remove` in the interactive panel;
-project edits do not grant trust. An untrusted project server is listed as
-`untrusted (not checked)` and is never started. `--no-mcp` disables
-the client for one run.
+supports `psi mcp` and `psi mcp list` health checks and `psi mcp add/remove`
+for user and project scopes. The interactive `/mcp` server list supports
+project toggles, retry, and scoped removal. `/mcp status` prints text, and the
+named enable, disable, and reconnect forms work without the panel. Project
+edits do not grant trust. The standalone health check lists untrusted project
+servers as `untrusted (not checked)` and never starts them. Config
+`enabled:false` is a hard off for every project. A project disable is a
+user-local preference in `<agentDir>/mcp-disabled.json`, keyed by exact
+canonical working directory and matched case-insensitively on Windows. Both
+the interactive app and the standalone health check honor these preferences.
+Removal attempts to clear the preference after the config edit. The idle list
+pauses REPL and bridge input, not background setup. Safe detail is limited to
+fixed psi-authored messages; URLs, headers, environment values, commands, and
+server text stay out. `--no-mcp` disables the client for one run.
 
 This is not a full MCP host. Legacy SSE, OAuth, prompts, resources, resource
 subscriptions, sampling, elicitation, roots, tasks, MCP Apps, codemode, and

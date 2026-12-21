@@ -75,7 +75,7 @@ func TestManagerHTTPManagementRemoval(t *testing.T) {
 		if err := RemoveServer(context.Background(), path, "pending"); err != nil {
 			t.Fatal(err)
 		}
-		manager.ReloadAfterRemoval(input, "user", "pending")
+		manager.ReloadAfterRemoval(input, "user", "pending", true)
 		awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
 			return len(snapshot.Servers) == 0 && len(snapshot.Tools) == 0
 		})
@@ -160,7 +160,7 @@ func TestManagerHTTPManagementRemoval(t *testing.T) {
 		if err := RemoveServer(context.Background(), path, "delete"); err != nil {
 			t.Fatal(err)
 		}
-		manager.ReloadAfterRemoval(input, "user", "delete")
+		manager.ReloadAfterRemoval(input, "user", "delete", true)
 		snapshot := awaitMCPTestSnapshot(t, manager, func(snapshot *Snapshot) bool {
 			return snapshot.ReloadError != ""
 		})
@@ -185,6 +185,64 @@ func TestManagerHTTPManagementRemoval(t *testing.T) {
 		manager.Wait()
 		if got := deletes.Load(); got != 1 {
 			t.Fatalf("session DELETE requests = %d, want exactly one", got)
+		}
+	})
+
+	t.Run("preference-cleanup", func(t *testing.T) {
+		dir := t.TempDir()
+		input := Input{UserPath: filepath.Join(dir, "mcp.json"), Cwd: dir, ReadAvailable: true}
+		makeManager := func(source string, disabled bool) *Manager {
+			m := NewManager(Options{Input: input})
+			if disabled {
+				m.projectDisabled["target"] = true
+			}
+			m.servers["target"] = &serverState{
+				cfg:    Server{Name: "target", Enabled: true, Source: source, ProjectDisabled: disabled},
+				status: serverStateDisabled,
+				epoch:  1,
+			}
+			m.order = []string{"target"}
+			m.publishLocked()
+			return m
+		}
+		for _, tc := range []struct {
+			name         string
+			liveSource   string
+			removedScope string
+			clear        bool
+			wantServer   bool
+			wantPref     bool
+		}{
+			{name: "matched cleanup failed", liveSource: "project", removedScope: "project", clear: false, wantServer: false, wantPref: true},
+			{name: "matched cleanup succeeded", liveSource: "project", removedScope: "project", clear: true, wantServer: false, wantPref: false},
+			{name: "different source cleanup succeeded", liveSource: "user", removedScope: "project", clear: true, wantServer: true, wantPref: false},
+			{name: "different source cleanup failed", liveSource: "user", removedScope: "project", clear: false, wantServer: true, wantPref: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				manager := makeManager(tc.liveSource, true)
+				defer func() {
+					manager.Stop()
+					manager.Wait()
+				}()
+				manager.ReloadAfterRemoval(input, tc.removedScope, "target", tc.clear)
+				request := dequeueManagementTestReload(t, manager)
+				if !request.management {
+					t.Fatal("removal reload lost management mode")
+				}
+				present := false
+				for _, status := range manager.Snapshot().Servers {
+					if status.Name == "target" {
+						present = true
+					}
+				}
+				if present != tc.wantServer {
+					t.Fatalf("target present = %v, want %v", present, tc.wantServer)
+				}
+				_, pref := manager.projectDisabled["target"]
+				if pref != tc.wantPref {
+					t.Fatalf("live preference = %v, want %v", pref, tc.wantPref)
+				}
+			})
 		}
 	})
 }

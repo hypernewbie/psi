@@ -12,7 +12,8 @@ psi reads two files:
 - `<agentDir>/mcp.json` for user servers. `agentDir` is normally
   `~/.pi/agent`.
 - `<sessionCwd>/.pi/mcp.json` for project servers. psi uses this file for execution
-  only when the project is trusted. Listings can read it for display without trust.
+  only when the project is trusted. The standalone `psi mcp list` command can
+  read it for display without trust.
   If startup skipped the trust prompt because there were no protected
   resources, `/reload` does not activate new project
   MCP entries. Approve the project and restart psi to use them.
@@ -59,7 +60,8 @@ Entry rules:
 - `type` is optional. Use `stdio`, `http`, or `streamable-http` and match the
   selected connection fields. `sse` is not supported.
 - `enabled` defaults to `true`. A disabled entry stays visible in `/mcp` but
-  psi never interpolates or starts it.
+  psi never interpolates or starts it. Config `enabled:false` is a hard off for
+  every project and takes precedence over a project disable preference.
 - `timeout` is a positive number of seconds per request. The default is 60.
   Numeric progress from the server resets the idle timeout. A hard limit of
   ten times `timeout` always applies.
@@ -104,9 +106,15 @@ Project override rules:
 The loader rejects invalid HTTP header names and values. The resolver also
 rejects header values that are invalid after interpolation.
 
-`command`, `args`, `url`, and other fields are not interpolated. Safe discovery
-retries reuse resolved values. Only `/reload` re-runs `!command` and
-re-resolves `${NAME}` values.
+`command`, `args`, `url`, and other fields are not interpolated. Initial setup
+resolves these values once and caches them. Safe discovery retries, automatic
+reconnects, and a warm project re-enable reuse the cached resolution.
+`/reload`, `/mcp reconnect all`, and Reload configuration in the server list
+reread both scopes and can rerun `!command` values for eligible servers.
+`/mcp reconnect <name>` and Retry connection discard the target's connection
+and cached resolution, so they can rerun that target's `!command` even when it
+was healthy. Cold setup after a reload or for a newly active fallback
+definition resolves values again.
 
 A project-sourced `!command` is refused unless the user settings file sets:
 
@@ -216,7 +224,8 @@ SSE listener request, up to twice within the original setup budget. A retryable
 HTTP response can request a delay with `Retry-After`. If the requested delay
 is invalid, exceeds five seconds, or does not fit the remaining budget, discovery
 stops. psi does not replay a tool call. If a body-limit error closes a live HTTP
-session, psi withdraws its tools and waits for an explicit reload.
+session, psi withdraws its tools and waits for an explicit reload,
+`/mcp reconnect <name>`, or Retry connection.
 
 The call timeout is an idle limit. A finite progress update for that call
 starts a new idle interval only if its value advances. Progress does not
@@ -226,11 +235,15 @@ extend the hard deadline, which is ten times the call timeout.
 
 MCP work never blocks the terminal loop. psi starts servers in background
 workers. The first model request can proceed without MCP tools; new tools
-appear at a later request boundary. `/mcp` reads a snapshot and shows server
-scope, name, transport, state, discovered and exposed counts, and a safe error
-class. It reports when a server rejects the standalone listener and cannot push
-tool-list updates, plus bounded config warnings. It never shows URLs, headers,
-environment values, arguments, or raw stderr.
+appear at a later request boundary. `/mcp` opens the interactive server list;
+`/mcp status` always prints text. Both show server scope, name, transport, state,
+reason, discovered and exposed counts, deferred/hidden counts where relevant,
+and a safe error class or allowlisted detail. They report when a server rejects
+the standalone listener and cannot push tool-list updates, bounded config
+warnings, and global notes. They never show URLs, headers, environment values,
+arguments, or raw stderr. Tools become available to the model on the next
+request; the idle list pauses REPL and bridge input while open, not background
+setup.
 
 `--no-tools` disables the tools listed under `--tools`. It does not disable MCP.
 
@@ -245,9 +258,10 @@ mcp:
   project  demo             http   failed (timeout)       0 discovered, 0 exposed
 ```
 
-The command reads the user file and the project file. It connects to enabled
-servers with the same trust, command-interpolation, and transport policy as
-the interactive app. Each server has at most 30 seconds to initialize, or its
+The command reads the user file and the project file. It connects only to
+servers permitted by the config, the current directory's disable preferences,
+and the same trust, command-interpolation, and transport policy as the
+interactive app. Each server has at most 30 seconds to initialize, or its
 own shorter `timeout` when that is smaller. A disabled entry is listed and
 never started. A failed server reports a safe error class and does not fail
 the command; a configuration read error in a loaded scope exits nonzero. An
@@ -266,11 +280,9 @@ As in the interactive app, resolving a checked server's `env` and `headers`
 can run a whole-value `!command`. A project-sourced `!command` still needs the
 user-only `mcp.allowProjectCommands` opt-in.
 
-`/mcp` reads the manager's current snapshot, which reflects its existing
-sessions; it does not start a health check or open a new MCP session. Before
-the manager finishes its first configuration read, `/mcp` reads both files for
-display and shows enabled entries as `configured`. A project entry that the
-session did not trust stays `untrusted (not checked)`.
+`/mcp` and `/mcp status` use the interactive manager's current snapshot. They
+do not start a health check or reread saved definitions. Before the first
+configuration read finishes, they report that configuration is loading.
 
 Use the CLI to save a server without connecting to it:
 
@@ -292,16 +304,19 @@ same-name server in the other scope may remain effective. Management refuses
 to read or edit a symlinked config file. It refuses to replace an existing
 file if it cannot verify that the replacement preserves its access controls.
 
-In the interactive app, use `/mcp add` or `/mcp remove`. Select the scope and
-follow the prompts. Enter one stdio argument per prompt or enter the HTTP URL.
-Remove requires confirmation. Enlarge the terminal if the picker cannot
-show a selection. Untrusted project edits save without activation and do not
-grant trust. In the current session, removal withdraws the selected scope's
-live server before the background reload. A reload error does not restore
-that server. Check `/mcp` for the error or for a same-name server from the
-other scope. A panel edit keeps unchanged servers' routes and retry budgets.
-If a full `/reload` is already pending, it still applies to the latest config.
-Use `/reload` for manual file changes.
+In the interactive app, use `/mcp` for the server list, `/mcp status` for text
+status, or `/mcp add` and `/mcp remove` for the add/remove flows. Select the
+scope and follow the prompts. Enter one stdio argument per prompt or enter the
+HTTP URL. Remove requires confirmation. Enlarge the terminal if the picker
+cannot show a selection. Untrusted project edits save without activation and do
+not grant trust. In the current session, removal withdraws the selected scope's
+live server before the background reload. A reload error does not restore that
+server. Check `/mcp` or `/mcp status` for the error or for a same-name server
+from the other scope. A panel edit keeps unchanged servers' routes and retry
+budgets. If a full `/reload` is already pending, it still applies to the latest
+config. Use `/reload` or `/mcp reconnect all` for manual file changes. See
+[Server list and project disables](#server-list-and-project-disables) and
+[Named forms and reloads](#named-forms-and-reloads).
 
 `--no-mcp` skips MCP config reads, interpolation, process start, network
 requests, and tool declarations. MCP management is unavailable in that run.
@@ -330,6 +345,171 @@ replies, session shutdown does not discard them. Connection cleanup
 does not turn a crash into caller cancellation. Stop still cancels unfinished
 calls. A stalled call waits for its timeout or caller cancellation.
 The editor remains usable while that turn waits.
+
+## Server list and project disables
+
+In the interactive editor, a bare `/mcp` opens the server list when a console is
+available and at least one server row exists. The list shows configured servers
+in snapshot order with `name · state · short reason` rows and scope/tool-count
+descriptions. Config-disabled entries appear too; they explain
+`disabled in the <scope> mcp.json` and are never toggleable. A project-disabled
+entry shows `disabled for this project`. `/mcp status` always prints the text
+view, including reasons, safe detail, bounded warnings, and global notes. With
+no console, no manager, zero server rows, or `--no-mcp`, bare `/mcp` prints that
+text instead of opening a list.
+
+While the list is open, it owns the editor and pauses REPL/bridge input;
+background MCP setup continues. Up/Down move the selection, Page Up/Page Down
+scroll, Enter opens the selected row, and Esc backs out one level or returns to
+the editor. Paste input is ignored. Resize, suspend, interruption, and shutdown
+use the normal picker handling. A pending shutdown cancels the picker before a
+buffered Enter can confirm a choice. Too little space shows an enlarge notice. The
+list refreshes from immutable snapshots while idle, preserves selection by raw
+server name, clamps when a row disappears, and keeps notices in the context
+line. Warnings and global notes are bounded in the list; `/mcp status` prints
+the complete text diagnostics. With zero rows after a removal, the list keeps
+its Reload configuration and Back rows available.
+
+Top-level rows also include Reload configuration and Back actions. Enter on a
+server opens its action menu:
+
+- Enable for this project or Disable for this project, when config `enabled` is
+  not false. The applicable toggle is first; config `enabled:false` wins over
+  the project preference and removes this action.
+- Retry connection only for an eligible failed server. It retires that
+  connection and cached resolution immediately, schedules one background setup,
+  and can rerun the target's `!command`. It does not reread config files or
+  touch sibling servers. The picker passes the displayed epoch and requires the
+  server still be the same failed epoch; it refuses if the row recovered or was
+  replaced. Retrying does not wait for network or child cleanup. On refusal the
+  list refreshes and reports no action.
+- Tools when the catalog is nonempty. It shows a bounded list in catalog order:
+  at most 100 tools with exposure, plus the exact omitted count. Enter or Esc
+  returns to actions without invoking a tool. Raw identifiers appear only when
+  they are 1-128 byte ASCII letters, digits, dot, underscore, or hyphen;
+  otherwise a fixed placeholder preserves position and exposure. Tool policy is
+  not a promise that a colliding route is callable.
+- Remove, described below.
+- Back last.
+
+The server detail context shows definition and enabled-key scopes, project
+preference, discovered/exposed/deferred/hidden counts, safe error detail, and
+separate refresh/listener notes. A failed row gets a fixed class explanation;
+the detail adds only a small allowlist of fixed psi-authored config messages
+capped at 200 bytes on a UTF-8 boundary. Never included are URLs, header names
+or values, environment names or values, command lines, server text, stderr,
+SDK exceptions, numeric HTTP codes, or OAuth advice. Config warnings include
+validated server names with fixed labels and substitute fixed text for
+unchecked input. Global notes report disable-preference read failure, project
+presence, reload error with safe detail, next-request availability, `/mcp add`,
+and explicit reload guidance.
+
+### Two ways a server is disabled
+
+Config `enabled:false` is a hard off for every project. A user entry can set it,
+and a partial project overlay can set it on a user connection. The reason uses
+the last explicit `enabled` scope; if no entry set it, the scope is `unknown`.
+The panel never edits `enabled`. Change `mcp.json` and reload to change this
+hard off.
+
+Project disable is a user-local preference stored in
+`<agentDir>/mcp-disabled.json` as one JSON object mapping canonical absolute
+working directories to sorted arrays of case-sensitive server names. It is
+keyed by the exact canonical current working directory: worktrees and child
+directories are separate projects, and no ancestor entry is inherited. Path
+matching is exact except Windows case-insensitive comparison. The file never
+holds URLs, headers, environment values, or credentials. Missing files mean no
+preferences. A bad, unreadable, or non-regular file is reported with a fixed
+warning (`saved project disables were not applied: cannot read MCP disable
+preferences`) and is never overwritten; a fixed write error leaves the live
+route alone. Writes use an atomic temp-file replacement under a lock, refuse
+symlinked targets and invalid/duplicate/null data, bound reads and encoded data
+to 1 MiB, and prune empty project entries. Clearing an absent choice does not
+create or rewrite the file.
+
+Enabling or disabling writes the preference to disk first even if the live
+state already matches, then applies it to the same manager. On success the
+notice reports preference state (`disabled for this project` or `enabled for
+this project`), not connection readiness. If the manager is replaced or refuses
+after the disk write, the notice says `preference saved, not applied`; psi does
+not undo another writer's choice. A store error is fixed and leaves the live
+route unchanged. The preference is not re-read on ordinary reloads, draws, or
+provider requests. Another running psi session sees the file on its next
+manager creation or restart; a reload does not import another session's file
+change. Enabling schedules background setup only when current policy permits;
+otherwise it publishes a permission reason with no route. Disabling withdraws
+routes and diagnostics immediately.
+
+In the interactive status views, psi checks only whether an untrusted project's
+`.pi/mcp.json` exists and
+reports that presence without reading contents, names, interpolation, or
+launching a server. It distinguishes a skipped startup prompt from explicit
+denial and says to approve the project and restart psi. A stat error is not
+evidence of a server.
+
+### Named forms and reloads
+
+Named forms work where `/mcp` slash commands are dispatched; they do not need
+the panel or a console:
+
+- `/mcp status` always prints text, including safe detail, reasons, bounded
+  warnings and global notes, even with zero rows. `/mcp` with a console opens
+  the list; otherwise it prints the same text.
+- `/mcp enable <name>` and `/mcp disable <name>` write the project preference
+  and apply it. Names are case-sensitive; a leading hyphen is part of the name.
+  Config-off, unknown, missing/extra arguments, pending-edit, absent-manager,
+  and reserved-name refusals do not write or echo arbitrary input.
+- `/mcp reconnect <name>` explicitly retries an eligible active named server,
+  including a healthy one. It schedules one setup without rereading files,
+  resets that target's reconnect allowance and cached resolution, and warns
+  that a retry can rerun its `!command`. A refusal changes nothing. Reconnect
+  never runs automatically from a display tick.
+- `/mcp reconnect all` and the list's Reload configuration row call a full MCP
+  reload, reread both eligible scopes, and can rerun `!command` for eligible
+  servers; they report `scheduled`, not connected, and do not promise to
+  replace every healthy connection. In reconnect position `all` always means
+  full reload, even if a server is named `all`. Reserved names `status`, `add`,
+  `remove`, `enable`, `disable`, and `reconnect` cannot be named targets but
+  remain selectable rows in the panel. Pending edits refuse reconnect and
+  reload actions.
+- `/mcp add`, `/mcp remove`, and the panel's Add/Remove flows are user
+  management, not model capabilities. `--no-mcp` returns before config or
+  preference reads and starts no manager.
+
+Use `/reload` or `/mcp reconnect all` for manual file changes. Full reloads
+coalesce through the manager; `/mcp reconnect all` does not trigger the
+application-wide resource reload. Enabling a warm server reuses cached
+resolution; cold setup resolves its target. A successful reload starts a fresh
+reconnect allowance for its accepted config.
+
+### Remove a server
+
+The panel's Remove action removes the server name from the displayed `Source`
+scope, not the `enabled` scope. Its confirmation keeps `Remove <name>?` as the
+title, puts Remove first, and selects Cancel. The context shows the scope, says
+removal also attempts to clear this project's disable preference for the name,
+and warns that a same-name server in another scope can become active. If the
+full title, scope, and warning cannot fit, psi refuses confirmation and asks
+for a larger terminal; Enter rechecks after a resize. It never removes a target
+identified only by a clipped prefix. Before starting, psi rechecks the current
+manager, name, and known scope; stale or unknown-scope targets are refused.
+`/mcp remove` keeps its scope-first picker and shares the confirmation.
+
+After a successful config removal, best-effort preference cleanup clears only
+the captured working directory's name. Cleanup is a separate write, never a
+transaction: a cleanup failure reports a fixed warning first but does not undo
+the removal or claim it failed, and the accepted same-name fallback remains
+disabled for this project. Successful cleanup discards the live preference and
+can let a same-name fallback from the other scope start. A failed config edit
+runs no cleanup and no reload. During removal, the async edit result is settled
+by the list while it still owns input, so the completion or error notice appears
+in the list and the next action remains usable without closing it; Esc and
+shutdown still work, and further mutations/submenus are disabled while pending.
+If the list exits before the result arrives, the buffered result stays for the
+REPL and is not consumed by the panel. A stale-session or untrusted result saves
+disk state but reports `Saved, not activated` and leaves the current manager
+unchanged. Removal withdraws the matching source before reloading, so even a
+malformed reload does not restore or enable that definition.
 
 ## Security
 
@@ -392,9 +572,9 @@ reaping the launcher or closing the connection.
 - `codemode` tools are declared directly instead of becoming a script tool.
 - `deferred` tools and `tool_search` are not available.
 - `mcp_servers` prompt sections, resource tools, OAuth, and `mcp.log` are not
-  available. Server entries can be listed and checked with `psi mcp` or
-  `psi mcp list`, managed with `psi mcp add/remove` or the `/mcp` panel; these
-  are user actions, not model tools.
+  available. Use `psi mcp` or `psi mcp list` to check saved servers. Use
+  `psi mcp add/remove`, `/mcp add/remove`, or the interactive server list and
+  named forms to manage them. These are user actions, not model tools.
 - Startup never waits for servers. Pi waits up to 10 seconds for direct tools.
 - Duplicate JSON keys are strict errors instead of last-value-wins.
 - psi never replays an interrupted tool call. After an ambiguous side effect,
@@ -439,7 +619,7 @@ The tagged acceptance suite covers a mid-call crash, a handler that ignores
 cancellation, and a server that exits immediately after its complete reply.
 It checks cancellation, continued chat, durable error or success results,
 no replay during a gated reconnect, and process cleanup. This check polls
-`/mcp` for initial catalog readiness. It runs in `stress.yml`, not routine CI.
+`/mcp status` for initial catalog readiness. It runs in `stress.yml`, not routine CI.
 
 Run both checks against a built executable:
 

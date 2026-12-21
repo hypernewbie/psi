@@ -34,7 +34,7 @@ func TestMCPCommandStatusIsSnapshotOnly(t *testing.T) {
 	if _, err := r.handleMCPCommand("reconnect", &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "usage: /mcp [add|remove]") {
+	if !strings.Contains(out.String(), "usage: /mcp [status|add|remove|enable|disable|reconnect]") {
 		t.Fatalf("argument status = %q", out.String())
 	}
 	out.Reset()
@@ -67,12 +67,35 @@ func TestMCPSectionsSuppressedForCustomPrompt(t *testing.T) {
 
 func TestSessionReplacementOwnsFreshMCPManager(t *testing.T) {
 	r := testRuntime(t)
+	fixture := newMCPPanelHTTPFixture(t)
+	targetA := fixture.Endpoint("/target-a")
+	targetA2 := fixture.Endpoint("/target-a2")
+	siblingB := fixture.Endpoint("/sibling-b")
+	siblingB2 := fixture.Endpoint("/sibling-b2")
+	configPath := filepath.Join(r.agentDir, "mcp.json")
+	writeConfig := func(targetPath, siblingPath string) {
+		t.Helper()
+		writeAppFile(t, configPath, `{"mcpServers":{`+
+			fixture.ServerEntry("target", targetPath)+`,`+
+			fixture.ServerEntry("sibling", siblingPath)+`}}`)
+	}
+	writeConfig("/target-a", "/sibling-b")
 	r.mcpAccount = &mcpAccount{}
 	r.startMCP()
 	old := r.mcpManager()
 	if old == nil {
 		t.Fatal("startup manager missing")
 	}
+	targetA.WaitInitialize(t, 1)
+	siblingB.WaitInitialize(t, 1)
+	if err := newMCPDisabledStore(r.agentDir).set(r.store.Cwd(), "target", true); err != nil {
+		t.Fatal(err)
+	}
+
+	writeConfig("/target-a2", "/sibling-b")
+	r.reloadMCP()
+	targetA2.WaitInitialize(t, 1)
+
 	next, err := session.New(session.OpenOptions{Cwd: r.store.Cwd(), SessionDir: t.TempDir(), AgentDir: r.agentDir, Persist: true})
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +110,7 @@ func TestSessionReplacementOwnsFreshMCPManager(t *testing.T) {
 		t.Fatal("failed replacement changed the active manager")
 	}
 	next.Unlock()
+	writeConfig("/target-a2", "/sibling-b2")
 	if err := r.replace(next); err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +118,48 @@ func TestSessionReplacementOwnsFreshMCPManager(t *testing.T) {
 	if fresh == nil || fresh == old {
 		t.Fatal("committed replacement did not install a fresh manager")
 	}
+	siblingB2.WaitInitialize(t, 1)
+	if got := targetA2.initializes.Load(); got != 1 {
+		t.Fatalf("fresh manager initialized the disabled target: total %d, want 1", got)
+	}
+	freshSnapshot := fresh.Snapshot()
+	if freshSnapshot == nil {
+		t.Fatal("fresh manager has no snapshot")
+	}
+	var targetStatus *mcp.ServerStatus
+	for i := range freshSnapshot.Servers {
+		if freshSnapshot.Servers[i].Name == "target" {
+			targetStatus = &freshSnapshot.Servers[i]
+		}
+	}
+	if targetStatus == nil || targetStatus.State != "disabled" || !targetStatus.ProjectDisabled || !targetStatus.ConfigEnabled {
+		t.Fatalf("fresh manager target = %+v, want project-disabled", targetStatus)
+	}
+	if _, ok := freshSnapshot.Find("mcp__target__echo"); ok {
+		t.Fatal("fresh manager published a route for the disabled target")
+	}
+
+	independentCwd := t.TempDir()
+	independentChoices, err := newMCPDisabledStore(r.agentDir).list(independentCwd)
+	if err != nil || len(independentChoices) != 0 {
+		t.Fatalf("independent cwd inherited choices: %#v, err %v", independentChoices, err)
+	}
+	independent := mcp.NewManager(mcp.Options{Input: mcp.Input{UserPath: configPath, Cwd: independentCwd, ReadAvailable: true}, ProjectDisabled: independentChoices})
+	independent.Start()
+	targetA2.WaitInitialize(t, 2)
+	independentSnapshot := independent.Snapshot()
+	foundIndependent := false
+	for _, status := range independentSnapshot.Servers {
+		if status.Name == "target" && status.ConfigEnabled && !status.ProjectDisabled {
+			foundIndependent = true
+		}
+	}
+	if !foundIndependent {
+		t.Fatalf("independent cwd did not enable the target: %+v", independentSnapshot.Servers)
+	}
+	independent.Stop()
+	independent.Wait()
+
 	candidate := *r
 	r.adoptConfiguration(&candidate)
 	if r.mcpManager() != fresh {

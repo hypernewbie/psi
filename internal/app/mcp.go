@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,6 +105,26 @@ func newMCPInput(cwd, agentDir string, trust projectTrustDecision, allowProjectC
 // consent to activate a project MCP file added later.
 func (d projectTrustDecision) allowsMCP() bool { return d == projectTrusted }
 
+// mcpPreferenceReadWarning is fixed so file contents and paths never reach
+// diagnostics.
+const mcpPreferenceReadWarning = "saved project disables were not applied: cannot read MCP disable preferences"
+
+// newMCPManager creates a manager with this exact project's saved disables.
+// A bad read keeps the server definitions running without preferences and
+// retains a fixed warning until a later manager creation succeeds.
+func (r *runtime) newMCPManager() *mcp.Manager {
+	options := mcp.Options{Input: r.mcpInput(), Version: r.version}
+	store := newMCPDisabledStore(r.agentDir)
+	disabled, err := store.list(r.store.Cwd())
+	if err != nil {
+		r.mcpPreferenceWarning = mcpPreferenceReadWarning
+	} else {
+		r.mcpPreferenceWarning = ""
+		options.ProjectDisabled = disabled
+	}
+	return mcp.NewManager(options)
+}
+
 // startMCP begins background loading only after the session and trust policy
 // are resolved.
 func (r *runtime) startMCP() {
@@ -113,8 +135,7 @@ func (r *runtime) startMCP() {
 	if r.mcpAccount == nil {
 		r.mcpAccount = &mcpAccount{}
 	}
-	manager := mcp.NewManager(mcp.Options{Input: r.mcpInput(), Version: r.version})
-	r.mcpAccount.replace(manager)
+	r.mcpAccount.replace(r.newMCPManager())
 }
 
 // restartMCP drops the old manager and starts an empty one for the committed
@@ -127,7 +148,7 @@ func (r *runtime) restartMCP() {
 		r.mcpAccount.replace(nil)
 		return
 	}
-	r.mcpAccount.replace(mcp.NewManager(mcp.Options{Input: r.mcpInput(), Version: r.version}))
+	r.mcpAccount.replace(r.newMCPManager())
 }
 
 func (r *runtime) stopMCP() {
@@ -217,19 +238,81 @@ func (r *runtime) mcpSections(sections []config.PromptSection, toolsAtRequest []
 }
 
 func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
-	if arg != "" {
-		return r.runMCPPanel(arg, out)
-	}
-	print := func(s string) { fmt.Fprintln(out, terminal.Sanitize(s)) }
 	if r.options.NoMCP {
-		print("mcp: disabled by --no-mcp")
+		fmt.Fprintln(out, terminal.Sanitize("mcp: disabled by --no-mcp"))
 		return false, nil
+	}
+	parts := strings.Fields(arg)
+	if len(parts) > 0 {
+		switch parts[0] {
+		case "status":
+			if len(parts) != 1 {
+				fmt.Fprintln(out, mcpSlashUsage)
+				return false, nil
+			}
+			r.printMCPStatus(out)
+			return false, nil
+		case "add", "remove":
+			if len(parts) != 1 {
+				fmt.Fprintln(out, mcpSlashUsage)
+				return false, nil
+			}
+			quit, err := r.runMCPPanel(parts[0], out)
+			if errors.Is(err, errTerminalShutdown) {
+				return true, nil
+			}
+			return quit, err
+		case "enable", "disable":
+			if len(parts) != 2 {
+				fmt.Fprintln(out, mcpSlashUsage)
+				return false, nil
+			}
+			if mcpReservedTargetName(parts[1]) {
+				fmt.Fprintln(out, "MCP server name is reserved for an /mcp subcommand.")
+				return false, nil
+			}
+			notice := r.setMCPProjectDisabled(parts[1], parts[0] == "disable")
+			fmt.Fprintln(out, terminal.Sanitize(notice))
+			return false, nil
+		case "reconnect":
+			if len(parts) != 2 {
+				fmt.Fprintln(out, mcpSlashUsage)
+				return false, nil
+			}
+			if parts[1] == "all" {
+				fmt.Fprintln(out, terminal.Sanitize(r.reconnectMCPAll()))
+				return false, nil
+			}
+			if mcpReservedTargetName(parts[1]) {
+				fmt.Fprintln(out, "MCP server name is reserved for an /mcp subcommand.")
+				return false, nil
+			}
+			fmt.Fprintln(out, terminal.Sanitize(r.reconnectMCPTarget(parts[1])))
+			return false, nil
+		default:
+			fmt.Fprintln(out, mcpSlashUsage)
+			return false, nil
+		}
 	}
 	manager := r.mcpManager()
-	if manager == nil {
-		print("mcp: not started")
+	var snapshot *mcp.Snapshot
+	if manager != nil {
+		snapshot = manager.Snapshot()
+	}
+	consoleAvailable := r.lifecycle != nil && r.lifecycle.console != nil
+	if !consoleAvailable || manager == nil || snapshot == nil || len(snapshot.Servers) == 0 {
+		r.printMCPStatus(out)
 		return false, nil
 	}
-	printMCPStatus(print, r.mcpInput(), manager.Snapshot())
+	if r.mcpEditPending {
+		fmt.Fprintln(out, mcpPendingEditNotice)
+		return false, nil
+	}
+	if err := r.runMCPListPanel(out); err != nil {
+		if errors.Is(err, errTerminalShutdown) {
+			return true, nil
+		}
+		return false, err
+	}
 	return false, nil
 }

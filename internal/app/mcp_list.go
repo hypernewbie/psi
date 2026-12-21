@@ -17,7 +17,7 @@ import (
 // shorter configured timeout still applies.
 const mcpCheckSetupBudget = 30 * time.Second
 
-func printMCPStatus(print func(string), input mcp.Input, snapshot *mcp.Snapshot) {
+func printMCPList(print func(string), input mcp.Input, snapshot *mcp.Snapshot) {
 	rows, warnings, err := mcp.DisplayRows(input, snapshot)
 	if err != nil {
 		print("mcp: configuration error (" + mcp.ErrorClass(err) + ")")
@@ -48,6 +48,9 @@ func printMCPStatus(print func(string), input mcp.Input, snapshot *mcp.Snapshot)
 			line += " [notifications unavailable]"
 		}
 		print(line)
+		if row.State == "disabled" {
+			print("    reason: " + mcpServerReason(row))
+		}
 	}
 	for _, warning := range warnings {
 		print("mcp: " + warning)
@@ -90,7 +93,16 @@ func runMCPListCLIContext(ctx context.Context, cwd, agentDir, version string, ou
 	if writeErr != nil {
 		return writeErr
 	}
-	manager := mcp.NewManager(mcp.Options{Input: input, Version: version, SetupBudget: mcpCheckSetupBudget})
+	disabled, err := newMCPDisabledStore(agentDir).list(cwd)
+	if err != nil {
+		print("mcp: " + mcpPreferenceReadWarning)
+		if writeErr != nil {
+			return writeErr
+		}
+	}
+	manager := mcp.NewManager(mcp.Options{
+		Input: input, Version: version, SetupBudget: mcpCheckSetupBudget, ProjectDisabled: disabled,
+	})
 	manager.Start()
 	snapshot, settled := manager.WaitSettled(ctx)
 	manager.Stop()
@@ -101,6 +113,6 @@ func runMCPListCLIContext(ctx context.Context, cwd, agentDir, version string, ou
 	if snapshot.ReloadError != "" {
 		return fmt.Errorf("mcp: configuration error (%s)", snapshot.ReloadError)
 	}
-	printMCPStatus(print, input, snapshot)
+	printMCPList(print, input, snapshot)
 	return writeErr
 }

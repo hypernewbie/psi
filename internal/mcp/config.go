@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
 
@@ -78,6 +79,13 @@ type Server struct {
 	ToolRules   []ExposureRule
 	// Source records where the effective connection definition came from.
 	Source string
+	// EnabledSource records the scope of the last explicit enabled key, or
+	// empty when neither entry set it. It stays separate from Source because
+	// a project overlay can disable a user definition.
+	EnabledSource string
+	// ProjectDisabled is the user-local preference for this exact project.
+	// It is not part of the connection definition.
+	ProjectDisabled bool
 	// EnvSource and HeaderSource record per-key provenance ("user" or "project").
 	EnvSource    map[string]string
 	HeaderSource map[string]string
@@ -345,6 +353,8 @@ type rawServer struct {
 	fields map[string]*jsonValue
 	order  []string
 	dup    bool
+	// enabledSource is the scope of the last entry that set enabled.
+	enabledSource string
 }
 
 type jsonKind byte
@@ -378,7 +388,7 @@ type jsonValue struct {
 func parseServers(data []byte, source string) ([]rawServer, []string, error) {
 	root, err := parseJSON(data)
 	if err != nil {
-		return nil, nil, configErr("json", "malformed mcp.json: %v", err)
+		return nil, nil, configErr("json", "malformed mcp.json")
 	}
 	if root.kind != jsonObject {
 		return nil, nil, configErr("json", "mcp.json root must be an object")
@@ -409,15 +419,132 @@ func parseServers(data []byte, source string) ([]rawServer, []string, error) {
 	for _, member := range serversValue.members {
 		entry, entryErr := parseServerEntry(member.key, member.value, source)
 		if entryErr != nil {
-			warnings = append(warnings, fmt.Sprintf("mcp server %q: %s", member.key, entryErr.Error()))
+			warnings = append(warnings, fmt.Sprintf("%s: %s", mcpServerLabel(member.key), safeMCPConfigMessage(entryErr)))
 			continue
 		}
 		if entry.has("autoEnableCodemode") {
-			warnings = append(warnings, fmt.Sprintf("mcp server %q: autoEnableCodemode is ignored in this MVP", member.key))
+			warnings = append(warnings, fmt.Sprintf("%s: autoEnableCodemode is ignored in this MVP", mcpServerLabel(member.key)))
 		}
 		entries = append(entries, *entry)
 	}
 	return entries, warnings, nil
+}
+
+// mcpServerLabel names a server only when its name uses the validated MCP
+// grammar. Unvalidated input becomes a fixed label.
+func mcpServerLabel(name string) string {
+	if serverNamePattern.MatchString(name) {
+		return fmt.Sprintf("mcp server %q", name)
+	}
+	return "mcp server entry"
+}
+
+// safeMCPConfigMessage forwards only exact psi-authored messages that never
+// interpolate untrusted config values. Everything else gets a fixed message.
+func safeMCPConfigMessage(err error) string {
+	var ce *ConfigError
+	if errors.As(err, &ce) && safeMCPConfigMessages[ce.Message] {
+		return ce.Message
+	}
+	var le *limitError
+	if errors.As(err, &le) {
+		return "value exceeds the configured limit"
+	}
+	return "invalid MCP server definition"
+}
+
+// maxMCPConfigDetailBytes caps a safe failure detail.
+const maxMCPConfigDetailBytes = 200
+
+// safeMCPConfigDetail returns an exact allowlisted fixed ConfigError message
+// for status detail, or empty when the error text is not one of them. Longer
+// messages are cut at a UTF-8 rune boundary.
+func safeMCPConfigDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ce *ConfigError
+	if !errors.As(err, &ce) || !safeMCPConfigMessages[ce.Message] {
+		return ""
+	}
+	message := ce.Message
+	if len(message) <= maxMCPConfigDetailBytes {
+		return message
+	}
+	cut := maxMCPConfigDetailBytes
+	for cut > 0 && !utf8.RuneStart(message[cut]) {
+		cut--
+	}
+	return message[:cut]
+}
+
+var safeMCPConfigMessages = buildSafeMCPConfigMessages()
+
+func buildSafeMCPConfigMessages() map[string]bool {
+	messages := []string{
+		"OAuth and auth are not supported",
+		"type must be a string",
+		"legacy SSE transport is not supported",
+		"unsupported transport type",
+		"command must be a non-empty string",
+		"url must be a non-empty string",
+		"entry must not define both command and url",
+		"entry needs command or url",
+		"stdio entry needs command",
+		"http entry needs url",
+		"MCP url must be an absolute http or https URL",
+		"MCP url must use http or https",
+		"MCP url port must be between 1 and 65535",
+		"MCP url must not contain user information",
+		"MCP url must not contain a fragment",
+		"args must be an array of strings",
+		"cwd must be a string",
+		"env must be an object with unique string values",
+		"headers must be an object with unique string values",
+		"invalid header name",
+		"header contains an invalid value",
+		"header is reserved by the MCP transport",
+		"duplicate header name",
+		"enabled must be a boolean",
+		"description must be a string",
+		"timeout must be a positive number of seconds",
+		"timeout must be a positive finite number of seconds",
+		"timeout is too small",
+		"timeout is too large for the hard deadline",
+		"exposure must be a string",
+		"unsupported exposure",
+		"toolExposure must be an object with unique exposure values",
+		"entry must be an object",
+		"entry has duplicate fields",
+		"server name must match ^[A-Za-z0-9_-]+$",
+		"project override may set only enabled, exposure, and toolExposure",
+		"malformed mcp.json",
+		"mcp.json root must be an object",
+		"mcp.json has duplicate root keys",
+		"mcpServers must be an object",
+		"mcpServers has duplicate server names",
+		"input schema must be a JSON object",
+		"empty tools/list result",
+		"tool declaration could not be encoded",
+		"server returned duplicate tool",
+		"server produced a tool name collision",
+		"tools/list repeated a cursor",
+		"MCP server is no longer permitted",
+		"server selected an unsupported protocol version",
+		"project command interpolation is disabled; set mcp.allowProjectCommands in user settings",
+		"empty interpolation command",
+		"cannot start interpolation command",
+		"interpolation command output pipes stayed open",
+		"interpolation command failed",
+	}
+	allow := make(map[string]bool, len(messages)+len(knownServerFields))
+	for _, message := range messages {
+		allow[message] = true
+	}
+	for field := range knownServerFields {
+		allow[field+" must not be null"] = true
+	}
+	return allow
 }
 
 func parseJSON(data []byte) (*jsonValue, error) {
@@ -516,6 +643,9 @@ func parseServerEntry(name string, value *jsonValue, source string) (*rawServer,
 		entry.fields[member.key] = member.value
 		entry.order = append(entry.order, member.key)
 	}
+	if entry.fields["enabled"] != nil {
+		entry.enabledSource = source
+	}
 	return entry, nil
 }
 
@@ -551,7 +681,7 @@ func parseExposure(value string) (Exposure, error) {
 	case "hidden":
 		return ExposureHidden, nil
 	default:
-		return "", configErr("config", "unsupported exposure %q", value)
+		return "", configErr("config", "unsupported exposure")
 	}
 }
 
@@ -669,11 +799,11 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 				return Server{}, configErr("config", "invalid header name")
 			}
 			if !validHeaderValue(member.value.str) {
-				return Server{}, configErr("config", "header %q contains an invalid value", member.key)
+				return Server{}, configErr("config", "header contains an invalid value")
 			}
 			lower := strings.ToLower(member.key)
 			if reservedHeaders[lower] {
-				return Server{}, configErr("config", "header %q is reserved by the MCP transport", member.key)
+				return Server{}, configErr("config", "header is reserved by the MCP transport")
 			}
 			if headerNames[lower] {
 				return Server{}, configErr("config", "duplicate header name")
@@ -688,6 +818,7 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 			return Server{}, configErr("config", "enabled must be a boolean")
 		}
 		server.Enabled = value.boolean
+		server.EnabledSource = raw.enabledSource
 	}
 	if value := raw.fields["description"]; value != nil {
 		if value.kind != jsonString {
@@ -782,11 +913,11 @@ func mergeServers(user, project []rawServer, userWarnings, projectWarnings []str
 		base, exists := index[raw.name]
 		if isPartialEntry(&raw) {
 			if !exists {
-				warnings = append(warnings, fmt.Sprintf("mcp server %q: project override has no user base", raw.name))
+				warnings = append(warnings, fmt.Sprintf("%s: project override has no user base", mcpServerLabel(raw.name)))
 				continue
 			}
 			if err := applyPartialOverride(&merged[base], raw); err != nil {
-				warnings = append(warnings, fmt.Sprintf("mcp server %q: %s", raw.name, err.Error()))
+				warnings = append(warnings, fmt.Sprintf("%s: %s", mcpServerLabel(raw.name), safeMCPConfigMessage(err)))
 			}
 			continue
 		}
@@ -813,6 +944,9 @@ func applyPartialOverride(base *rawServer, override rawServer) error {
 	}
 	for _, key := range override.order {
 		base.fields[key] = override.fields[key]
+		if key == "enabled" {
+			base.enabledSource = override.source
+		}
 		if !containsString(base.order, key) {
 			base.order = append(base.order, key)
 		}
@@ -839,14 +973,18 @@ func resolveNamespaces(entries []rawServer) ([]Server, []string) {
 	for _, raw := range entries {
 		server, err := parseTransportEntry(&raw)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("mcp server %q: %s", raw.name, err.Error()))
+			warnings = append(warnings, fmt.Sprintf("%s: %s", mcpServerLabel(raw.name), safeMCPConfigMessage(err)))
 			continue
 		}
 		// A full project replacement already validated above; validate again
 		// for user entries and partial results.
 		namespace := serverNamespace(server.Name)
 		if owner, ok := owners[namespace]; ok && owner != server.Name {
-			warnings = append(warnings, fmt.Sprintf("mcp server %q: namespace conflicts with %q", server.Name, owner))
+			if serverNamePattern.MatchString(server.Name) && serverNamePattern.MatchString(owner) {
+				warnings = append(warnings, fmt.Sprintf("mcp server %q: namespace conflicts with %q", server.Name, owner))
+			} else {
+				warnings = append(warnings, "mcp server namespace conflict")
+			}
 			continue
 		}
 		owners[namespace] = server.Name
