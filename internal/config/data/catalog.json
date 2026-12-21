@@ -958,36 +958,6 @@
   ],
   "groq": [
     {
-      "id": "llama-3.1-8b-instant",
-      "api": "openai-completions",
-      "baseUrl": "https://api.groq.com/openai/v1",
-      "name": "Llama 3.1 8B",
-      "contextWindow": 131072,
-      "maxTokens": 131072,
-      "reasoning": false,
-      "input": [
-        "text"
-      ],
-      "compat": {
-        "supportsStrictMode": false
-      }
-    },
-    {
-      "id": "llama-3.3-70b-versatile",
-      "api": "openai-completions",
-      "baseUrl": "https://api.groq.com/openai/v1",
-      "name": "Llama 3.3 70B",
-      "contextWindow": 131072,
-      "maxTokens": 32768,
-      "reasoning": false,
-      "input": [
-        "text"
-      ],
-      "compat": {
-        "supportsStrictMode": false
-      }
-    },
-    {
       "id": "openai/gpt-oss-120b",
       "api": "openai-completions",
       "baseUrl": "https://api.groq.com/openai/v1",
@@ -3493,7 +3463,7 @@
       ],
       "thinkingLevelMap": {
         "high": "high",
-        "low": null,
+        "low": "low",
         "max": "max",
         "medium": null,
         "minimal": null
@@ -3534,6 +3504,33 @@
       "api": "openai-completions",
       "baseUrl": "https://opencode.ai/inference/go/openai/v1",
       "name": "GLM-5.3",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "reasoning": true,
+      "input": [
+        "text"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "maxTokensField": "max_tokens",
+        "supportsDeveloperRole": false,
+        "supportsStore": false,
+        "supportsStrictMode": true
+      }
+    },
+    {
+      "id": "glm-5.3-fast",
+      "api": "openai-completions",
+      "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+      "name": "GLM-5.3 Fast",
       "contextWindow": 1000000,
       "maxTokens": 131072,
       "reasoning": true,
@@ -3800,6 +3797,36 @@
       "api": "openai-completions",
       "baseUrl": "https://opencode.ai/inference/go/openai/v1",
       "name": "Kimi K3.1 Pro",
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "maxTokensField": "max_tokens",
+        "supportsDeveloperRole": false,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoToolAdditions": true,
+        "supportsStore": false,
+        "supportsStrictMode": true
+      }
+    },
+    {
+      "id": "kimi-k3.1-pro-fast",
+      "api": "openai-completions",
+      "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+      "name": "Kimi K3.1 Pro Fast",
       "contextWindow": 1048576,
       "maxTokens": 1048576,
       "reasoning": true,
@@ -4193,7 +4220,7 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Amazon Ergo",
-      "contextWindow": 1048576,
+      "contextWindow": 1048568,
       "maxTokens": 131072,
       "reasoning": true,
       "input": [
@@ -5291,7 +5318,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "DeepSeek: DeepSeek V4.1 Flash 1017",
       "contextWindow": 1048576,
-      "maxTokens": 943718,
+      "maxTokens": 393216,
       "reasoning": true,
       "input": [
         "text",
@@ -5378,7 +5405,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
       "contextWindow": 1048576,
-      "maxTokens": 393216,
+      "maxTokens": 943718,
       "reasoning": true,
       "input": [
         "text",
@@ -5407,7 +5434,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "DeepSeek: DeepSeek V4.1 Flash 1214 (batch)",
       "contextWindow": 1048576,
-      "maxTokens": 384000,
+      "maxTokens": 943718,
       "reasoning": true,
       "input": [
         "text",
@@ -6491,7 +6518,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Google: Gemma 3 27B",
       "contextWindow": 131072,
-      "maxTokens": 117964,
+      "maxTokens": 16384,
       "reasoning": false,
       "input": [
         "text",
@@ -6957,6 +6984,34 @@
         "max": "max",
         "medium": "medium",
         "minimal": "minimal",
+        "off": null,
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
+      "id": "meta/muse-glimmer-1.5",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Meta: Muse Glimmer 1.5",
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": null,
+        "medium": "medium",
+        "minimal": null,
         "off": null,
         "xhigh": "xhigh"
       },
@@ -7813,7 +7868,7 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "MoonshotAI: Kimi K3.1 Pro",
-      "contextWindow": 770000,
+      "contextWindow": 1048576,
       "maxTokens": 131072,
       "reasoning": true,
       "input": [
@@ -8081,7 +8136,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "NVIDIA: Nemotron 3.5 Lightning",
       "contextWindow": 262144,
-      "maxTokens": 65536,
+      "maxTokens": 235929,
       "reasoning": true,
       "input": [
         "text"
@@ -10787,7 +10842,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Qwen: Qwen3 235B A22B Instruct 2507",
       "contextWindow": 262144,
-      "maxTokens": 16384,
+      "maxTokens": 235929,
       "reasoning": false,
       "input": [
         "text"
@@ -11603,6 +11658,34 @@
       }
     },
     {
+      "id": "qwen/qwen4-35b-a3b:batch",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Qwen: Qwen4 35B A3B (batch)",
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": null,
+        "medium": null,
+        "minimal": null,
+        "off": "none",
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
       "id": "qwen/qwen4-35b-a3b:tee",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -11952,8 +12035,8 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "StepFun: Step 5",
-      "contextWindow": 1048576,
-      "maxTokens": 943718,
+      "contextWindow": 1000000,
+      "maxTokens": 64000,
       "reasoning": true,
       "input": [
         "text",
@@ -12113,6 +12196,34 @@
       "name": "Thinking Machines: Inkling 2 Small",
       "contextWindow": 1048576,
       "maxTokens": 943718,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": "minimal",
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
+      "id": "thinkingmachines/inkling-2-small:tee",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Thinking Machines: Inkling 2 Small (TEE)",
+      "contextWindow": 524288,
+      "maxTokens": 471859,
       "reasoning": true,
       "input": [
         "text",
@@ -12695,8 +12806,8 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Z.ai: GLM 5.1",
-      "contextWindow": 202752,
-      "maxTokens": 65535,
+      "contextWindow": 200000,
+      "maxTokens": 128000,
       "reasoning": true,
       "input": [
         "text"
@@ -13002,6 +13113,33 @@
       }
     },
     {
+      "id": "z-ai/glm-5.3:tee",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Z.ai: GLM 5.3 (TEE)",
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
+      "reasoning": true,
+      "input": [
+        "text"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
       "id": "z-ai/glm-5.4",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -13054,7 +13192,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "DeepSeek: DeepSeek Flash Latest",
       "contextWindow": 1048576,
-      "maxTokens": 393216,
+      "maxTokens": 943718,
       "reasoning": true,
       "input": [
         "text",
@@ -13360,8 +13498,8 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "MoonshotAI: Kimi Pro Latest",
-      "contextWindow": 770000,
-      "maxTokens": 693000,
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
       "reasoning": true,
       "input": [
         "text",
@@ -13661,6 +13799,33 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Z.ai: GLM Latest (free)",
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
+      "reasoning": true,
+      "input": [
+        "text"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
+      "id": "~z-ai/glm-latest:tee",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Z.ai: GLM Latest (TEE)",
       "contextWindow": 1048576,
       "maxTokens": 943718,
       "reasoning": true,
