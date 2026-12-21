@@ -56,6 +56,9 @@ type Options struct {
 	// `psi mcp list` health check sets it so a slow server cannot hold the
 	// command indefinitely.
 	SetupBudget time.Duration
+	// ProjectDisabled lists server names disabled by this project's user-local
+	// preference. NewManager copies the map.
+	ProjectDisabled map[string]bool
 	// roots optionally supplies test-only trusted roots; production uses system roots.
 	roots *x509.CertPool
 	// now and sleep are test seams for retry policy. Production leaves them nil.
@@ -65,16 +68,21 @@ type Options struct {
 
 // ServerStatus is the safe status shown by /mcp.
 type ServerStatus struct {
-	Name string
-	// Source is the scope that supplied the effective connection definition:
-	// "user" or "project".
-	Source         string
+	Name           string
 	Transport      string
 	State          string
 	Discovered     int
 	Exposed        int
+	Deferred       int
+	Hidden         int
 	ErrorClass     string
+	ErrorDetail    string
 	RefreshWarning string
+	// Source identifies the scope of the effective definition: user or project.
+	Source          string
+	EnabledSource   string
+	ConfigEnabled   bool
+	ProjectDisabled bool
 	// NotificationsUnavailable reports a standalone listener that the server
 	// rejected or answered with a non-SSE response.
 	NotificationsUnavailable bool
@@ -85,10 +93,13 @@ type ServerStatus struct {
 const StateUntrusted = "untrusted"
 
 func (s *Server) status(state string) ServerStatus {
-	if !s.Enabled && state != StateUntrusted {
+	if !serverActive(*s) && state != StateUntrusted {
 		state = serverStateDisabled
 	}
-	return ServerStatus{Name: s.Name, Source: s.Source, Transport: string(s.Transport), State: state}
+	return ServerStatus{
+		Name: s.Name, Source: s.Source, Transport: string(s.Transport), State: state,
+		ConfigEnabled: s.Enabled, EnabledSource: s.EnabledSource, ProjectDisabled: s.ProjectDisabled,
+	}
 }
 
 // Snapshot is an immutable per-request view of declarations and routes.
@@ -100,8 +111,27 @@ type Snapshot struct {
 	Servers      []ServerStatus
 	Tools        []Tool
 	ReloadError  string
+	ReloadDetail string
 	Warnings     []string
 }
+
+// ToolSummary is one raw tool entry for a bounded server detail view.
+type ToolSummary struct {
+	Name     string
+	Exposure Exposure
+}
+
+// ServerDetail carries one server's published status with a bounded catalog
+// prefix for the server action menu. It is never stored in a snapshot.
+type ServerDetail struct {
+	Status    ServerStatus
+	Tools     []ToolSummary
+	Remaining int
+	Epoch     uint64
+	CanRetry  bool
+}
+
+const maxServerDetailTools = 100
 
 // Find returns the declared route for a model tool name.
 func (s *Snapshot) Find(name string) (Tool, bool) {
@@ -141,6 +171,7 @@ type serverState struct {
 	resolvedValid       bool
 	reconnects          int
 	refreshWarning      string
+	errDetail           string
 	listenerUnavailable bool
 }
 
@@ -239,12 +270,15 @@ type Manager struct {
 	// has dequeued it. An edit still supplies the newest input.
 	fullReloadPending bool
 	reloadErr         string
+	reloadDetail      string
 	warnings          []string
 	input             Input
-	started           bool
-	stopped           bool
-	configLoaded      bool
-	stopOnce          sync.Once
+	// projectDisabled is manager-owned and read only under mu.
+	projectDisabled map[string]bool
+	started         bool
+	stopped         bool
+	configLoaded    bool
+	stopOnce        sync.Once
 
 	snapshot       atomic.Pointer[Snapshot]
 	snapshotChange chan struct{}
@@ -260,16 +294,21 @@ type Manager struct {
 func NewManager(opts Options) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
-		opts:           opts,
-		ctx:            ctx,
-		cancel:         cancel,
-		servers:        map[string]*serverState{},
-		input:          opts.Input,
-		snapshotChange: make(chan struct{}, 1),
-		reloads:        make(chan reloadRequest, 1),
-		setupSlot:      make(chan struct{}, maxSetupWorkers),
-		callSlot:       make(chan struct{}, maxCallsPerManager),
+		opts:            opts,
+		ctx:             ctx,
+		cancel:          cancel,
+		servers:         map[string]*serverState{},
+		input:           opts.Input,
+		projectDisabled: make(map[string]bool, len(opts.ProjectDisabled)),
+		snapshotChange:  make(chan struct{}, 1),
+		reloads:         make(chan reloadRequest, 1),
+		setupSlot:       make(chan struct{}, maxSetupWorkers),
+		callSlot:        make(chan struct{}, maxCallsPerManager),
 	}
+	for name, disabled := range opts.ProjectDisabled {
+		m.projectDisabled[name] = disabled
+	}
+	m.opts.ProjectDisabled = nil
 	m.snapshot.Store(&Snapshot{})
 	m.idle = sync.NewCond(&m.mu)
 	if m.opts.now == nil {
@@ -332,14 +371,19 @@ func (m *Manager) ReloadManagement(input Input) {
 
 // ReloadAfterRemoval retires the removed definition before reading either scope.
 // A malformed sibling file must not keep that definition alive. A valid reload
-// can still discover a same-name definition from the other scope.
-func (m *Manager) ReloadAfterRemoval(input Input, scope, name string) {
+// can still discover a same-name definition from the other scope. The live
+// preference is discarded only when disk cleanup succeeded; a differing live
+// source is left for the accepted config to reconcile.
+func (m *Manager) ReloadAfterRemoval(input Input, scope, name string, preferenceCleared bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
 		return
 	}
 	m.input = input
+	if preferenceCleared {
+		delete(m.projectDisabled, name)
+	}
 	if state := m.servers[name]; state != nil && state.cfg.Source == scope {
 		m.withdrawLocked(state, "")
 		delete(m.servers, name)
@@ -373,9 +417,11 @@ func (m *Manager) applyReload(req reloadRequest) {
 	m.fullReloadPending = false
 	if err != nil {
 		m.reloadErr = ErrorClass(err)
+		m.reloadDetail = safeMCPConfigDetail(err)
 		m.applyPolicyLossLocked(req.input)
 	} else {
 		m.reloadErr = ""
+		m.reloadDetail = ""
 		m.warnings = append(m.warnings[:0], cfg.Warnings...)
 		m.acceptConfigLockedMode(cfg, req.input, resolutions, req.management)
 	}
@@ -391,15 +437,17 @@ func (m *Manager) prepareReloadResolutions(cfg *Config, input Input) map[string]
 	m.mu.Lock()
 	previous := make(map[string]Server, len(cfg.Servers))
 	for _, server := range cfg.Servers {
-		if state := m.servers[server.Name]; state != nil {
-			previous[server.Name] = state.cfg
+		state := m.servers[server.Name]
+		if state == nil || !serverActive(state.cfg) || !server.Enabled || m.projectDisabled[server.Name] {
+			continue
 		}
+		previous[server.Name] = state.cfg
 	}
 	m.mu.Unlock()
 	resolutions := make(map[string]reloadResolution)
 	for _, server := range cfg.Servers {
 		old, ok := previous[server.Name]
-		if !ok || !old.Enabled || !server.Enabled || !sameConnectionConfig(old, server) {
+		if !ok || !sameConnectionConfig(old, server) {
 			continue
 		}
 		if serverUsesCommand(server) || !serverNeedsInterpolation(server) {
@@ -457,23 +505,36 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 	newServers := make(map[string]*serverState, len(cfg.Servers))
 	newOrder := make([]string, 0, len(cfg.Servers))
 	for _, server := range cfg.Servers {
+		// Apply the current preference before any branch so a disabled entry
+		// never inherits a connection, catalog or setup.
+		server.ProjectDisabled = m.projectDisabled[server.Name]
 		newOrder = append(newOrder, server.Name)
 		old := m.servers[server.Name]
 		if old == nil {
 			state := &serverState{cfg: server, status: serverStateConnecting, epoch: m.nextEpochLocked()}
+			if !serverActive(server) {
+				state.status = serverStateDisabled
+			}
 			newServers[server.Name] = state
 			continue
 		}
-		if !server.Enabled {
+		if !serverActive(server) {
+			previous := old.cfg
 			m.withdrawLocked(old, "")
 			old.cfg = server
-			old.resolved = Server{}
-			old.resolvedValid = false
 			old.reconnects = 0
 			old.status = serverStateDisabled
 			old.errClass = ""
+			old.errDetail = ""
 			old.refreshWarning = ""
 			old.listenerUnavailable = false
+			// Keep a warm resolution across an unrelated management edit, but
+			// discard it after a full reload, a changed definition or
+			// enabledness, or a policy that no longer permits the server.
+			if !management || !sameConnectionConfig(previous, server) || previous.Enabled != server.Enabled || !policyAllowsInput(input, server) {
+				old.resolved = Server{}
+				old.resolvedValid = false
+			}
 			newServers[server.Name] = old
 			continue
 		}
@@ -489,6 +550,7 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 			old.resolvedValid = false
 			old.status = serverStateConnecting
 			old.errClass = ""
+			old.errDetail = ""
 			old.refreshWarning = ""
 			old.listenerUnavailable = false
 			newServers[server.Name] = old
@@ -503,6 +565,7 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 				old.resolved = Server{}
 				old.status = serverStateFailed
 				old.errClass = ErrorClass(resolution.err)
+				old.errDetail = safeMCPConfigDetail(resolution.err)
 				old.refreshWarning = ""
 				old.listenerUnavailable = false
 				newServers[server.Name] = old
@@ -517,6 +580,7 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 				old.resolvedValid = true
 				old.status = serverStateConnecting
 				old.errClass = ""
+				old.errDetail = ""
 				old.refreshWarning = ""
 				old.listenerUnavailable = false
 				newServers[server.Name] = old
@@ -536,6 +600,7 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 		}
 		if old.status == serverStateDisabled {
 			old.status = serverStateConnecting
+			old.errDetail = ""
 		}
 		newServers[server.Name] = old
 	}
@@ -549,11 +614,15 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 	m.order = newOrder
 	for _, name := range m.order {
 		state := m.servers[name]
-		if state.conn == nil && state.cfg.Enabled && state.status == serverStateConnecting && !state.setupActive {
+		if state.conn == nil && serverActive(state.cfg) && state.status == serverStateConnecting && !state.setupActive {
 			m.scheduleSetupLocked(state)
 		}
 	}
 }
+
+// serverActive reports whether config and the project preference both allow
+// the server to run. Policy checks stay separate.
+func serverActive(server Server) bool { return server.Enabled && !server.ProjectDisabled }
 
 func serverUsesCommand(server Server) bool {
 	for _, value := range server.Env {
@@ -620,12 +689,10 @@ func (m *Manager) scheduleSetupLocked(state *serverState) {
 
 func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Context) {
 	m.mu.Lock()
-	input := m.input
-	server := state.cfg
+	input, server, allowed := m.setupGateLocked(state, epoch)
 	resolved, resolvedValid := state.resolved, state.resolvedValid
 	m.mu.Unlock()
-	if !policyAllowsInput(input, server) {
-		m.setupFailed(state, epoch, configErr("permission", "MCP server is no longer permitted"))
+	if !allowed {
 		return
 	}
 	ctx, cancel := setupContext(parent, server.Timeout, m.opts.SetupBudget)
@@ -638,15 +705,23 @@ func (m *Manager) runSetup(state *serverState, epoch uint64, parent context.Cont
 			return
 		}
 		m.mu.Lock()
-		if m.servers[state.cfg.Name] == state && state.epoch == epoch {
+		_, _, stillCurrent := m.setupGateLocked(state, epoch)
+		if stillCurrent {
 			state.resolved = resolved
 			state.resolvedValid = true
 		}
 		m.mu.Unlock()
+		if !stillCurrent {
+			return
+		}
 	}
 	var conn *connection
 	var err error
 	for attempt := 0; attempt < maxDiscoveryTries; attempt++ {
+		input, ok := m.setupGate(state, epoch)
+		if !ok {
+			return
+		}
 		_, conn, err = m.connect(ctx, state, epoch, resolved, input)
 		if err == nil {
 			break
@@ -667,6 +742,27 @@ func setupContext(parent context.Context, configuredTimeout, setupBudget time.Du
 		configuredTimeout = setupBudget
 	}
 	return context.WithTimeout(parent, configuredTimeout)
+}
+
+// setupGateLocked permits work only for the current active epoch. If its
+// policy now denies setup, it withdraws the target and publishes the reason.
+func (m *Manager) setupGateLocked(state *serverState, epoch uint64) (Input, Server, bool) {
+	if m.stopped || m.servers[state.cfg.Name] != state || state.epoch != epoch || !serverActive(state.cfg) {
+		return Input{}, Server{}, false
+	}
+	if !policyAllowsInput(m.input, state.cfg) {
+		m.withdrawLocked(state, "permission")
+		m.publishLocked()
+		return Input{}, Server{}, false
+	}
+	return m.input, state.cfg, true
+}
+
+func (m *Manager) setupGate(state *serverState, epoch uint64) (Input, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	input, _, allowed := m.setupGateLocked(state, epoch)
+	return input, allowed
 }
 
 func (m *Manager) waitDiscoveryRetry(ctx context.Context, conn *connection, attempt int, err error) bool {
@@ -884,7 +980,7 @@ func (m *Manager) policyAllows(server Server) bool {
 
 func (m *Manager) publishConnection(setupCtx context.Context, state *serverState, epoch uint64, conn *connection) {
 	m.mu.Lock()
-	if m.stopped || m.servers[state.cfg.Name] != state || state.epoch != epoch || !state.cfg.Enabled {
+	if m.stopped || m.servers[state.cfg.Name] != state || state.epoch != epoch || !serverActive(state.cfg) {
 		conn.closeAsyncLocked()
 		m.mu.Unlock()
 		return
@@ -915,6 +1011,7 @@ func (m *Manager) publishConnection(setupCtx context.Context, state *serverState
 	state.conn = conn
 	state.status = serverStateReady
 	state.errClass = ""
+	state.errDetail = ""
 	state.refreshWarning = ""
 	// Setup may predate an exposure-only reload that preserves this epoch.
 	conn.catalog = recomputeExposure(conn.catalog, state.cfg)
@@ -947,6 +1044,7 @@ func (m *Manager) setupFailed(state *serverState, epoch uint64, err error) {
 	if state.errClass == "" {
 		state.errClass = "error"
 	}
+	state.errDetail = safeMCPConfigDetail(err)
 	m.publishLocked()
 }
 
@@ -978,12 +1076,13 @@ func (m *Manager) withdrawLocked(state *serverState, reason string) {
 	state.catalog = nil
 	state.refreshWarning = ""
 	state.listenerUnavailable = false
-	if state.cfg.Enabled {
-		if reason == "permission" {
+	state.errDetail = ""
+	if reason == "permission" {
+		state.resolved = Server{}
+		state.resolvedValid = false
+		if serverActive(state.cfg) {
 			state.status = serverStateFailed
 			state.errClass = "permission"
-			state.resolved = Server{}
-			state.resolvedValid = false
 		}
 	}
 }
@@ -1000,8 +1099,9 @@ func (m *Manager) connectionLost(conn *connection, err error) {
 	state.catalog = nil
 	state.refreshWarning = ""
 	state.listenerUnavailable = false
+	state.errDetail = ""
 	// The SDK can turn a body-limit failure into an opaque session error.
-	// Only an explicit reload should retry a server that crossed the limit.
+	// Only an explicit reload or Retry may retry a server that crossed the limit.
 	limitExceeded := conn.latchedClass() == "limit"
 	class := ErrorClass(err)
 	if limitExceeded {
@@ -1145,11 +1245,14 @@ func (m *Manager) serverTimeout(name string) time.Duration {
 }
 
 func (m *Manager) publishLocked() {
-	snap := &Snapshot{Revision: m.generation, ConfigLoaded: m.configLoaded, ReloadError: m.reloadErr}
+	snap := &Snapshot{Revision: m.generation, ConfigLoaded: m.configLoaded, ReloadError: m.reloadErr, ReloadDetail: m.reloadDetail}
 	// Per-server naming cannot detect collisions across server/tool boundaries.
 	// Withhold every ambiguous route rather than choosing a server by order.
 	nameCounts := make(map[string]int)
 	for _, state := range m.servers {
+		if !serverActive(state.cfg) {
+			continue
+		}
 		for _, tool := range state.catalog {
 			if declared(tool) {
 				nameCounts[tool.Name]++
@@ -1173,19 +1276,31 @@ func (m *Manager) publishLocked() {
 			continue
 		}
 		status := state.cfg.status(state.status)
+		if !serverActive(state.cfg) {
+			snap.Servers = append(snap.Servers, status)
+			continue
+		}
 		status.Discovered = len(state.catalog)
 		status.ErrorClass = state.errClass
+		status.ErrorDetail = state.errDetail
 		status.RefreshWarning = state.refreshWarning
 		status.NotificationsUnavailable = state.listenerUnavailable
 		for _, tool := range state.catalog {
-			if declared(tool) {
-				if nameCounts[tool.Name] > 1 {
-					status.ErrorClass = "tool-name-collision"
-					continue
+			if !declared(tool) {
+				switch tool.Exposure {
+				case ExposureDeferred:
+					status.Deferred++
+				case ExposureHidden:
+					status.Hidden++
 				}
-				status.Exposed++
-				snap.Tools = append(snap.Tools, tool)
+				continue
 			}
+			if nameCounts[tool.Name] > 1 {
+				status.ErrorClass = "tool-name-collision"
+				continue
+			}
+			status.Exposed++
+			snap.Tools = append(snap.Tools, tool)
 		}
 		snap.Servers = append(snap.Servers, status)
 	}
@@ -1196,6 +1311,152 @@ func (m *Manager) publishLocked() {
 	case m.snapshotChange <- struct{}{}:
 	default:
 	}
+}
+
+// retryLocked retires one eligible target's current epoch and schedules a
+// fresh background setup without reading config files or waiting for I/O.
+func (m *Manager) retryLocked(state *serverState, input Input) bool {
+	if !serverActive(state.cfg) {
+		return false
+	}
+	if !policyAllowsInput(input, state.cfg) || !policyAllowsInput(m.input, state.cfg) {
+		return false
+	}
+	m.withdrawLocked(state, "")
+	state.resolved = Server{}
+	state.resolvedValid = false
+	state.reconnects = 0
+	state.errClass = ""
+	state.errDetail = ""
+	state.refreshWarning = ""
+	state.listenerUnavailable = false
+	state.status = serverStateConnecting
+	m.scheduleSetupLocked(state)
+	m.publishLocked()
+	return true
+}
+
+// Retry schedules a fresh setup for one active server, including a healthy
+// one. Caller and manager policy must both allow it; caller input never
+// replaces manager policy.
+func (m *Manager) Retry(name string, input Input) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return false
+	}
+	state := m.servers[name]
+	if state == nil {
+		return false
+	}
+	return m.retryLocked(state, input)
+}
+
+// RetryFailed is the picker retry. It requires the displayed failed epoch to
+// still be current under the same lock before retiring it.
+func (m *Manager) RetryFailed(name string, epoch uint64, input Input) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return false
+	}
+	state := m.servers[name]
+	if state == nil || state.epoch != epoch || state.status != serverStateFailed {
+		return false
+	}
+	return m.retryLocked(state, input)
+}
+
+// SetProjectDisabled applies this project's user-local disable preference to
+// one server. It refuses stopped managers, unknown names, and config-disabled
+// entries. It touches only the target and publishes before returning.
+func (m *Manager) SetProjectDisabled(name string, disabled bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return false
+	}
+	state := m.servers[name]
+	if state == nil || !state.cfg.Enabled {
+		return false
+	}
+	if state.cfg.ProjectDisabled == disabled && m.projectDisabled[name] == disabled {
+		return true
+	}
+	if disabled {
+		m.projectDisabled[name] = true
+		state.cfg.ProjectDisabled = true
+		m.withdrawLocked(state, "")
+		state.status = serverStateDisabled
+		state.errClass = ""
+		state.errDetail = ""
+		state.refreshWarning = ""
+		state.listenerUnavailable = false
+		m.publishLocked()
+		return true
+	}
+	delete(m.projectDisabled, name)
+	state.cfg.ProjectDisabled = false
+	state.reconnects = 0
+	state.errClass = ""
+	state.errDetail = ""
+	state.refreshWarning = ""
+	state.listenerUnavailable = false
+	if !policyAllowsInput(m.input, state.cfg) {
+		m.withdrawLocked(state, "permission")
+		m.publishLocked()
+		return true
+	}
+	state.status = serverStateConnecting
+	m.scheduleSetupLocked(state)
+	m.publishLocked()
+	return true
+}
+
+// ServerDetail copies one server's status from the current publication and a
+// bounded catalog prefix from the same locked state.
+func (m *Manager) ServerDetail(name string) (ServerDetail, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	snapshot := m.snapshot.Load()
+	if snapshot == nil {
+		return ServerDetail{}, false
+	}
+	var status ServerStatus
+	found := false
+	for _, item := range snapshot.Servers {
+		if item.Name == name {
+			status = item
+			found = true
+			break
+		}
+	}
+	if !found {
+		return ServerDetail{}, false
+	}
+	detail := ServerDetail{Status: status}
+	state := m.servers[name]
+	if state == nil {
+		return detail, true
+	}
+	detail.Epoch = state.epoch
+	active := serverActive(state.cfg)
+	if active && state.status == serverStateFailed && policyAllowsInput(m.input, state.cfg) {
+		detail.CanRetry = true
+	}
+	if !active {
+		return detail, true
+	}
+	catalog := state.catalog
+	limit := min(len(catalog), maxServerDetailTools)
+	if limit > 0 {
+		detail.Tools = make([]ToolSummary, 0, limit)
+		for _, tool := range catalog[:limit] {
+			detail.Tools = append(detail.Tools, ToolSummary{Name: tool.RawName, Exposure: tool.Exposure})
+		}
+	}
+	detail.Remaining = len(catalog) - limit
+	return detail, true
 }
 
 // Snapshot returns the latest immutable view.

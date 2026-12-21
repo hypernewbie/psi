@@ -56,6 +56,12 @@ func TestActualWindowsConPTYInteraction(t *testing.T) {
 	}()
 	server, streamStarted, releaseStream, toolStarted := startConPTYTestProvider(t, agentDir, page.URL+"/page")
 	defer server.Close()
+	mcpFixture := newMCPPanelHTTPFixture(t)
+	mcpEndpoint := mcpFixture.Endpoint("/conpty")
+	mcpEndpoint.HoldFirstInitialize(t)
+	mcpConfigPath := filepath.Join(agentDir, "mcp.json")
+	mcpBaseline := `{"mcpServers":{` + mcpFixture.ServerEntry("conpty-fixture", "/conpty") + `}}`
+	writeAppFile(t, mcpConfigPath, mcpBaseline)
 	inRead, inWrite, outRead, outWrite := windows.Handle(0), windows.Handle(0), windows.Handle(0), windows.Handle(0)
 	if err := windows.CreatePipe(&inRead, &inWrite, nil, 0); err != nil {
 		t.Fatal(err)
@@ -119,7 +125,11 @@ func TestActualWindowsConPTYInteraction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := utf16.Encode([]rune(conptyTestEnvironment(home, agentDir)))
+	tempDir := filepath.Join(home, "tmp")
+	if err := os.MkdirAll(tempDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := utf16.Encode([]rune(conptyTestEnvironment(home, agentDir, tempDir)))
 	startup := windows.StartupInfoEx{}
 	startup.StartupInfo.Cb = uint32(unsafe.Sizeof(startup))
 	startup.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
@@ -225,6 +235,41 @@ func TestActualWindowsConPTYInteraction(t *testing.T) {
 		screen.Resize(width, height)
 	}
 	waitFor("inline editor", func(_ string) bool { return conptyEditorReady(screen) })
+	// MCP checkpoint: the enabled user fixture's initialize request is held.
+	mcpEndpoint.WaitInitializeHeld(t)
+	write("/mcp\r")
+	waitFor("MCP fixture list", func(text string) bool {
+		if !strings.Contains(text, "MCP servers") || !strings.Contains(text, "conpty-fixture · connecting") {
+			return false
+		}
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "→") && strings.Contains(line, "conpty-fixture") {
+				return true
+			}
+		}
+		return false
+	})
+	write("\r")
+	waitFor("MCP fixture actions", func(text string) bool {
+		return strings.Contains(text, "MCP server conpty-fixture") && strings.Contains(text, "Disable for this project")
+	})
+	write("\r")
+	waitFor("project-disabled MCP row", func(text string) bool {
+		return strings.Contains(text, "MCP servers") && strings.Contains(text, "conpty-fixture · disabled · disabled for this project")
+	})
+	preferencePath := filepath.Join(agentDir, "mcp-disabled.json")
+	mcpEntries := readMCPDisabledEntries(t, preferencePath)
+	canonicalWork := canonicalTrustPath(work)
+	if len(mcpEntries) != 1 || len(mcpEntries[canonicalWork]) != 1 || mcpEntries[canonicalWork][0] != "conpty-fixture" {
+		t.Fatalf("MCP disable store = %#v, want %q -> [conpty-fixture]", mcpEntries, canonicalWork)
+	}
+	if data, err := os.ReadFile(mcpConfigPath); err != nil || string(data) != mcpBaseline {
+		t.Fatalf("MCP definition changed: %q, %v", data, err)
+	}
+	write("\x1b")
+	waitFor("editor after MCP list", func(text string) bool {
+		return conptyEditorReady(screen) && !strings.Contains(text, "MCP servers") && !strings.Contains(text, "MCP server conpty-fixture")
+	})
 	// ConPTY may emit its own screen initialization before the child starts.
 	// Check only the application's interactive redraws below.
 	drain()
@@ -510,7 +555,7 @@ func pseudoConsoleValue(handle windows.Handle) unsafe.Pointer {
 	return *(*unsafe.Pointer)(unsafe.Pointer(&handle))
 }
 
-func conptyTestEnvironment(home, agentDir string) string {
+func conptyTestEnvironment(home, agentDir, tempDir string) string {
 	values := []string{
 		"HOME=" + home,
 		"LANG=C.UTF-8",
@@ -520,11 +565,10 @@ func conptyTestEnvironment(home, agentDir string) string {
 		"PI_CODING_AGENT_SESSION_DIR=",
 		"PSI_APP_TEST_PROCESS=1",
 		"TERM=xterm",
+		"TEMP=" + tempDir,
+		"TMP=" + tempDir,
 		"USERPROFILE=" + home,
 		"SystemRoot=" + os.Getenv("SystemRoot"),
-	}
-	if temp := os.Getenv("TEMP"); temp != "" {
-		values = append(values, "TEMP="+temp, "TMP="+temp)
 	}
 	sort.Slice(values, func(i, j int) bool { return strings.ToUpper(values[i]) < strings.ToUpper(values[j]) })
 	return strings.Join(values, "\x00") + "\x00\x00"

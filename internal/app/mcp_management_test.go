@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,15 +9,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/hypernewbie/psi/internal/mcp"
+	"github.com/hypernewbie/psi/internal/terminal"
 )
 
 func TestMCPManagementHelpIsVisible(t *testing.T) {
 	help := helpText("test")
-	for _, want := range []string{"psi mcp or psi mcp list", "psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp add and /mcp remove", "Use --name=<name>"} {
+	for _, want := range []string{"psi mcp or psi mcp list", "Servers disabled for this project are not checked", "psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp opens the server list", "/mcp status", "/mcp add and /mcp remove", "/mcp enable|disable <name>", "/mcp reconnect <name|all>", "<agentDir>/mcp-disabled.json", "enabled:false wins as a hard off", "Use --name=<name>"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help text missing %q", want)
 		}
@@ -24,11 +27,11 @@ func TestMCPManagementHelpIsVisible(t *testing.T) {
 }
 
 func TestMCPManagementCLIAddRemove(t *testing.T) {
-	agentDir := t.TempDir()
-	t.Chdir(t.TempDir())
+	agentDir, cwd, other := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Chdir(cwd)
 	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
 	args := []string{"mcp", "add", "--scope", "user", "--transport", "stdio", "--name=-demo", "--", "/fixture/server", "--literal", "two words"}
-	handled, err := runMCPCLI(args, "test", io.Discard)
+	handled, err := runMCPCLI(args, "test", io.Discard, io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("add handled=%v err=%v", handled, err)
 	}
@@ -40,9 +43,27 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	if len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-demo" || cfg.Servers[0].Command != "/fixture/server" || len(cfg.Servers[0].Args) != 2 || cfg.Servers[0].Args[0] != "--literal" || cfg.Servers[0].Args[1] != "two words" {
 		t.Fatalf("saved server = %+v", cfg.Servers)
 	}
-	handled, err = runMCPCLI([]string{"mcp", "remove", "--scope=user", "--name=-demo"}, "test", io.Discard)
+	store := newMCPDisabledStore(agentDir)
+	for _, seed := range []struct {
+		cwd, name string
+	}{
+		{cwd, "-demo"}, {cwd, "keep"}, {other, "-demo"},
+	} {
+		if err := store.set(seed.cwd, seed.name, true); err != nil {
+			t.Fatalf("seed preference %s %s: %v", seed.cwd, seed.name, err)
+		}
+	}
+	handled, err = runMCPCLI([]string{"mcp", "remove", "--scope=user", "--name=-demo"}, "test", io.Discard, io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("remove handled=%v err=%v", handled, err)
+	}
+	cleaned, err := store.list(cwd)
+	if err != nil || len(cleaned) != 1 || !cleaned["keep"] {
+		t.Fatalf("current cwd preference after remove = %#v, err %v; want keep only", cleaned, err)
+	}
+	otherNames, err := store.list(other)
+	if err != nil || len(otherNames) != 1 || !otherNames["-demo"] {
+		t.Fatalf("other cwd preference after remove = %#v, err %v; want -demo", otherNames, err)
 	}
 	cfg, err = mcp.LoadConfig(path, "", false)
 	if err != nil {
@@ -52,13 +73,59 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 		t.Fatalf("servers after remove = %+v", cfg.Servers)
 	}
 	const endpoint = "https://example.test/mcp"
-	handled, err = runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--name=-http", endpoint}, "test", io.Discard)
+	handled, err = runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--name=-http", endpoint}, "test", io.Discard, io.Discard)
 	if !handled || err != nil {
 		t.Fatalf("HTTP add handled=%v err=%v", handled, err)
 	}
 	cfg, err = mcp.LoadConfig(path, "", false)
 	if err != nil || len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-http" || cfg.Servers[0].URL != endpoint {
 		t.Fatalf("saved HTTP config = %+v, err = %v", cfg, err)
+	}
+
+	handled, err = runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=stdio", "--name=-cleanfail", "--", "/fixture/server"}, "test", io.Discard, io.Discard)
+	if !handled || err != nil {
+		t.Fatalf("cleanup fixture add handled=%v err=%v", handled, err)
+	}
+	if err := store.set(cwd, "-cleanfail", true); err != nil {
+		t.Fatal(err)
+	}
+	preferencePath := filepath.Join(agentDir, "mcp-disabled.json")
+	before, err := os.ReadFile(preferencePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := preferencePath + ".lock"
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	handled, err = runMCPCLI([]string{"mcp", "remove", "--scope=user", "--name=-cleanfail"}, "test", &stdout, &stderr)
+	if !handled || err != nil {
+		t.Fatalf("remove with cleanup failure handled=%v err=%v", handled, err)
+	}
+	if !strings.Contains(stdout.String(), "Removed MCP server -cleanfail") {
+		t.Fatalf("remove output = %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), mcpPreferenceCleanupWarn) {
+		t.Fatalf("cleanup warning = %q, want %q", stderr.String(), mcpPreferenceCleanupWarn)
+	}
+	after, err := os.ReadFile(preferencePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("failed cleanup rewrote preference: got %q, want %q", after, before)
+	}
+	stillSet, err := store.list(cwd)
+	if err != nil || !stillSet["-cleanfail"] {
+		t.Fatalf("failed cleanup cleared preference: %#v, %v", stillSet, err)
+	}
+	cfg, err = mcp.LoadConfig(path, "", false)
+	if err != nil || len(cfg.Servers) != 1 || cfg.Servers[0].Name != "-http" {
+		t.Fatalf("config after failed cleanup remove = %+v, %v", cfg.Servers, err)
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -76,7 +143,7 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 		{"mcp", "remove", "--scope", "user", "--name=demo", "other"},
 		{"mcp", "add", "--scope=", "--scope=user", "--transport", "stdio", "demo", "--", "fixture"},
 	} {
-		handled, err := runMCPCLI(args, "test", io.Discard)
+		handled, err := runMCPCLI(args, "test", io.Discard, io.Discard)
 		if !handled || err == nil || !strings.Contains(err.Error(), mcpManagementUsage) {
 			t.Errorf("args %q: handled=%v err=%v, want usage error", args, handled, err)
 		}
@@ -86,6 +153,49 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 		if _, err := os.Stat(agentDir); !os.IsNotExist(err) {
 			t.Errorf("invalid invocation touched the agent directory: %v", err)
 		}
+	}
+}
+
+func TestMCPRemovalConfirmationRechecksSizeAfterResize(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &notifyingBuffer{notify: make(chan struct{}, 1)}
+	console := terminal.NewConsole(inR, out)
+	var width atomic.Int32
+	width.Store(100)
+	console.SizeFunc = func() (int, int) { return int(width.Load()), 24 }
+	t.Cleanup(func() {
+		_ = inW.Close()
+		console.Close()
+		_ = inR.Close()
+	})
+	r := &runtime{lifecycle: &terminalLifecycle{console: console, signals: make(chan os.Signal, 1)}}
+	type result struct {
+		confirmed bool
+		notice    string
+		err       error
+	}
+	done := make(chan result, 1)
+	go func() {
+		confirmed, notice, err := r.confirmMCPRemoval("user", "target")
+		done <- result{confirmed: confirmed, notice: notice, err: err}
+	}()
+	waitAppOutput(t, out, "Remove target?")
+	width.Store(20)
+	if _, err := inW.Write([]byte("\x1b[A\r")); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	select {
+	case got := <-done:
+		if got.err != nil || got.confirmed || got.notice != mcpRemovalTooSmallNotice {
+			t.Fatalf("resized confirmation = %+v, want refusal with %q", got, mcpRemovalTooSmallNotice)
+		}
+	case <-timer.C:
+		t.Fatal("confirmation did not settle after resize and Enter")
 	}
 }
 

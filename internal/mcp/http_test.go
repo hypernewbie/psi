@@ -1100,10 +1100,12 @@ func TestManagerHTTPDroppedCallIsNotReplayed(t *testing.T) {
 	var dropped atomic.Bool
 	var calls atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && rpcMethod(r) == "tools/call" && dropped.CompareAndSwap(true, false) {
+		if r.Method == http.MethodPost && rpcMethod(r) == "tools/call" {
 			calls.Add(1)
-			mcpHandler.ServeHTTP(&discardWriter{header: w.Header()}, r)
-			return
+			if dropped.CompareAndSwap(true, false) {
+				mcpHandler.ServeHTTP(&discardWriter{header: w.Header()}, r)
+				return
+			}
 		}
 		mcpHandler.ServeHTTP(w, r)
 	})
@@ -1137,6 +1139,9 @@ func TestManagerHTTPDroppedCallIsNotReplayed(t *testing.T) {
 	result = manager.Call(context.Background(), tool, tools.Invocation{Name: tool.Name, Arguments: map[string]any{"text": "again"}})
 	if result.IsError {
 		t.Fatalf("follow-up call = %+v", result)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("server tool calls after follow-up = %d, want 2", calls.Load())
 	}
 }
 

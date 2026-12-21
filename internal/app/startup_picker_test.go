@@ -435,6 +435,79 @@ func (w *resizeErrorWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestChoicePickerLiveReleasesOwnedInputBeforeTick(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &notifyingBuffer{notify: make(chan struct{}, 1)}
+	console := terminal.NewConsole(inR, out)
+	console.SizeFunc = func() (int, int) { return 80, 24 }
+	lifecycle := &terminalLifecycle{console: console, signals: make(chan os.Signal, 1)}
+	t.Cleanup(func() {
+		_ = inW.Close()
+		console.Close()
+		_ = inR.Close()
+	})
+	if _, err := inW.Write([]byte("\x1b[B")); err != nil {
+		t.Fatal(err)
+	}
+	var input terminal.Input
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	select {
+	case input = <-console.Inputs:
+	case <-timer.C:
+		t.Fatal("decoded arrow input did not arrive")
+	}
+	console.Pause()
+	inputs := make(chan terminal.Input, 1)
+	console.Inputs = inputs
+
+	screen := newMCPPanelScreen(out)
+	picker := &terminal.ChoicePicker{Title: "Release test", Options: []terminal.ChoiceOption{{Label: "One"}, {Label: "Two"}}}
+	tick := make(chan time.Time, 1)
+	checked := make(chan []byte, 1)
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := runChoicePickerLive(console, lifecycle, picker, true, tick, func() bool {
+			select {
+			case checked <- append([]byte(nil), input.Key...):
+			default:
+			}
+			return false
+		})
+		done <- err
+	}()
+	inputs <- input
+	waitMCPPanelScreen(t, screen, "picker moved selection", func(text string) bool {
+		return mcpPanelSelectedOption(text, "Two")
+	})
+	tick <- time.Now()
+	var held []byte
+	timer.Reset(8 * time.Second)
+	select {
+	case held = <-checked:
+	case <-timer.C:
+		t.Fatal("refresh tick did not run")
+	}
+	for i, b := range held {
+		if b != 0 {
+			t.Fatalf("handled owned input byte %d survived until refresh tick: %q", i, held)
+		}
+	}
+	inputs <- terminal.Input{Key: []byte("\x1b")}
+	timer.Reset(8 * time.Second)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("picker exit error: %v", err)
+		}
+	case <-timer.C:
+		t.Fatal("picker did not exit after Esc")
+	}
+}
+
 func TestStartupPickerResizeReturnsWriteError(t *testing.T) {
 	type result struct {
 		cancelled bool
@@ -771,17 +844,21 @@ func TestStartupPickerChoiceNavigationAndSignals(t *testing.T) {
 		}
 	})
 
-	t.Run("signal resize redraws and shutdown signal errors", func(t *testing.T) {
+	t.Run("queued shutdown cancels a buffered confirmation", func(t *testing.T) {
 		console, _, lifecycle, cleanup := testPickerConsole(t)
 		defer cleanup()
 
-		picker := makeChoicePicker(3, 0)
+		// Queue events directly so their order does not depend on the pipe reader.
+		console.Pause()
+		inputs := make(chan terminal.Input, 1)
+		console.Inputs = inputs
+		inputs <- terminal.Input{Key: []byte("\r")}
 		lifecycle.signals <- syscall.SIGWINCH
 		lifecycle.signals <- syscall.SIGTERM
 
-		idx, cancelled, err := runChoicePicker(console, lifecycle, picker)
-		if err == nil || !cancelled || idx != -1 {
-			t.Fatalf("expected shutdown error: idx=%d cancelled=%v err=%v", idx, cancelled, err)
+		idx, cancelled, err := runChoicePickerWithViewport(console, lifecycle, makeChoicePicker(3, 0), true)
+		if !errors.Is(err, errTerminalShutdown) || !cancelled || idx != -1 {
+			t.Fatalf("expected shutdown without confirmation: idx=%d cancelled=%v err=%v", idx, cancelled, err)
 		}
 	})
 }

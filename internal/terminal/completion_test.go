@@ -19,7 +19,7 @@ func completionConsole() (*Console, *testutil.VTModel) {
 
 func TestMCPCompletionDescribesManagement(t *testing.T) {
 	description := CommandDescriptions()["/mcp"]
-	if !strings.Contains(description, "[add|remove]") || !strings.Contains(description, "manage MCP servers") {
+	if !strings.Contains(description, "[status|add|remove|enable|disable|reconnect]") || !strings.Contains(description, "manage MCP servers") {
 		t.Fatalf("/mcp completion description = %q", description)
 	}
 }

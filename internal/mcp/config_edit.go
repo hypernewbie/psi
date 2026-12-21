@@ -251,7 +251,12 @@ type configEditTarget struct {
 	data   []byte
 }
 
-func openEditTarget(path string) (*os.File, os.FileInfo, error) {
+// OpenManagementFile opens a regular file for MCP config edits and preference
+// updates. It rejects a non-regular final entry and checks that the open
+// handle matches the entry it inspected. These checks are not atomic.
+// If the initial lookup finds no file, it returns nil, nil, nil. On success,
+// the caller owns the handle and receives its metadata for later rechecks.
+func OpenManagementFile(path string) (*os.File, os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -273,7 +278,7 @@ func openEditTarget(path string) (*os.File, os.FileInfo, error) {
 
 // readEditTarget transfers ownership of its data buffer to the caller.
 func readEditTarget(path string, inspectAccess bool) (configEditTarget, error) {
-	file, info, err := openEditTarget(path)
+	file, info, err := OpenManagementFile(path)
 	if err != nil || file == nil {
 		return configEditTarget{}, err
 	}
@@ -381,7 +386,7 @@ func writeEditedConfig(path, parent string, parentInfo os.FileInfo, before confi
 	if err := checkEditParent(parent, parentInfo); err != nil {
 		return err
 	}
-	stage, currentStage, err := openEditTarget(tempName)
+	stage, currentStage, err := OpenManagementFile(tempName)
 	if err != nil || stage == nil {
 		return configErr("changed", "staged MCP config changed; refusing to write")
 	}

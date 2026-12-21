@@ -145,9 +145,31 @@ func TestMCPListCLIReportsHealthWithoutValues(t *testing.T) {
 		requireMCPHealthRow(t, output, "user", "broken", "stdio", "failed")
 		requireMCPHealthRow(t, output, "user", "off", "stdio", "disabled")
 		requireMCPHealthRow(t, output, "user", "stderr", "stdio", "ready")
-		if !strings.Contains(healthy, "1 discovered, 1 exposed") || !strings.Contains(output, "configuration contains invalid entries") || strings.Contains(output, "sentinel") {
+		if !strings.Contains(healthy, "1 discovered, 1 exposed") || strings.Contains(output, "sentinel") {
 			t.Fatalf("expected counts and a safe diagnostic without config values or stderr:\n%s", output)
 		}
+	}
+	if !strings.Contains(cli.String(), "configuration contains invalid entries") {
+		t.Fatalf("CLI listing omitted the invalid-entry warning: %q", cli.String())
+	}
+}
+
+func TestMCPListCLIHonorsProjectDisable(t *testing.T) {
+	cwd, agentDir := t.TempDir(), t.TempDir()
+	server, requests := mcpListHTTPServer(t)
+	writeMCPListConfig(t, filepath.Join(agentDir, "mcp.json"), map[string]any{
+		"demo": map[string]any{"url": server.URL},
+	})
+	if err := newMCPDisabledStore(agentDir).set(cwd, "demo", true); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runMCPListCLI(cwd, agentDir, "test", &out); err != nil {
+		t.Fatal(err)
+	}
+	requireMCPHealthRow(t, out.String(), "user", "demo", "http", "disabled")
+	if requests.Load() != 0 || !strings.Contains(out.String(), "disabled for this project") {
+		t.Fatalf("health check ignored the project disable: requests=%d, output=%q", requests.Load(), out.String())
 	}
 }
 
@@ -264,13 +286,13 @@ func TestRunMCPCLIDispatch(t *testing.T) {
 	writeAppFile(t, filepath.Join(agentDir, "mcp.json"), `{"mcpServers":{}}`)
 	for _, args := range [][]string{{"mcp"}, {"mcp", "list"}} {
 		var out bytes.Buffer
-		handled, err := runMCPCLI(args, "test", &out)
+		handled, err := runMCPCLI(args, "test", &out, io.Discard)
 		if !handled || err != nil || !strings.Contains(out.String(), "no servers configured") {
 			t.Fatalf("%q: handled=%v err=%v output=%q", args, handled, err, out.String())
 		}
 	}
 	for _, args := range [][]string{nil, {"prompt"}, {"--", "mcp", "add"}, {"mcp", "--help"}, {"mcp", "unknown"}, {"mcp", "list", "extra"}} {
-		if handled, err := runMCPCLI(args, "test", io.Discard); handled || err != nil {
+		if handled, err := runMCPCLI(args, "test", io.Discard, io.Discard); handled || err != nil {
 			t.Errorf("%q changed base dispatch: handled=%v err=%v", args, handled, err)
 		}
 	}
@@ -353,45 +375,32 @@ func TestReadMCPConfigRowsPreservesUserOnProjectError(t *testing.T) {
 	}
 }
 
-func TestMCPCommandListsUntrustedReplacementBesideLiveUser(t *testing.T) {
+func TestMCPCommandDoesNotReadUntrustedReplacement(t *testing.T) {
 	r := testRuntime(t)
 	r.projectTrust = projectUntrusted
 	input := r.mcpInput()
 	writeAppFile(t, input.UserPath, `{"mcpServers":{"same":{"command":"fixture","enabled":false}}}`)
 	writeAppFile(t, input.ProjectPath, `{"mcpServers":{"same":{"url":"https://example.invalid/mcp"}}}`)
 	startSettledMCP(t, r)
-	// A later edit must not affect the live user row or display-only project rows.
+	// Neither changing the saved user file nor adding an untrusted replacement
+	// changes the live row. The panel reports only project file presence.
 	writeAppFile(t, input.UserPath, "{")
 	out := mcpCommandOutput(t, r)
 	requireMCPHealthRow(t, out, "user", "same", "stdio", "disabled")
-	row := requireMCPHealthRow(t, out, "project", "same", "http", "untrusted")
-	if !strings.Contains(row, "(not checked)") || strings.Contains(row, "discovered") {
-		t.Fatalf("untrusted server reported as checked: %q", row)
+	if strings.Count(out, "same") != 1 || !strings.Contains(out, ".pi/mcp.json is present") {
+		t.Fatalf("status showed more than project file presence: %q", out)
 	}
 }
 
-func TestMCPCommandListsConfiguredServersBeforeManagerLoad(t *testing.T) {
+func TestMCPCommandWaitsForFirstPublication(t *testing.T) {
 	r := testRuntime(t)
-	r.projectTrust = projectUntrusted
 	input := r.mcpInput()
 	manager := mcp.NewManager(mcp.Options{Input: input})
 	r.mcpAccount = &mcpAccount{current: manager}
 	defer manager.Stop()
-	writeAppFile(t, input.UserPath, "{")
-	r.options.NoMCP = true
-	if out := mcpCommandOutput(t, r); !strings.Contains(out, "disabled by --no-mcp") || strings.Contains(out, "configuration error") {
-		t.Fatalf("--no-mcp did not bypass config: %q", out)
-	}
-	r.options.NoMCP = false
-	writeAppFile(t, input.UserPath, `{"mcpServers":{"same":{"command":"fixture"},"local":{"command":"fixture"}}}`)
-	// Show the full same-name definition separately. The partial override must
-	// neither disable the user entry nor create a phantom row or warning.
-	writeAppFile(t, input.ProjectPath, `{"mcpServers":{"same":{"url":"https://example.invalid/mcp"},"local":{"enabled":false}}}`)
+	writeAppFile(t, input.UserPath, `{"mcpServers":{"saved-only":{"command":"fixture"}}}`)
 	out := mcpCommandOutput(t, r)
-	requireMCPHealthRow(t, out, "user", "same", "stdio", "configured")
-	requireMCPHealthRow(t, out, "user", "local", "stdio", "configured")
-	requireMCPHealthRow(t, out, "project", "same", "http", "untrusted")
-	if strings.Count(out, "local") != 1 || strings.Count(out, "mcp:") != 1 || strings.Contains(out, "discovered") {
-		t.Fatalf("unexpected pre-load status: %q", out)
+	if !strings.Contains(out, "loading configuration") || strings.Contains(out, "saved-only") || strings.Contains(out, "no servers configured") {
+		t.Fatalf("initial status read definitions or reported an empty result: %q", out)
 	}
 }
