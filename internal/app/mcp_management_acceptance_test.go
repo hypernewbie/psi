@@ -155,7 +155,7 @@ func TestActualAppMCPManagementStdio(t *testing.T) {
 	q := startManagementPTY(t, home, work, agentDir, tmp, appArgs...)
 	q.prompt()
 	managementTurn(t, q, provider.requests, true)
-	q.write("/mcp\r")
+	q.write("/mcp status\r")
 	q.waitScreenMatch("live MCP status", func(screen string) bool {
 		return strings.Contains(strings.Join(strings.Fields(screen), " "), "user demo stdio ready")
 	})

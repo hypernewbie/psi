@@ -112,7 +112,7 @@ func waitMCPFailureReady(t *testing.T, q *reviewPTY) {
 	for {
 		select {
 		case <-deadline.C:
-			t.Fatal("failure fixture never became ready")
+			t.Fatalf("failure fixture never became ready: %q", q.screen.Text())
 		default:
 		}
 		q.write("/mcp status\r")
@@ -120,7 +120,7 @@ func waitMCPFailureReady(t *testing.T, q *reviewPTY) {
 		q.prompt()
 		for _, line := range strings.Split(q.screen.Text(), "\n") {
 			fields := strings.Fields(line)
-			if len(fields) >= 3 && fields[0] == "failure" && fields[1] == "stdio" && fields[2] == "ready" {
+			if len(fields) >= 4 && fields[0] == "user" && fields[1] == "failure" && fields[2] == "stdio" && fields[3] == "ready" {
 				return
 			}
 		}
