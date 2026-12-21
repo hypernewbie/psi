@@ -138,7 +138,7 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
 	for _, args := range [][]string{
 		{"mcp", "add", "--scope", "user", "--transport", "stdio", "demo"},
-		{"mcp", "remove", "--scope", "user", "demo", "--no-mcp"},
+		{"mcp", "remove", "--scope", "user", "--name", "--no-mcp"},
 		{"mcp", "remove", "--scope", "user", "demo", "--headers=" + privateArgument},
 		{"mcp", "remove", "--scope", "user", "demo", "--transport="},
 		{"mcp", "remove", "--scope", "user", "--name=demo", "other"},
@@ -148,6 +148,10 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 		{"mcp", "add", "--scope", "project", "--transport", "http", "demo", "https://example.test/mcp", "--"},
 		{"mcp", "remove", "--scope", "user", "demo", "--"},
 		{"mcp", "add", "--scope=project", "--transport=stdio", "demo", "--=" + privateArgument, "--", "fixture"},
+		{"mcp", "remove", "--scope=user", ""},
+		{"mcp", "add", "--scope=user", "--transport=stdio", "", "--", "fixture"},
+		{"mcp", "add", "--scope=user", "--transport=stdio", "demo", "--", "", privateArgument},
+		{"mcp", "add", "--scope=project", "--transport=http", "demo", ""},
 	} {
 		handled, err := runMCPCLI(args, "test", io.Discard, io.Discard)
 		if !handled || err == nil || !strings.Contains(err.Error(), mcpManagementUsage) {
@@ -157,10 +161,10 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 			t.Error("usage error exposed a supplied value")
 		}
 		if _, err := os.Stat(agentDir); !os.IsNotExist(err) {
-			t.Errorf("args %q: invalid invocation touched the agent directory: %v", args, err)
+			t.Fatalf("args %q: invalid invocation touched the agent directory: %v", args, err)
 		}
 		if _, err := os.Stat(filepath.Join(cwd, ".pi")); !os.IsNotExist(err) {
-			t.Errorf("args %q: invalid invocation touched the project config directory: %v", args, err)
+			t.Fatalf("args %q: invalid invocation touched the project config directory: %v", args, err)
 		}
 	}
 }

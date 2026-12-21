@@ -293,8 +293,11 @@ psi mcp remove --scope user demo
 ```
 
 Choose `user` or `project` for every command. The project scope writes under
-the current working directory's `.pi` directory. Stdio arguments after `--`
-remain separate literal arguments; Psi does not invoke a shell to parse them.
+the current working directory's `.pi` directory. The server name, stdio
+command, and HTTP URL cannot be empty. Psi rejects empty values for these
+fields before it creates a config directory. Arguments after the stdio
+command remain separate literal arguments, including empty strings. Psi does
+not invoke a shell to parse them.
 The HTTP form saves a Streamable HTTP URL. A successful `add` or `remove` only
 changes the saved file; it does not connect. Add rejects exact or tool-namespace
 name collisions in the selected scope, such as `local-api` and `local_api`.

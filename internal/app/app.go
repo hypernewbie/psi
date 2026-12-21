@@ -419,6 +419,7 @@ MCP management: psi mcp add --scope user|project --transport stdio <name> -- <co
                 psi mcp add --scope user|project --transport http <name> <url>
                 psi mcp remove --scope user|project <name>
 Use --name=<name> in place of the positional name if it begins with a hyphen.
+The server name, stdio command, and HTTP URL cannot be empty. Stdio arguments may be empty.
 /mcp opens the server list; /mcp status prints text; /mcp add and /mcp remove manage entries. /mcp enable|disable <name> and /mcp reconnect <name|all> work without the panel.
 Project disable preferences are stored per canonical working directory in <agentDir>/mcp-disabled.json; config enabled:false wins as a hard off. Removing a server also attempts to clear its project preference. See --docs mcp for keys, safe detail, and trust behavior.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.

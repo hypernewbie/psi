@@ -114,15 +114,18 @@ func runMCPCLI(args []string, version string, out, stderr io.Writer) (bool, erro
 }
 
 func validateMCPManagementArgs(command string, parsed mcpManagementFlags) error {
+	if len(parsed.position) == 0 || parsed.position[0] == "" {
+		return fmt.Errorf("MCP server name is required\n%s", mcpManagementUsage)
+	}
 	switch command {
 	case "add":
 		switch parsed.transport {
 		case "stdio":
-			if len(parsed.position) != 1 || !parsed.hasDash || len(parsed.command) == 0 {
+			if len(parsed.position) != 1 || !parsed.hasDash || len(parsed.command) == 0 || parsed.command[0] == "" {
 				return fmt.Errorf("stdio add requires a name and -- command [args...]\n%s", mcpManagementUsage)
 			}
 		case "http":
-			if len(parsed.position) != 2 || parsed.hasDash {
+			if len(parsed.position) != 2 || parsed.position[1] == "" || parsed.hasDash {
 				return fmt.Errorf("http add requires a name and URL\n%s", mcpManagementUsage)
 			}
 		default:
