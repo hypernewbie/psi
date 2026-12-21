@@ -3,12 +3,14 @@ package app
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/hypernewbie/psi/internal/argv"
 	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/secretmem"
 	"github.com/hypernewbie/psi/internal/session"
@@ -136,45 +138,40 @@ func validateMCPManagementArgs(command string, parsed mcpManagementFlags) error 
 
 func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 	var parsed mcpManagementFlags
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			parsed.hasDash = true
-			parsed.command = args[i+1:]
-			return parsed, nil
-		}
-		if !strings.HasPrefix(arg, "-") {
-			parsed.position = append(parsed.position, arg)
-			continue
-		}
-		flag, value, inline := strings.Cut(arg, "=")
-		var destination *string
-		switch flag {
-		case "--scope":
-			destination = &parsed.scope
-		case "--transport":
-			destination = &parsed.transport
-		case "--name":
-			destination = &parsed.name
-		default:
-			// Do not print an unrecognized token: it may contain a value.
-			return parsed, fmt.Errorf("unknown MCP management option")
-		}
-		if *destination != "" {
-			return parsed, fmt.Errorf("%s specified more than once", flag)
-		}
-		if !inline {
-			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
-				return parsed, fmt.Errorf("%s needs a value", flag)
+	var setErr error
+	fs := flag.NewFlagSet("psi mcp", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	setOnce := func(destination *string, seen *bool, option string) func(string) error {
+		return func(value string) error {
+			if *seen {
+				setErr = fmt.Errorf("%s specified more than once", option)
+				return setErr
 			}
-			i++
-			value = args[i]
+			if value == "" {
+				setErr = fmt.Errorf("%s needs a value", option)
+				return setErr
+			}
+			*seen = true
+			*destination = value
+			return nil
 		}
-		if value == "" {
-			return parsed, fmt.Errorf("%s needs a value", flag)
-		}
-		*destination = value
 	}
+	var scopeSeen, transportSeen, nameSeen bool
+	fs.Func("scope", "configuration scope", setOnce(&parsed.scope, &scopeSeen, "--scope"))
+	fs.Func("transport", "server transport", setOnce(&parsed.transport, &transportSeen, "--transport"))
+	fs.Func("name", "server name", setOnce(&parsed.name, &nameSeen, "--name"))
+	remainder, err := argv.Parse(fs, args, argv.Rules{LongOnly: true})
+	if err != nil {
+		if setErr != nil {
+			return parsed, setErr
+		}
+		// Do not forward parser diagnostics: they can include a supplied token
+		// or value, which MCP management errors must never disclose.
+		return parsed, fmt.Errorf("invalid MCP management arguments")
+	}
+	parsed.position = remainder.Positionals
+	parsed.command = remainder.Tail
+	parsed.hasDash = remainder.HasDash
 	return parsed, nil
 }
 

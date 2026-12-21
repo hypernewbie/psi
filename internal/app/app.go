@@ -30,6 +30,7 @@ import (
 	"github.com/hypernewbie/psi/docs"
 	"github.com/hypernewbie/psi/internal/ac"
 	"github.com/hypernewbie/psi/internal/agent"
+	"github.com/hypernewbie/psi/internal/argv"
 	"github.com/hypernewbie/psi/internal/buildinfo"
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/event"
@@ -61,91 +62,6 @@ type Options struct {
 	UseTheme                                                             string
 	ThemePaths                                                           []string
 	Messages                                                             []string
-}
-
-var cliValueFlags = map[string]bool{
-	"provider": true, "model": true, "thinking": true, "session": true, "session-id": true,
-	"session-dir": true, "tools": true, "t": true, "theme": true,
-	"use-theme": true, "name": true, "n": true, "exclude-tools": true,
-	"xt": true, "mode": true, "tui-mode": true, "system-prompt": true,
-	"append-system-prompt": true,
-}
-
-var cliBoolFlags = map[string]bool{
-	"help": true, "h": true, "version": true, "v": true,
-	"continue": true, "c": true, "resume": true, "r": true,
-	"no-session": true, "no-tools": true, "nt": true,
-	"no-builtin-tools": true, "nbt": true,
-	"no-mcp":        true,
-	"allow-project": true, "approve": true, "a": true,
-	"deny-project": true, "no-approve": true, "na": true,
-	"no-themes": true, "no-skills": true, "ns": true,
-	"no-context-files": true, "nc": true, "offline": true,
-}
-
-// splitCLIArgs allows Pi-style interspersed options while keeping Go's flag
-// parser for value validation. Positional arguments remain separate prompts.
-func splitCLIArgs(args []string) (flags, messages []string, err error) {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			messages = append(messages, args[i+1:]...)
-			break
-		}
-		if arg == "--list-models" {
-			value := ""
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") && !strings.HasPrefix(args[i+1], "@") {
-				i++
-				value = args[i]
-			}
-			flags = append(flags, "--list-models="+value)
-			continue
-		}
-		if strings.HasPrefix(arg, "--list-models=") {
-			flags = append(flags, arg)
-			continue
-		}
-		if arg == "--docs" {
-			value := ""
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") && !strings.HasPrefix(args[i+1], "@") {
-				i++
-				value = args[i]
-			}
-			flags = append(flags, "--docs="+value)
-			continue
-		}
-		if strings.HasPrefix(arg, "--docs=") {
-			flags = append(flags, arg)
-			continue
-		}
-		if arg == "-" {
-			return nil, nil, fmt.Errorf("Unknown option: -")
-		}
-		if !strings.HasPrefix(arg, "-") {
-			messages = append(messages, arg)
-			continue
-		}
-		name := strings.SplitN(arg, "=", 2)[0]
-		name = strings.TrimLeft(name, "-")
-		if name == "print" || name == "p" {
-			return nil, nil, fmt.Errorf("Pi print mode is not supported; psi requires an interactive terminal")
-		}
-		isOption := strings.HasPrefix(arg, "-") && arg != "-"
-		if isOption && (cliValueFlags[name] || cliBoolFlags[name]) {
-			flags = append(flags, arg)
-			if cliValueFlags[name] && !strings.Contains(arg, "=") && i+1 < len(args) {
-				next := args[i+1]
-				nextName := strings.TrimLeft(strings.SplitN(next, "=", 2)[0], "-")
-				if next == "-" || !strings.HasPrefix(next, "-") || (!cliValueFlags[nextName] && !cliBoolFlags[nextName]) {
-					flags = append(flags, next)
-					i++
-				}
-			}
-			continue
-		}
-		flags = append(flags, arg) // Let flag.Parse report unknown options.
-	}
-	return flags, messages, nil
 }
 
 func normalizeModelOption(o *Options) error {
@@ -200,12 +116,15 @@ func normalizeModelOption(o *Options) error {
 
 func Parse(args []string) (Options, *flag.FlagSet, error) {
 	var o Options
-	flagArgs, messages, err := splitCLIArgs(args)
-	if err != nil {
-		return o, nil, err
-	}
 	fs := flag.NewFlagSet("psi", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	rules := argv.Rules{Optional: make(map[string]func(string) bool)}
+	registerOptional := func(name, usage string, set func(string) error) {
+		fs.Func(name, usage, set)
+		rules.Optional[name] = func(next string) bool {
+			return !strings.HasPrefix(next, "-") && !strings.HasPrefix(next, "@")
+		}
+	}
 	fs.BoolVar(&o.Help, "help", false, "show help")
 	fs.BoolVar(&o.Help, "h", false, "show help (Pi alias)")
 	fs.BoolVar(&o.Version, "version", false, "show version")
@@ -251,11 +170,11 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 		o.AppendSystemPrompts = append(o.AppendSystemPrompts, value)
 		return nil
 	})
-	fs.Func("list-models", "list models from the local Pi catalog (optional search text)", func(value string) error {
+	registerOptional("list-models", "list models from the local Pi catalog (optional search text)", func(value string) error {
 		o.ListModels, o.ListModelsFilter = true, value
 		return nil
 	})
-	fs.Func("docs", "print psi documentation (no topic lists topics)", func(value string) error {
+	registerOptional("docs", "print psi documentation (no topic lists topics)", func(value string) error {
 		o.Docs, o.DocsTopic = true, value
 		return nil
 	})
@@ -267,10 +186,22 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 		o.ThemePaths = append(o.ThemePaths, value)
 		return nil
 	})
-	if err := fs.Parse(flagArgs); err != nil {
+	printUnsupportedErr := errors.New("Pi print mode is not supported; psi requires an interactive terminal")
+	printRequested := false
+	unsupportedPrint := func(string) error {
+		printRequested = true
+		return printUnsupportedErr
+	}
+	fs.BoolFunc("print", "unsupported Pi print mode", unsupportedPrint)
+	fs.BoolFunc("p", "unsupported Pi print mode (Pi alias)", unsupportedPrint)
+	remainder, err := argv.Parse(fs, args, rules)
+	if err != nil {
+		if printRequested {
+			return o, fs, printUnsupportedErr
+		}
 		return o, fs, err
 	}
-	o.Messages = messages
+	o.Messages = append(remainder.Positionals, remainder.Tail...)
 	for _, message := range o.Messages {
 		if strings.HasPrefix(message, "@") {
 			return o, fs, fmt.Errorf("Pi @file arguments are not supported; pass file content in a message or use the read tool")
@@ -465,12 +396,12 @@ Pi-compatible options:
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
 
-Positional messages are sent in order after the terminal starts. Options can appear before or after messages.
+Positional messages are sent in order after the terminal starts. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, and /usage work without cancelling it. /dequeue returns the queued messages to the editor. Unknown slash text queues like ordinary input. See --docs keyboard for command and queue behavior.
 Interactive /usage [provider] checks the active or named direct Z.AI or DeepSeek account. Accounts appears below the detail: Up/Down highlights, Enter loads, Page Up/Page Down scrolls the detail, and Esc closes the panel. The active model does not change.
-Use -- before a message that starts with a hyphen.
+Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
 The optional powershell tool is off by default and available on Windows only; enable it with --tools or defaultTools (for example ["-bash", "+powershell"]).
 Inline search content requires selected and enabled fetch_content.

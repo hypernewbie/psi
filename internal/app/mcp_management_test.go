@@ -127,11 +127,34 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	if err := os.Remove(lockPath); err != nil {
 		t.Fatal(err)
 	}
+
+	handled, err = runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=stdio", "opaque", "--", "fixture", "--", ""}, "test", io.Discard, io.Discard)
+	if !handled || err != nil {
+		t.Fatalf("opaque tail add handled=%v err=%v", handled, err)
+	}
+	cfg, err = mcp.LoadConfig(path, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opaqueSaved := false
+	for _, server := range cfg.Servers {
+		if server.Name != "opaque" {
+			continue
+		}
+		opaqueSaved = true
+		if server.Command != "fixture" || !slices.Equal(server.Args, []string{"--", ""}) {
+			t.Fatalf("opaque child arguments = %q, %q; want fixture, [--, empty]", server.Command, server.Args)
+		}
+	}
+	if !opaqueSaved {
+		t.Fatalf("opaque server not saved: %+v", cfg.Servers)
+	}
 }
 
 func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 	const privateArgument = "fixture-private-value"
-	t.Chdir(t.TempDir())
+	cwd := t.TempDir()
+	t.Chdir(cwd)
 	agentDir := filepath.Join(t.TempDir(), "agent")
 	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
 	for _, args := range [][]string{
@@ -142,6 +165,13 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 		{"mcp", "remove", "--scope", "user", "demo", "--transport="},
 		{"mcp", "remove", "--scope", "user", "--name=demo", "other"},
 		{"mcp", "add", "--scope=", "--scope=user", "--transport", "stdio", "demo", "--", "fixture"},
+		{"mcp", "add", "-scope", "user", "--transport", "stdio", "demo", "--", "fixture"},
+		{"mcp", "remove", "-name=demo"},
+		{"mcp", "remove", "--scope", "user", "--name=demo", "--name=" + privateArgument},
+		{"mcp", "add", "--scope", "project", "--transport", "http", "demo", "https://example.test/mcp", "--"},
+		{"mcp", "remove", "--scope", "user", "demo", "--"},
+		{"mcp", "add", "--scope", "project", "--transport", "stdio", "--=" + privateArgument},
+		{"mcp", "add", "--scope", "user", "--transport", "stdio", "---" + privateArgument},
 	} {
 		handled, err := runMCPCLI(args, "test", io.Discard, io.Discard)
 		if !handled || err == nil || !strings.Contains(err.Error(), mcpManagementUsage) {
@@ -151,7 +181,10 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 			t.Error("usage error exposed an unrecognized option's value")
 		}
 		if _, err := os.Stat(agentDir); !os.IsNotExist(err) {
-			t.Errorf("invalid invocation touched the agent directory: %v", err)
+			t.Errorf("args %q: invalid invocation touched the agent directory: %v", args, err)
+		}
+		if _, err := os.Stat(filepath.Join(cwd, ".pi")); !os.IsNotExist(err) {
+			t.Errorf("args %q: invalid invocation touched the project config directory: %v", args, err)
 		}
 	}
 }
