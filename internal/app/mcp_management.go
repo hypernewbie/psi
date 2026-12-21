@@ -85,7 +85,7 @@ func runMCPCLI(args []string, version string, out, stderr io.Writer) (bool, erro
 	case "login":
 		return true, runMCPLoginCLI(cwd, agentDir, parsed.position[0])
 	case "logout":
-		return true, runMCPLogoutCLI(cwd, agentDir, parsed.position[0])
+		return true, runMCPLogoutCLI(cwd, agentDir, parsed.position[0], out)
 	}
 	if parsed.scope != "user" && parsed.scope != "project" {
 		return true, fmt.Errorf("--scope must be user or project\n%s", mcpManagementUsage)
@@ -283,21 +283,8 @@ func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
 		status, err := manager.Logout(context.Background(), parts[1])
 		if err != nil {
 			fmt.Fprintln(out, terminal.Sanitize(err.Error()))
-		} else if !status.Removed {
-			fmt.Fprintln(out, "MCP server "+terminal.Sanitize(parts[1])+" is already signed out.")
 		} else {
-			message := "Removed MCP OAuth grant for " + parts[1] + "."
-			switch status.Revocation {
-			case mcp.LogoutRevocationAccepted:
-				message += " The authorization server accepted the revocation request; this does not prove the remote session ended."
-			case mcp.LogoutRevocationUnavailable:
-				message += " The authorization server advertised no revocation endpoint. Remove the app's access at the provider if needed."
-			case mcp.LogoutRevocationNoCredentials:
-				message += " Revocation was skipped because client credentials are unavailable."
-			case mcp.LogoutRevocationFailed:
-				message += " The local grant was removed, but the revocation request failed."
-			}
-			fmt.Fprintln(out, terminal.Sanitize(message))
+			printMCPLogoutStatus(out, parts[1], status)
 		}
 		r.draw(r.lifecycle.console)
 		return false, nil

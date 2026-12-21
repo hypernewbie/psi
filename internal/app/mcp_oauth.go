@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"time"
 
 	"github.com/hypernewbie/psi/internal/mcp"
@@ -168,7 +167,7 @@ func runMCPOAuthLogin(parent context.Context, manager *mcp.Manager, name string,
 			ui.browserFailed = true
 			ui.draw()
 		case err := <-pasteErr:
-			ui.inputError = mcpOAuthInputError(err)
+			ui.inputError = terminal.Sanitize(err.Error())
 			ui.processing = false
 			console.BeginSecret()
 			ui.draw()
@@ -249,16 +248,6 @@ func runMCPOAuthLogin(parent context.Context, manager *mcp.Manager, name string,
 	}
 }
 
-func mcpOAuthInputError(err error) string {
-	if err == nil {
-		return ""
-	}
-	if class := mcp.ErrorClass(err); class != "" {
-		return terminal.Sanitize(err.Error())
-	}
-	return "Invalid redirect URL. Paste the full OAuth redirect URL."
-}
-
 func runMCPLoginCLI(cwd, agentDir, name string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return fmt.Errorf("noninteractive input: MCP OAuth login needs a terminal")
@@ -274,12 +263,9 @@ func runMCPLoginCLI(cwd, agentDir, name string) error {
 	signal.Notify(signals, handledSignals()...)
 	defer signal.Stop(signals)
 	lifecycle := &terminalLifecycle{tty: tty, console: console, signals: signals}
-	manager := mcp.NewManager(mcp.Options{Input: mcp.Input{
-		UserPath:      filepath.Join(agentDir, "mcp.json"),
-		AuthPath:      filepath.Join(agentDir, "mcp-auth.json"),
-		Cwd:           cwd,
-		ReadAvailable: true,
-	}})
+	input := newUserMCPInput(cwd, agentDir)
+	input.ReadAvailable = true
+	manager := mcp.NewManager(mcp.Options{Input: input})
 	defer func() {
 		manager.Stop()
 		manager.Wait()
@@ -303,12 +289,8 @@ func runMCPLoginCLI(cwd, agentDir, name string) error {
 	return nil
 }
 
-func runMCPLogoutCLI(cwd, agentDir, name string) error {
-	manager := mcp.NewManager(mcp.Options{Input: mcp.Input{
-		UserPath: filepath.Join(agentDir, "mcp.json"),
-		AuthPath: filepath.Join(agentDir, "mcp-auth.json"),
-		Cwd:      cwd,
-	}})
+func runMCPLogoutCLI(cwd, agentDir, name string, out io.Writer) error {
+	manager := mcp.NewManager(mcp.Options{Input: newUserMCPInput(cwd, agentDir)})
 	defer func() {
 		manager.Stop()
 		manager.Wait()
@@ -320,19 +302,26 @@ func runMCPLogoutCLI(cwd, agentDir, name string) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case !status.Removed:
-		fmt.Fprintln(os.Stdout, "MCP server "+name+" is already signed out.")
-	case status.Revocation == mcp.LogoutRevocationAccepted:
-		fmt.Fprintln(os.Stdout, "Removed MCP OAuth grant for "+name+". The authorization server accepted the revocation request; this does not prove the remote session ended.")
-	case status.Revocation == mcp.LogoutRevocationUnavailable:
-		fmt.Fprintln(os.Stdout, "Removed MCP OAuth grant for "+name+". The authorization server advertised no revocation endpoint; remove the app's access at the provider if needed.")
-	case status.Revocation == mcp.LogoutRevocationNoCredentials:
-		fmt.Fprintln(os.Stdout, "Removed MCP OAuth grant for "+name+". Revocation was skipped because client credentials are unavailable.")
-	case status.Revocation == mcp.LogoutRevocationFailed:
-		fmt.Fprintln(os.Stdout, "Removed MCP OAuth grant for "+name+". The revocation request failed.")
-	default:
-		fmt.Fprintln(os.Stdout, "Removed MCP OAuth grant for "+name+".")
-	}
+	printMCPLogoutStatus(out, name, status)
 	return nil
+}
+
+func printMCPLogoutStatus(out io.Writer, name string, status mcp.LogoutStatus) {
+	name = terminal.Sanitize(name)
+	if !status.Removed {
+		fmt.Fprintln(out, "MCP server "+name+" is already signed out.")
+		return
+	}
+	message := "Removed MCP OAuth grant for " + name + "."
+	switch status.Revocation {
+	case mcp.LogoutRevocationAccepted:
+		message += " The authorization server accepted the revocation request; this does not prove the remote session ended."
+	case mcp.LogoutRevocationUnavailable:
+		message += " The authorization server advertised no revocation endpoint. Remove the app's access at the provider if needed."
+	case mcp.LogoutRevocationNoCredentials:
+		message += " Revocation was skipped because client credentials are unavailable."
+	case mcp.LogoutRevocationFailed:
+		message += " The revocation request failed."
+	}
+	fmt.Fprintln(out, message)
 }

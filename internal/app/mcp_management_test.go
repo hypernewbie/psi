@@ -162,6 +162,25 @@ func TestMCPManagementCLIOAuthFlag(t *testing.T) {
 	}
 }
 
+func TestMCPManagementCLILogoutWithoutGrant(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	t.Chdir(t.TempDir())
+	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
+	writeAppFile(t, filepath.Join(agentDir, "mcp.json"), `{"mcpServers":{"demo":{"url":"https://example.test/mcp","oauth":{}}}}`)
+
+	var out bytes.Buffer
+	handled, err := runMCPCLI([]string{"mcp", "logout", "demo"}, "test", &out)
+	if !handled || err != nil {
+		t.Fatalf("logout handled=%v err=%v", handled, err)
+	}
+	if want := "MCP server demo is already signed out.\n"; out.String() != want {
+		t.Fatalf("logout output = %q, want %q", out.String(), want)
+	}
+	if _, err := os.Stat(filepath.Join(agentDir, "mcp-auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("logout must not create a missing grant store: %v", err)
+	}
+}
+
 func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 	const privateArgument = "fixture-private-value"
 	t.Chdir(t.TempDir())

@@ -62,13 +62,11 @@ type oauthLoginAttempt struct {
 	callback      chan OAuthResult
 	backend       *http.Client
 
-	mu               sync.Mutex
-	expectedState    string
-	selectedIssuer   string
-	selectedResource string
-	discovery        oauthDiscovery
-	pending          *oauthGrant
-	permit           atomic.Bool
+	mu            sync.Mutex
+	expectedState string
+	discovery     oauthDiscovery
+	pending       *oauthGrant
+	permit        atomic.Bool
 }
 
 func (c *connection) setupOAuthAttempt() *oauthLoginAttempt {
@@ -336,26 +334,38 @@ func readOAuthGrant(path, name, serverURL string) (*oauthGrant, error) {
 	if err != nil {
 		return nil, err
 	}
-	target, err := readEditTarget(absolute, true)
-	if errors.Is(err, os.ErrNotExist) || target.info == nil && err == nil {
-		return nil, nil
-	}
+	store, target, err := readOAuthStore(absolute)
 	if err != nil {
-		return nil, configErr("store", "cannot read the MCP OAuth store")
-	}
-	defer secretmem.Wipe(target.data)
-	if err := checkOAuthStoreTarget(absolute, target.info); err != nil {
 		return nil, err
 	}
-	var store oauthStore
-	if len(target.data) > maxOAuthStoreSize || decodeOAuthStore(target.data, &store) != nil || store.Version != oauthStoreVersion || store.Servers == nil {
-		return nil, configErr("store", "MCP OAuth store is invalid")
-	}
+	defer secretmem.Wipe(target.data)
 	grant, ok := store.Servers[name]
 	if !ok || !validOAuthGrantRecord(grant, serverURL) {
 		return nil, nil
 	}
 	return &grant, nil
+}
+
+// readOAuthStore returns an empty store for a missing file. On success the
+// caller owns target.data, including when it only needs the decoded store.
+func readOAuthStore(path string) (oauthStore, configEditTarget, error) {
+	target, err := readEditTarget(path, true)
+	if err != nil {
+		return oauthStore{}, configEditTarget{}, configErr("store", "cannot read the MCP OAuth store")
+	}
+	if target.info == nil {
+		return oauthStore{Version: oauthStoreVersion, Servers: make(map[string]oauthGrant)}, target, nil
+	}
+	if err := checkOAuthStoreTarget(path, target.info); err != nil {
+		secretmem.Wipe(target.data)
+		return oauthStore{}, configEditTarget{}, err
+	}
+	store, err := decodeOAuthStore(target.data)
+	if err != nil {
+		secretmem.Wipe(target.data)
+		return oauthStore{}, configEditTarget{}, err
+	}
+	return store, target, nil
 }
 
 func validOAuthGrantRecord(grant oauthGrant, serverURL string) bool {
@@ -434,10 +444,23 @@ func acquireOAuthGrant(ctx context.Context, path, name string) (*oauthGrantLease
 // saveOAuthGrantLocked writes the store while the caller holds the per-server
 // grant lease. The whole-store lease is held only for the short read/merge/write.
 func saveOAuthGrantLocked(ctx context.Context, lease *oauthGrantLease, name string, grant oauthGrant, attempt *oauthLoginAttempt) error {
-	absolute, parent, parentInfo := lease.path, lease.parent, lease.parentInfo
 	if !validOAuthGrantRecord(grant, grant.ServerURL) {
 		return configErr("store", "invalid MCP OAuth grant")
 	}
+	replace := os.Rename
+	if attempt != nil {
+		replace = func(temporary, target string) error { return attempt.replace(ctx, temporary, target) }
+	}
+	return editOAuthStore(ctx, lease, replace, func(grants map[string]oauthGrant) (bool, error) {
+		grants[name] = grant
+		return true, nil
+	})
+}
+
+// editOAuthStore holds the whole-store lease only for the read, edit, and
+// write. A false result from edit leaves the existing file untouched.
+func editOAuthStore(ctx context.Context, lease *oauthGrantLease, replace func(string, string) error, edit func(map[string]oauthGrant) (bool, error)) error {
+	absolute, parent, parentInfo := lease.path, lease.parent, lease.parentInfo
 	unlock, valid, err := lockOAuthStore(ctx, absolute+".lock")
 	if err != nil {
 		return err
@@ -446,21 +469,15 @@ func saveOAuthGrantLocked(ctx context.Context, lease *oauthGrantLease, name stri
 	if !lease.valid() || !valid() {
 		return configErr("lock", "MCP OAuth store lock changed")
 	}
-	before, err := readEditTarget(absolute, true)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return configErr("store", "cannot read the MCP OAuth store")
+	store, before, err := readOAuthStore(absolute)
+	if err != nil {
+		return err
 	}
 	defer secretmem.Wipe(before.data)
-	store := oauthStore{Version: oauthStoreVersion, Servers: make(map[string]oauthGrant)}
-	if before.info != nil {
-		if err := checkOAuthStoreTarget(absolute, before.info); err != nil {
-			return err
-		}
-		if len(before.data) > maxOAuthStoreSize || decodeOAuthStore(before.data, &store) != nil || store.Version != oauthStoreVersion || store.Servers == nil {
-			return configErr("store", "MCP OAuth store is invalid")
-		}
+	changed, err := edit(store.Servers)
+	if err != nil || !changed {
+		return err
 	}
-	store.Servers[name] = grant
 	output, err := json.Marshal(store)
 	if err != nil || len(output) > maxOAuthStoreSize {
 		secretmem.Wipe(output)
@@ -470,23 +487,16 @@ func saveOAuthGrantLocked(ctx context.Context, lease *oauthGrantLease, name stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	replace := os.Rename
-	if attempt != nil {
-		replace = func(temporary, target string) error { return attempt.replace(ctx, temporary, target) }
-	}
 	storeValid := func() bool {
 		current, err := os.Lstat(parent)
 		return err == nil && os.SameFile(parentInfo, current) && checkOAuthStoreDirectory(parent, current) == nil && valid() && lease.valid()
 	}
-	if err := writeEditedConfigWithStage(absolute, parent, parentInfo, before, output, storeValid, func(file *os.File, info os.FileInfo, prepare bool) error {
+	return writeEditedConfigWithStage(absolute, parent, parentInfo, before, output, storeValid, func(file *os.File, info os.FileInfo, prepare bool) error {
 		if prepare {
 			return prepareOAuthStoreStage(file)
 		}
 		return verifyOAuthStoreStage(file, info)
-	}, replace); err != nil {
-		return err
-	}
-	return nil
+	}, replace)
 }
 
 func deleteOAuthGrant(ctx context.Context, path, name string, server Server) (*oauthGrant, error) {
@@ -495,57 +505,23 @@ func deleteOAuthGrant(ctx context.Context, path, name string, server Server) (*o
 		return nil, err
 	}
 	defer lease.unlock()
-	absolute, parent, parentInfo := lease.path, lease.parent, lease.parentInfo
-	unlock, valid, err := lockOAuthStore(ctx, absolute+".lock")
+	var removed *oauthGrant
+	err = editOAuthStore(ctx, lease, os.Rename, func(grants map[string]oauthGrant) (bool, error) {
+		grant, ok := grants[name]
+		if !ok {
+			return false, nil
+		}
+		if !validOAuthGrantRecord(grant, server.URL) || !oauthGrantMatchesIdentity(grant, server) {
+			return false, configErr("changed", "MCP OAuth grant belongs to a different server definition")
+		}
+		delete(grants, name)
+		removed = &grant
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-	if !lease.valid() || !valid() {
-		return nil, configErr("lock", "MCP OAuth store lock changed")
-	}
-	before, err := readEditTarget(absolute, true)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, configErr("store", "cannot read the MCP OAuth store")
-	}
-	defer secretmem.Wipe(before.data)
-	if before.info == nil {
-		return nil, nil
-	}
-	if err := checkOAuthStoreTarget(absolute, before.info); err != nil {
-		return nil, err
-	}
-	var store oauthStore
-	if len(before.data) > maxOAuthStoreSize || decodeOAuthStore(before.data, &store) != nil || store.Version != oauthStoreVersion || store.Servers == nil {
-		return nil, configErr("store", "MCP OAuth store is invalid")
-	}
-	grant, ok := store.Servers[name]
-	if !ok {
-		return nil, nil
-	}
-	if grant.ServerURL != server.URL || !validOAuthGrantRecord(grant, server.URL) || !oauthGrantMatchesIdentity(grant, server) {
-		return nil, configErr("changed", "MCP OAuth grant belongs to a different server definition")
-	}
-	delete(store.Servers, name)
-	output, err := json.Marshal(store)
-	if err != nil || len(output) > maxOAuthStoreSize {
-		secretmem.Wipe(output)
-		return nil, configErr("store", "MCP OAuth store exceeds its size limit")
-	}
-	defer secretmem.Wipe(output)
-	storeValid := func() bool {
-		current, err := os.Lstat(parent)
-		return err == nil && os.SameFile(parentInfo, current) && checkOAuthStoreDirectory(parent, current) == nil && valid() && lease.valid()
-	}
-	if err := writeEditedConfigWithStage(absolute, parent, parentInfo, before, output, storeValid, func(file *os.File, info os.FileInfo, prepare bool) error {
-		if prepare {
-			return prepareOAuthStoreStage(file)
-		}
-		return verifyOAuthStoreStage(file, info)
-	}, os.Rename); err != nil {
-		return nil, err
-	}
-	return &grant, nil
+	return removed, nil
 }
 
 const (
@@ -616,16 +592,23 @@ func revokeOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opts
 	return LogoutRevocationFailed
 }
 
-func decodeOAuthStore(data []byte, store *oauthStore) error {
+func decodeOAuthStore(data []byte) (oauthStore, error) {
+	invalid := func() (oauthStore, error) {
+		return oauthStore{}, configErr("store", "MCP OAuth store is invalid")
+	}
+	if len(data) > maxOAuthStoreSize {
+		return invalid()
+	}
+	var store oauthStore
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(store); err != nil {
-		return err
+	if err := decoder.Decode(&store); err != nil || store.Version != oauthStoreVersion || store.Servers == nil {
+		return invalid()
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return errors.New("trailing MCP OAuth store data")
+		return invalid()
 	}
-	return nil
+	return store, nil
 }
 
 type storedOAuthHandler struct {
@@ -826,7 +809,6 @@ func (h *explicitOAuthHandler) Authorize(ctx context.Context, request *http.Requ
 	}
 	h.attempt.mu.Lock()
 	h.attempt.discovery = *discovery
-	h.attempt.selectedIssuer, h.attempt.selectedResource = discovery.issuer, discovery.resource
 	h.attempt.mu.Unlock()
 	if err := h.delegate.Authorize(ctx, request, response); err != nil {
 		if ctx.Err() != nil {
@@ -862,22 +844,25 @@ func sameOAuthAuthorizationEndpoint(raw, expected string) bool {
 }
 
 func validOAuthChallenge(response *http.Response) bool {
-	if response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
+	values := response.Header.Values("WWW-Authenticate")
+	switch response.StatusCode {
+	case http.StatusUnauthorized:
+		return hasBearerChallenge(values, "")
+	case http.StatusForbidden:
+		return hasBearerChallenge(values, "insufficient_scope")
+	default:
 		return false
 	}
-	challenges, err := oauthex.ParseWWWAuthenticate(response.Header.Values("WWW-Authenticate"))
+}
+
+// An empty requiredError accepts any Bearer challenge.
+func hasBearerChallenge(values []string, requiredError string) bool {
+	challenges, err := oauthex.ParseWWWAuthenticate(values)
 	if err != nil {
 		return false
 	}
 	for _, challenge := range challenges {
-		if !strings.EqualFold(challenge.Scheme, "bearer") {
-			continue
-		}
-		if response.StatusCode == http.StatusUnauthorized {
-			return true
-		}
-
-		if response.StatusCode == http.StatusForbidden && challenge.Params["error"] == "insufficient_scope" {
+		if strings.EqualFold(challenge.Scheme, "bearer") && (requiredError == "" || challenge.Params["error"] == requiredError) {
 			return true
 		}
 	}
@@ -938,7 +923,7 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 			if !attempt.current() {
 				return nil, configErr("cancelled", "MCP OAuth login is no longer current")
 			}
-			if !token.Valid() || !strings.EqualFold(token.TokenType, "Bearer") || attempt.selectedIssuer == "" || attempt.selectedResource == "" ||
+			if !token.Valid() || !strings.EqualFold(token.TokenType, "Bearer") || attempt.discovery.issuer == "" || attempt.discovery.resource == "" ||
 				oauthConfig.Endpoint.AuthURL != attempt.discovery.authorizationEndpoint || oauthConfig.Endpoint.TokenURL != attempt.discovery.tokenEndpoint {
 				return nil, configErr("oauth", "OAuth server returned no usable bearer grant")
 			}
@@ -953,7 +938,7 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 				secret = ""
 			}
 			attempt.pending = &oauthGrant{
-				ServerURL: server.URL, Issuer: attempt.selectedIssuer, Resource: attempt.selectedResource,
+				ServerURL: server.URL, Issuer: attempt.discovery.issuer, Resource: attempt.discovery.resource,
 				ClientID: oauthConfig.ClientID, ClientSecret: secret,
 				Preregistered: server.OAuth.ClientID != "", ConfiguredPort: server.OAuth.RedirectPort,
 				ConfiguredIssuer: server.OAuth.Issuer, ConfiguredSecretHash: configuredSecretHash(server.OAuth.ClientSecret),
@@ -1323,7 +1308,7 @@ const (
 )
 
 func oauthPolicyForResource(raw string) oauthNetworkPolicy {
-	if isLoopbackURL(raw) {
+	if validOAuthEndpoint(raw, oauthLoopback) {
 		return oauthLoopback
 	}
 	return oauthPublic
@@ -1335,7 +1320,7 @@ func validOAuthEndpoint(raw string, policy oauthNetworkPolicy) bool {
 		return false
 	}
 	if policy == oauthLoopback {
-		return isLoopbackURL(raw)
+		return isLoopbackHost(u.Hostname())
 	}
 	return u.Scheme == "https" && !isLoopbackHost(u.Hostname())
 }
@@ -1418,14 +1403,6 @@ func checkedOAuthAddresses(ctx context.Context, host string, policy oauthNetwork
 		}
 	}
 	return ips, nil
-}
-
-func isLoopbackURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-		return false
-	}
-	return isLoopbackHost(u.Hostname())
 }
 
 func isLoopbackHost(host string) bool {

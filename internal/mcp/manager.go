@@ -600,11 +600,7 @@ func (m *Manager) Logout(ctx context.Context, name string) (LogoutStatus, error)
 	if grant == nil {
 		return LogoutStatus{Revocation: LogoutRevocationNotNeeded}, nil
 	}
-	status := LogoutStatus{Removed: true, Revocation: LogoutRevocationUnavailable}
-	if grant.RevocationURL != "" {
-		status.Revocation = revokeOAuthGrant(ctx, *grant, server, m.opts)
-	}
-	return status, nil
+	return LogoutStatus{Removed: true, Revocation: revokeOAuthGrant(ctx, *grant, server, m.opts)}, nil
 }
 
 // Reload schedules a fresh config read. It never waits for I/O.

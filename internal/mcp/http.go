@@ -17,7 +17,6 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
 const (
@@ -308,23 +307,10 @@ func oauthResponseClass(status int, challenges []string, fallback string) string
 	if status == http.StatusUnauthorized {
 		return "login-required"
 	}
-	if status == http.StatusForbidden && validInsufficientScopeChallenge(challenges) {
+	if status == http.StatusForbidden && hasBearerChallenge(challenges, "insufficient_scope") {
 		return "login-required"
 	}
 	return fallback
-}
-
-func validInsufficientScopeChallenge(values []string) bool {
-	challenges, err := oauthex.ParseWWWAuthenticate(values)
-	if err != nil {
-		return false
-	}
-	for _, challenge := range challenges {
-		if strings.EqualFold(challenge.Scheme, "bearer") && challenge.Params["error"] == "insufficient_scope" {
-			return true
-		}
-	}
-	return false
 }
 
 type httpStatusClass struct {
