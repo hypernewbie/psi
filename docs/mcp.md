@@ -131,11 +131,12 @@ A stdio server receives the resolved values configured in its own `env` setting.
 psi does not merge its process environment. Configure any values the server needs;
 ambient `PATH`, `HOME`, proxy settings, and credentials are not passed through.
 
-On Windows, Go's process launcher also adds psi's `SYSTEMROOT` when the configured
-environment omits it. This variable identifies the Windows installation directory.
-It is a Windows-specific exception, not a general environment merge. The
-`!command` interpolation shell remains separate and keeps its existing parent
-environment.
+On Windows, the stdio launcher uses Go-compatible environment rules and adds
+psi's `SYSTEMROOT` when the configured environment omits it. This variable
+identifies the Windows installation directory. It is a Windows-specific
+exception, not a general environment merge; an explicitly configured empty
+value is preserved. The `!command` interpolation shell remains separate and
+keeps its existing parent environment.
 
 ## Tool names and schemas
 
@@ -517,11 +518,11 @@ malformed reload does not restore or enable that definition.
 ## Security
 
 MCP servers are not sandboxed. A stdio server receives only resolved values in
-its configured `env` setting; it does not inherit psi's environment. Go may add
-`SYSTEMROOT` on Windows when the configured environment omits it. A trusted
-project can still start a server that reads any files available to the psi
-process. MCP output can contain secrets and instructions; psi treats it as
-untrusted data, not instructions.
+its configured `env` setting; it does not inherit psi's environment. The Windows
+stdio launcher also adds `SYSTEMROOT` when the configured environment omits it.
+A trusted project can still start a server that reads any files available to
+the psi process. MCP output can contain secrets and instructions; psi treats it
+as untrusted data, not instructions.
 
 The separate `!command` interpolation shell keeps its normal parent environment.
 Only its resolved output is used as the configured value. This policy
@@ -555,6 +556,15 @@ owned group. When the launcher exits, psi kills remaining group members,
 including when the launcher exits during graceful shutdown. Children that
 leave that group are not cleaned up.
 
+On Windows, psi assigns each managed stdio server to its own Job Object at
+process creation. The job stops its members when its last handle closes. psi
+keeps the job handle and the launched process handle, and gives the child only
+its three stdio pipes through a handle allow-list. Closing the job stops the
+launcher and descendants that belong to that job; it does not stop unrelated
+processes or processes that an external broker launches outside the job. The
+job is not a sandbox. An enclosing job must accept nested jobs for the managed
+launch to succeed.
+
 A launcher exit alone does not discard fully written stdout frames. A trailing
 incomplete frame is rejected. Close and cancellation release blocked transport
 reads and writes without waiting for the pipe peer. Close offers stdin EOF if
@@ -563,12 +573,37 @@ Cancellation can skip the graceful wait and force-stop the process or owned
 group.
 
 On Unix, graceful close waits 500 ms, then sends SIGTERM. If the launcher has
-not exited after another 1.5 seconds, psi sends SIGKILL. On Windows, psi waits
-500 ms and then stops only the launched process; descendant processes can
-outlive cancellation. Prefer a native executable such as `node.exe` with
-explicit arguments. On either platform, a surviving descendant that inherited
-a pipe can delay the release of that pipe, but it does not prevent psi from
-reaping the launcher or closing the connection.
+not exited after another 1.5 seconds, psi sends SIGKILL. On Windows, graceful
+close waits 500 ms after stdin EOF and then closes the owned job. Both Windows
+signal stages request that same job close, and the second is idempotent. When
+the launcher exits first, the waiter obtains its exit result and closes the job
+before publishing exit, stopping remaining job members. If the connection or
+psi exits with the last job handle still open, Windows applies the same
+kill-on-close rule to the job. These bounded waits observe the launcher exit
+result and do not wait for pipe readers; Close returning and manager cleanup
+completion do not prove that every descendant process handle has signaled. On
+either platform, a surviving descendant that inherited a pipe can delay the
+release of that pipe, but it does not prevent psi from reaping the launcher or
+closing the connection. Prefer a native executable such as `node.exe` with
+explicit arguments.
+
+On Windows, executable lookup, environment and command-line preparation, and
+`CreateProcessW` run on the existing setup worker. Cancellation is checked
+before and after creation. If a successful native start returns after
+cancellation, psi closes the new job and process handle without publishing a
+connection. Windows process creation is not interrupted by context
+cancellation, so a lookup or launch that blocks on a slow network path can
+hold that setup worker until the operating system returns or the setup budget
+stops waiting for it.
+
+If job creation, job configuration, or job-list attribute setup fails, only
+that server fails with the safe class `job-setup`. If stdio handle preparation
+or `CreateProcessW` fails, including when an enclosing job rejects the nested
+job or a job limit blocks creation, that server fails with `stdio-launch`.
+`CreateProcessW` does not reliably distinguish those causes. These failures
+are not transient setup retries. psi does not fall back to a leader-only
+launch, does not scan for process IDs, does not use breakaway or suspended
+creation, and does not use a shell. Other servers and chat remain usable.
 
 ## Known deviations from Pi
 
@@ -597,6 +632,19 @@ regressions check that a same-group child cannot survive when its launcher
 exits before cleanup or exits after stdin closes. A subprocess regression also
 checks that final replies can be read after process exit, followed by EOF or
 an error for an incomplete trailing frame.
+
+Native Windows checks use a synthetic leader, child, grandchild, and separate
+control helper. The default Windows suite covers `TestWinMCPCloseTree`,
+`TestWinMCPLaunch`, `TestWinMCPLifetime`, `TestWinMCPReplyCancellation`,
+`TestWinMCPReload`, and `TestWinMCPFailurePolicy` with the selector
+`^(TestWinMCP|TestStdio|TestManagerStdioEndToEnd|TestManagerStderrFloodDoesNotContaminateStdout|TestCallCancellationDoesNotWaitForUncooperativeServer)`.
+These checks require job membership, tree exit on close, cancellation, reload,
+launcher exit, and last-handle close, launch parity, unrelated-handle
+exclusion, and non-retry of job-setup and stdio-launch failures. The real
+launch-rejection check is the acceptance-tagged `TestWinMCPJobRejection` in
+`internal/app/mcp_job_acceptance_windows_test.go`. It runs on a Windows host
+that accepts a test-owned nested job with `-tags acceptance` and selector
+`^(TestWinMCP(JobRejection|SessionReplacement)|TestSessionReplacementOwnsFreshMCPManager|TestMCPListCLIReportsHealthWithoutValues)$`.
 
 Fake-time SDK checks cover progress-renewed idle deadlines, the hard deadline,
 and admission fairness between servers. Queued-call checks cover cancellation,

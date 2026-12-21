@@ -44,9 +44,9 @@ func (t *stdioTransport) Connect(ctx context.Context) (sdk.Connection, error) {
 		args[i] = expandHome(arg)
 	}
 	cmd := exec.Command(command, args...)
-	// Do not pass psi's ambient environment to an MCP server. Go may add
-	// SYSTEMROOT on Windows when the configured environment omits it; that
-	// variable identifies the Windows installation directory.
+	// Do not pass psi's ambient environment to an MCP server. The Windows
+	// stdio launcher adds SYSTEMROOT when the configured environment omits
+	// it; that variable identifies the Windows installation directory.
 	cmd.Env = mergeEnvironment([]string{}, t.server.Env)
 	if t.server.Cwd != "" {
 		cwd := expandHome(t.server.Cwd)
@@ -57,18 +57,18 @@ func (t *stdioTransport) Connect(ctx context.Context) (sdk.Connection, error) {
 	}
 	// Own the pipes instead of using Cmd's pipe helpers: Wait closes their
 	// readers on exit and can discard final frames the SDK has not read yet.
-	stdinReader, stdin, err := os.Pipe()
+	stdinReader, stdin, err := openStdioPipe()
 	if err != nil {
 		return nil, err
 	}
 	defer stdinReader.Close()
-	stdout, stdoutWriter, err := os.Pipe()
+	stdout, stdoutWriter, err := openStdioPipe()
 	if err != nil {
 		_ = stdin.Close()
 		return nil, err
 	}
 	defer stdoutWriter.Close()
-	stderr, stderrWriter, err := os.Pipe()
+	stderr, stderrWriter, err := openStdioPipe()
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -76,9 +76,17 @@ func (t *stdioTransport) Connect(ctx context.Context) (sdk.Connection, error) {
 	}
 	defer stderrWriter.Close()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinReader, stdoutWriter, stderrWriter
+	proc, err := startStdioProcess(ctx, cmd)
+	if err != nil {
+		// No goroutine owns these pipes yet; close them directly.
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		return nil, err
+	}
 	stopping := make(chan struct{})
 	c := &stdioConnection{
-		cmd:        cmd,
+		proc:       proc,
 		stdin:      stdin,
 		stdout:     newStdioReader(stdout, stopping),
 		stdoutPipe: stdout,
@@ -88,14 +96,6 @@ func (t *stdioTransport) Connect(ctx context.Context) (sdk.Connection, error) {
 		writeCh:    make(chan struct{}, 1),
 		done:       make(chan struct{}),
 		stderr:     &ringBuffer{limit: maxStderrRetain},
-	}
-	prepareCommand(cmd)
-	if err := cmd.Start(); err != nil {
-		// No goroutine owns these pipes yet; close them directly.
-		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = stderr.Close()
-		return nil, err
 	}
 	c.writeCh <- struct{}{}
 	go c.readLoop()
@@ -125,7 +125,7 @@ func (r stdioPipeReader) Read(p []byte) (int, error) {
 }
 
 type stdioConnection struct {
-	cmd *exec.Cmd
+	proc *stdioProcess
 	// stdin is nil when closed or owned by an in-flight write. stdinMu
 	// protects that handoff, not the write syscall.
 	stdin io.WriteCloser
@@ -336,15 +336,19 @@ func (c *stdioConnection) Close() error {
 		if c.waitExit(500 * time.Millisecond) {
 			return
 		}
-		signalCommand(c.cmd, false)
+		c.proc.signal(false)
 		if !c.waitExit(1500 * time.Millisecond) {
-			signalCommand(c.cmd, true)
+			c.proc.signal(true)
 			c.waitExit(2 * time.Second)
 		}
 	})
 	c.waitMu.Lock()
-	defer c.waitMu.Unlock()
-	return c.waitErr
+	err := c.waitErr
+	c.waitMu.Unlock()
+	if err == nil {
+		err = c.proc.closeErr()
+	}
+	return err
 }
 
 // waitExit reports whether the process exited within d.
@@ -362,7 +366,7 @@ func (c *stdioConnection) waitExit(d time.Duration) bool {
 func (c *stdioConnection) abort() {
 	c.closed.Store(true)
 	c.closeOnce.Do(func() {
-		signalCommand(c.cmd, true)
+		c.proc.signal(true)
 		close(c.stopping)
 		c.closeStdin()
 	})
@@ -381,12 +385,12 @@ func (c *stdioConnection) closeStdin() {
 }
 
 func (c *stdioConnection) wait() {
-	err := c.cmd.Wait()
+	var err error
+	if c.proc != nil {
+		err = c.proc.wait()
+	}
 	c.closed.Store(true)
 	c.closeStdin()
-	// Close can return as soon as done closes. Signal remaining owned
-	// descendants before publishing exit, even if the launcher exits first.
-	terminateCommand(c.cmd)
 	c.waitMu.Lock()
 	c.waitErr = err
 	c.waitMu.Unlock()
