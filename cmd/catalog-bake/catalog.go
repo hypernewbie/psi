@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -592,6 +593,10 @@ func applyClaudeFamilyRules(model *catalogModel) {
 	}
 }
 
+// deepSeekFlashFamilyPattern matches DeepSeek V4 Flash and point releases such
+// as deepseek-v4.1-flash-fast, while excluding the Pro family.
+var deepSeekFlashFamilyPattern = regexp.MustCompile(`^deepseek-v4(?:\.\d+)?-flash(?:-|$)`)
+
 // The pinned DeepSeek V4 maps: Flash reports a distinct low level, Pro does
 // not, and both reject minimal/medium while accepting high and max.
 var deepSeekV4ThinkingLevelMap = map[string]*string{
@@ -614,7 +619,7 @@ func applyDeepSeekFamilyRules(model *catalogModel) {
 		mergeThinking(model, map[string]*string{
 			"minimal": nil, "low": nil, "medium": nil, "high": stringPointer("high"), "xhigh": stringPointer("xhigh"), "max": nil,
 		})
-	case (model.provider == "deepseek" || model.provider == "opencode" || model.provider == "opencode-go") && strings.Contains(model.ID, "deepseek-v4-flash"):
+	case (model.provider == "deepseek" || model.provider == "opencode" || model.provider == "opencode-go") && deepSeekFlashFamilyPattern.MatchString(model.ID):
 		mergeThinking(model, deepSeekV4FlashThinkingLevelMap)
 	default:
 		mergeThinking(model, deepSeekV4ThinkingLevelMap)

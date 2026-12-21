@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hypernewbie/psi/internal/provider"
 )
 
 // ---- Fixtures ------------------------------------------------------------
@@ -359,6 +362,49 @@ func TestGroqAndDeepSeekCompatRules(t *testing.T) {
 	}
 	if _, present := pro.Compat["supportsMidConvoSystemMessages"]; present {
 		t.Fatal("deepseek-v4-pro must not claim in-place system messages")
+	}
+}
+
+func TestDeepSeekFlashFamilyThinkingLevels(t *testing.T) {
+	const fastID = "deepseek-v4.1-flash-fast"
+	api := map[string]modelsDevAPI{"chat-completions": {BaseURL: "https://opencode.ai/inference/go/openai/v1"}}
+	rows := buildRows(t, catalogWith("opencode-go",
+		mdRow(fastID, withReasoning("low", "high", "max"), withReasoningToggle(0), withAPIs(api)),
+		mdRow("deepseek-v4.1-flash", withReasoning("low", "high", "max"), withAPIs(api)),
+		mdRow("deepseek-v4-flash", withReasoning("low", "high", "max"), withAPIs(api)),
+		mdRow("deepseek-v4.1-flashlight", withReasoning("high", "max"), withAPIs(api)),
+		mdRow("deepseek-v4-pro", withReasoning("high", "max"), withAPIs(api)),
+	), []*providerDef{opencodeGoProvider()})
+
+	for _, tc := range []struct {
+		id   string
+		want []string
+	}{
+		{fastID, []string{"off", "low", "high", "max"}},
+		{"deepseek-v4.1-flash", []string{"low", "high", "max"}},
+		{"deepseek-v4-flash", []string{"off", "low", "high", "max"}},
+		{"deepseek-v4.1-flashlight", []string{"off", "high", "max"}},
+		{"deepseek-v4-pro", []string{"off", "high", "max"}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			row := rowByID(rows["opencode-go"], tc.id)
+			if row == nil {
+				t.Fatal("OpenCode Go row is missing")
+			}
+			model := providerMeta(row)
+			if got := provider.SupportedThinking(model); !slices.Equal(got, tc.want) {
+				t.Errorf("supported thinking = %v, want %v", got, tc.want)
+			}
+			if tc.id == fastID {
+				request, err := provider.BuildRequest(provider.Request{Model: model, Thinking: "low"})
+				if err != nil {
+					t.Fatalf("build low-effort request: %v", err)
+				}
+				if got := request["reasoning_effort"]; got != "low" {
+					t.Errorf("reasoning_effort = %v, want low", got)
+				}
+			}
+		})
 	}
 }
 
