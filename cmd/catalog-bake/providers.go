@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/providerregistry"
@@ -739,6 +740,60 @@ var googleAliasTargets = map[string]string{
 func isGemma4Model(id string) bool {
 	lower := strings.ToLower(id)
 	return strings.Contains(lower, "gemma4") || strings.Contains(lower, "gemma-4")
+}
+
+// The ID rules below mirror the fallbacks the Google adapter applies at
+// request time to a models.json entry without the family flags. The major
+// version is unanchored because some hosts prefix the ID.
+var (
+	googleGeminiMajorID     = regexp.MustCompile(`gemini(?:-live)?-([0-9]+)`)
+	googleGemini3ThinkingID = regexp.MustCompile(`gemini-3(?:\.\d+)?-(?:pro|flash)`)
+	googleGeminiLaterID     = regexp.MustCompile(`gemini-(?:[4-9]|[1-9][0-9])`)
+	googleLevelAliasIDs     = map[string]bool{"gemini-flash-latest": true, "gemini-flash-lite-latest": true}
+)
+
+// geminiMajorVersion reads the major version, such as 4 for gemini-4-argon.
+// ok is false when the ID has none.
+func geminiMajorVersion(id string) (major int, ok bool) {
+	match := googleGeminiMajorID.FindStringSubmatch(strings.ToLower(id))
+	if len(match) != 2 {
+		return 0, false
+	}
+	major, err := strconv.Atoi(match[1])
+	return major, err == nil
+}
+
+// applyGoogleFamilyRules ports Pi's applyGoogleFamilyRules: every model on a
+// Gemini API records how its thinking is configured and whether its function
+// calls carry IDs. A thinking level map selects levels instead of a token
+// budget. Either signal marks the model Gemini 3 or later: a major version of
+// 3 or more, or a thinking level map on an ID that names Gemini, which is how
+// gemini-helium qualifies without a version. A flag the provider already set
+// wins.
+func applyGoogleFamilyRules(model *catalogModel) {
+	if model.API != "google-generative-ai" {
+		return
+	}
+	lowerID := strings.ToLower(model.ID)
+	hasLevels := model.ThinkingLevelMap != nil
+	major, hasMajor := geminiMajorVersion(model.ID)
+	usesLevels := hasLevels || googleGemini3ThinkingID.MatchString(lowerID) || (hasMajor && major >= 4) ||
+		googleLevelAliasIDs[lowerID] || isGemma4Model(lowerID)
+	gemini3OrLater := (hasMajor && major >= 3) || (hasLevels && strings.Contains(lowerID, "gemini"))
+	thinkingConfig := "budget"
+	if usesLevels {
+		thinkingConfig = "level"
+	}
+	setCompatUnlessPresent(model, "thinkingConfig", thinkingConfig)
+	setCompatUnlessPresent(model, "requiresToolCallId", gemini3OrLater)
+	setCompatUnlessPresent(model, "supportsStrictMode", gemini3OrLater)
+}
+
+func setCompatUnlessPresent(model *catalogModel, name string, value any) {
+	if _, present := model.Compat[name]; present {
+		return
+	}
+	mergeCompat(model, map[string]any{name: value})
 }
 
 func googleThinkingLevels(id string, source *sourceModel) map[string]*string {

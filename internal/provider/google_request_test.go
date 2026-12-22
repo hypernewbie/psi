@@ -97,6 +97,81 @@ func TestGoogleRequestMatchesPiMessageAndToolTranslation(t *testing.T) {
 	}
 }
 
+// The bundled catalog sets the Gemini family flags on every Gemini model. The
+// model ID alone cannot classify gemini-helium, which has no version.
+func TestGoogleRequestReadsCatalogFamilyFlags(t *testing.T) {
+	levels := func() map[string]*string {
+		return map[string]*string{"off": nil, "minimal": nil, "low": completionString("low"), "medium": completionString("medium"),
+			"high": completionString("high"), "xhigh": nil, "max": nil}
+	}
+	toolTurn := func(model ModelMeta) Request {
+		return Request{Model: model, Messages: []Message{
+			{Role: "assistant", Provider: "google", Model: model.ID, Content: []Block{{Type: "toolCall", ID: "call-1", Name: "read", Arguments: map[string]any{}}}},
+			{Role: "toolResult", ToolCallID: "call-1", ToolName: "read", Content: []Block{{Type: "text", Text: "ok"}}},
+		}}
+	}
+	firstFunctionCall := func(t *testing.T, body map[string]any) map[string]any {
+		t.Helper()
+		contents := body["contents"].([]any)
+		return contents[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["functionCall"].(map[string]any)
+	}
+
+	helium := googleTestModel("gemini-helium", "google")
+	helium.ThinkingLevelMap = levels()
+	helium.Compat = completionCompat(t, map[string]any{"thinkingConfig": "level", "requiresToolCallId": true, "supportsStrictMode": true})
+	body, err := BuildGoogleRequest(toolTurn(helium))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call := firstFunctionCall(t, body); call["id"] == nil {
+		t.Fatalf("flagged model lost the function call ID: %#v", call)
+	}
+	if thinking := googleGenerationConfig(body)["thinkingConfig"].(map[string]any); thinking["thinkingLevel"] != "LOW" || thinking["thinkingBudget"] != nil {
+		t.Fatalf("flagged model took a budget instead of a level: %#v", thinking)
+	}
+
+	// The flags win over the model ID: a budget and no IDs on a Gemini 3 Pro.
+	pro := googleTestModel("gemini-3.1-pro-preview", "google")
+	pro.ThinkingLevelMap = levels()
+	pro.Compat = completionCompat(t, map[string]any{"thinkingConfig": "budget", "requiresToolCallId": false})
+	body, err = BuildGoogleRequest(toolTurn(pro))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call := firstFunctionCall(t, body); call["id"] != nil {
+		t.Fatalf("requiresToolCallId false kept the function call ID: %#v", call)
+	}
+	if thinking := googleGenerationConfig(body)["thinkingConfig"].(map[string]any); thinking["thinkingBudget"] == nil || thinking["thinkingLevel"] != nil {
+		t.Fatalf("thinkingConfig budget sent a level: %#v", thinking)
+	}
+
+	// A null flag is unset, so the model ID decides again.
+	pro.Compat = completionCompat(t, map[string]any{"thinkingConfig": nil, "requiresToolCallId": nil})
+	body, err = BuildGoogleRequest(toolTurn(pro))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call := firstFunctionCall(t, body); call["id"] == nil {
+		t.Fatalf("null flag overrode the model ID: %#v", call)
+	}
+
+	for _, tc := range []struct {
+		fields map[string]any
+		want   string
+	}{
+		{map[string]any{"thinkingConfig": "tokens"}, "invalid google-generative-ai compatibility field"},
+		{map[string]any{"requiresToolCallId": "yes"}, "invalid google-generative-ai compatibility field"},
+		{map[string]any{"supportsStrictMode": 1}, "invalid google-generative-ai compatibility field"},
+		{map[string]any{"supportsStore": true}, "unsupported google-generative-ai compatibility field"},
+	} {
+		model := googleTestModel("gemini-helium", "google")
+		model.Compat = completionCompat(t, tc.fields)
+		if _, err := BuildGoogleRequest(Request{Model: model, Thinking: "off"}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("compat %v accepted or misreported: %v", tc.fields, err)
+		}
+	}
+}
+
 func TestGoogleRequestUsesLegacyImageToolResponseRoutingAndNoIDs(t *testing.T) {
 	model := googleTestModel("gemini-2.5-flash", "google")
 	req := Request{Model: model, Thinking: "off", Messages: []Message{

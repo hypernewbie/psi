@@ -323,6 +323,28 @@
       }
     },
     {
+      "id": "claude-opus-5-6",
+      "api": "anthropic-messages",
+      "baseUrl": "https://api.anthropic.com",
+      "name": "Claude Opus 5.6",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "max": "max",
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsStrictTools": true,
+        "supportsTemperature": false
+      }
+    },
+    {
       "id": "claude-sonnet-4-6",
       "api": "anthropic-messages",
       "baseUrl": "https://api.anthropic.com",
@@ -390,6 +412,28 @@
         "supportsMidConvoEffort": true,
         "supportsMidConvoSystemMessages": true,
         "supportsMidConvoToolChanges": true,
+        "supportsStrictTools": true,
+        "supportsTemperature": false
+      }
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "api": "anthropic-messages",
+      "baseUrl": "https://api.anthropic.com",
+      "name": "Claude Sonnet 5.6",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "max": "max",
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
         "supportsStrictTools": true,
         "supportsTemperature": false
       }
@@ -465,7 +509,12 @@
       "input": [
         "text",
         "image"
-      ]
+      ],
+      "compat": {
+        "requiresToolCallId": false,
+        "supportsStrictMode": false,
+        "thinkingConfig": "budget"
+      }
     },
     {
       "id": "deep-research-preview-04-2026",
@@ -478,7 +527,12 @@
       "input": [
         "text",
         "image"
-      ]
+      ],
+      "compat": {
+        "requiresToolCallId": false,
+        "supportsStrictMode": false,
+        "thinkingConfig": "budget"
+      }
     },
     {
       "id": "gemini-2.5-flash",
@@ -491,7 +545,12 @@
       "input": [
         "text",
         "image"
-      ]
+      ],
+      "compat": {
+        "requiresToolCallId": false,
+        "supportsStrictMode": false,
+        "thinkingConfig": "budget"
+      }
     },
     {
       "id": "gemini-2.5-flash-lite",
@@ -504,7 +563,12 @@
       "input": [
         "text",
         "image"
-      ]
+      ],
+      "compat": {
+        "requiresToolCallId": false,
+        "supportsStrictMode": false,
+        "thinkingConfig": "budget"
+      }
     },
     {
       "id": "gemini-2.5-pro",
@@ -517,7 +581,12 @@
       "input": [
         "text",
         "image"
-      ]
+      ],
+      "compat": {
+        "requiresToolCallId": false,
+        "supportsStrictMode": false,
+        "thinkingConfig": "budget"
+      }
     },
     {
       "id": "gemini-3-flash-preview",
@@ -539,6 +608,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -561,6 +635,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -583,6 +662,11 @@
         "minimal": null,
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -605,6 +689,11 @@
         "minimal": null,
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -627,6 +716,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -649,6 +743,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -671,6 +770,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -693,6 +797,11 @@
         "minimal": null,
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -715,6 +824,11 @@
         "minimal": null,
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -737,6 +851,11 @@
         "minimal": null,
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -759,6 +878,11 @@
         "minimal": null,
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -781,6 +905,11 @@
         "minimal": null,
         "off": null,
         "xhigh": "xhigh"
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -803,6 +932,11 @@
         "minimal": null,
         "off": null,
         "xhigh": "xhigh"
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -825,6 +959,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -847,6 +986,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -869,6 +1013,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": "xhigh"
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -891,6 +1040,11 @@
         "minimal": null,
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -913,6 +1067,11 @@
         "minimal": "minimal",
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -933,6 +1092,11 @@
         "medium": null,
         "minimal": "MINIMAL",
         "off": null
+      },
+      "compat": {
+        "requiresToolCallId": false,
+        "supportsStrictMode": false,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -953,6 +1117,11 @@
         "medium": null,
         "minimal": "MINIMAL",
         "off": null
+      },
+      "compat": {
+        "requiresToolCallId": false,
+        "supportsStrictMode": false,
+        "thinkingConfig": "level"
       }
     }
   ],
@@ -1160,6 +1329,39 @@
       "api": "openai-completions",
       "baseUrl": "https://api.kimi.com/coding/v1",
       "name": "Kimi K3.1 Pro Highspeed",
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "maxTokensField": "max_tokens",
+        "requiresReasoningContentOnAssistantMessages": true,
+        "supportsDeveloperRole": false,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoToolAdditions": true,
+        "supportsReasoningEffort": true,
+        "supportsStore": false,
+        "supportsStrictMode": false,
+        "thinkingFormat": "openai"
+      }
+    },
+    {
+      "id": "k3.2-flash",
+      "api": "openai-completions",
+      "baseUrl": "https://api.kimi.com/coding/v1",
+      "name": "Kimi K3.2 Flash",
       "contextWindow": 1048576,
       "maxTokens": 1048576,
       "reasoning": true,
@@ -3499,6 +3701,11 @@
         "minimal": null,
         "off": null,
         "xhigh": null
+      },
+      "compat": {
+        "requiresToolCallId": true,
+        "supportsStrictMode": true,
+        "thinkingConfig": "level"
       }
     },
     {
@@ -3829,6 +4036,36 @@
       "api": "openai-completions",
       "baseUrl": "https://opencode.ai/inference/go/openai/v1",
       "name": "Kimi K3.1 Pro Fast",
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": null,
+        "xhigh": null
+      },
+      "compat": {
+        "maxTokensField": "max_tokens",
+        "supportsDeveloperRole": false,
+        "supportsMidConvoSystemMessages": false,
+        "supportsMidConvoToolAdditions": false,
+        "supportsStore": false,
+        "supportsStrictMode": true
+      }
+    },
+    {
+      "id": "kimi-k3.2-flash",
+      "api": "openai-completions",
+      "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+      "name": "Kimi K3.2 Flash",
       "contextWindow": 1048576,
       "maxTokens": 1048576,
       "reasoning": true,
@@ -4637,6 +4874,34 @@
       }
     },
     {
+      "id": "anthropic/claude-opus-5.6:batch",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Anthropic: Claude Opus 5.6 (batch)",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": null,
+        "off": null,
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "cacheControlFormat": "anthropic",
+        "sendSessionAffinityHeaders": true,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
       "id": "anthropic/claude-opus-5:batch",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -4697,6 +4962,34 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Anthropic: Claude Sonnet 5.5 (batch)",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": null,
+        "off": null,
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "cacheControlFormat": "anthropic",
+        "sendSessionAffinityHeaders": true,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.6:batch",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Anthropic: Claude Sonnet 5.6 (batch)",
       "contextWindow": 1000000,
       "maxTokens": 128000,
       "reasoning": true,
@@ -5407,7 +5700,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
       "contextWindow": 1048576,
-      "maxTokens": 943718,
+      "maxTokens": 393216,
       "reasoning": true,
       "input": [
         "text",
@@ -6675,24 +6968,6 @@
       }
     },
     {
-      "id": "inclusionai/ling-3.0-flash",
-      "api": "openai-completions",
-      "baseUrl": "https://openrouter.ai/api/v1",
-      "name": "inclusionAI: Ling 3.0 Flash",
-      "contextWindow": 262144,
-      "maxTokens": 32768,
-      "reasoning": true,
-      "input": [
-        "text"
-      ],
-      "compat": {
-        "sendSessionAffinityHeaders": true,
-        "supportsDeveloperRole": false,
-        "supportsStrictMode": true,
-        "thinkingFormat": "openrouter"
-      }
-    },
-    {
       "id": "inclusionai/ling-3.1-flash",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -7333,8 +7608,8 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "MiniMax: MiniMax M4",
-      "contextWindow": 1000000,
-      "maxTokens": 524288,
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
       "reasoning": true,
       "input": [
         "text",
@@ -7922,6 +8197,34 @@
       }
     },
     {
+      "id": "moonshotai/kimi-k3.1-pro:tee",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "MoonshotAI: Kimi K3.1 Pro (TEE)",
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": "none",
+        "xhigh": null
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
       "id": "moonshotai/kimi-k3:batch",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -8006,24 +8309,6 @@
       "input": [
         "text",
         "image"
-      ],
-      "compat": {
-        "sendSessionAffinityHeaders": true,
-        "supportsDeveloperRole": false,
-        "supportsStrictMode": true,
-        "thinkingFormat": "openrouter"
-      }
-    },
-    {
-      "id": "nvidia/nemotron-3-nano-30b-a3b",
-      "api": "openai-completions",
-      "baseUrl": "https://openrouter.ai/api/v1",
-      "name": "NVIDIA: Nemotron 3 Nano 30B A3B",
-      "contextWindow": 262144,
-      "maxTokens": 235929,
-      "reasoning": true,
-      "input": [
-        "text"
       ],
       "compat": {
         "sendSessionAffinityHeaders": true,
@@ -10656,6 +10941,34 @@
       }
     },
     {
+      "id": "particle-ai/particle-1:free",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Particle AI: Particle-1 (free)",
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": "minimal",
+        "off": "none",
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
       "id": "perceptron/perceptron-mk1.5",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
@@ -11487,7 +11800,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Qwen: Qwen3.8 27B (TEE)",
       "contextWindow": 262144,
-      "maxTokens": 65536,
+      "maxTokens": 235929,
       "reasoning": true,
       "input": [
         "text",
@@ -11969,10 +12282,10 @@
       }
     },
     {
-      "id": "scaledown/toolcall-fast:free",
+      "id": "scaledown/toolcall-fast",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
-      "name": "ScaleDown: Toolcall Fast (free)",
+      "name": "ScaleDown: Toolcall Fast",
       "contextWindow": 100000,
       "maxTokens": 90000,
       "reasoning": false,
@@ -12050,6 +12363,34 @@
         "max": "max",
         "medium": "medium",
         "minimal": null,
+        "off": null,
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
+      "id": "subquadratic/subq-savant-1.5",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "Subquadratic: SubQ Savant 1.5",
+      "contextWindow": 4194304,
+      "maxTokens": 32768,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": "medium",
+        "minimal": "minimal",
         "off": null,
         "xhigh": "xhigh"
       },
@@ -12808,8 +13149,8 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "Z.ai: GLM 5.1",
-      "contextWindow": 200000,
-      "maxTokens": 128000,
+      "contextWindow": 202752,
+      "maxTokens": 65535,
       "reasoning": true,
       "input": [
         "text"
@@ -13194,7 +13535,7 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "DeepSeek: DeepSeek Flash Latest",
       "contextWindow": 1048576,
-      "maxTokens": 943718,
+      "maxTokens": 393216,
       "reasoning": true,
       "input": [
         "text",
@@ -13500,6 +13841,34 @@
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api/v1",
       "name": "MoonshotAI: Kimi Pro Latest",
+      "contextWindow": 1048576,
+      "maxTokens": 943718,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": "max",
+        "medium": null,
+        "minimal": null,
+        "off": "none",
+        "xhigh": null
+      },
+      "compat": {
+        "sendSessionAffinityHeaders": true,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "openrouter"
+      }
+    },
+    {
+      "id": "~moonshotai/kimi-pro-latest:tee",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "name": "MoonshotAI: Kimi Pro Latest (TEE)",
       "contextWindow": 1048576,
       "maxTokens": 943718,
       "reasoning": true,
@@ -14392,6 +14761,35 @@
         "max": null,
         "medium": "medium",
         "minimal": null,
+        "xhigh": "xhigh"
+      },
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": true,
+        "supportsStore": false,
+        "supportsStrictMode": true,
+        "thinkingFormat": "qwen"
+      }
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "api": "openai-completions",
+      "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+      "name": "Qwen4 35B-A3B",
+      "contextWindow": 1000000,
+      "maxTokens": 262144,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "max": null,
+        "medium": null,
+        "minimal": null,
+        "off": "none",
         "xhigh": "xhigh"
       },
       "compat": {

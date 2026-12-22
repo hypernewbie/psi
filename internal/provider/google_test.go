@@ -442,6 +442,9 @@ func TestGoogleToolIdNormalizationMatchesPiUtf16Bound(t *testing.T) {
 	}
 }
 
+// The model ID decides only for a models.json entry without the catalog's
+// requiresToolCallId flag; gemini-helium has no version to read, so such an
+// entry needs the flag.
 func TestGoogleToolIdPolicyUsesPinnedModelFamilies(t *testing.T) {
 	for _, tc := range []struct {
 		model string
@@ -449,8 +452,9 @@ func TestGoogleToolIdPolicyUsesPinnedModelFamilies(t *testing.T) {
 	}{
 		{"gemini-2.5-flash", false}, {"gemini-3.1-pro-preview", true}, {"gemini-live-3-preview", true},
 		{"claude-sonnet-4-5", true}, {"gpt-oss-120b", true}, {"gemma-4-26b-a4b-it", false},
+		{"vendor-gemini-4-argon", true}, {"gemini-helium", false},
 	} {
-		if got := googleRequiresToolCallID(tc.model); got != tc.want {
+		if got := googleRequiresToolCallID(ModelMeta{ID: tc.model}); got != tc.want {
 			t.Errorf("Google tool ID policy for %s = %v, want %v", tc.model, got, tc.want)
 		}
 	}

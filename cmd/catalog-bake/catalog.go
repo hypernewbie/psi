@@ -330,6 +330,7 @@ func buildProvider(ctx *buildContext, def *providerDef, requireSource bool) ([]*
 		applyOpenAIFamilyRules(model)
 		applyClaudeFamilyRules(model)
 		applyThinkingFallback(model)
+		applyGoogleFamilyRules(model)
 	}
 	for _, model := range models {
 		if def.finalize != nil {

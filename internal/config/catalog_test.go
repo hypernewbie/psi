@@ -94,6 +94,35 @@ func TestEveryBuiltinAPIKeyProviderHasABundledDefault(t *testing.T) {
 	}
 }
 
+// Every bundled Gemini row carries the family flags the Google adapter reads,
+// so an ID without a version, such as gemini-helium, sends a thinking level and
+// repeats function call IDs instead of guessing from its ID.
+func TestBundledGeminiRowsCarryFamilyFlags(t *testing.T) {
+	for _, tc := range []struct {
+		id       string
+		thinking string
+		ids      bool
+	}{
+		{"gemini-helium", "level", true},
+		{"gemini-pro-latest", "level", true},
+		{"gemini-4-argon", "level", true},
+		{"gemini-flash-latest", "level", true},
+		{"gemini-2.5-flash", "budget", false},
+		{"gemma-4-26b-a4b-it", "level", false},
+	} {
+		model, ok := bundledModel("google", tc.id)
+		if !ok {
+			t.Fatalf("google/%s left the bundled catalog", tc.id)
+		}
+		thinking, thinkingValue, thinkingPresent := model.Compat.String("thinkingConfig")
+		ids, idsValue, idsPresent := model.Compat.Bool("requiresToolCallId")
+		if !thinkingPresent || !thinkingValue || thinking != tc.thinking || !idsPresent || !idsValue || ids != tc.ids {
+			t.Errorf("google/%s flags = thinkingConfig %q,%t,%t requiresToolCallId %t,%t,%t; want %s/%v",
+				tc.id, thinking, thinkingValue, thinkingPresent, ids, idsValue, idsPresent, tc.thinking, tc.ids)
+		}
+	}
+}
+
 func TestXiaomiTokenPlanRegionalProvidersResolveLikePi(t *testing.T) {
 	mf := &ModelsFile{Providers: map[string]ProviderMeta{}}
 	for providerID, endpoint := range map[string]string{
