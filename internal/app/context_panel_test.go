@@ -62,42 +62,46 @@ func TestContextPanelLocal(t *testing.T) {
 	}
 }
 
-// TestContextPanelScrollsAggregate proves the aggregate root fits one screen,
-// that PageDown reaches the final rows, and that the panel never touches the
-// session.
 func TestContextPanelScrollsAggregate(t *testing.T) {
-	r := testRuntime(t)
-	r.authErr = nil
-	r.prov = &provider.Fake{}
-	input, out, _, finished := startShellTestREPL(t, r)
-	if _, err := input.WriteString("/context\r"); err != nil {
-		t.Fatal(err)
+	v := newContextView(contextViewFixture(), contextViewConfig())
+	// Four body rows put all the opening accounting rows on a page with
+	// no choices. Paging must work independently of the selected category.
+	const bodyRows = 4
+	const budget = bodyRows + 2 // title and key hint
+	view := func() string {
+		t.Helper()
+		rows := v.view(80, budget, true, nil)
+		assertBoundedPanelRows(t, rows, 80, budget)
+		return strings.Join(rows, "\n")
 	}
-	out.waitContains(t, "Composition total")
-	vt := testutil.NewVTModel(80, 24)
-	vt.Feed([]byte(out.String()))
-	before := vt.Text()
-	if !strings.Contains(before, "User messages") || !strings.Contains(before, "Images") {
-		t.Fatalf("first screen missing aggregate rows: %q", before)
+	first := view()
+	if !strings.Contains(first, "Headline 100") || !strings.Contains(first, "Composition total 100") {
+		t.Fatalf("first page skipped accounting rows: %q", first)
 	}
-	if strings.Contains(before, "Tool basis:") {
-		t.Fatalf("tool basis unexpectedly visible before paging: %q", before)
+	if v.open() {
+		t.Fatal("opened an off-screen choice")
 	}
-	if _, err := input.WriteString("\x1b[6~"); err != nil {
-		t.Fatal(err)
+	v.page(1)
+	if next := view(); !strings.Contains(next, "→ System prompt") || strings.Contains(next, "Headline") {
+		t.Fatalf("PageDown did not advance to categories: %q", next)
 	}
-	out.waitContains(t, "Tool basis:")
-	vt = testutil.NewVTModel(80, 24)
-	vt.Feed([]byte(out.String()))
-	after := vt.Text()
-	if !strings.Contains(after, "Tool basis:") || !strings.Contains(after, "Compaction summary") {
-		t.Fatalf("page down did not reach the final rows: %q", after)
+	for i := 0; i < len(v.root.rows)/bodyRows; i++ {
+		v.page(1)
+		view()
 	}
-	if _, err := input.WriteString("\x03/quit\r"); err != nil {
-		t.Fatal(err)
+	if last := view(); !strings.Contains(last, "Accounting details") {
+		t.Fatalf("PageDown did not reach the end: %q", last)
 	}
-	if err := waitShellRepl(t, finished); err != nil {
-		t.Fatal(err)
+	v.moveSelection(1)
+	if !strings.Contains(view(), "→ Accounting details") || !v.open() || !strings.Contains(view(), "Context › Accounting") || !v.back() {
+		t.Fatal("visible accounting choice did not open and return")
+	}
+	for i := 0; i <= len(v.root.rows)/bodyRows; i++ {
+		v.page(-1)
+		view()
+	}
+	if got := view(); got != first {
+		t.Fatalf("PageUp did not restore the first page:\n%s\nwant:\n%s", got, first)
 	}
 }
 
@@ -259,15 +263,6 @@ func TestContextPanelNavigationAndResize(t *testing.T) {
 		t.Fatal("back from results failed")
 	}
 
-	for i := 0; i < 6; i++ {
-		v.page(1)
-		assertBoundedPanelRows(t, v.view(80, 18, true, nil), 80, 18)
-	}
-	paged := strings.Join(v.view(80, 18, true, nil), "\n")
-	if !strings.Contains(paged, "Tool basis: recorded declarations") {
-		t.Fatalf("final rows are not reachable: %q", paged)
-	}
-
 	for _, size := range []struct{ width, budget int }{{24, 6}, {10, 4}, {80, 3}} {
 		out := v.view(size.width, size.budget, true, nil)
 		assertBoundedPanelRows(t, out, size.width, size.budget)
@@ -296,7 +291,9 @@ func TestContextPanelNavigationAndResize(t *testing.T) {
 	emptyBreakdown.ToolResultGroups = nil
 	emptyBreakdown.ToolResults, emptyBreakdown.ToolResultsBuiltIn, emptyBreakdown.ToolResultsMCP = 0, 0, 0
 	empty := newContextView(emptyBreakdown, contextViewConfig())
+	empty.view(80, 18, true, nil)
 	empty.moveSelection(6)
+	empty.view(80, 18, true, nil)
 	if !empty.open() {
 		t.Fatal("empty Tool results screen did not open")
 	}
@@ -431,25 +428,21 @@ func TestContextPanelDetailsAndHiddenRoot(t *testing.T) {
 		}
 	}
 
-	selectRootRow := func(prefix string) {
-		t.Helper()
-		for i, rowIndex := range v.root.selectableRows {
-			if strings.HasPrefix(v.root.rows[rowIndex].text, prefix) {
-				v.root.selected = i
-				return
-			}
-		}
-		t.Fatalf("root selectable row %q not found", prefix)
-	}
 	selectRow := func(screen *contextScreen, prefix string) {
 		t.Helper()
 		for i, rowIndex := range screen.selectableRows {
 			if strings.HasPrefix(screen.rows[rowIndex].text, prefix) {
 				screen.selected = i
+				screen.followChoice = true
+				v.view(80, 20, true, nil)
 				return
 			}
 		}
 		t.Fatalf("screen row %q not found", prefix)
+	}
+	selectRootRow := func(prefix string) {
+		t.Helper()
+		selectRow(v.root, prefix)
 	}
 
 	// Hidden / not sent -> reason -> IDs.
@@ -680,6 +673,9 @@ func TestContextPanelDoesNotOpenDuringPendingSuspend(t *testing.T) {
 	r.prov = gated
 	r.authErr = nil
 	input, out, _, finished := startShellTestREPL(t, r)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gated.release) }) }
+	defer release()
 	if _, err := input.WriteString("held prompt\r"); err != nil {
 		t.Fatal(err)
 	}
@@ -709,7 +705,7 @@ func TestContextPanelDoesNotOpenDuringPendingSuspend(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.waitContainsFrom(t, quitReleaseMarker, quitOffset)
-	close(gated.release)
+	release()
 	if err := waitShellRepl(t, finished); err != nil {
 		t.Fatal(err)
 	}

@@ -152,25 +152,27 @@ func estimateToolDefinitions(proj *session.Projection, replayed session.Effectiv
 	return estimate
 }
 
-// toolWriter is the last declaration that established a tool in the replay.
+// toolWriter is the last declaration that added or removed a tool.
 type toolWriter struct {
 	entryID    string
 	checkpoint bool
 }
 
-// recordedToolWriters replays system tool declarations with the same remove-
-// then-add order as ReplaySystem and keeps each effective tool's last writer.
+// recordedToolWriters keeps the last writer for each tool name, including
+// removals. As in ReplaySystem, additions override removals in the same
+// declaration. Costs are attributed only for tools present in the replay.
 func recordedToolWriters(proj *session.Projection) map[string]toolWriter {
 	writers := map[string]toolWriter{}
 	for _, item := range projectedSystemOccurrences(proj) {
 		s := item.message
+		writer := toolWriter{entryID: item.entryID, checkpoint: item.checkpoint}
 		for _, removed := range s.ToolsRemoved {
 			if removed.Name != nil {
-				delete(writers, *removed.Name)
+				writers[*removed.Name] = writer
 			}
 		}
 		for _, tool := range s.ToolsAdded {
-			writers[tool.Name] = toolWriter{entryID: item.entryID, checkpoint: item.checkpoint}
+			writers[tool.Name] = writer
 		}
 	}
 	return writers

@@ -961,6 +961,41 @@ func TestContextBreakdownDeclarationRemovalIsEffective(t *testing.T) {
 	}
 }
 
+func TestContextBreakdownToolRemovalSurvivesUnrelatedDeclaration(t *testing.T) {
+	store := breakdownStore(t)
+	declare := func(added []session.Tool, removed ...string) string {
+		t.Helper()
+		msg := &session.SystemMessage{Role: "system", Content: "", ToolsAdded: added}
+		for _, name := range removed {
+			msg.ToolsRemoved = append(msg.ToolsRemoved, session.ToolReference{Name: &name})
+		}
+		return breakdownAppend(t, store, session.AgentMessage{Role: "system", System: msg})
+	}
+	read := session.Tool{Name: "read", Parameters: json.RawMessage(`{}`)}
+	original := declare([]session.Tool{read})
+	removed := declare(nil, read.Name)
+	unrelated := declare([]session.Tool{{Name: "grep", Parameters: json.RawMessage(`{}`)}})
+	check := func(wantHidden string) ContextBreakdownResult {
+		t.Helper()
+		b := ContextBreakdown(breakdownSnapshot(t, store), Config{})
+		if len(b.HiddenEntries) != 1 || b.HiddenEntries[0].EntryID != wantHidden || b.HiddenEntries[0].Kind != "superseded declaration" {
+			t.Fatalf("hidden = %+v, want only superseded declaration %s", b.HiddenEntries, wantHidden)
+		}
+		return b
+	}
+	b := check(original)
+	if len(b.Tools) != 1 || b.Tools[0].Name != "grep" || b.Tools[0].EntryID != unrelated {
+		t.Fatalf("effective tools = %+v, want grep from %s", b.Tools, unrelated)
+	}
+
+	// Reintroducing the tool supersedes the earlier removal, not the grep writer.
+	declare([]session.Tool{read})
+	b = ContextBreakdown(breakdownSnapshot(t, store), Config{})
+	if len(b.HiddenEntries) != 2 || b.HiddenEntries[0].EntryID != original || b.HiddenEntries[1].EntryID != removed {
+		t.Fatalf("hidden after re-add = %+v, want original %s and removal %s", b.HiddenEntries, original, removed)
+	}
+}
+
 func TestContextBreakdownAggregatedLegacyContentIsLive(t *testing.T) {
 	store := breakdownStore(t)
 	breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{Role: "system", Content: "legacy one"}})

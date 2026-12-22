@@ -14,11 +14,10 @@ import (
 // contextPanelRow is one screen line before width-dependent formatting.
 // Dynamic labels are sanitized when the screen is built.
 type contextPanelRow struct {
-	text       string
-	token      terminal.ThemeToken
-	bold       bool
-	selectable bool
-	child      *contextScreen
+	text  string
+	token terminal.ThemeToken
+	bold  bool
+	child func() *contextScreen
 }
 
 // contextScreen keeps one navigation level with its own selection and scroll
@@ -29,18 +28,19 @@ type contextScreen struct {
 	selectableRows []int
 	selected       int
 	offset         int
+	followChoice   bool
 }
 
 func (s *contextScreen) add(row contextPanelRow) {
-	if row.selectable {
+	if row.child != nil {
 		s.selectableRows = append(s.selectableRows, len(s.rows))
 	}
 	s.rows = append(s.rows, row)
 }
 
 // contextView is the REPL-owned read-only panel behind /context. It holds the
-// bounded breakdown and a navigation stack only: no store, session messages,
-// or callbacks.
+// breakdown and a navigation stack only. Child screens are built on demand
+// from accounting data, never from the store or messages.
 type contextView struct {
 	breakdown agent.ContextBreakdownResult
 	provider  string
@@ -125,16 +125,16 @@ func (v *contextView) buildRoot() *contextScreen {
 	root.add(contextPanelRow{text: v.basisLabel(), token: terminal.TokenMuted})
 	root.add(contextPanelRow{text: fmt.Sprintf("Composition total %d (estimated) · delta %s vs headline", b.CompositionTotal, signedInt(b.CompositionDelta)), token: terminal.TokenText, bold: true})
 	for _, item := range b.Categories {
-		row := contextPanelRow{text: contextCategoryRow(item.Category, item.Tokens, b.CompositionTotal), token: terminal.TokenText, selectable: true}
+		row := contextPanelRow{text: contextCategoryRow(item.Category, item.Tokens, b.CompositionTotal), token: terminal.TokenText}
 		switch item.Category {
 		case agent.ContextCategorySystemPrompt:
-			row.child = v.buildSectionsScreen()
+			row.child = v.buildSectionsScreen
 		case agent.ContextCategoryToolDefinitions:
-			row.child = v.buildToolGroupsScreen()
+			row.child = v.buildToolGroupsScreen
 		case agent.ContextCategoryToolResults:
-			row.child = v.buildToolResultsScreen()
+			row.child = v.buildToolResultsScreen
 		default:
-			row.child = v.buildCategoryScreen(item.Category)
+			row.child = func() *contextScreen { return v.buildCategoryScreen(item.Category) }
 		}
 		root.add(row)
 		switch item.Category {
@@ -168,8 +168,7 @@ func (v *contextView) buildRoot() *contextScreen {
 	}
 	editRow := contextPanelRow{text: edits, token: terminal.TokenMuted}
 	if b.EditRecords > 0 {
-		editRow.selectable = true
-		editRow.child = v.buildEditsScreen()
+		editRow.child = v.buildEditsScreen
 	}
 	root.add(editRow)
 	if b.EditRecords > 0 {
@@ -182,14 +181,14 @@ func (v *contextView) buildRoot() *contextScreen {
 
 	root.add(contextPanelRow{text: fmt.Sprintf("Repairs: %d synthetic results", b.RepairCount), token: terminal.TokenMuted})
 
-	hiddenRow := contextPanelRow{text: fmt.Sprintf("Hidden / not sent  %d entries", b.HiddenCounts.Total), token: terminal.TokenText, selectable: true, child: v.buildHiddenScreen()}
+	hiddenRow := contextPanelRow{text: fmt.Sprintf("Hidden / not sent  %d entries", b.HiddenCounts.Total), token: terminal.TokenText, child: v.buildHiddenScreen}
 	root.add(hiddenRow)
 	root.add(contextPanelRow{text: fmt.Sprintf("  inactive %d · compacted %d · omitted by edit %d",
 		b.HiddenCounts.Inactive, b.HiddenCounts.Compacted, b.HiddenCounts.OmittedByEdit), token: terminal.TokenMuted})
 	root.add(contextPanelRow{text: fmt.Sprintf("  excluded !! %d · dropped assistant %d · state/other %d",
 		b.HiddenCounts.ExcludedShell, b.HiddenCounts.DroppedAssistant, b.HiddenCounts.StateOther), token: terminal.TokenMuted})
 
-	root.add(contextPanelRow{text: "Accounting details", token: terminal.TokenText, selectable: true, child: v.buildAccountingScreen()})
+	root.add(contextPanelRow{text: "Accounting details", token: terminal.TokenText, child: v.buildAccountingScreen})
 	return root
 }
 
@@ -217,7 +216,7 @@ func (v *contextView) buildSectionsScreen() *contextScreen {
 			detail.add(contextPanelRow{text: "Writer: compaction checkpoint", token: terminal.TokenMuted})
 		}
 		detail.add(contextPanelRow{text: fmt.Sprintf("Tokens: %d", section.Tokens), token: terminal.TokenText})
-		screen.add(contextPanelRow{text: text, token: terminal.TokenText, selectable: true, child: detail})
+		screen.add(contextPanelRow{text: text, token: terminal.TokenText, child: detailScreen(detail)})
 	}
 	if len(screen.rows) == 0 {
 		screen.add(contextPanelRow{text: "No system prompt sections.", token: terminal.TokenMuted})
@@ -247,7 +246,7 @@ func (v *contextView) buildToolGroupsScreen() *contextScreen {
 			detail.add(contextPanelRow{text: "Writer: compaction checkpoint", token: terminal.TokenMuted})
 		}
 		detail.add(contextPanelRow{text: fmt.Sprintf("Tokens: %d", tool.Tokens), token: terminal.TokenText})
-		row := contextPanelRow{text: text, token: terminal.TokenText, selectable: true, child: detail}
+		row := contextPanelRow{text: text, token: terminal.TokenText, child: detailScreen(detail)}
 		if tool.MCP {
 			mcp.add(row)
 		} else {
@@ -261,8 +260,8 @@ func (v *contextView) buildToolGroupsScreen() *contextScreen {
 		mcp.add(contextPanelRow{text: "No MCP tools.", token: terminal.TokenMuted})
 	}
 	screen := &contextScreen{path: []string{"Context", "Tool definitions"}}
-	screen.add(contextPanelRow{text: fmt.Sprintf("built-in / other  %d tokens", b.ToolDefinitionsBuiltIn), token: terminal.TokenText, selectable: true, child: builtIn})
-	screen.add(contextPanelRow{text: fmt.Sprintf("MCP  %d tokens", b.ToolDefinitionsMCP), token: terminal.TokenText, selectable: true, child: mcp})
+	screen.add(contextPanelRow{text: fmt.Sprintf("built-in / other  %d tokens", b.ToolDefinitionsBuiltIn), token: terminal.TokenText, child: detailScreen(builtIn)})
+	screen.add(contextPanelRow{text: fmt.Sprintf("MCP  %d tokens", b.ToolDefinitionsMCP), token: terminal.TokenText, child: detailScreen(mcp)})
 	if b.ToolDefinitionOverhead > 0 {
 		screen.add(contextPanelRow{text: fmt.Sprintf("encoding overhead  %d tokens", b.ToolDefinitionOverhead), token: terminal.TokenMuted})
 	}
@@ -270,6 +269,11 @@ func (v *contextView) buildToolGroupsScreen() *contextScreen {
 		screen.add(contextPanelRow{text: "Tool cost omitted: estimate incomplete.", token: terminal.TokenWarning})
 	}
 	return screen
+}
+
+// detailScreen wraps the small section and tool screens built with their list.
+func detailScreen(screen *contextScreen) func() *contextScreen {
+	return func() *contextScreen { return screen }
 }
 
 func (v *contextView) buildToolResultsScreen() *contextScreen {
@@ -282,8 +286,8 @@ func (v *contextView) buildToolResultsScreen() *contextScreen {
 		if group.Repairs > 0 {
 			text += fmt.Sprintf(" · %d repairs", group.Repairs)
 		}
-		child := v.buildResultGroupScreen(group.Name)
-		screen.add(contextPanelRow{text: text, token: terminal.TokenText, selectable: true, child: child})
+		screen.add(contextPanelRow{text: text, token: terminal.TokenText,
+			child: func() *contextScreen { return v.buildResultGroupScreen(group.Name) }})
 	}
 	if len(screen.rows) == 0 {
 		screen.add(contextPanelRow{text: "No tool results.", token: terminal.TokenMuted})
@@ -293,19 +297,12 @@ func (v *contextView) buildToolResultsScreen() *contextScreen {
 
 func (v *contextView) buildResultGroupScreen(toolName string) *contextScreen {
 	screen := &contextScreen{path: []string{"Context", "Tool results", contextLabel(toolName)}}
-	var entries []agent.ContextEntryCost
 	for _, entry := range v.breakdown.Entries {
 		if entry.Category == agent.ContextCategoryToolResults && entry.Tool == toolName {
-			entries = append(entries, entry)
+			v.addEntryRow(screen, entry)
 		}
 	}
-	for _, entry := range entries {
-		screen.add(contextPanelRow{
-			text: contextEntryRowText(entry), token: terminal.TokenText, selectable: true,
-			child: v.buildEntryDetailScreen(entry),
-		})
-	}
-	if len(entries) == 0 {
+	if len(screen.rows) == 0 {
 		screen.add(contextPanelRow{text: "No live entries.", token: terminal.TokenMuted})
 	}
 	return screen
@@ -313,22 +310,20 @@ func (v *contextView) buildResultGroupScreen(toolName string) *contextScreen {
 
 func (v *contextView) buildCategoryScreen(category agent.ContextCategory) *contextScreen {
 	screen := &contextScreen{path: []string{"Context", string(category)}}
-	var entries []agent.ContextEntryCost
 	for _, entry := range v.breakdown.Entries {
 		if entry.Category == category {
-			entries = append(entries, entry)
+			v.addEntryRow(screen, entry)
 		}
 	}
-	for _, entry := range entries {
-		screen.add(contextPanelRow{
-			text: contextEntryRowText(entry), token: terminal.TokenText, selectable: true,
-			child: v.buildEntryDetailScreen(entry),
-		})
-	}
-	if len(entries) == 0 {
+	if len(screen.rows) == 0 {
 		screen.add(contextPanelRow{text: "No live entries in this category.", token: terminal.TokenMuted})
 	}
 	return screen
+}
+
+func (v *contextView) addEntryRow(screen *contextScreen, entry agent.ContextEntryCost) {
+	screen.add(contextPanelRow{text: contextEntryRowText(entry), token: terminal.TokenText,
+		child: func() *contextScreen { return v.buildEntryDetailScreen(entry) }})
 }
 
 func (v *contextView) buildEntryDetailScreen(entry agent.ContextEntryCost) *contextScreen {
@@ -386,8 +381,8 @@ func (v *contextView) buildHiddenScreen() *contextScreen {
 	for _, reason := range agent.ContextHiddenReasonOrder {
 		count := v.breakdown.HiddenCounts.Count(reason)
 		screen.add(contextPanelRow{
-			text: fmt.Sprintf("%s  %d entries", reason, count), token: terminal.TokenText, selectable: true,
-			child: v.buildHiddenReasonScreen(reason),
+			text: fmt.Sprintf("%s  %d entries", reason, count), token: terminal.TokenText,
+			child: func() *contextScreen { return v.buildHiddenReasonScreen(reason) },
 		})
 	}
 	return screen
@@ -557,7 +552,11 @@ func (v *contextView) hintText(width int) string {
 // body window, and a key hint when the row budget permits. Selection and
 // offset are clamped to the current window after resize.
 func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme) []string {
-	if v == nil || v.current == nil || budget <= 0 {
+	if v == nil || v.current == nil {
+		return nil
+	}
+	if budget <= 0 {
+		v.limit = 0
 		return nil
 	}
 	screen := v.current
@@ -579,28 +578,12 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 	}
 	v.limit = bodyBudget
 	if bodyBudget > 0 && len(screen.rows) > 0 {
-		if len(screen.selectableRows) == 0 {
-			screen.selected = 0
-		} else {
-			screen.selected = min(max(screen.selected, 0), len(screen.selectableRows)-1)
-			selectedRow := screen.selectableRows[screen.selected]
-			if selectedRow < screen.offset {
-				screen.offset = selectedRow
-			}
-			if selectedRow >= screen.offset+bodyBudget {
-				screen.offset = selectedRow - bodyBudget + 1
-			}
-		}
-		screen.offset = min(max(screen.offset, 0), max(0, len(screen.rows)-bodyBudget))
+		selectedRowIndex := screen.layout(bodyBudget)
 		end := min(len(screen.rows), screen.offset+bodyBudget)
-		selectedRowIndex := -1
-		if len(screen.selectableRows) > 0 {
-			selectedRowIndex = screen.selectableRows[screen.selected]
-		}
 		for i := screen.offset; i < end; i++ {
 			row := screen.rows[i]
 			text, token, bold := row.text, row.token, row.bold
-			if row.selectable {
+			if row.child != nil {
 				if i == selectedRowIndex {
 					text = "→ " + text
 					token, bold = terminal.TokenAccent, true
@@ -612,11 +595,6 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 				Spans: []terminal.StyledSpan{{Text: terminal.SanitizeStatusRow(text), Token: token, Bold: bold}},
 			}, width, noColor, palette))
 		}
-	} else {
-		screen.offset = 0
-		if len(screen.selectableRows) == 0 {
-			screen.selected = 0
-		}
 	}
 	if withHint {
 		out = append(out, terminal.FormatStyledRow(terminal.StyledRow{
@@ -626,24 +604,45 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 	return out
 }
 
+// layout keeps an arrow-selected choice in view. When paging, the viewport
+// takes precedence and focus is limited to choices on that page, if any.
+func (s *contextScreen) layout(limit int) int {
+	if s.followChoice && len(s.selectableRows) > 0 {
+		row := s.selectableRows[s.selected]
+		s.offset = min(max(s.offset, row-limit+1), row)
+	}
+	s.offset = min(max(s.offset, 0), max(0, len(s.rows)-limit))
+	first := sort.SearchInts(s.selectableRows, s.offset)
+	end := sort.SearchInts(s.selectableRows, s.offset+limit)
+	if first == end {
+		return -1
+	}
+	s.selected = min(max(s.selected, first), end-1)
+	return s.selectableRows[s.selected]
+}
+
 // moveSelection moves the cursor over selectable rows in the current screen.
 func (v *contextView) moveSelection(delta int) {
 	if v == nil || v.current == nil || delta == 0 || len(v.current.selectableRows) == 0 {
 		return
 	}
 	screen := v.current
-	screen.selected = min(max(screen.selected+delta, 0), len(screen.selectableRows)-1)
+	row := screen.selectableRows[screen.selected]
+	if screen.followChoice || (row >= screen.offset && row < screen.offset+v.limit) {
+		screen.selected = min(max(screen.selected+delta, 0), len(screen.selectableRows)-1)
+	}
+	screen.followChoice = true
 }
 
 // page scrolls one viewport in the given direction.
 func (v *contextView) page(direction int) {
-	if v == nil || v.current == nil || direction == 0 {
+	if v == nil || v.current == nil || direction == 0 || v.limit <= 0 {
 		return
 	}
 	screen := v.current
-	step := max(1, v.limit)
-	maxOff := max(0, len(screen.rows)-step)
-	screen.offset = min(max(screen.offset+direction*step, 0), maxOff)
+	screen.followChoice = false
+	maxOff := max(0, len(screen.rows)-v.limit)
+	screen.offset = min(max(screen.offset+direction*v.limit, 0), maxOff)
 }
 
 // open descends into the selected row's child screen. Root back and leaf open
@@ -653,15 +652,15 @@ func (v *contextView) open() bool {
 		return false
 	}
 	screen := v.current
-	if len(screen.selectableRows) == 0 || screen.selected < 0 || screen.selected >= len(screen.selectableRows) {
+	if len(screen.selectableRows) == 0 {
 		return false
 	}
-	row := screen.rows[screen.selectableRows[screen.selected]]
-	if row.child == nil {
+	row := screen.selectableRows[screen.selected]
+	if row < screen.offset || row >= screen.offset+v.limit {
 		return false
 	}
 	v.stack = append(v.stack, screen)
-	v.current = row.child
+	v.current = screen.rows[row].child()
 	return true
 }
 
@@ -670,7 +669,9 @@ func (v *contextView) back() bool {
 	if v == nil || len(v.stack) == 0 {
 		return false
 	}
-	v.current = v.stack[len(v.stack)-1]
-	v.stack = v.stack[:len(v.stack)-1]
+	last := len(v.stack) - 1
+	v.current = v.stack[last]
+	v.stack[last] = nil
+	v.stack = v.stack[:last]
 	return true
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/creack/pty"
+
 	"github.com/hypernewbie/psi/internal/session"
 )
 
@@ -39,6 +41,12 @@ func TestContextPanelBinary(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir,
 		"--deny-project", "--no-mcp", "--no-skills", "--no-context-files", "--session", store.File())
 	q.prompt()
+	// The default review PTY is tall enough to show the entire root.
+	// Use a shorter viewport so the binary proof exercises paging.
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(80, 24)
 	q.write("/context\r")
 	promptRow := regexp.MustCompile(`System prompt\s+2(\s|$)`)
 	toolRow := regexp.MustCompile(`Tool definitions\s+16(\s|$)`)
@@ -48,6 +56,7 @@ func TestContextPanelBinary(t *testing.T) {
 			strings.Contains(screen, "Basis: estimated") &&
 			strings.Contains(screen, "Composition total 29") &&
 			strings.Contains(screen, "Headline 29") &&
+			!strings.Contains(screen, "Accounting details") &&
 			promptRow.MatchString(screen) && toolRow.MatchString(screen) && userRow.MatchString(screen)
 	})
 	q.write("\x1b[B")
@@ -87,6 +96,12 @@ func TestContextPanelBinary(t *testing.T) {
 	})
 	q.write("\x1b[D")
 	q.waitScreenMatch("back to root from user messages", rootScreen)
+	q.write("\x1b[6~")
+	q.waitScreenMatch("last context page", func(screen string) bool {
+		return strings.Contains(screen, "Accounting details") && !strings.Contains(screen, "Headline 29")
+	})
+	q.write("\x1b[5~")
+	q.waitScreenMatch("first context page", rootScreen)
 	q.write("\x1b")
 	q.waitScreenMatch("panel closed", func(screen string) bool {
 		return !strings.Contains(screen, "Composition total") && !strings.Contains(screen, "Context ›")
