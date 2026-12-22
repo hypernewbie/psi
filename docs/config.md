@@ -198,7 +198,11 @@ resolved defaults, and the tracked data diff.
 The embedded catalog is a live bake (see `generatedAt` in
 `catalog-source.json`) with the reviewed limit overrides from
 `cmd/catalog-bake/overrides.go` applied by the generator. `catalogRuleRevision`
-names the commit whose rules produced it. Models that upstream marks deprecated
+names the commit whose rules produced it. The generator also applies family
+rules to every row; the Gemini rule records `compat.thinkingConfig`,
+`requiresToolCallId`, and `supportsStrictMode` on each `google-generative-ai`
+model from its thinking levels and model ID (see `docs/providers.md`). Models
+that upstream marks deprecated
 leave the snapshot on the providers that skip deprecated rows, including
 OpenCode Go `hy3` in the December 2026 refresh.
 

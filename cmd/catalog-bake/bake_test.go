@@ -806,6 +806,70 @@ func TestGoogleAliasAndMistralEffort(t *testing.T) {
 	}
 }
 
+// The family flags record on every Gemini row how its thinking is configured
+// and whether its function calls carry IDs. A model ID without a version,
+// such as gemini-helium, depends on its thinking levels.
+func TestGoogleFamilyRules(t *testing.T) {
+	levels := map[string]*string{"low": stringPointer("low"), "high": stringPointer("high")}
+	for _, tc := range []struct {
+		id       string
+		levels   map[string]*string
+		thinking string
+		ids      bool
+	}{
+		{"gemini-helium", levels, "level", true},
+		{"gemini-pro-latest", levels, "level", true},
+		{"gemini-4-argon", nil, "level", true},
+		{"vendor-gemini-4-argon", nil, "level", true},
+		{"gemini-3.1-pro-preview", nil, "level", true},
+		{"gemini-3-flash-preview", nil, "level", true},
+		{"gemini-flash-latest", nil, "level", false},
+		{"gemma-4-26b-a4b-it", levels, "level", false},
+		{"gemini-2.5-flash", nil, "budget", false},
+		{"deep-research-preview-04-2026", nil, "budget", false},
+	} {
+		model := &catalogModel{ID: tc.id, API: "google-generative-ai", ThinkingLevelMap: tc.levels}
+		applyGoogleFamilyRules(model)
+		if model.Compat["thinkingConfig"] != tc.thinking || model.Compat["requiresToolCallId"] != tc.ids || model.Compat["supportsStrictMode"] != tc.ids {
+			t.Errorf("family flags for %s = %v, want %s/%v", tc.id, model.Compat, tc.thinking, tc.ids)
+		}
+	}
+
+	// A flag the provider already set wins; the rule fills the other keys.
+	preset := &catalogModel{ID: "gemini-4-argon", API: "google-generative-ai",
+		Compat: map[string]any{"thinkingConfig": "budget", "requiresToolCallId": false}}
+	applyGoogleFamilyRules(preset)
+	if preset.Compat["thinkingConfig"] != "budget" || preset.Compat["requiresToolCallId"] != false || preset.Compat["supportsStrictMode"] != true {
+		t.Fatalf("provider flags were overwritten: %v", preset.Compat)
+	}
+
+	other := &catalogModel{ID: "gemini-4-argon", API: "openai-completions"}
+	applyGoogleFamilyRules(other)
+	if other.Compat != nil {
+		t.Fatalf("a model on another API received Gemini flags: %v", other.Compat)
+	}
+}
+
+// A bake from models.dev rows gives an ID without a version the same flags
+// from its thinking levels, and the published row still builds a request.
+func TestGoogleFamilyFlagsFromBake(t *testing.T) {
+	google := catalogWith("google",
+		mdRow("gemini-helium", withReasoning("low", "high"),
+			withAPIs(map[string]modelsDevAPI{"generate-content": {BaseURL: "https://generativelanguage.googleapis.com/v1beta"}})),
+		mdRow("gemini-2.5-flash", withReasoningNoEffort(),
+			withAPIs(map[string]modelsDevAPI{"generate-content": {BaseURL: "https://generativelanguage.googleapis.com/v1beta"}})),
+	)
+	rows := buildRows(t, google, []*providerDef{googleProvider()})
+	helium := rowByID(rows["google"], "gemini-helium")
+	if helium.Compat["thinkingConfig"] != "level" || helium.Compat["requiresToolCallId"] != true {
+		t.Fatalf("gemini-helium flags = %v", helium.Compat)
+	}
+	flash := rowByID(rows["google"], "gemini-2.5-flash")
+	if flash.Compat["thinkingConfig"] != "budget" || flash.Compat["requiresToolCallId"] != false {
+		t.Fatalf("gemini-2.5-flash flags = %v", flash.Compat)
+	}
+}
+
 // ---- Failure, replay, and publishing ------------------------------------
 
 func TestBakeRejectsIncompleteOrConflictingInputs(t *testing.T) {

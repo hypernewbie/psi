@@ -261,10 +261,16 @@ Per-model keys psi reads: `id`, `api`, `baseUrl`, `contextWindow`, `maxTokens`,
 `modelOverrides`. The same schema as Pi applies; a key psi does not implement is
 ignored rather than rejected, but an `openai-completions`, `openai-responses`,
 `google-generative-ai`, or `mistral-conversations` model refuses a `compat`
-field psi does not know instead of ignoring it. MiniMax and OpenCode Go
-`anthropic-messages` models also refuse a known feature that adapter cannot
-replay, so such a model stays unavailable instead of running without it. The
-first-party Anthropic adapter ignores compatibility fields.
+field psi does not know instead of ignoring it. A `google-generative-ai`
+model accepts `compat.thinkingConfig` (`level` or `budget`),
+`requiresToolCallId`, and `supportsStrictMode`; the last is accepted and
+unused, because a Gemini request from psi never asks for strict function
+calling. The bundled catalog sets all three on every Gemini model. A
+`models.json` entry without them falls back to its model ID, which cannot
+classify an ID that has no version, such as `gemini-helium`. MiniMax and
+OpenCode Go `anthropic-messages` models also refuse a known feature that
+adapter cannot replay, so such a model stays unavailable instead of running
+without it. The first-party Anthropic adapter ignores compatibility fields.
 
 An `openai-completions` model whose `compat.cacheControlFormat` is `anthropic`
 receives Anthropic-style prompt-cache markers on the instruction message, the

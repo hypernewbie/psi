@@ -12,7 +12,9 @@ import (
 var (
 	googleGemini3ThinkingID = regexp.MustCompile(`gemini-3(?:\.\d+)?-(?:pro|flash)`)
 	googleGeminiLaterID     = regexp.MustCompile(`gemini-(?:[4-9]|[1-9][0-9])`)
-	googleGeminiMajorID     = regexp.MustCompile(`^gemini(?:-live)?-([0-9]+)`)
+	// Unanchored: some hosts prefix the ID, such as vendor-gemini-4-argon,
+	// and the prefix must not make the model look older than Gemini 3.
+	googleGeminiMajorID = regexp.MustCompile(`gemini(?:-live)?-([0-9]+)`)
 	// Google thought signatures are protobuf bytes; the proto3 JSON mapping
 	// accepts both standard and URL-safe base64.
 	googleSignatureBase64 = regexp.MustCompile(`^[A-Za-z0-9+/_-]+={0,2}$`)
@@ -39,8 +41,8 @@ func BuildGoogleRequest(req Request) (map[string]any, error) {
 	if err := validateProviderAPI(req.Model, "google-generative-ai"); err != nil {
 		return nil, err
 	}
-	for field := range req.Model.Compat {
-		return nil, fmt.Errorf("model %q uses unsupported google-generative-ai compatibility field %q", req.Model.ID, field)
+	if err := validateGoogleCompat(req.Model); err != nil {
+		return nil, err
 	}
 	if req.Thinking == "" {
 		req.Thinking = "off"
@@ -106,7 +108,7 @@ func BuildGoogleRequest(req Request) (map[string]any, error) {
 				return nil, err
 			}
 			thinking := map[string]any{"includeThoughts": true}
-			if googleUsesThinkingLevel(req.Model.ID) {
+			if googleUsesThinkingLevel(req.Model) {
 				thinking["thinkingLevel"] = strings.ToUpper(level)
 			} else {
 				thinking["thinkingBudget"] = googleThinkingBudget(req.Model.ID, level)
@@ -117,8 +119,47 @@ func BuildGoogleRequest(req Request) (map[string]any, error) {
 	return body, nil
 }
 
-func googleUsesThinkingLevel(modelID string) bool {
-	id := strings.ToLower(modelID)
+// googleCompatFields are the compatibility keys the Google adapter accepts.
+// thinkingConfig and requiresToolCallId are read by the predicates below.
+// supportsStrictMode is accepted and unused: a Gemini request from psi never
+// asks for strict function calling, so the flag changes nothing on the wire.
+// Any other key still refuses the request.
+var googleCompatFields = map[string]bool{
+	"thinkingConfig": true, "requiresToolCallId": true, "supportsStrictMode": true,
+}
+
+// validateGoogleCompat checks the compatibility fields of a Gemini model.
+// thinkingConfig is "level" or "budget"; requiresToolCallId and
+// supportsStrictMode are booleans. A field may also be null, which means unset.
+func validateGoogleCompat(model ModelMeta) error {
+	for field := range model.Compat {
+		if !googleCompatFields[field] {
+			return fmt.Errorf("model %q uses unsupported google-generative-ai compatibility field %q", model.ID, field)
+		}
+	}
+	// Unless a field is null, a present value must hold one of its valid values.
+	if !model.Compat.IsNull("thinkingConfig") {
+		if value, isString, present := model.Compat.String("thinkingConfig"); present && (!isString || value != "level" && value != "budget") {
+			return fmt.Errorf("model %q has invalid google-generative-ai compatibility field %q", model.ID, "thinkingConfig")
+		}
+	}
+	for _, field := range []string{"requiresToolCallId", "supportsStrictMode"} {
+		if _, isBool, present := model.Compat.Bool(field); present && !isBool && !model.Compat.IsNull(field) {
+			return fmt.Errorf("model %q has invalid google-generative-ai compatibility field %q", model.ID, field)
+		}
+	}
+	return nil
+}
+
+// googleUsesThinkingLevel reports whether the model takes a thinking level or
+// a token budget. compat.thinkingConfig decides when set; otherwise the model
+// ID does, which cannot classify an ID without a version such as
+// gemini-helium. The bundled catalog sets the flag on every Gemini model.
+func googleUsesThinkingLevel(model ModelMeta) bool {
+	if value, hasValue, _ := model.Compat.String("thinkingConfig"); hasValue {
+		return value == "level"
+	}
+	id := strings.ToLower(model.ID)
 	return googleGemini3ThinkingID.MatchString(id) || googleGeminiLaterID.MatchString(id) ||
 		id == "gemini-flash-latest" || id == "gemini-flash-lite-latest" ||
 		strings.Contains(id, "gemma-4") || strings.Contains(id, "gemma4")
@@ -145,7 +186,7 @@ func resolveGoogleThinkingLevel(model ModelMeta, level string) (string, error) {
 }
 
 func googleDisabledThinkingConfig(model ModelMeta) (map[string]any, error) {
-	if !googleUsesThinkingLevel(model.ID) {
+	if !googleUsesThinkingLevel(model) {
 		return map[string]any{"thinkingBudget": 0}, nil
 	}
 	level, ok := clampGoogleThinkingLevel(model, "off")
@@ -184,7 +225,14 @@ func googleThinkingBudget(modelID, level string) int {
 	return -1
 }
 
-func googleRequiresToolCallID(modelID string) bool {
+// googleRequiresToolCallID reports whether function calls carry an ID that the
+// function response must repeat. compat.requiresToolCallId decides when set;
+// otherwise the model ID does.
+func googleRequiresToolCallID(model ModelMeta) bool {
+	if value, hasValue, _ := model.Compat.Bool("requiresToolCallId"); hasValue {
+		return value
+	}
+	modelID := model.ID
 	if strings.HasPrefix(modelID, "claude-") || strings.HasPrefix(modelID, "gpt-oss-") {
 		return true
 	}
@@ -264,7 +312,7 @@ func convertGoogleMessages(req Request) ([]any, error) {
 	allCallIDs := make(map[string]bool)
 	pending := make(map[string]googlePendingCall)
 	var pendingOrder []string
-	includeIDs := googleRequiresToolCallID(req.Model.ID)
+	includeIDs := googleRequiresToolCallID(req.Model)
 	multimodalResults := googleSupportsMultimodalFunctionResponse(req.Model.ID)
 
 	appendResult := func(call googlePendingCall, name string, blocks []Block, isError bool) error {
