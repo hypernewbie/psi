@@ -874,7 +874,7 @@ const (
 	// catalogRuleRevision names the psi commit whose catalog rules produced
 	// the embedded catalog. Bump it whenever a rule changes, and record the
 	// same value in the embedded catalog-source.json.
-	catalogRuleRevision = "c1f271991b71ea45577bb7f6f5b6359d69396b80"
+	catalogRuleRevision = "171b784e070b621591e536b69f7090a3da2f5588"
 	protocolReference   = "c3cc91632d0a1950fb122605b190233f2aa0006e"
 	modelsDevInputName  = "models-dev"
 	openRouterInputName = "openrouter"
