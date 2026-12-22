@@ -125,10 +125,11 @@ writes secrets into the session or terminal.
 ## MCP server environment
 
 Stdio MCP servers receive only the resolved values configured in their `env`
-setting. They do not inherit psi's environment. On Windows, Go may add
-`SYSTEMROOT` when the configured environment omits it. This is a Windows-only
-exception. Unlike Pi's stdio children, psi's MCP servers do not inherit the
-parent process environment.
+setting. They do not inherit psi's environment. The Windows stdio launcher
+adds `SYSTEMROOT` when the configured environment omits it, while preserving
+an explicitly empty value. This is a Windows-only exception. Unlike Pi's
+stdio children, psi's MCP servers do not inherit the parent process
+environment.
 
 The separate `!command` interpolation shell uses its normal parent environment.
 Only its resolved output is used as the configured value. See
