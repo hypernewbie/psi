@@ -235,7 +235,10 @@ var nonOverflowPatterns = []*regexp.Regexp{
 var overflowPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)prompt (?:is )?too long`),
 	regexp.MustCompile(`(?i)prompt exceeds max length`),
-	regexp.MustCompile(`(?i)request_too_large`),
+	// Anthropic names the limit with an error code, so the match needs word
+	// boundaries: a gateway error such as plugin_request_too_large is a
+	// plugin failure, not a full context (Pi 1.6.1).
+	regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])request_too_large(?:[^a-z0-9_]|$)`),
 	// OpenCode Go request byte-size limit, reported as HTTP 400.
 	regexp.MustCompile(`(?i)decoded body exceeds \d+ bytes`),
 	regexp.MustCompile(`(?i)input is too long for requested model`),
