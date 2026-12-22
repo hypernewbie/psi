@@ -691,3 +691,28 @@ func TestProviderErrorReasonStaysBounded(t *testing.T) {
 		t.Fatalf("reason = %q, want one line", pe.Reason)
 	}
 }
+
+// Anthropic's request_too_large code enters overflow recovery only as a
+// whole word. A gateway that embeds it in another code, such as
+// plugin_request_too_large, reports a plugin failure instead, and must not
+// trigger compaction (Pi 1.6.1).
+func TestRequestTooLargeMatchNeedsWordBoundaries(t *testing.T) {
+	for _, body := range []string{
+		`{"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}`,
+		`{"error":{"type":"REQUEST_TOO_LARGE","message":"too big"}}`,
+		`request_too_large.`,
+	} {
+		if !isContextOverflow(http.StatusBadRequest, body) {
+			t.Errorf("Anthropic size limit %s did not enter overflow recovery", body)
+		}
+	}
+	for _, body := range []string{
+		`{"type":"error","error":{"type":"plugin_request_too_large","message":"The plugin returned a large payload"}}`,
+		`{"type":"error","error":{"type":"request_too_larger","message":"unknown"}}`,
+		`{"type":"error","error":{"type":"request_too_large_x","message":"unknown"}}`,
+	} {
+		if isContextOverflow(http.StatusBadRequest, body) {
+			t.Errorf("unrelated error %s entered overflow recovery", body)
+		}
+	}
+}
