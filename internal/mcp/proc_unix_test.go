@@ -110,7 +110,7 @@ func TestStdioCloseReachesDescendantAfterLeaderExit(t *testing.T) {
 			t.Cleanup(func() { _ = stdio.Close() })
 			wrapper, wrapperDecoder, leader := accept("wrapper")
 			child, decoder, descendant := accept("descendant")
-			if leader.PID != stdio.cmd.Process.Pid || leader.Group != leader.PID || descendant.Group != leader.Group {
+			if leader.PID != stdio.proc.cmd.Process.Pid || leader.Group != leader.PID || descendant.Group != leader.Group {
 				t.Fatalf("fixture is not in the owned group: leader=%+v descendant=%+v", leader, descendant)
 			}
 			command := "exit\n"

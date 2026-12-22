@@ -103,10 +103,10 @@ are bounded, and interrupted calls are never replayed. See
 [MCP servers](docs/mcp.md).
 
 Unlike Pi's stdio environment behavior, psi passes each MCP server only the
-resolved values in its configured `env` setting. Go may add `SYSTEMROOT` on
-Windows if that setting omits it. Whole-value `!command` interpolation runs in a
-separate shell with its normal parent environment; only its output is used as
-the configured value.
+resolved values in its configured `env` setting. The Windows stdio launcher
+adds `SYSTEMROOT` if that setting omits it. Whole-value `!command`
+interpolation runs in a separate shell with its normal parent environment;
+only its output is used as the configured value.
 
 ## Native loop and adaptive compaction controls
 
@@ -169,7 +169,7 @@ Psi natively ports the installed `pi-loop-minimal` and `pi-ac` behaviors; it doe
 - Shell for `bash` tool and `!`/`!!`: explicit `shellPath`, then `PSI_SHELL`; on Unix inherited `SHELL`, then `sh` (a deliberate Pi deviation, not Bash-first); on Windows Git Bash discovery only, then `bash.exe` on `PATH`. Bare names use PATH; relative executable paths with separators use the stored session cwd without lexical symlink cleaning. Legacy WSL `System32`/`Sysnative` launchers run command text over stdin. Unix uses process-group cleanup; Windows uses a Job Object when attachment succeeds and attempts best-effort cleanup otherwise.
 - Interactive editor `!command` and `!!command` run in the session cwd, save one `bashExecution` entry, and make no provider request. `!!` excludes saved command/output from model context but not from the local JSONL file. Output streams live; collapsed and replayed views keep the last 20 logical lines, `Ctrl+O` expands the retained 50 KiB/2000-line tail, and shell recall restores normalized `! `/`!! ` prefixes. One running editor shell may overlap a model run; completed results append at the model boundary. RPC exposes `bash`/`abort_bash`, up to eight outstanding shells, ID-correlated sanitized updates, and deferred appends. Esc/Ctrl+C and every exit path cancel and join; refused admission restores the draft.
 - macOS is a build target. PLAN5 cross-build and app test-binary compilation passed for amd64 and arm64; native runtime acceptance remains open.
-- Windows portable and ConPTY evidence is recorded in `docs/ui-acceptance.md`. PLAN5 cross-build and app test-binary compilation passed. Unix-only coverage stays out: process-group cleanup, PTY harness tests, suspend/resume, and mode-bit tests. Windows process-tree cleanup needs its own native acceptance check.
+- Windows portable and ConPTY evidence is recorded in `docs/ui-acceptance.md`. PLAN5 cross-build and app test-binary compilation passed. Unix-only coverage stays out: process-group cleanup, PTY harness tests, suspend/resume, and mode-bit tests. Windows MCP process-tree cleanup has native default-suite checks and an acceptance-tagged nested-job check; see [MCP servers](docs/mcp.md).
 
 ## Explicit exclusions
 

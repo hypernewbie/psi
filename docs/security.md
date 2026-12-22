@@ -41,10 +41,11 @@ untrusted or unattended work.
 
 MCP servers are separate programs or network endpoints. psi does not sandbox
 them. A stdio server receives only its resolved configured `env` values; it
-does not inherit psi's environment. On Windows, Go may add psi's `SYSTEMROOT`
-when the configured environment omits it. A trusted project can still start a
-server that reads any files available to the psi process. The interactive
-panel masks typed fields and does not add them to chat or session history.
+does not inherit psi's environment. The Windows stdio launcher adds psi's
+`SYSTEMROOT` when the configured environment omits it. A trusted project can
+still start a server that reads any files available to the psi process. The
+interactive panel masks typed fields and does not add them to chat or session
+history.
 CLI arguments are not masked and may appear in shell history or process
 listings. Saved commands, arguments, and URLs remain in the selected JSON
 config file. Use file permissions appropriate for those values. When editing

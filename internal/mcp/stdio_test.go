@@ -271,16 +271,22 @@ func TestStdioReapsLeaderWithBlockedWrite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMCPStdioTailHelper$")
-	cmd.Env = append(os.Environ(), "PSI_MCP_TAIL_HELPER=1")
-	prepareCommand(cmd)
-	if err := cmd.Start(); err != nil {
+	cmd.Env = mergeEnvironment([]string{}, map[string]string{"PSI_MCP_TAIL_HELPER": "1"})
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = devNull, devNull, devNull
+	proc, err := startStdioProcess(ctx, cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
 	started, release, inputClosed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	connection := &stdioConnection{
-		cmd: cmd,
+		proc: proc,
 		stdin: stdioTestWriter{
 			write: func(p []byte) (int, error) {
 				close(started)
