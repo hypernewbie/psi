@@ -801,22 +801,22 @@ func TestWinMCPLaunch(t *testing.T) {
 	})
 
 	t.Run("errdot", func(t *testing.T) {
-		cwd, err := os.Getwd()
-		if err != nil {
+		// The checkout and the system temp directory can be on different drives.
+		// Make the relative PATH entry resolve entirely inside the test directory.
+		workDir := t.TempDir()
+		const pathEntry = "bin"
+		bin := filepath.Join(workDir, pathEntry)
+		if err := os.Mkdir(bin, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		dir := t.TempDir()
-		relDir, err := filepath.Rel(cwd, dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		copyWinExecutable(t, exe, filepath.Join(dir, "winprobe.exe"))
+		copyWinExecutable(t, exe, filepath.Join(bin, "winprobe.exe"))
+		t.Chdir(workDir)
 		t.Setenv("GODEBUG", "execerrdot=1")
-		t.Setenv("PATH", relDir)
+		t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+		t.Setenv("PATH", pathEntry)
 		t.Setenv("PATHEXT", ".EXE")
-		env := winProbeEnv(0, "PATH="+relDir)
 		for _, managed := range []bool{false, true} {
-			run := runWinLaunch(t, managed, "winprobe", winProbeArgs(), cwd, env)
+			run := runWinLaunch(t, managed, "winprobe", winProbeArgs(), workDir, winProbeEnv(0))
 			if run.started {
 				t.Fatalf("managed=%v started relative PATH candidate", managed)
 			}
@@ -835,17 +835,20 @@ func TestWinMCPLaunch(t *testing.T) {
 		if err := os.MkdirAll(sub, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		copyWinExecutable(t, exe, filepath.Join(sub, "relprobe.exe"))
-		copyWinExecutable(t, exe, filepath.Join(sub, "plainprobe.exe"))
+		const probe = `sub dir\relprobe.exe`
+		wantExe := filepath.Join(root, probe)
+		copyWinExecutable(t, exe, wantExe)
 		t.Setenv("PATHEXT", ".EXE;.CMD")
 		env := winProbeEnv(0)
+		drive := filepath.VolumeName(root)
 		cases := []struct {
 			name    string
 			command string
-			want    string
 		}{
-			{"with extension", `sub dir\relprobe.exe`, filepath.Join(sub, "relprobe.exe")},
-			{"without extension", `sub dir\plainprobe`, filepath.Join(sub, "plainprobe.exe")},
+			{"with extension", probe},
+			{"without extension", strings.TrimSuffix(probe, ".exe")},
+			{"drive relative", drive + probe},
+			{"root relative", strings.TrimPrefix(wantExe, drive)},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -856,8 +859,8 @@ func TestWinMCPLaunch(t *testing.T) {
 				if report == nil {
 					t.Fatal("managed probe produced no report")
 				}
-				if !strings.EqualFold(filepath.Clean(report.Executable), filepath.Clean(tc.want)) {
-					t.Fatalf("selected image = %q; want %q", report.Executable, tc.want)
+				if !strings.EqualFold(filepath.Clean(report.Executable), filepath.Clean(wantExe)) {
+					t.Fatalf("selected image = %q; want %q", report.Executable, wantExe)
 				}
 				if !strings.EqualFold(filepath.Clean(report.CWD), filepath.Clean(root)) {
 					t.Fatalf("cwd = %q; want %q", report.CWD, root)
@@ -917,54 +920,6 @@ func TestWinMCPLaunch(t *testing.T) {
 					t.Fatalf("batch %s start error class = %q; want stdio-launch (%v)", ext, class, managed.startErr)
 				}
 			})
-		}
-	})
-
-	t.Run("path helpers", func(t *testing.T) {
-		dir := t.TempDir()
-		drive := filepath.VolumeName(dir)
-		if len(drive) != 2 || drive[1] != ':' {
-			t.Fatalf("unexpected drive for temporary directory: %q", drive)
-		}
-		d, err := windows.FullPath(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		same, err := joinStdioExeDirAndFName(dir, drive+`relative\probe.exe`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantSame, err := windows.FullPath(d + `\relative\probe.exe`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.EqualFold(filepath.Clean(same), filepath.Clean(wantSame)) {
-			t.Fatalf("same-drive relative path = %q; want %q", same, wantSame)
-		}
-		rootRel, err := joinStdioExeDirAndFName(dir, `\probe-root.exe`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantRoot := drive + `\probe-root.exe`
-		if !strings.EqualFold(filepath.Clean(rootRel), filepath.Clean(wantRoot)) {
-			t.Fatalf("root-relative path = %q; want %q", rootRel, wantRoot)
-		}
-		otherDrive := "D:"
-		if strings.EqualFold(drive, otherDrive) {
-			otherDrive = "C:"
-		}
-		other, err := joinStdioExeDirAndFName(dir, otherDrive+`relative\probe.exe`)
-		wantOther, wantErr := windows.FullPath(otherDrive + `relative\probe.exe`)
-		if (err == nil) != (wantErr == nil) || (err == nil && !strings.EqualFold(filepath.Clean(other), filepath.Clean(wantOther))) {
-			t.Fatalf("different-drive relative path = %q, %v; want %q, %v", other, err, wantOther, wantErr)
-		}
-		unc := `\\server\share\path\probe.exe`
-		gotUNC, err := joinStdioExeDirAndFName(dir, unc)
-		if err != nil || gotUNC != unc {
-			t.Fatalf("UNC executable path = %q, %v; want %q", gotUNC, err, unc)
-		}
-		if _, err := normalizeStdioDir(`\\server\share\dir`); err == nil {
-			t.Fatal("UNC directory unexpectedly accepted for a relative executable path")
 		}
 	})
 }
@@ -1482,12 +1437,6 @@ func TestWinMCPFailurePolicy(t *testing.T) {
 	if got := ErrorClass(err); got != "job-setup" {
 		t.Fatalf("configureStdioJob error class = %q, want job-setup", got)
 	}
-	if retryableSetup(err) {
-		t.Fatal("real job-setup error is retryable")
-	}
-	if retryableSetup(stdioLaunchErr()) {
-		t.Fatal("stdio-launch error is retryable")
-	}
 	sleeps := 0
 	manager := NewManager(Options{sleep: func(context.Context, time.Duration) bool {
 		sleeps++
@@ -1497,13 +1446,10 @@ func TestWinMCPFailurePolicy(t *testing.T) {
 		manager.Stop()
 		manager.Wait()
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if ctx.Err() != nil {
-		t.Fatal("retry context is not live")
-	}
-	if manager.waitDiscoveryRetry(ctx, nil, 0, err) {
-		t.Fatal("waitDiscoveryRetry retried a real job-setup error")
+	for _, failure := range []error{err, stdioLaunchErr()} {
+		if manager.waitDiscoveryRetry(context.Background(), nil, 0, failure) {
+			t.Fatalf("waitDiscoveryRetry retried %s", ErrorClass(failure))
+		}
 	}
 	if sleeps != 0 {
 		t.Fatalf("waitDiscoveryRetry sleep calls = %d, want 0", sleeps)

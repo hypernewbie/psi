@@ -591,15 +591,15 @@ On Windows, executable lookup, environment and command-line preparation, and
 `CreateProcessW` run on the existing setup worker. Cancellation is checked
 before and after creation. If a successful native start returns after
 cancellation, psi closes the new job and process handle without publishing a
-connection. Windows process creation is not interrupted by context
-cancellation, so a lookup or launch that blocks on a slow network path can
-hold that setup worker until the operating system returns or the setup budget
-stops waiting for it.
+connection. The setup budget does not interrupt Windows executable lookup or
+process creation. A slow network path can keep the setup worker occupied
+past that budget, until the operating system returns.
 
 If job creation, job configuration, or job-list attribute setup fails, only
-that server fails with the safe class `job-setup`. If stdio handle preparation
-or `CreateProcessW` fails, including when an enclosing job rejects the nested
-job or a job limit blocks creation, that server fails with `stdio-launch`.
+that server fails with the safe class `job-setup`. If duplicating the stdio
+handles, setting the handle-list attribute, or calling `CreateProcessW`
+fails, that server fails with `stdio-launch`. This includes when an enclosing
+job rejects the nested job or a job limit blocks creation.
 `CreateProcessW` does not reliably distinguish those causes. These failures
 are not transient setup retries. psi does not fall back to a leader-only
 launch, does not scan for process IDs, does not use breakaway or suspended
