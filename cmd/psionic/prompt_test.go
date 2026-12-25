@@ -85,6 +85,9 @@ func TestBuildPromptSectionsOrderAndContent(t *testing.T) {
 	if !strings.Contains(sections[3].Body, "capped at 16 Discord messages") {
 		t.Fatalf("missing reply limit guidance: %q", sections[3].Body)
 	}
+	if !strings.Contains(sections[3].Body, "context visibility rules; do not assume omitted messages exist") {
+		t.Fatalf("missing context visibility guidance: %q", sections[3].Body)
+	}
 }
 
 func TestLoadWorkspaceFilesRejectsSymlinkEscape(t *testing.T) {

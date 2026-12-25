@@ -58,6 +58,32 @@ func TestMessageToolReadAndSend(t *testing.T) {
 	}
 }
 
+func TestMessageToolReadAppliesRouteContextVisibility(t *testing.T) {
+	dir := writeWorkspace(t, map[string]string{"AGENTS.md": "rules"})
+	settings := mustSettings(t, `{ channels: { discord: { dmPolicy: "allowlist", allowFrom: ["123456789012345678"] } } }`)
+	rt := &runtime{settings: settings, policy: newAccessPolicy(settings), botID: "999999999999999999"}
+	io := routeConversationIO{
+		rt:  rt,
+		msg: inboundMessage{AuthorID: "123456789012345678", IsDM: true},
+		next: fakeConversationIO{messages: []historyMessage{
+			{ID: "1", Author: "Aster", AuthorID: "123456789012345678", Text: "trusted hello"},
+			{ID: "2", Author: "Stranger", AuthorID: "888888888888888888", Text: "outsider secret"},
+		}},
+	}
+	set, err := buildTools(dir, false, false, toolPolicy{}, nil, &activeTurn{channelID: "323456789012345678"}, io, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := set.handlers["message"](context.Background(), tools.Invocation{Arguments: map[string]any{"action": "read", "limit": float64(10)}})
+	if read.IsError {
+		t.Fatalf("read failed: %+v", read)
+	}
+	text := read.Content[0].Text
+	if !strings.Contains(text, "trusted hello") || strings.Contains(text, "outsider secret") {
+		t.Fatalf("filtered read = %q", text)
+	}
+}
+
 func TestMessageToolSendDisabledInAutomaticMode(t *testing.T) {
 	dir := writeWorkspace(t, nil)
 	turn := &activeTurn{channelID: "423456789012345678"}
