@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -22,6 +23,10 @@ const (
 	discordMaxChars     = 2000
 	defaultMaxLines     = 17
 	maxHistoryText      = 40 << 10
+	// Leave time to acknowledge a slash command within Discord's three-second window.
+	discordAdmissionTimeout = 2 * time.Second
+	// Optional context should not hold up a turn through repeated slow lookups.
+	discordContextReadTimeout = 5 * time.Second
 	// Sixteen chunks at Discord's 2,000-character ceiling bound one reply.
 	// The limit is a safety bound, not a second delivery policy.
 	maxDiscordChunks = 16
@@ -94,10 +99,10 @@ func newDiscordTransport(token string, settings *fileSettings, logger *log.Logge
 func (d *discordTransport) run(ctx context.Context, rt *runtime) error {
 	rt.setDiscordHistory(d.historyLimit)
 	d.session.AddHandler(func(s *discordgo.Session, m *discordgo.MessageCreate) {
-		rt.handleDiscord(d, m)
+		rt.handleDiscord(ctx, d, m)
 	})
 	d.session.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-		rt.handleInteraction(d, i)
+		rt.handleInteraction(ctx, d, i)
 	})
 	if err := d.session.Open(); err != nil {
 		return fmt.Errorf("discord: %w", err)
@@ -168,7 +173,7 @@ func (r *runtime) commandsEnabled() bool {
 	return r.settings.Commands == nil || r.settings.Commands.Native == nil || r.settings.Commands.Native.enabled
 }
 
-func (r *runtime) handleInteraction(d *discordTransport, event *discordgo.InteractionCreate) {
+func (r *runtime) handleInteraction(ctx context.Context, d *discordTransport, event *discordgo.InteractionCreate) {
 	botID := d.botUserID()
 	if event.Type != discordgo.InteractionApplicationCommand || botID == "" {
 		return
@@ -177,21 +182,19 @@ func (r *runtime) handleInteraction(d *discordTransport, event *discordgo.Intera
 		return
 	}
 	data := event.ApplicationCommandData()
+	user := event.User
 	msg := inboundMessage{MessageID: event.ID, GuildID: event.GuildID, ChannelID: event.ChannelID, MentionsBot: true}
 	if event.Member != nil && event.Member.User != nil {
-		msg.AuthorID = event.Member.User.ID
+		user = event.Member.User
 		msg.RoleIDs = event.Member.Roles
-	} else if event.User != nil {
-		msg.AuthorID = event.User.ID
 	}
-	if channel, err := loadDiscordChannel(d.session, event.ChannelID); err == nil {
-		applyDiscordChannel(&msg, channel, botID)
-	} else if event.GuildID == "" {
-		// An unknown direct-message channel could be a group conversation.
-		msg.IsGroupDM = true
+	if user == nil || user.Bot || user.ID == botID || user.ID == "" {
+		return
 	}
-	// A group DM is a shared room, not a private peer DM.
-	msg.IsDM = event.GuildID == "" && !msg.IsGroupDM
+	msg.AuthorID = user.ID
+	if !resolveDiscordDestination(ctx, d.session, &msg, botID) {
+		return
+	}
 	if decision := r.policy.admit(msg, true); !decision.Allowed {
 		// Policy-denied interactions receive no response, matching the
 		// admission invariant for ordinary messages.
@@ -292,12 +295,15 @@ func (d *discordTransport) respond(event *discordgo.InteractionCreate, content s
 	}
 }
 
-func (r *runtime) handleDiscord(d *discordTransport, event *discordgo.MessageCreate) {
+func (r *runtime) handleDiscord(ctx context.Context, d *discordTransport, event *discordgo.MessageCreate) {
 	botID := d.botUserID()
 	if botID == "" || event.Author == nil {
 		return
 	}
-	msg := normalizeDiscord(d.session, event, botID)
+	msg := normalizeDiscord(event, botID)
+	if msg.FromBot || msg.FromSelf || msg.FromWebhook || msg.AuthorID == "" || !resolveDiscordDestination(ctx, d.session, &msg, botID) {
+		return
+	}
 	decision := r.policy.admit(msg, msg.MentionsBot || msg.RepliesToBot)
 	if !decision.Allowed {
 		return
@@ -363,45 +369,78 @@ func (r *runtime) handleDiscord(d *discordTransport, event *discordgo.MessageCre
 	}
 }
 
-// loadDiscordChannel returns channel metadata for admission. Group DMs are
-// refreshed from Discord because membership changes may not be in local state;
-// a failed refresh or a response that no longer reports a group DM leaves the
-// channel unknown and fails closed.
-func loadDiscordChannel(s *discordgo.Session, channelID string) (*discordgo.Channel, error) {
-	channel, err := s.State.Channel(channelID)
-	if err == nil && channel != nil {
-		if channel.Type != discordgo.ChannelTypeGroupDM {
-			return channel, nil
-		}
-		fresh, restErr := s.Channel(channelID)
-		if restErr != nil {
-			return nil, restErr
-		}
-		if fresh == nil {
-			return nil, fmt.Errorf("discord channel is unavailable")
-		}
-		if fresh.Type != discordgo.ChannelTypeGroupDM {
-			return nil, fmt.Errorf("discord group channel metadata is inconsistent")
-		}
-		return fresh, nil
+// resolveDiscordDestination checks the channel before admission. Unknown DM
+// metadata must not select a private route. An unknown guild thread must not
+// fall back to a wildcard channel rule instead of its parent's rule.
+func resolveDiscordDestination(ctx context.Context, s *discordgo.Session, msg *inboundMessage, botID string) bool {
+	if ctx.Err() != nil || msg.ChannelID == "" {
+		return false
 	}
-	return s.Channel(channelID)
+	var channel discordgo.Channel
+	cached, _ := s.State.Channel(msg.ChannelID)
+	if cached != nil {
+		// Channel returns a pointer that DiscordGo updates under the state lock.
+		s.State.RLock()
+		channel = *cached
+		s.State.RUnlock()
+	}
+	wasGroupDM := channel.Type == discordgo.ChannelTypeGroupDM
+	if cached == nil || wasGroupDM || (channel.IsThread() && channel.ParentID == "") {
+		// The gateway cache does not reliably track group membership changes.
+		ctx, cancel := context.WithTimeout(ctx, discordAdmissionTimeout)
+		defer cancel()
+		endpoint := discordgo.EndpointChannel(msg.ChannelID)
+		body, err := s.RequestWithBucketID(http.MethodGet, endpoint, nil, endpoint, discordReadOptions(ctx)...)
+		if err != nil || ctx.Err() != nil {
+			return false
+		}
+		// Discord's guild text type is zero. Distinguish it from a missing type.
+		var fresh struct {
+			discordgo.Channel
+			Type *discordgo.ChannelType `json:"type"`
+		}
+		if err := json.Unmarshal(body, &fresh); err != nil || fresh.Type == nil || fresh.GuildID != msg.GuildID {
+			return false
+		}
+		if wasGroupDM && *fresh.Type != discordgo.ChannelTypeGroupDM {
+			return false
+		}
+		channel = fresh.Channel
+		channel.Type = *fresh.Type
+	}
+	// Some gateway guild dispatches omit the channel's guild ID. In that
+	// case the event still identifies the guild, and channel IDs are unique.
+	if channel.ID != msg.ChannelID || (channel.GuildID != "" && channel.GuildID != msg.GuildID) {
+		return false
+	}
+	switch channel.Type {
+	case discordgo.ChannelTypeDM:
+		if msg.GuildID != "" {
+			return false
+		}
+		msg.IsDM = true
+	case discordgo.ChannelTypeGroupDM:
+		if msg.GuildID != "" {
+			return false
+		}
+		msg.IsGroupDM = true
+		msg.GroupMemberIDs, msg.GroupMembersKnown = groupDMRecipients(&channel, botID)
+	default:
+		if msg.GuildID == "" {
+			return false
+		}
+		if channel.IsThread() {
+			if channel.ParentID == "" {
+				return false
+			}
+			msg.IsThread = true
+			msg.ParentID = channel.ParentID
+		}
+	}
+	return true
 }
 
-// applyDiscordChannel copies admission-relevant channel details into msg.
-func applyDiscordChannel(msg *inboundMessage, channel *discordgo.Channel, botID string) {
-	if channel == nil {
-		return
-	}
-	msg.IsThread = channel.IsThread()
-	msg.ParentID = channel.ParentID
-	msg.IsGroupDM = channel.Type == discordgo.ChannelTypeGroupDM
-	if msg.IsGroupDM {
-		msg.GroupMemberIDs, msg.GroupMembersKnown = groupDMRecipients(channel, botID)
-	}
-}
-
-// groupDMRecipients returns the current non-bot recipients of a group DM.
+// groupDMRecipients returns the current recipients other than the connected bot.
 // Missing or incomplete recipient data is reported as unknown.
 func groupDMRecipients(channel *discordgo.Channel, botID string) ([]string, bool) {
 	if channel == nil || len(channel.Recipients) == 0 {
@@ -431,24 +470,15 @@ func groupDMRecipients(channel *discordgo.Channel, botID string) ([]string, bool
 }
 
 // normalizeDiscord converts one gateway event into admission input.
-func normalizeDiscord(s *discordgo.Session, m *discordgo.MessageCreate, botID string) inboundMessage {
+func normalizeDiscord(m *discordgo.MessageCreate, botID string) inboundMessage {
 	msg := inboundMessage{
 		MessageID: m.ID, GuildID: m.GuildID, ChannelID: m.ChannelID, AuthorID: m.Author.ID,
-		IsDM: m.GuildID == "", FromSelf: m.Author.ID == botID,
-		FromBot: m.Author.Bot, FromWebhook: m.WebhookID != "",
+		FromSelf: m.Author.ID == botID,
+		FromBot:  m.Author.Bot, FromWebhook: m.WebhookID != "",
 	}
 	if m.Member != nil {
 		msg.RoleIDs = m.Member.Roles
 	}
-	if channel, err := loadDiscordChannel(s, m.ChannelID); err == nil {
-		applyDiscordChannel(&msg, channel, botID)
-	} else if msg.IsDM {
-		// An unknown direct-message channel could be a group conversation.
-		msg.IsGroupDM = true
-	}
-	// A group DM is a shared room, not a private peer DM: it never receives
-	// per-peer DM scoping or private prompt material.
-	msg.IsDM = m.GuildID == "" && !msg.IsGroupDM
 	for _, user := range m.Mentions {
 		if user.ID == botID {
 			msg.MentionsBot = true
@@ -512,46 +542,22 @@ func checkAttachmentHost(raw string) error {
 	return nil
 }
 
+func discordReadOptions(ctx context.Context) []discordgo.RequestOption {
+	// The SDK's retry-after sleep cannot be interrupted by the request context.
+	return []discordgo.RequestOption{discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false)}
+}
+
 // historyMessageFromDiscord projects one Discord message into context input.
-// Role IDs come from the payload or local state; role-based context filtering
-// resolves missing roles on demand when a role allowlist needs them.
-func (d *discordTransport) historyMessageFromDiscord(message *discordgo.Message, guildID string, roleCache map[string][]string) historyMessage {
-	if message.Author == nil {
-		return historyMessage{ID: message.ID}
-	}
+// Historical membership is not a grant. Look up current roles only if needed.
+func historyMessageFromDiscord(message *discordgo.Message) historyMessage {
 	return historyMessage{
 		ID:        message.ID,
 		Author:    message.Author.Username,
 		AuthorID:  message.Author.ID,
-		RoleIDs:   d.memberRoles(message, guildID, roleCache),
 		IsBot:     message.Author.Bot,
 		IsWebhook: message.WebhookID != "",
 		Text:      truncateUTF8(strings.TrimSpace(message.Content), maxHistoryChars),
 	}
-}
-
-func (d *discordTransport) memberRoles(message *discordgo.Message, guildID string, cache map[string][]string) []string {
-	if message.Member != nil {
-		return append([]string(nil), message.Member.Roles...)
-	}
-	if guildID == "" || message.Author == nil || message.Author.ID == "" {
-		return nil
-	}
-	if cache != nil {
-		if roles, ok := cache[message.Author.ID]; ok {
-			return append([]string(nil), roles...)
-		}
-	}
-	var roles []string
-	if d.session != nil {
-		if member, err := d.session.State.Member(guildID, message.Author.ID); err == nil && member != nil {
-			roles = append(roles, member.Roles...)
-		}
-	}
-	if cache != nil {
-		cache[message.Author.ID] = append([]string(nil), roles...)
-	}
-	return roles
 }
 
 // contextRoleReader resolves guild roles for context filtering on demand.
@@ -559,41 +565,38 @@ type contextRoleReader interface {
 	contextRoles(ctx context.Context, guildID, userID string) []string
 }
 
-// contextRoles returns current guild roles for one author when a role-based
-// allowlist needs to evaluate historical messages. Local state is tried
-// first; only a missing member triggers an API lookup.
+// contextRoles checks current membership. Psionic does not subscribe to the
+// privileged GuildMembers intent, so the SDK cache cannot track revocations.
 func (d *discordTransport) contextRoles(ctx context.Context, guildID, userID string) []string {
-	if err := ctx.Err(); err != nil || d.session == nil || guildID == "" || userID == "" {
+	if ctx.Err() != nil || d.session == nil || guildID == "" || userID == "" {
 		return nil
 	}
-	if member, err := d.session.State.Member(guildID, userID); err == nil && member != nil {
-		return append([]string(nil), member.Roles...)
-	}
-	member, err := d.session.GuildMember(guildID, userID, discordgo.WithContext(ctx))
-	if err != nil || member == nil {
+	// Use the SDK's member bucket but decode here. In v0.29.0 GuildMember
+	// dereferences a nil result on malformed or null JSON responses.
+	body, err := d.session.RequestWithBucketID(http.MethodGet, discordgo.EndpointGuildMember(guildID, userID), nil,
+		discordgo.EndpointGuildMember(guildID, ""), discordReadOptions(ctx)...)
+	if err != nil || ctx.Err() != nil {
 		return nil
 	}
-	return append([]string(nil), member.Roles...)
+	var member discordgo.Member
+	if err := json.Unmarshal(body, &member); err != nil || member.User == nil || member.User.ID != userID {
+		return nil
+	}
+	return member.Roles
 }
 
 func (d *discordTransport) message(ctx context.Context, channelID, messageID string) (historyMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return historyMessage{}, err
 	}
-	message, err := d.session.ChannelMessage(channelID, messageID)
+	message, err := d.session.ChannelMessage(channelID, messageID, discordReadOptions(ctx)...)
 	if err != nil {
 		return historyMessage{}, err
 	}
-	if message.Author == nil {
+	if message == nil || message.Author == nil {
 		return historyMessage{}, fmt.Errorf("referenced message has no author")
 	}
-	guildID := message.GuildID
-	if guildID == "" && d.session != nil {
-		if channel, channelErr := d.session.State.Channel(channelID); channelErr == nil && channel != nil {
-			guildID = channel.GuildID
-		}
-	}
-	return d.historyMessageFromDiscord(message, guildID, nil), nil
+	return historyMessageFromDiscord(message), nil
 }
 
 func stripBotMention(text, botID string) string {
@@ -617,7 +620,7 @@ func (d *discordTransport) readMessages(ctx context.Context, channelID string, l
 			return nil, err
 		}
 		pageSize := min(remaining, 100)
-		page, err := d.session.ChannelMessages(channelID, pageSize, before, after, "")
+		page, err := d.session.ChannelMessages(channelID, pageSize, before, after, "", discordReadOptions(ctx)...)
 		if err != nil {
 			return nil, err
 		}
@@ -626,35 +629,27 @@ func (d *discordTransport) readMessages(ctx context.Context, channelID string, l
 		}
 		pages = append(pages, page)
 		remaining -= len(page)
-		if after != "" || len(page) < pageSize {
+		if remaining <= 0 || after != "" || len(page) < pageSize {
 			break
 		}
-		before = page[len(page)-1].ID
+		last := page[len(page)-1]
+		if last == nil || last.ID == "" {
+			return nil, fmt.Errorf("history page has no cursor")
+		}
+		before = last.ID
 	}
 	out := make([]historyMessage, 0, limit)
-	channelGuildID := ""
-	if d.session != nil {
-		if channel, err := d.session.State.Channel(channelID); err == nil && channel != nil {
-			channelGuildID = channel.GuildID
-		}
-	}
-	roleCache := map[string][]string{}
 	for i := len(pages) - 1; i >= 0; i-- {
 		page := pages[i]
 		for j := len(page) - 1; j >= 0; j-- {
 			message := page[j]
-			if message.Author == nil {
+			if message == nil || message.Author == nil {
 				continue
 			}
-			text := strings.TrimSpace(message.Content)
-			if text == "" {
-				continue
+			history := historyMessageFromDiscord(message)
+			if history.Text != "" {
+				out = append(out, history)
 			}
-			guildID := message.GuildID
-			if guildID == "" {
-				guildID = channelGuildID
-			}
-			out = append(out, d.historyMessageFromDiscord(message, guildID, roleCache))
 		}
 	}
 	total := 0
@@ -677,9 +672,8 @@ func (r *runtime) contextVisibility() string {
 	return defaultContextVisibility
 }
 
-// contextAuthorAllowed applies the route policy to one historical author. When
-// role rules can admit the author and roles are absent, it resolves them on
-// demand through the transport.
+// contextAuthorAllowed applies the route's sender policy to a historical
+// author. It asks Discord for roles only when a role could change the decision.
 func (r *runtime) contextAuthorAllowed(ctx context.Context, msg inboundMessage, message historyMessage, roleCache map[string][]string) bool {
 	botID := r.botUserID()
 	if message.IsBot || message.IsWebhook || message.AuthorID == "" {
@@ -691,19 +685,21 @@ func (r *runtime) contextAuthorAllowed(ctx context.Context, msg inboundMessage, 
 	if r.policy == nil {
 		return false
 	}
-	if len(message.RoleIDs) == 0 && r.policy.contextRoleLookupNeeded(msg, message.AuthorID) {
-		if resolver, ok := r.transport.(contextRoleReader); ok {
-			if roles, ok := roleCache[message.AuthorID]; ok {
-				message.RoleIDs = roles
-			} else {
-				message.RoleIDs = resolver.contextRoles(ctx, msg.GuildID, message.AuthorID)
-				if roleCache != nil {
-					roleCache[message.AuthorID] = message.RoleIDs
-				}
-			}
+	if r.policy.contextAuthorAllowed(msg, message.AuthorID, nil) {
+		return true
+	}
+	resolver, canResolve := r.transport.(contextRoleReader)
+	if !canResolve || !r.policy.contextRoleLookupNeeded(msg, message.AuthorID) {
+		return false
+	}
+	roles, found := roleCache[message.AuthorID]
+	if !found {
+		roles = resolver.contextRoles(ctx, msg.GuildID, message.AuthorID)
+		if roleCache != nil {
+			roleCache[message.AuthorID] = roles
 		}
 	}
-	return r.policy.contextAuthorAllowed(msg, message.AuthorID, message.RoleIDs)
+	return r.policy.contextAuthorAllowed(msg, message.AuthorID, roles)
 }
 
 // filterTurnHistory applies contextVisibility to history read for a turn. In
@@ -764,6 +760,8 @@ type routeConversationIO struct {
 }
 
 func (r routeConversationIO) readMessages(ctx context.Context, channelID string, limit int, before, after string) ([]historyMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, discordContextReadTimeout)
+	defer cancel()
 	messages, err := r.next.readMessages(ctx, channelID, limit, before, after)
 	if err != nil {
 		return nil, err
@@ -776,6 +774,8 @@ func (r routeConversationIO) message(ctx context.Context, channelID, messageID s
 	if !ok {
 		return historyMessage{}, fmt.Errorf("message lookup is unavailable")
 	}
+	ctx, cancel := context.WithTimeout(ctx, discordContextReadTimeout)
+	defer cancel()
 	message, err := reader.message(ctx, channelID, messageID)
 	if err != nil {
 		return historyMessage{}, err
@@ -795,12 +795,32 @@ func (r *runtime) turnHistory(ctx context.Context, turn sourceTurn) []historyMes
 	if limit == 0 {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, discordContextReadTimeout)
+	defer cancel()
 	messages, err := r.transport.readMessages(ctx, turn.message.ChannelID, limit, turn.message.MessageID, "")
 	if err != nil {
 		r.logger.Printf("history read failed")
 		return nil
 	}
 	return r.filterTurnHistory(ctx, turn.message, messages)
+}
+
+// turnReference reads an explicit reference from the same conversation only.
+func (r *runtime) turnReference(ctx context.Context, msg inboundMessage) *historyMessage {
+	if msg.ReferenceID == "" || msg.ReferenceID == msg.MessageID {
+		return nil
+	}
+	reader, ok := r.transport.(referenceReader)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, discordContextReadTimeout)
+	defer cancel()
+	message, err := reader.message(ctx, msg.ChannelID, msg.ReferenceID)
+	if err != nil || !r.contextMessageAllowed(ctx, msg, message, true) {
+		return nil
+	}
+	return &message
 }
 
 // startTyping shows Discord's typing indicator in a channel and keeps it

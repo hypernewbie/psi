@@ -172,8 +172,10 @@ invite must include the `applications.commands` scope for native commands.
   turn history and referenced-message context include only authors allowed by
   the route's sender policy. `allowlist_quote` also keeps an explicitly quoted
   message; `all` keeps the existing raw history (turn history still omits the
-  bot's own echo). Authors with unknown or unavailable roles fail closed when
-  a role allows entry.
+  bot's own echo). If an author needs a role to qualify, Psionic checks
+  current guild membership with Discord. If that lookup fails, Psionic omits
+  the author's messages. If the history read fails, the turn continues without
+  that history.
 - `message(action="read")` reads only the current conversation, with either a
   bounded recent window or one checked message ID, and applies the same
   history filter (`allowlist_quote` reads with the allowlist rule; `all` keeps
@@ -184,9 +186,10 @@ invite must include the `applications.commands` scope for native commands.
   are registered as global Discord application commands at startup and also
   accepted as ordinary messages. They require an owner ID from
   `commands.ownerAllowFrom`; without an explicit owner they are unavailable.
-  Set `commands.native` to `false` to skip registration. Policy-denied messages
-  and interactions receive no reply. An admitted non-owner slash command
-  receives only the fixed ephemeral reply `Not authorized.`
+  Set `commands.native` to `false` to skip registration. If Psionic cannot
+  verify the destination, it ignores the event rather than applying a fallback
+  rule. Policy-denied messages and interactions receive no reply. An admitted
+  non-owner slash command receives only the fixed ephemeral reply `Not authorized.`
 
 ## Group direct messages
 
@@ -199,11 +202,11 @@ IDs; an empty list allows every enabled group direct message. `dmPolicy` and
 Each group direct message is a shared room: it gets its own conversation,
 queue, and transcript, separate from the private conversations of its
 participants, and it never loads `USER.md` or `MEMORY.md`. Psionic refreshes
-the group channel's current recipients before admission. The sender and every
-current non-bot recipient must appear in the shared
+the group channel's recipients when it checks admission. The sender and every
+recipient other than the connected bot must appear in the shared
 `channels.discord.allowFrom` trusted-user list (or match the wildcard when
-`dmPolicy` is `open`). An empty, unknown, or unavailable recipient list fails
-closed. Mention gating does not apply inside a group direct message.
+`dmPolicy` is `open`). If the recipient list is empty or unavailable, Psionic
+ignores the event. Mention gating does not apply inside a group direct message.
 
 ## Commands
 
@@ -338,9 +341,9 @@ from a shared directory.
 ## Security
 
 The security boundary is who can talk to the bot, not the model's tool list.
-Only people admitted by the route policy reach an agent run; in group direct
-messages every current non-bot recipient must also be allowed by the shared
-`channels.discord.allowFrom` list. Owner-only controls, private memory, and
+Only people admitted by the route policy reach an agent run. At group DM
+admission, every recipient other than the connected bot must match the
+shared `channels.discord.allowFrom` list. Owner-only controls, private memory, and
 the exec tool require an owner from `commands.ownerAllowFrom`; `allowFrom`
 never grants ownership. History and quoted context follow
 `channels.discord.contextVisibility`. By default, unauthorized authors do not

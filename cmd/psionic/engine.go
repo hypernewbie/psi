@@ -34,7 +34,6 @@ type historyMessage struct {
 	ID        string
 	Author    string
 	AuthorID  string
-	RoleIDs   []string
 	IsBot     bool
 	IsWebhook bool
 	Text      string
@@ -587,13 +586,7 @@ func (c *conversation) handle(turn sourceTurn) {
 		}
 	}
 	turn.history = c.rt.turnHistory(c.ctx, turn)
-	if msg.ReferenceID != "" && msg.ReferenceID != msg.MessageID {
-		if reader, ok := c.rt.transport.(referenceReader); ok {
-			if referenced, err := reader.message(c.ctx, msg.ChannelID, msg.ReferenceID); err == nil && c.rt.contextMessageAllowed(c.ctx, msg, referenced, true) {
-				turn.reference = &referenced
-			}
-		}
-	}
+	turn.reference = c.rt.turnReference(c.ctx, msg)
 	cfg, active, err := c.buildTurnConfig(msg)
 	if err != nil {
 		c.rt.logger.Printf("conversation %s: unavailable (%T)", shortKey(c.key), err)

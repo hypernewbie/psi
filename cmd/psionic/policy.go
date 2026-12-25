@@ -213,16 +213,17 @@ func (p *accessPolicy) contextRoleLookupNeeded(msg inboundMessage, authorID stri
 	if !ok {
 		return false
 	}
-	id := normalizeUserID(authorID)
-	if len(guild.Roles) > 0 && !containsID(guild.Users, id) {
-		return true
+	// The caller already checked without roles. A lookup is useful only if
+	// at least one role could satisfy every sender rule that still denies.
+	if !senderAllowed(authorID, nil, guild.Users, guild.Roles) && len(guild.Roles) == 0 {
+		return false
 	}
 	channelKey := msg.ChannelID
 	if msg.ParentID != "" {
 		channelKey = msg.ParentID
 	}
 	channel, _ := guild.Channel(channelKey)
-	return channel != nil && len(channel.Roles) > 0 && !containsID(channel.Users, id)
+	return channel == nil || senderAllowed(authorID, nil, channel.Users, channel.Roles) || len(channel.Roles) > 0
 }
 
 // admit applies DM and guild policy in the same order as the existing
