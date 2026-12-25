@@ -21,6 +21,9 @@ const mcpManagementUsage = `usage:
   psi mcp, psi mcp list                 Check saved servers and show their status
   psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
   psi mcp add --scope user|project --transport http <name> <url>
+  psi mcp add --scope user --transport http --oauth <name> <url>
+  psi mcp login <name>
+  psi mcp logout <name>
   psi mcp remove --scope user|project <name>
 Use --name=<name> in place of the positional name if it begins with a hyphen.`
 
@@ -28,6 +31,7 @@ type mcpManagementFlags struct {
 	scope     string
 	transport string
 	name      string
+	oauth     bool
 	position  []string
 	command   []string
 	hasDash   bool
@@ -52,8 +56,12 @@ func runMCPCLI(args []string, version string, out, stderr io.Writer) (bool, erro
 		return false, nil
 	}
 	list := len(args) == 1 || (len(args) == 2 && args[1] == "list")
-	if !list && args[1] != "add" && args[1] != "remove" {
-		return false, nil
+	if !list {
+		switch args[1] {
+		case "add", "remove", "login", "logout":
+		default:
+			return false, nil
+		}
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -64,20 +72,25 @@ func runMCPCLI(args []string, version string, out, stderr io.Writer) (bool, erro
 		return true, runMCPListCLI(cwd, agentDir, version, out)
 	}
 
-	// Add and remove only edit configuration; neither starts a server.
 	subcommand := args[1]
 	parsed, err := parseMCPManagementFlags(args[2:])
 	if err != nil {
 		return true, fmt.Errorf("%s\n%s", err, mcpManagementUsage)
-	}
-	if parsed.scope != "user" && parsed.scope != "project" {
-		return true, fmt.Errorf("--scope must be user or project\n%s", mcpManagementUsage)
 	}
 	if parsed.name != "" {
 		parsed.position = append([]string{parsed.name}, parsed.position...)
 	}
 	if err := validateMCPManagementArgs(subcommand, parsed); err != nil {
 		return true, err
+	}
+	switch subcommand {
+	case "login":
+		return true, runMCPLoginCLI(cwd, agentDir, parsed.position[0])
+	case "logout":
+		return true, runMCPLogoutCLI(cwd, agentDir, parsed.position[0], out)
+	}
+	if parsed.scope != "user" && parsed.scope != "project" {
+		return true, fmt.Errorf("--scope must be user or project\n%s", mcpManagementUsage)
 	}
 	path, err := mcpManagementPath(parsed.scope, cwd, agentDir)
 	if err != nil {
@@ -95,6 +108,9 @@ func runMCPCLI(args []string, version string, out, stderr io.Writer) (bool, erro
 			server = mcp.Server{Name: parsed.position[0], Transport: mcp.TransportStdio, Command: parsed.command[0], Args: parsed.command[1:]}
 		} else {
 			server = mcp.Server{Name: parsed.position[0], Transport: mcp.TransportHTTP, URL: parsed.position[1]}
+			if parsed.oauth {
+				server.OAuth = &mcp.OAuthConfig{}
+			}
 		}
 		if err := mcp.AddServer(context.Background(), path, server); err != nil {
 			return true, err
@@ -121,6 +137,9 @@ func validateMCPManagementArgs(command string, parsed mcpManagementFlags) error 
 	case "add":
 		switch parsed.transport {
 		case "stdio":
+			if parsed.oauth {
+				return fmt.Errorf("--oauth requires --transport http and user scope\n%s", mcpManagementUsage)
+			}
 			if len(parsed.position) != 1 || !parsed.hasDash || len(parsed.command) == 0 || parsed.command[0] == "" {
 				return fmt.Errorf("stdio add requires a name and -- command [args...]\n%s", mcpManagementUsage)
 			}
@@ -128,11 +147,18 @@ func validateMCPManagementArgs(command string, parsed mcpManagementFlags) error 
 			if len(parsed.position) != 2 || parsed.position[1] == "" || parsed.hasDash {
 				return fmt.Errorf("http add requires a name and URL\n%s", mcpManagementUsage)
 			}
+			if parsed.oauth && parsed.scope != "user" {
+				return fmt.Errorf("--oauth requires user scope\n%s", mcpManagementUsage)
+			}
 		default:
 			return fmt.Errorf("--transport must be stdio or http\n%s", mcpManagementUsage)
 		}
+	case "login", "logout":
+		if parsed.scope != "" || parsed.transport != "" || parsed.oauth || parsed.hasDash || len(parsed.position) != 1 {
+			return fmt.Errorf("%s requires one server name and no options\n%s", command, mcpManagementUsage)
+		}
 	case "remove":
-		if parsed.transport != "" || parsed.hasDash || len(parsed.position) != 1 {
+		if parsed.transport != "" || parsed.oauth || parsed.hasDash || len(parsed.position) != 1 {
 			return fmt.Errorf("remove requires one server name\n%s", mcpManagementUsage)
 		}
 	}
@@ -162,6 +188,18 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 	fs.Func("scope", "configuration scope", setOnce(&parsed.scope, "--scope"))
 	fs.Func("transport", "server transport", setOnce(&parsed.transport, "--transport"))
 	fs.Func("name", "server name", setOnce(&parsed.name, "--name"))
+	fs.BoolFunc("oauth", "enable OAuth", func(value string) error {
+		if value != "true" {
+			setErr = errors.New("--oauth only enables OAuth")
+			return setErr
+		}
+		if parsed.oauth {
+			setErr = errors.New("--oauth specified more than once")
+			return setErr
+		}
+		parsed.oauth = true
+		return nil
+	})
 	remainder, err := argv.Parse(fs, args, argv.Rules{LongOnly: true})
 	if err != nil {
 		if setErr != nil {

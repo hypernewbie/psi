@@ -72,6 +72,12 @@ func addressPermitted(addr netip.Addr, allow []netip.Prefix) bool {
 	if inPrefixes(addr, allow) {
 		return true
 	}
+	return IsPublicAddress(addr)
+}
+
+// IsPublicAddress is the shared destination policy for public-only HTTP clients.
+func IsPublicAddress(addr netip.Addr) bool {
+	addr = addr.Unmap()
 	if addr.Is4() {
 		return !inPrefixes(addr, deniedIPv4)
 	}

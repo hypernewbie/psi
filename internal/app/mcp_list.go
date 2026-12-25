@@ -41,6 +41,9 @@ func printMCPList(print func(string), input mcp.Input, snapshot *mcp.Snapshot) {
 		} else {
 			line += state
 		}
+		if row.Auth != "" {
+			line += " [auth: " + row.Auth + "]"
+		}
 		if row.RefreshWarning != "" {
 			line += " [refresh: " + row.RefreshWarning + "]"
 		}

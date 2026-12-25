@@ -165,7 +165,7 @@ func TestManagerRetriesSetupAfterTrustReturns(t *testing.T) {
 		t.Fatal("project fixture not loaded")
 	}
 	epoch := state.epoch
-	_, conn, err := manager.connect(t.Context(), state, epoch, state.cfg, trusted)
+	_, conn, err := manager.connect(t.Context(), state, epoch, state.cfg, trusted, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestManagerHTTPDoesNotPublishCancelledSetup(t *testing.T) {
 	manager.order = []string{config.Name}
 	setupCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, conn, err := manager.connect(setupCtx, state, state.epoch, config, Input{})
+	_, conn, err := manager.connect(setupCtx, state, state.epoch, config, Input{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestManagerConnectUsesCapturedServerDuringReload(t *testing.T) {
 		close(finishedReload)
 	}()
 
-	session, conn, err := manager.connect(t.Context(), state, 1, server, Input{})
+	session, conn, err := manager.connect(t.Context(), state, 1, server, Input{}, nil)
 	<-finishedReload
 	if err != nil {
 		t.Fatalf("connect with captured server failed: %v", err)
