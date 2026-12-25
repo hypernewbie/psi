@@ -2,17 +2,17 @@
   "generator": "catalog-bake-go-v1",
   "catalogRuleRevision": "171b784e070b621591e536b69f7090a3da2f5588",
   "protocolReference": "c3cc91632d0a1950fb122605b190233f2aa0006e",
-  "generatedAt": "2026-12-22T20:46:19.122279Z",
+  "generatedAt": "2026-12-25T23:35:10.143203Z",
   "inputs": {
     "models-dev": {
       "url": "https://models.dev/experimental/v2.0/api.json",
-      "sha256": "ed80c16316f4e7ef60b63d8436af8af60a8eda08545979ffbf03bc912b009857",
-      "fetchedAt": "2026-12-22T20:46:18.672195Z"
+      "sha256": "87f484e7c8ea5a1ff2bf3898580974fc5e70afe2ee1003c7b9e81e62ff84daa3",
+      "fetchedAt": "2026-12-25T23:35:09.720247Z"
     },
     "openrouter": {
       "url": "https://openrouter.ai/api/v1/models",
-      "sha256": "46781327c5d74e44e41d444b68b3e7647ae32f99a0d9270cb3dfa5ca6020a8cc",
-      "fetchedAt": "2026-12-22T20:46:18.953494Z"
+      "sha256": "3ec31c0c9d208915e21e38f2d326b54b6cf510803462510654ddc3846de00fe2",
+      "fetchedAt": "2026-12-25T23:35:09.980327Z"
     }
   },
   "providerSources": {
@@ -36,5 +36,5 @@
     "xiaomi-token-plan-sgp": "models-dev",
     "zai": "models-dev"
   },
-  "catalogSHA256": "2ed62904f8bc428bb42afcffd8d5ee0b3a93c518718d69ad0145f9bd4e2799bf"
+  "catalogSHA256": "ca297df9839dd83bfbe0c9a25fd64690a2df98c002bec4c4ca2348490f8cbcb3"
 }
