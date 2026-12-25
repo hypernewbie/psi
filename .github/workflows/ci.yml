@@ -2,7 +2,14 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  # One live run per PR or branch. Cancel superseded runs so stale jobs do not
+  # hold scarce runner slots.
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   ci:
@@ -34,10 +41,10 @@ jobs:
           Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
           where.exe bash
       - name: check
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: go tool dev check
-      - name: check-windows
-        if: runner.os == 'Windows'
+      - name: check-without-race
+        if: runner.os != 'Linux'
         run: go tool dev check --skip-race
       - name: wrapper-smoke
         shell: bash

@@ -11,6 +11,7 @@ import (
 const bannerHints = "esc interrupt · ctrl+c/ctrl+d clear/exit · / commands"
 
 func TestPsiBannerRendersTwoLineMarkWithVersionAndHints(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "") // Apple Terminal uses the wordmark instead of block art.
 	lines := PsiBanner("1.2.3", bannerHints, 80, nil, true)
 	if len(lines) != 2 {
 		t.Fatalf("banner lines = %d, want 2: %q", len(lines), lines)
@@ -54,6 +55,7 @@ func TestPsiBannerNarrowTerminalsGetPlainTextFallback(t *testing.T) {
 }
 
 func TestPsiBannerFallbackThresholdFitsBothLines(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
 	versionText := "v1.2.3"
 	threshold := 5 + 1 + max(CellWidth(versionText), CellWidth(bannerHints))
 	if got := PsiBanner("1.2.3", bannerHints, threshold, nil, true); len(got) != 2 || got[0] != "█ ▄ █ v1.2.3" {

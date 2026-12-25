@@ -131,7 +131,7 @@ func printCheckUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "Requires Go 1.25 or later and Git on PATH.")
 	fmt.Fprintln(writer, "On Linux and Windows, the default race tests require cgo and a compatible C compiler.")
 	fmt.Fprintln(writer, "  --no-js-only  Run only the Git file gate.")
-	fmt.Fprintln(writer, "  --skip-race   Run the other checks without race tests (used by Windows CI).")
+	fmt.Fprintln(writer, "  --skip-race   Run the other checks without race tests (used by macOS and Windows CI).")
 }
 
 func checkoutRoot() (string, error) {
