@@ -94,12 +94,16 @@ Resume (every form shows current-view history before the next prompt):
 ./psi --no-session
 ```
 
-Inline commands: `/login /logout /model /thinking /name /session /hotkeys /clone /new /compact /minicompact /dequeue /resume /reload /quit /ac /autocompact /loop /loop-stop /skill:name`.
+Inline commands: `/login /logout /model /thinking /name /session /hotkeys /clone /new /compact /minicompact /dequeue /resume /reload /quit /ac /autocompact /fast /loop /loop-stop /skill:name`.
 `/name [name]` sets or shows the session display name. `/clone` copies the current branch to a new session file.
 `/resume` opens the searchable workspace picker; use arrows or PageUp/PageDown, Enter to select, Escape to cancel.
 `/help`, `/version`, and `/history` are not commands. Use `./psi --help` and `./psi --version` for CLI information. Unknown slash commands are sent as ordinary prompts, like Pi.
 A bare `quit` or `exit` in the editor asks for confirmation; submit either word again to exit. Any other submission cancels, and `/quit` exits immediately.
 `/ac status` shows adaptive compaction state, leading with paused when a summary failure latches; `/ac threshold`, `/ac end-turn`, and `/ac end-turn-delay` change session-local policy. By default, `/ac` targets the lower of 50% of context or 230K tokens, with growth forecasting, and checks completed runs at max(200K, 40%) after ten minutes. `/autocompact` is an alias. `/ac compact` cancels an active run, waits for settlement, then compacts and resumes once if the task is unfinished; an idle unfinished session can resume too. A completed tip is not restarted, and a failed or cancelled summary never resumes. `/loop goal <description>` repeats work until the model's completion claim is confirmed, `/loop <N> <task>` runs exactly N iterations, and `/loop forever <task>` repeats until you stop it. A goal loop ends each iteration when the model ends its turn; a count loop also lets the model call `loop_next` to end a pass without ending the turn, and a turn end right after `loop_next` is not counted twice. `/loop-stop` ends the active loop. Ctrl+X stops the loop and aborts its active turn.
+
+`/fast` toggles OpenAI Fast mode for the session: OpenAI Responses and Codex requests, compaction summaries
+included, ask for the fast tier, which answers faster at about twice the token price. It applies at the next
+request and the footer shows `fast` while the active model takes it. Pi has no Fast mode command.
 
 Initial prompts are interactive. Run `./psi "Review this change"` to start a run. Psi returns to the editor when the run ends.
 

@@ -112,7 +112,7 @@ only its output is used as the configured value.
 
 ## Native loop and adaptive compaction controls
 
-Psi natively ports the installed `pi-loop-minimal` and `pi-ac` behaviors; it does not load TypeScript extensions. `/loop` and `/loop-stop` control goal/pass/forever runs. `/ac` and `/autocompact` provide adaptive thresholds, predicted-growth compaction, completed-run compaction, and a session-local summary-model choice. See `internal/ac/README.md` for `/ac` defaults and commands. `/ac` settings reset when the session changes and are not written to `settings.json`.
+Psi natively ports the installed `pi-loop-minimal` and `pi-ac` behaviors; it does not load TypeScript extensions. `/loop` and `/loop-stop` control goal/pass/forever runs. `/ac` and `/autocompact` provide adaptive thresholds, predicted-growth compaction, completed-run compaction, and a session-local summary-model choice. See `internal/ac/README.md` for `/ac` defaults and commands. `/ac` settings reset when the session changes and are not written to `settings.json`. `/fast` is psi's own command, not a Pi one: it sets OpenAI Fast mode (`service_tier: priority`) on OpenAI Responses and Codex requests for the session, reports a server-side downgrade, and is not written to `settings.json`.
 
 ## Provider
 

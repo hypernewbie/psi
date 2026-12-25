@@ -55,6 +55,8 @@ var commandSpecs = []CommandSpec{
 	{Name: "autocompact", Description: "alias for /ac"},
 	{Name: "loop", Description: "repeat work until the goal is confirmed, N passes, or the user stops"},
 	{Name: "loop-stop", Description: "stop the active loop"},
+	// psi's own: OpenAI Fast mode has no Pi command.
+	{Name: "fast", Description: "toggle OpenAI Fast mode (faster replies, about twice the token price)", ArgumentHint: "[on|off|status]"},
 }
 
 // CommandMetadata returns a copy of the command table.
@@ -167,7 +169,7 @@ func ParseCommand(line string) (*Command, bool) {
 // handler reads an argument; every other spelling is ordinary user text.
 func CommandTakesArgument(name string) bool {
 	switch name {
-	case "model", "thinking", "name", "compact", "minicompact", "ac", "autocompact", "loop", "login", "mcp", "usage":
+	case "model", "thinking", "name", "compact", "minicompact", "ac", "autocompact", "fast", "loop", "login", "mcp", "usage":
 		return true
 	}
 	return false

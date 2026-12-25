@@ -94,6 +94,9 @@ func BuildResponsesRequest(req Request) (map[string]any, error) {
 	if err := validateProviderAPI(req.Model, "openai-responses"); err != nil {
 		return nil, err
 	}
+	if err := validateServiceTier(req.ServiceTier); err != nil {
+		return nil, err
+	}
 	compat, err := resolveResponsesCompat(req.Model)
 	if err != nil {
 		return nil, err
@@ -115,6 +118,9 @@ func BuildResponsesRequest(req Request) (map[string]any, error) {
 		return nil, err
 	}
 	body := map[string]any{"model": req.Model.ID, "input": input, "stream": true, "store": false}
+	if req.ServiceTier != "" {
+		body["service_tier"] = serviceTierWireValue
+	}
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = req.Model.MaxTokens

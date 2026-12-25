@@ -70,7 +70,7 @@ Model-specific compaction reserves use the exact `provider/model` key. For examp
 }
 ```
 
-`/ac` policy controls are in-memory and reset when psi opens another session.
+`/ac` policy controls and the `/fast` Fast mode setting are in-memory and reset when psi opens another session.
 
 `theme` selects `system` by default, a built-in (`dark` or `light`), or an exact discovered theme name. `themes` is an array of additional local file or directory paths. `--use-theme` overrides the selection; repeat `--theme PATH` to add resources; `--no-themes` disables configured and discovered resources. Theme files are data only: schema URLs are not fetched and theme/package code is not run. Project theme bodies load only after project consent. `terminal.trueColor` accepts the booleans `true`/`false` or the string `auto`; `NO_COLOR` always disables generated SGR. `/reload` installs valid theme and display settings atomically; an invalid reload keeps the last valid snapshot. `/session` reports theme, appearance, color mode, source, and diagnostics.
 

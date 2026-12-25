@@ -31,11 +31,12 @@ type codexItem struct {
 }
 
 type codexFinal struct {
-	ID         string            `json:"id"`
-	Model      string            `json:"model"`
-	Status     string            `json:"status"`
-	Output     []json.RawMessage `json:"output"`
-	Incomplete struct {
+	ID          string            `json:"id"`
+	Model       string            `json:"model"`
+	Status      string            `json:"status"`
+	Output      []json.RawMessage `json:"output"`
+	ServiceTier string            `json:"service_tier"`
+	Incomplete  struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
 	Error struct {
@@ -209,7 +210,7 @@ func parseCodexSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta
 	if terminal.Status != "completed" && terminal.Status != "incomplete" {
 		return nil, fmt.Errorf("Codex response did not complete successfully")
 	}
-	result := &Response{ResponseID: terminal.ID, Model: terminal.Model, StopReason: "stop"}
+	result := &Response{ResponseID: terminal.ID, Model: terminal.Model, StopReason: "stop", ServiceTier: terminal.ServiceTier}
 	result.ThinkingLevel = responsesThinkingLevel(req)
 	if result.Model == "" {
 		result.Model = req.Model.ID

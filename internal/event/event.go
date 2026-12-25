@@ -39,6 +39,12 @@ const (
 	// (compaction) retries, which never report themselves as auto-retry.
 	AutoRetryStart Type = "auto_retry_start"
 	AutoRetryEnd   Type = "auto_retry_end"
+
+	// ServiceTierDowngraded reports that a response requested with Fast mode
+	// was served at the standard tier, which OpenAI does under its ramp-rate
+	// limit at the standard price. Text carries the user-facing explanation.
+	// The reply itself is complete and durable; only the speed differed.
+	ServiceTierDowngraded Type = "service_tier_downgraded"
 )
 
 // Event is one bounded, observable unit with explicit ordering.
