@@ -1,0 +1,368 @@
+#!/usr/bin/env bash
+# Build, package, and verify the candidate release assets.
+# Run from the root of a clean Git checkout:
+#   bash scripts/release-proof.sh <tag> <absolute-run-directory>
+
+set -euo pipefail
+export LC_ALL=C
+
+# Pin build settings so caller environment cannot change the artifacts.
+export GOTOOLCHAIN=local
+export GOWORK=off
+export GOENV=off
+export GOFLAGS=''
+
+fail() {
+  printf 'release-proof: %s\n' "$*" >&2
+  exit 1
+}
+
+if [ "$#" -ne 2 ]; then
+  printf 'usage: release-proof.sh <tag> <absolute-run-directory>\n' >&2
+  exit 2
+fi
+
+TAG=$1
+RUN=$2
+
+# The tag must be a strict vX.Y.Z version.
+tag_rule='^v[0-9]+\.[0-9]+\.[0-9]+$'
+if [[ "$TAG" =~ $tag_rule ]]; then
+  :
+else
+  fail "tag must match vX.Y.Z: $TAG"
+fi
+
+# The run directory must be absolute and sit under an existing parent owned by
+# the current user without group or other write permission.
+case "$RUN" in
+  /*) ;;
+  *) fail "run directory must be absolute: $RUN" ;;
+esac
+case "$RUN" in
+  */) fail "run directory must not end with a slash: $RUN" ;;
+esac
+if [ "$RUN" = "/" ]; then
+  fail "run directory must not be /"
+fi
+PARENT=$(dirname "$RUN")
+if [ ! -d "$PARENT" ]; then
+  fail "run directory parent must be an existing directory: $PARENT"
+fi
+PARENT_PHYS=$(cd "$PARENT" && pwd -P) || fail "cannot resolve run directory parent: $PARENT"
+
+# Run from the root of a Git work tree.
+ROOT=$(git rev-parse --show-toplevel) || fail "not inside a Git work tree"
+ROOT_PHYS=$(cd "$ROOT" && pwd -P) || fail "cannot resolve repository root: $ROOT"
+CWD_PHYS=$(pwd -P) || fail "cannot resolve working directory"
+if [ "$CWD_PHYS" != "$ROOT_PHYS" ]; then
+  fail "run from the Git root: $ROOT_PHYS"
+fi
+
+# Go skips VCS stamping when .git is a file (linked worktree or submodule).
+if [ -e "$ROOT_PHYS/.git" ] && [ ! -d "$ROOT_PHYS/.git" ]; then
+  fail "checkout must be a normal clone, not a linked worktree or submodule: $ROOT_PHYS"
+fi
+
+# The parent must stay outside the checkout, even through symlinks.
+case "$PARENT_PHYS/" in
+  "$ROOT_PHYS/"*) fail "run directory parent must be outside the checkout: $PARENT_PHYS" ;;
+esac
+
+# The parent must belong to the current user and must not be group- or
+# other-writable.
+UNAME_S=$(uname -s)
+if [ "$UNAME_S" = Darwin ]; then
+  PARENT_MODE=$(stat -f '%Lp' "$PARENT_PHYS") || fail "cannot read parent permissions: $PARENT_PHYS"
+  PARENT_OWNER=$(stat -f '%u' "$PARENT_PHYS") || fail "cannot read parent owner: $PARENT_PHYS"
+else
+  PARENT_MODE=$(stat -c '%a' "$PARENT_PHYS") || fail "cannot read parent permissions: $PARENT_PHYS"
+  PARENT_OWNER=$(stat -c '%u' "$PARENT_PHYS") || fail "cannot read parent owner: $PARENT_PHYS"
+fi
+case "$PARENT_MODE" in
+  ''|*[!0-7]*) fail "unexpected parent mode ($PARENT_MODE): $PARENT_PHYS" ;;
+esac
+case "$PARENT_OWNER" in
+  ''|*[!0-9]*) fail "unexpected parent owner ($PARENT_OWNER): $PARENT_PHYS" ;;
+esac
+CURRENT_UID=$(id -u) || fail "cannot determine current user id"
+if [ "$PARENT_OWNER" != "$CURRENT_UID" ]; then
+  fail "run directory parent must be owned by the current user (owner $PARENT_OWNER, current user $CURRENT_UID): $PARENT_PHYS"
+fi
+if (( 8#$PARENT_MODE & 8#022 )); then
+  fail "run directory parent must not be group- or other-writable (mode $PARENT_MODE): $PARENT_PHYS"
+fi
+
+# Require a clean checkout and record its commit.
+STATUS=$(git status --porcelain) || fail "git status failed"
+if [ -n "$STATUS" ]; then
+  fail "checkout must be clean"
+fi
+HEAD=$(git rev-parse HEAD) || fail "git rev-parse HEAD failed"
+case "$HEAD" in
+  ''|*[!0-9a-f]*) fail "unexpected HEAD: $HEAD" ;;
+esac
+
+# The tag must equal the single anchored version declaration in main.go.
+MAIN_VERSION=$(awk '
+  /^var version = "[0-9]+\.[0-9]+\.[0-9]+"$/ {
+    count++
+    version = $0
+    sub(/^var version = "/, "", version)
+    sub(/"$/, "", version)
+  }
+  END {
+    if (count != 1) {
+      exit 1
+    }
+    print version
+  }
+' main.go) || fail "main.go must declare exactly one version line"
+if [ "$TAG" != "v$MAIN_VERSION" ]; then
+  fail "tag $TAG does not match main.go version $MAIN_VERSION"
+fi
+VERSION=$MAIN_VERSION
+
+# Reserve the run directory; never reuse or delete existing output.
+mkdir "$RUN" || fail "cannot create run directory: $RUN"
+mkdir "$RUN/stage" || fail "cannot create stage directory: $RUN/stage"
+WORK="$RUN/work"
+mkdir "$WORK" || fail "cannot create work directory: $WORK"
+
+TARGETS=(linux/amd64 linux/arm64 darwin/arm64 windows/amd64 windows/arm64)
+
+build_target() {
+  local target=$1
+  local os=${target%%/*}
+  local arch=${target#*/}
+  local stem="psi_${VERSION}_${os}_${arch}"
+  local output="$RUN/stage/$stem"
+  if [ "$os" = windows ]; then
+    output="$output.exe"
+  fi
+  if ! CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -o "$output" .; then
+    printf 'release-proof: build failed for %s/%s\n' "$os" "$arch" >&2
+    return 1
+  fi
+}
+
+# Check go version -m output against the expected module, target, and stamps.
+check_metadata() {
+  local target=$1
+  local file=$2
+  local metadata=$3
+  local os=${target%%/*}
+  local arch=${target#*/}
+  if ! go version -m "$file" > "$metadata"; then
+    fail "cannot read build metadata for $target ($file)"
+  fi
+  if ! awk -v want_os="$os" -v want_arch="$arch" -v want_head="$HEAD" '
+    $1 == "path" {
+      path_count++
+      if (NF != 2 || $2 != "github.com/hypernewbie/psi") bad = 1
+      next
+    }
+    $1 == "mod" {
+      mod_count++
+      if (NF < 2 || $2 != "github.com/hypernewbie/psi") bad = 1
+      next
+    }
+    $1 == "build" {
+      if (NF != 2) { bad = 1; next }
+      eq = index($2, "=")
+      if (eq == 0) { bad = 1; next }
+      key = substr($2, 1, eq - 1)
+      val = substr($2, eq + 1)
+      if (key == "GOOS") { goos_count++; if (val != want_os) bad = 1 } else if (key == "GOARCH") { goarch_count++; if (val != want_arch) bad = 1 } else if (key == "CGO_ENABLED") { cgo_count++; if (val != "0") bad = 1 } else if (key == "-trimpath") { trim_count++; if (val != "true") bad = 1 } else if (key == "vcs.revision") { rev_count++; if (val != want_head) bad = 1 } else if (key == "vcs.time") { time_count++; if (val == "") bad = 1 } else if (key == "vcs.modified") { modified_count++; if (val != "false") bad = 1 }
+      next
+    }
+    END {
+      if (bad) exit 1
+      if (path_count != 1 || mod_count != 1) exit 1
+      if (goos_count != 1 || goarch_count != 1 || cgo_count != 1) exit 1
+      if (trim_count != 1 || rev_count != 1 || time_count != 1 || modified_count != 1) exit 1
+    }
+  ' "$metadata"; then
+    fail "build metadata check failed for $target ($file)"
+  fi
+}
+
+package_target() {
+  local target=$1
+  local os=${target%%/*}
+  local arch=${target#*/}
+  local stem="psi_${VERSION}_${os}_${arch}"
+  local exe=psi
+  local standalone="$RUN/stage/$stem"
+  local archive="$RUN/stage/$stem.tar.gz"
+  if [ "$os" = windows ]; then
+    exe=psi.exe
+    standalone="$RUN/stage/$stem.exe"
+    archive="$RUN/stage/$stem.zip"
+  fi
+  local scratch="$WORK/${os}_${arch}"
+  local pack="$scratch/pack"
+  local extract="$scratch/extract"
+
+  mkdir "$scratch" || fail "cannot create scratch directory for $target"
+  mkdir "$pack" || fail "cannot create pack directory for $target"
+  mkdir "$extract" || fail "cannot create extract directory for $target"
+
+  cp "$standalone" "$pack/$exe" || fail "cannot copy executable for $target"
+  chmod 0755 "$pack/$exe" || fail "cannot set executable mode for $target"
+  cp LICENSE "$pack/LICENSE" || fail "cannot copy LICENSE for $target"
+  chmod 0644 "$pack/LICENSE" || fail "cannot set LICENSE mode for $target"
+  mkdir "$pack/licenses" || fail "cannot create licenses directory for $target"
+  cp internal/ac/LICENSE "$pack/licenses/ac.LICENSE" || fail "cannot copy ac license for $target"
+  cp internal/loop/LICENSE "$pack/licenses/loop.LICENSE" || fail "cannot copy loop license for $target"
+  cp cmd/catalog-bake/LICENSE.pi "$pack/licenses/pi.LICENSE" || fail "cannot copy pi license for $target"
+  chmod 0644 "$pack/licenses/ac.LICENSE" "$pack/licenses/loop.LICENSE" "$pack/licenses/pi.LICENSE" || fail "cannot set license modes for $target"
+
+  if [ "$os" = windows ]; then
+    ( cd "$pack" && zip -X "$archive" "$exe" LICENSE licenses/ac.LICENSE licenses/loop.LICENSE licenses/pi.LICENSE > /dev/null ) || fail "cannot create archive for $target"
+  else
+    ( cd "$pack" && COPYFILE_DISABLE=1 tar -czf "$archive" "$exe" LICENSE licenses/ac.LICENSE licenses/loop.LICENSE licenses/pi.LICENSE ) || fail "cannot create archive for $target"
+  fi
+
+  local expected="$scratch/expected.txt"
+  printf '%s\n' LICENSE licenses/ac.LICENSE licenses/loop.LICENSE licenses/pi.LICENSE "$exe" | sort > "$expected" || fail "cannot write expected member list for $target"
+
+  local listed="$scratch/listed.txt"
+  if [ "$os" = windows ]; then
+    unzip -Z1 "$archive" | sort > "$listed" || fail "cannot list archive for $target"
+  else
+    tar -tzf "$archive" | sort > "$listed" || fail "cannot list archive for $target"
+  fi
+  if ! diff -u "$expected" "$listed"; then
+    fail "archive inventory mismatch for $target"
+  fi
+
+  if [ "$os" = windows ]; then
+    ( cd "$extract" && unzip -qq "$archive" ) || fail "cannot extract archive for $target"
+  else
+    ( cd "$extract" && tar -xzf "$archive" ) || fail "cannot extract archive for $target"
+  fi
+
+  for name in LICENSE licenses/ac.LICENSE licenses/loop.LICENSE licenses/pi.LICENSE "$exe"; do
+    entry="$extract/$name"
+    if [ -L "$entry" ] || [ ! -f "$entry" ]; then
+      fail "archive member $name is not a regular non-link file for $target"
+    fi
+  done
+  local member_count
+  member_count=$(find "$extract" ! -type d | wc -l | tr -d ' ') || fail "cannot count extracted members for $target"
+  if [ "$member_count" -ne 5 ]; then
+    fail "unexpected extracted member count ($member_count) for $target"
+  fi
+
+  if [ "$os" != windows ]; then
+    if [ ! -x "$standalone" ] || [ ! -x "$extract/$exe" ]; then
+      fail "missing execute permission for $target"
+    fi
+    for name in LICENSE licenses/ac.LICENSE licenses/loop.LICENSE licenses/pi.LICENSE; do
+      if [ -x "$extract/$name" ]; then
+        fail "unexpected execute permission on $name for $target"
+      fi
+    done
+  fi
+
+  cmp -s "$extract/$exe" "$standalone" || fail "executable bytes differ for $target"
+  cmp -s "$extract/LICENSE" LICENSE || fail "LICENSE bytes differ for $target"
+  cmp -s "$extract/licenses/ac.LICENSE" internal/ac/LICENSE || fail "ac license bytes differ for $target"
+  cmp -s "$extract/licenses/loop.LICENSE" internal/loop/LICENSE || fail "loop license bytes differ for $target"
+  cmp -s "$extract/licenses/pi.LICENSE" cmd/catalog-bake/LICENSE.pi || fail "pi license bytes differ for $target"
+
+  local metadata="$scratch/metadata.txt"
+  check_metadata "$target" "$standalone" "$metadata"
+  check_metadata "$target" "$extract/$exe" "$scratch/metadata-extracted.txt"
+
+  local toolchain revision commit_time members archive_name
+  toolchain=$(awk 'NR == 1 { print $2 }' "$metadata") || fail "cannot read toolchain stamp for $target"
+  revision=$(awk '$1 == "build" && $2 ~ /^vcs\.revision=/ { sub(/^vcs\.revision=/, "", $2); print $2 }' "$metadata") || fail "cannot read revision stamp for $target"
+  commit_time=$(awk '$1 == "build" && $2 ~ /^vcs\.time=/ { sub(/^vcs\.time=/, "", $2); print $2 }' "$metadata") || fail "cannot read time stamp for $target"
+  members=$(awk '{ printf "%s%s", sep, $0; sep = " " } END { print "" }' "$expected") || fail "cannot format member list for $target"
+  archive_name=${archive##*/}
+  printf 'release-proof: verified %s: %s members=%s\n' "$target" "$archive_name" "$members"
+  printf 'release-proof:   %s vcs.revision=%s vcs.time=%s vcs.modified=false\n' "$toolchain" "$revision" "$commit_time"
+}
+
+index=0
+while [ "$index" -lt "${#TARGETS[@]}" ]; do
+  failed=0
+  first=${TARGETS[$index]}
+  build_target "$first" &
+  pid_first=$!
+  index=$((index + 1))
+  pid_second=""
+  if [ "$index" -lt "${#TARGETS[@]}" ]; then
+    second=${TARGETS[$index]}
+    build_target "$second" &
+    pid_second=$!
+    index=$((index + 1))
+  fi
+  wait "$pid_first" || failed=1
+  if [ -n "$pid_second" ]; then
+    wait "$pid_second" || failed=1
+  fi
+  [ "$failed" -eq 0 ] || exit 1
+done
+
+for target in "${TARGETS[@]}"; do
+  package_target "$target"
+done
+
+# Compare the expected asset names with the staged files.
+asset_names="$WORK/asset-names.txt"
+for target in "${TARGETS[@]}"; do
+  os=${target%%/*}
+  arch=${target#*/}
+  stem="psi_${VERSION}_${os}_${arch}"
+  if [ "$os" = windows ]; then
+    printf '%s\n' "$stem.exe" "$stem.zip"
+  else
+    printf '%s\n' "$stem" "$stem.tar.gz"
+  fi
+done | sort > "$asset_names" || fail "cannot write expected asset list"
+
+stage_names="$WORK/stage-names.txt"
+ls -1A "$RUN/stage" > "$stage_names" || fail "cannot list stage directory"
+if ! diff -u "$asset_names" "$stage_names"; then
+  fail "stage inventory mismatch"
+fi
+
+# Hash the staged files in sorted order and verify the manifest.
+SUMS="$RUN/stage/SHA256SUMS"
+: > "$SUMS" || fail "cannot create SHA256SUMS"
+while IFS= read -r name; do
+  line=$(cd "$RUN/stage" && sha256sum "$name") || fail "cannot hash $name"
+  printf '%s\n' "$line" >> "$SUMS" || fail "cannot write SHA256SUMS"
+done < "$asset_names"
+
+manifest_names="$WORK/manifest-names.txt"
+awk '
+  NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-f]/ { bad = 1 }
+  { print $2 }
+  END { if (bad) exit 1 }
+' "$SUMS" > "$manifest_names" || fail "malformed SHA256SUMS"
+if ! diff -u "$asset_names" "$manifest_names"; then
+  fail "SHA256SUMS filename list does not match stage inventory"
+fi
+( cd "$RUN/stage" && sha256sum -c SHA256SUMS ) || fail "checksum verification failed"
+
+# Recheck state, then publish the result by renaming stage to assets.
+if [ -e "$RUN/assets" ] || [ -L "$RUN/assets" ]; then
+  fail "run directory already contains assets: $RUN/assets"
+fi
+STATUS=$(git status --porcelain) || fail "git status failed"
+if [ -n "$STATUS" ]; then
+  fail "checkout changed during proof"
+fi
+FINAL_HEAD=$(git rev-parse HEAD) || fail "git rev-parse HEAD failed"
+if [ "$FINAL_HEAD" != "$HEAD" ]; then
+  fail "HEAD changed during proof"
+fi
+mv "$RUN/stage" "$RUN/assets" || fail "cannot rename stage to assets"
+if [ ! -d "$RUN/assets" ] || [ -e "$RUN/stage" ] || [ -L "$RUN/stage" ]; then
+  fail "unexpected state after rename"
+fi
+printf 'release-proof: assets ready: %s\n' "$RUN/assets"
