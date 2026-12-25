@@ -25,9 +25,7 @@ func newContextView(b agent.ContextBreakdownResult) *contextView {
 		lines = append(lines, "Native auto-compaction threshold exceeded")
 	}
 	lines = append(lines, v.basisLabel(), fmt.Sprintf("Composition total %d (estimated) · delta %s vs headline", b.CompositionTotal, signedInt(b.CompositionDelta)))
-	for _, item := range b.Categories {
-		lines = append(lines, contextCategoryRow(item.Category, item.Tokens, b.CompositionTotal))
-	}
+	lines = append(lines, contextCategoryTable(b.Categories, b.CompositionTotal)...)
 	toolBasis := "Tool basis: " + string(b.ToolSource)
 	if b.Incomplete {
 		toolBasis += " · estimate incomplete"
@@ -69,12 +67,37 @@ func (v *contextView) basisLabel() string {
 	return "Basis: estimated (no usable provider usage)"
 }
 
-func contextCategoryRow(category agent.ContextCategory, tokens, total int) string {
-	text := fmt.Sprintf("%s  %d", category, tokens)
-	if total > 0 {
-		text += fmt.Sprintf("  %.1f%%", 100*float64(tokens)/float64(total))
+func contextCategoryTable(categories []agent.ContextCategoryCost, total int) []string {
+	type row struct {
+		label, share string
+		tokens       int
 	}
-	return text
+	var rows []row
+	for _, item := range categories {
+		if item.Tokens <= 0 {
+			continue
+		}
+		share := ""
+		if total > 0 {
+			share = fmt.Sprintf("%.1f%%", 100*float64(item.Tokens)/float64(total))
+		}
+		rows = append(rows, row{label: string(item.Category), tokens: item.Tokens, share: share})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	labelWidth, tokenWidth, shareWidth := len("Category"), len("Tokens"), len("Share")
+	for _, row := range rows {
+		labelWidth = max(labelWidth, len(row.label))
+		tokenWidth = max(tokenWidth, len(strconv.Itoa(row.tokens)))
+		shareWidth = max(shareWidth, len(row.share))
+	}
+	header := fmt.Sprintf("%-*s  %*s  %*s", labelWidth, "Category", tokenWidth, "Tokens", shareWidth, "Share")
+	lines := []string{header, strings.Repeat("─", len(header))}
+	for _, row := range rows {
+		lines = append(lines, fmt.Sprintf("%-*s  %*d  %*s", labelWidth, row.label, tokenWidth, row.tokens, shareWidth, row.share))
+	}
+	return lines
 }
 
 func signedInt(value int) string {

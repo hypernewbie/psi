@@ -33,6 +33,8 @@ func TestContextOverviewBinary(t *testing.T) {
 	q.write("/context\r")
 	q.waitScreenMatch("local context estimates", func(screen string) bool {
 		return strings.Contains(screen, "Headline 13") && strings.Contains(screen, "Composition total 13") &&
+			strings.Contains(screen, "Category") && strings.Contains(screen, "Share") &&
+			!strings.Contains(screen, "Assistant text") &&
 			strings.Contains(screen, "estimate incomplete")
 	})
 	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 6, Cols: 80}); err != nil {

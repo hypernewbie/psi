@@ -48,9 +48,11 @@ width-adaptive bar can sit between them.
 
 Enter `/context` for a local, read-only snapshot. The headline matches the
 footer and compaction estimate. Category counts are local estimates, not exact
-tokenization. The panel shows whether tool definitions come from recorded
-declarations or current configuration. An invalid or missing schema omits the
-tool definition cost and marks the estimate incomplete.
+tokenization. They appear in a table with tokens and share of the composition
+total; zero-token categories are omitted. The panel shows whether tool
+definitions come from recorded declarations or current configuration. An
+invalid or missing schema omits the tool definition cost and marks the
+estimate incomplete.
 
 The panel shows native auto-compaction reserve, threshold, and room when the
 window is known and auto-compaction is enabled. Up/Down and Page Up/Page Down
