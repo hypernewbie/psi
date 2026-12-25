@@ -83,21 +83,25 @@ prompt text.
 Navigate with Up/Down to select, Enter or Right to open, Left or Backspace to
 return to the parent (restoring its selection), PageUp/PageDown to scroll, and
 Esc, Ctrl+C, or Ctrl+D to close only the panel. Root back and leaf open do
-nothing. Breadcrumbs and hints shorten as space permits; labels are sanitized
-and `NO_COLOR` removes color.
+nothing. Breadcrumbs and hints shorten as space permits; if only one row
+fits, the panel uses it for content. Labels are sanitized and `NO_COLOR`
+removes color.
 
 Drill screens show the detail for the selected row:
 
 - System prompt: effective base and sections with tokens, checkpoint markers,
-  and the writer declaration ID in the section detail.
+  and the writer declaration ID in the section detail. When several legacy
+  declarations contribute to the base, each has its own numbered row.
 - Tool definitions: built-in/other and MCP groups, then tools; tool detail shows
   the declaration ID and checkpoint provenance when recorded.
 - Tool results: tool-name groups with result, error, repair, and token counts,
   then entries. Message categories open their entries with the full entry ID,
   type/tool, cost, and edited, checkpoint, error, repair, or anchor flags.
 - Edits: every projected edit record and target ID, its outcome, and original to
-  current standalone token sizes without synthetic repairs. Ignored edits are
-  not counted as replacements; only the latest edit per target applies.
+  current standalone token sizes without synthetic repairs. If the target is
+  outside the projection, the panel still counts it as a target but shows no
+  outcome or token comparison. Ignored edits are not counted as replacements;
+  only the latest edit per target applies.
 - Hidden / not sent: reasons then IDs. Each excluded entry is assigned once to
   inactive, compacted (including older summaries), omitted by edit, excluded
   `!!`, dropped assistant, or state/other. Superseded declarations are

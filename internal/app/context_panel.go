@@ -122,6 +122,9 @@ func (v *contextView) buildRoot() *contextScreen {
 	root := &contextScreen{path: []string{"Context"}}
 	root.add(contextPanelRow{text: v.headlineLabel(), token: terminal.TokenText})
 	root.add(contextPanelRow{text: v.autoLabel(), token: terminal.TokenMuted})
+	if b.ThresholdExceeded {
+		root.add(contextPanelRow{text: "Native auto-compaction threshold exceeded", token: terminal.TokenWarning})
+	}
 	root.add(contextPanelRow{text: v.basisLabel(), token: terminal.TokenMuted})
 	root.add(contextPanelRow{text: fmt.Sprintf("Composition total %d (estimated) · delta %s vs headline", b.CompositionTotal, signedInt(b.CompositionDelta)), token: terminal.TokenText, bold: true})
 	for _, item := range b.Categories {
@@ -425,6 +428,13 @@ func (v *contextView) buildEditsScreen() *contextScreen {
 				outcome = "latest"
 			}
 		}
+		if record.TargetUnavailable {
+			screen.add(contextPanelRow{
+				text:  fmt.Sprintf("Target unavailable · %s → %s · %s", contextLabel(record.EditID), contextLabel(record.TargetID), outcome),
+				token: terminal.TokenMuted,
+			})
+			continue
+		}
 		screen.add(contextPanelRow{
 			text: fmt.Sprintf("%s → target %s · %s · %d → %d tokens",
 				contextLabel(record.EditID), contextLabel(record.TargetID), outcome, record.OriginalTokens, record.CurrentTokens),
@@ -477,11 +487,7 @@ func (v *contextView) autoLabel() string {
 	if !b.HasThreshold {
 		return fmt.Sprintf("Native auto-compaction: on · reserve %d · window unknown", b.Reserve)
 	}
-	text := fmt.Sprintf("Native auto-compaction: on · reserve %d · threshold %d · room %d", b.Reserve, b.Threshold, b.Room)
-	if b.ThresholdExceeded {
-		text += " · threshold exceeded"
-	}
-	return text
+	return fmt.Sprintf("Native auto-compaction: on · reserve %d · threshold %d · room %d", b.Reserve, b.Threshold, b.Room)
 }
 
 // basisLabel distinguishes provider-reported usage from the local estimate
@@ -562,11 +568,14 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 	screen := v.current
 	out := make([]string, 0, budget)
 	remaining := budget
-	if header := v.headerText(screen, width); header != "" && remaining > 0 {
-		out = append(out, terminal.FormatStyledRow(terminal.StyledRow{
-			Spans: []terminal.StyledSpan{{Text: terminal.SanitizeStatusRow(header), Token: terminal.TokenAccent, Bold: true}},
-		}, width, noColor, palette))
-		remaining--
+	// The title must not displace the only row that can be paged or opened.
+	if budget > 1 {
+		if header := v.headerText(screen, width); header != "" {
+			out = append(out, terminal.FormatStyledRow(terminal.StyledRow{
+				Spans: []terminal.StyledSpan{{Text: terminal.SanitizeStatusRow(header), Token: terminal.TokenAccent, Bold: true}},
+			}, width, noColor, palette))
+			remaining--
+		}
 	}
 	withHint := remaining >= 2
 	bodyBudget := remaining

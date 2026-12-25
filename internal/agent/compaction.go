@@ -118,19 +118,25 @@ func systemEstablishesRecordedTools(message *session.SystemMessage) bool {
 // estimateToolDefinitions charges ceil(JSON list bytes/3). Recorded tools
 // marshal with raw parameter JSON; the cfg.Tools baseline preserves null versus
 // [] for nil and empty slices. On marshal failure the tool cost is omitted and
-// the estimate is marked incomplete. Schema bytes never leave this function.
-func estimateToolDefinitions(proj *session.Projection, replayed session.EffectiveSystem, fallback []provider.ToolDef) toolDefinitionEstimate {
+// the estimate is marked incomplete. Only the panel needs per-tool costs and
+// provenance. Schema bytes never leave the estimator.
+func estimateToolDefinitions(proj *session.Projection, replayed session.EffectiveSystem, fallback []provider.ToolDef, withDetails bool) toolDefinitionEstimate {
 	if projectionHasRecordedTools(proj) {
-		return estimateRecordedTools(replayed.Tools, recordedToolWriters(proj))
+		return estimateRecordedTools(proj, replayed.Tools, withDetails)
 	}
 	estimate := toolDefinitionEstimate{}
 	data, err := json.Marshal(fallback)
 	if err != nil {
 		estimate.incomplete = true
-		estimate.items = namedToolCosts(fallback, nil)
+		if withDetails {
+			estimate.items = namedToolCosts(fallback, nil)
+		}
 		return estimate
 	}
 	estimate.tokens = (len(data) + 2) / 3
+	if !withDetails {
+		return estimate
+	}
 	if len(fallback) == 0 {
 		estimate.overhead = estimate.tokens
 		return estimate
@@ -178,7 +184,7 @@ func recordedToolWriters(proj *session.Projection) map[string]toolWriter {
 	return writers
 }
 
-func estimateRecordedTools(tools []session.Tool, writers map[string]toolWriter) toolDefinitionEstimate {
+func estimateRecordedTools(proj *session.Projection, tools []session.Tool, withDetails bool) toolDefinitionEstimate {
 	estimate := toolDefinitionEstimate{recorded: true}
 	encoded := make([]encodedTool, 0, len(tools))
 	for _, tool := range tools {
@@ -187,6 +193,14 @@ func estimateRecordedTools(tools []session.Tool, writers map[string]toolWriter) 
 	data, err := json.Marshal(encoded)
 	if err != nil {
 		estimate.incomplete = true
+	} else {
+		estimate.tokens = (len(data) + 2) / 3
+	}
+	if !withDetails {
+		return estimate
+	}
+	writers := recordedToolWriters(proj)
+	if estimate.incomplete {
 		estimate.items = make([]ContextToolCost, 0, len(tools))
 		for _, tool := range tools {
 			writer := writers[tool.Name]
@@ -195,7 +209,6 @@ func estimateRecordedTools(tools []session.Tool, writers map[string]toolWriter) 
 		sortContextToolCosts(estimate.items)
 		return estimate
 	}
-	estimate.tokens = (len(data) + 2) / 3
 	if len(tools) == 0 {
 		estimate.overhead = estimate.tokens
 		return estimate
@@ -284,13 +297,13 @@ type estimatedContextCore struct {
 	incomplete   bool
 }
 
-func measureContext(proj *session.Projection, cfg Config) estimatedContextCore {
+func measureContext(proj *session.Projection, cfg Config, withToolDetails bool) estimatedContextCore {
 	if proj == nil {
 		proj = &session.Projection{}
 	}
 	replayed := session.ReplaySystem(proj.Flat)
 	prompt := promptTokens(replayed, cfg)
-	tools := estimateToolDefinitions(proj, replayed, cfg.Tools)
+	tools := estimateToolDefinitions(proj, replayed, cfg.Tools, withToolDetails)
 	messages := transformedMessageTokens(proj.Flat)
 	return estimatedContextCore{
 		replayed: replayed, promptTokens: prompt, tools: tools, messages: messages,
@@ -302,7 +315,7 @@ func measureContext(proj *session.Projection, cfg Config) estimatedContextCore {
 // definitions, and the request-transformed message estimate. It is never
 // labeled as provider-reported usage.
 func EstimatedContext(proj *session.Projection, cfg Config) int {
-	return measureContext(proj, cfg).total
+	return measureContext(proj, cfg, false).total
 }
 
 // transformedMessageTokens estimates the request-visible messages: conversion

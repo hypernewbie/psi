@@ -106,6 +106,31 @@ func TestContextPanelBinary(t *testing.T) {
 	q.waitScreenMatch("panel closed", func(screen string) bool {
 		return !strings.Contains(screen, "Composition total") && !strings.Contains(screen, "Context ›")
 	})
+
+	// At this height a choice panel has one row in its application budget.
+	// That row must show content and let both paging and opening work.
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 6, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(80, 6)
+	q.write("/context\r")
+	q.waitScreen("Headline 29")
+	q.write("\x1b[6~")
+	q.waitScreen("Native auto-compaction:")
+	q.write("\x1b[B")
+	q.waitScreen("→ System prompt")
+	q.write("\r")
+	q.waitScreen("→ rules  2 tokens")
+	q.write("\x1b[D")
+	q.waitScreen("→ System prompt")
+	q.write("\x1b")
+	q.waitScreenMatch("one-row panel closed", func(screen string) bool {
+		return !strings.Contains(screen, "→ System prompt")
+	})
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(80, 24)
 	q.write("/hotkeys\r")
 	q.waitScreen("Keys (fixed")
 	q.write("/quit\r")

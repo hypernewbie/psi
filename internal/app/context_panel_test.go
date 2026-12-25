@@ -105,6 +105,50 @@ func TestContextPanelScrollsAggregate(t *testing.T) {
 	}
 }
 
+func TestContextPanelOneRowBudget(t *testing.T) {
+	v := newContextView(contextViewFixture(), contextViewConfig())
+	view := func() string {
+		t.Helper()
+		rows := v.view(80, 1, true, nil)
+		if len(rows) != 1 {
+			t.Fatalf("expected one row, got %q", rows)
+		}
+		return rows[0]
+	}
+	if row := view(); !strings.Contains(row, "Headline 100") || v.open() {
+		t.Fatalf("opening row should show the headline without a choice: %q", row)
+	}
+	v.page(1)
+	if row := view(); !strings.Contains(row, "Native auto-compaction:") || v.open() {
+		t.Fatalf("paging should reveal the auto-compaction row without a choice: %q", row)
+	}
+	v.moveSelection(1)
+	if row := view(); !strings.Contains(row, "→ System prompt") || !v.open() {
+		t.Fatalf("visible category should open: %q", row)
+	}
+	if row := view(); !strings.Contains(row, "rules") {
+		t.Fatalf("detail should show its first choice: %q", row)
+	}
+	if !v.back() || !strings.Contains(view(), "→ System prompt") {
+		t.Fatal("back should restore the selected category")
+	}
+}
+
+func TestContextPanelShowsThresholdExceededAt80Columns(t *testing.T) {
+	breakdown := contextViewFixture()
+	breakdown.Headline = 947
+	breakdown.Free = 53
+	breakdown.Room = 0
+	breakdown.ThresholdExceeded = true
+	v := newContextView(breakdown, contextViewConfig())
+	root := strings.Join(v.view(80, 30, true, nil), "\n")
+	for _, want := range []string{"reserve 100 · threshold 900 · room 0", "threshold exceeded"} {
+		if !strings.Contains(root, want) {
+			t.Fatalf("root missing %q: %q", want, root)
+		}
+	}
+}
+
 func contextViewFixture() agent.ContextBreakdownResult {
 	return agent.ContextBreakdownResult{
 		Provider: "p", Model: "m", Window: 1000,
@@ -378,8 +422,9 @@ func TestContextPanelDetailsAndHiddenRoot(t *testing.T) {
 		{EditID: "edit-replaced-2", TargetID: "user-replaced", Latest: true, Replaced: true, OriginalTokens: 11, CurrentTokens: 14},
 		{EditID: "edit-omitted", TargetID: "user-omitted", Latest: true, Omitted: true, OriginalTokens: 12},
 		{EditID: "edit-ignored", TargetID: "user-ignored", Latest: true, Ignored: true, OriginalTokens: 11, CurrentTokens: 11},
+		{EditID: "edit-compacted", TargetID: "hidden-compacted", Latest: true, TargetUnavailable: true},
 	}
-	breakdown.EditRecords, breakdown.EditTargets = 4, 3
+	breakdown.EditRecords, breakdown.EditTargets = 5, 4
 	breakdown.OmittedByEdit, breakdown.OmittedByEditTokens = 1, 12
 	breakdown.ReplacedByEdit, breakdown.ReplacedOriginalTokens, breakdown.ReplacedCurrentTokens = 1, 11, 14
 	breakdown.IgnoredEdits = 1
@@ -418,7 +463,7 @@ func TestContextPanelDetailsAndHiddenRoot(t *testing.T) {
 		"Hidden / not sent  9 entries",
 		"inactive 1 · compacted 2 · omitted by edit 1",
 		"excluded !! 1 · dropped assistant 1 · state/other 3",
-		"Edits: 1 omitted · 1 replaced · 4 records on 3 targets",
+		"Edits: 1 omitted · 1 replaced · 5 records on 4 targets",
 		"omitted 12 tokens · replaced 11 → 14 tokens · 1 ignored",
 		"Compaction: 96 before · summary 5 tokens",
 		"Repairs: 1 synthetic results",
@@ -480,11 +525,15 @@ func TestContextPanelDetailsAndHiddenRoot(t *testing.T) {
 		t.Fatal("edits screen did not open")
 	}
 	edits := strings.Join(v.view(80, 20, true, nil), "\n")
+	if strings.Contains(edits, "0 → 0 tokens") {
+		t.Fatalf("unavailable target should not show a zero-token comparison: %q", edits)
+	}
 	for _, want := range []string{
 		"edit-replaced-1 → target user-replaced · superseded · 11 → 14 tokens",
 		"edit-replaced-2 → target user-replaced · replaced · 11 → 14 tokens",
 		"edit-omitted → target user-omitted · omitted · 12 → 0 tokens",
 		"edit-ignored → target user-ignored · ignored · 11 → 11 tokens",
+		"Target unavailable · edit-compacted → hidden-compacted · latest",
 	} {
 		if !strings.Contains(edits, want) {
 			t.Fatalf("edits screen missing %q: %q", want, edits)

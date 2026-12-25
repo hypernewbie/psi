@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/session"
@@ -168,16 +169,18 @@ func (c ContextHiddenCounts) Count(reason ContextHiddenReason) int {
 
 // ContextEditRecord is one projected context_edit entry. Only the latest edit
 // for a target is outcome-bearing; earlier records are superseded. Ignored
-// replacements never count as replacements.
+// replacements never count as replacements. An unavailable target has no
+// token comparison because it is outside the projection.
 type ContextEditRecord struct {
-	EditID         string
-	TargetID       string
-	Latest         bool
-	Omitted        bool
-	Replaced       bool
-	Ignored        bool
-	OriginalTokens int
-	CurrentTokens  int
+	EditID            string
+	TargetID          string
+	TargetUnavailable bool
+	Latest            bool
+	Omitted           bool
+	Replaced          bool
+	Ignored           bool
+	OriginalTokens    int
+	CurrentTokens     int
 }
 
 // ContextEntryCost is one live entry's combined cost within one category.
@@ -320,7 +323,7 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 	if snap != nil {
 		proj = snap.Projection
 	}
-	core := measureContext(proj, cfg)
+	core := measureContext(proj, cfg, true)
 	result.CompositionTotal = core.total
 	result.Incomplete = core.incomplete
 
@@ -811,24 +814,20 @@ func systemContentText(message *session.SystemMessage) string {
 }
 
 // recordedPromptParts replays projected system messages in order using the
-// same folding rules as session.ReplaySystem, while keeping each section's
-// last writer. A compaction checkpoint writer is marked as such; tombstones
-// delete the section and its writer; same-value replacements still move the
-// writer to the later declaration.
+// same folding rules as session.ReplaySystem, while keeping each legacy base
+// contribution and each section's last writer. A compaction checkpoint writer
+// is marked as such; tombstones delete the section and its writer; same-value
+// replacements still move the writer to the later declaration.
 func recordedPromptParts(proj *session.Projection) []promptPart {
 	occurrences := projectedSystemOccurrences(proj)
 
-	var base []string
-	baseCheckpoint := false
-	baseEntryID := ""
+	var parts []promptPart
 	sections := map[string]string{}
 	writers := map[string]systemOccurrence{}
 	for _, item := range occurrences {
 		s := item.message
-		if t := systemContentText(s); t != "" {
-			base = append(base, t)
-			baseCheckpoint = item.checkpoint
-			baseEntryID = item.entryID
+		if text := systemContentText(s); text != "" {
+			parts = append(parts, promptPart{name: "base", text: text, checkpoint: item.checkpoint, entryID: item.entryID})
 		}
 		for name, value := range s.Sections {
 			if value == nil {
@@ -841,9 +840,10 @@ func recordedPromptParts(proj *session.Projection) []promptPart {
 		}
 	}
 
-	var parts []promptPart
-	if len(base) > 0 {
-		parts = append(parts, promptPart{name: "base", text: strings.Join(base, "\n\n"), checkpoint: baseCheckpoint, entryID: baseEntryID})
+	if len(parts) > 1 {
+		for i := range parts {
+			parts[i].name = "base " + strconv.Itoa(i+1)
+		}
 	}
 	for _, name := range session.OrderedSectionNames(sections) {
 		if sections[name] == "" {
@@ -1022,6 +1022,9 @@ func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, map[str
 			latest[entry.ContextEdit.TargetID] = entry
 		}
 	}
+	// Count distinct targets mentioned by the surviving edit records, even
+	// when compaction removed a target. Only projected targets have outcomes.
+	totals.targets = len(latest)
 	originalTokens := map[string]int{}
 	currentTokens := map[string]int{}
 	targetCost := func(target string) (int, int) {
@@ -1061,7 +1064,6 @@ func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, map[str
 			outcome = editOutcomeIgnored
 		}
 		outcomes[target] = outcome
-		totals.targets++
 		switch outcome {
 		case editOutcomeOmitted:
 			totals.omitted++
@@ -1077,7 +1079,11 @@ func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, map[str
 	for _, editEntry := range editEntries {
 		target := editEntry.ContextEdit.TargetID
 		original, current := targetCost(target)
-		record := ContextEditRecord{EditID: editEntry.ID(), TargetID: target, OriginalTokens: original, CurrentTokens: current}
+		_, targetProjected := indexes[target]
+		record := ContextEditRecord{
+			EditID: editEntry.ID(), TargetID: target, TargetUnavailable: !targetProjected,
+			OriginalTokens: original, CurrentTokens: current,
+		}
 		if latest[target] == editEntry {
 			record.Latest = true
 			switch outcomes[target] {

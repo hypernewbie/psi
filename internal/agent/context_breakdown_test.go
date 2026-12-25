@@ -560,6 +560,24 @@ func TestContextBreakdownRecordedToolsAndBaselines(t *testing.T) {
 	})
 }
 
+type countingToolSchema struct {
+	marshals int
+}
+
+func (s *countingToolSchema) MarshalJSON() ([]byte, error) {
+	s.marshals++
+	return []byte(`{}`), nil
+}
+
+func TestEstimatedContextEncodesBaselineSchemaOnce(t *testing.T) {
+	schema := &countingToolSchema{}
+	cfg := Config{Tools: []provider.ToolDef{{Name: "read", Schema: map[string]any{"properties": schema}}}}
+	// [{"Name":"read","Description":"","Schema":{"properties":{}}}] is 61 bytes.
+	if got := EstimatedContext(&session.Projection{}, cfg); got != 21 || schema.marshals != 1 {
+		t.Fatalf("estimated %d tokens with %d schema encodings, want 21 with one encoding", got, schema.marshals)
+	}
+}
+
 func TestContextBreakdownStaleUsageEditAndCompactionInvalidation(t *testing.T) {
 	cfg := Config{Model: provider.ModelMeta{ID: "m", Provider: "p", ContextWindow: 120}}
 
@@ -998,7 +1016,7 @@ func TestContextBreakdownToolRemovalSurvivesUnrelatedDeclaration(t *testing.T) {
 
 func TestContextBreakdownAggregatedLegacyContentIsLive(t *testing.T) {
 	store := breakdownStore(t)
-	breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{Role: "system", Content: "legacy one"}})
+	first := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{Role: "system", Content: "legacy one"}})
 	second := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{Role: "system", Content: "legacy two"}})
 	snapshot := breakdownSnapshot(t, store)
 	cfg := Config{Model: provider.ModelMeta{ID: "m", Provider: "p", ContextWindow: 120}}
@@ -1010,9 +1028,61 @@ func TestContextBreakdownAggregatedLegacyContentIsLive(t *testing.T) {
 	if got := b.CategoryTokens(ContextCategorySystemPrompt); got != len(content)/3 {
 		t.Fatalf("prompt=%d, want %d", got, len(content)/3)
 	}
-	if len(b.PromptSections) != 1 || b.PromptSections[0].Name != "base" || b.PromptSections[0].EntryID != second {
-		t.Fatalf("base section=%+v, want last writer %s", b.PromptSections, second)
+	wantParts := []ContextPromptSection{
+		{Name: "base 1", EntryID: first, Tokens: 3},
+		{Name: "base 2", EntryID: second, Tokens: 4}, // Includes the separator between the legacy writes.
 	}
+	if !reflect.DeepEqual(b.PromptSections, wantParts) {
+		t.Fatalf("base sections=%+v, want %+v", b.PromptSections, wantParts)
+	}
+	for _, part := range wantParts {
+		found := false
+		for _, entry := range b.Entries {
+			if entry.EntryID == part.EntryID && entry.Category == ContextCategorySystemPrompt && entry.Tokens == part.Tokens {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing cost attribution for writer %s: %+v", part.EntryID, b.Entries)
+		}
+	}
+}
+
+func TestContextBreakdownCountsEditsToCompactedTarget(t *testing.T) {
+	store := breakdownStore(t)
+	target := breakdownUser(t, store, "compacted text")
+	kept := breakdownUser(t, store, "kept text")
+	if _, err := store.AppendCompactionWithUsage("summary", kept, 123, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Both edit records survive the compaction even though their target does not.
+	replace, err := store.AppendContextEdit(target, json.RawMessage(`{"content":"replacement"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	omit, err := store.AppendContextEdit(target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := ContextBreakdown(breakdownSnapshot(t, store), Config{})
+	if b.EditRecords != 2 || b.EditTargets != 1 || b.OmittedByEdit != 0 || b.ReplacedByEdit != 0 || b.IgnoredEdits != 0 {
+		t.Fatalf("unexpected edit aggregates: records=%d targets=%d omitted=%d replaced=%d ignored=%d",
+			b.EditRecords, b.EditTargets, b.OmittedByEdit, b.ReplacedByEdit, b.IgnoredEdits)
+	}
+	if b.Edits[0].EditID != replace || b.Edits[0].Latest || b.Edits[1].EditID != omit || !b.Edits[1].Latest {
+		t.Fatalf("unexpected edit records: %+v", b.Edits)
+	}
+	for _, edit := range b.Edits {
+		if edit.TargetID != target || !edit.TargetUnavailable || edit.Omitted || edit.Replaced || edit.Ignored {
+			t.Fatalf("edit to compacted target has an available target or effective outcome: %+v", edit)
+		}
+	}
+	for _, entry := range b.HiddenEntries {
+		if entry.EntryID == target && entry.Reason == ContextHiddenCompacted {
+			return
+		}
+	}
+	t.Fatalf("missing compacted target %q: %+v", target, b.HiddenEntries)
 }
 
 func TestContextBreakdownBranchedFixtureHiddenAndEdits(t *testing.T) {
