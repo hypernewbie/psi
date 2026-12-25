@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"bytes"
-	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -279,13 +277,11 @@ func isMCPToolName(name string) bool {
 	return strings.HasPrefix(name, "mcp__")
 }
 
-// contextSource is one converted answer before the request transform, paired
-// with its original projection entry and projected role by occurrence.
+// contextSource identifies one converted message by its original occurrence.
 type contextSource struct {
 	entryID      string
 	entryKind    string
 	originalRole string
-	message      session.AgentMessage
 }
 
 // contextEntryType labels an entry for detail rows ("type/tool").
@@ -323,52 +319,34 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 	if snap != nil {
 		proj = snap.Projection
 	}
-	core := measureContext(proj, cfg, true)
-	result.CompositionTotal = core.total
-	result.Incomplete = core.incomplete
-
-	headline := core.total
-	anchored := false
-	if snap != nil && snap.HasUsage {
-		if proj == nil || snap.UsageEntryID == "" {
-			headline = snap.UsageTokens
-			anchored = true
-		} else if anchor := anchorIndex(proj, snap.UsageEntryID); anchor >= 0 {
-			headline = snap.UsageTokens + anchorTailTokens(proj, anchor)
-			anchored = true
+	var flat []session.AgentMessage
+	if proj != nil {
+		flat = proj.Flat
+	}
+	replayed, origins := session.ReplaySystemWithOrigins(flat)
+	bySource := systemOrigins(proj)
+	toolWriters := make(map[string]contextOrigin, len(origins.ToolWriters))
+	for name, source := range origins.ToolWriters {
+		toolWriters[name] = bySource[source]
+	}
+	tools := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed.Tools, cfg.Tools, toolWriters, true)
+	result.Incomplete = tools.incomplete
+	if snap != nil {
+		result.TailTokens, result.HasUsage = contextUsageTail(proj, snap.UsageEntryID, snap.HasUsage)
+		if result.HasUsage {
+			result.UsageTokens = snap.UsageTokens
+			result.AnchorEntryID = snap.UsageEntryID
 		}
 	}
-	result.Headline = headline
-	result.HasUsage = anchored
-	if anchored {
-		result.UsageTokens = snap.UsageTokens
-		result.TailTokens = max(0, headline-snap.UsageTokens)
-	}
-	result.CompositionDelta = result.CompositionTotal - result.Headline
 
-	editRecords, editOutcomes, edits := analyzeContextEdits(proj)
-	replacedTargets := map[string]bool{}
-	omittedTargets := map[string]bool{}
-	for target, outcome := range editOutcomes {
-		switch outcome {
-		case editOutcomeReplaced:
-			replacedTargets[target] = true
-		case editOutcomeOmitted:
-			omittedTargets[target] = true
-		}
-	}
-	anchorID := ""
-	if anchored {
-		anchorID = snap.UsageEntryID
-		result.AnchorEntryID = anchorID
-	}
-	state := newCompositionState(replacedTargets, anchorID)
+	editRecords, edits := analyzeContextEdits(proj)
+	state := newCompositionState(proj, result.AnchorEntryID)
 	categories := map[ContextCategory]int{
-		ContextCategorySystemPrompt:    core.promptTokens,
-		ContextCategoryToolDefinitions: core.tools.tokens,
+		ContextCategorySystemPrompt:    promptTokens(replayed, cfg),
+		ContextCategoryToolDefinitions: tools.tokens,
 	}
 	result.ToolResultGroups = composeMessageCategories(proj, categories, state)
-	result.PromptSections = measurePromptSections(proj, core.replayed, cfg)
+	result.PromptSections = measurePromptSections(replayed, origins, bySource, cfg)
 	for _, section := range result.PromptSections {
 		if section.EntryID == "" {
 			continue
@@ -381,16 +359,23 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 	}
 	result.Categories = make([]ContextCategoryCost, 0, len(ContextCategoryOrder))
 	for _, category := range ContextCategoryOrder {
-		result.Categories = append(result.Categories, ContextCategoryCost{Category: category, Tokens: categories[category]})
+		tokens := categories[category]
+		result.Categories = append(result.Categories, ContextCategoryCost{Category: category, Tokens: tokens})
+		result.CompositionTotal += tokens
 	}
+	result.Headline = result.CompositionTotal
+	if result.HasUsage {
+		result.Headline = result.UsageTokens + result.TailTokens
+	}
+	result.CompositionDelta = result.CompositionTotal - result.Headline
 
 	result.ToolSource = ContextToolSourceBaseline
-	if core.tools.recorded {
+	if tools.recorded {
 		result.ToolSource = ContextToolSourceRecorded
 	}
-	result.ToolDefinitions = core.tools.tokens
-	result.ToolDefinitionOverhead = core.tools.overhead
-	result.Tools = core.tools.items
+	result.ToolDefinitions = tools.tokens
+	result.ToolDefinitionOverhead = tools.overhead
+	result.Tools = tools.items
 	for _, tool := range result.Tools {
 		if tool.MCP {
 			result.ToolDefinitionsMCP += tool.Tokens
@@ -438,8 +423,8 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 	result.ReplacedOriginalTokens = edits.replacedOriginal
 	result.ReplacedCurrentTokens = edits.replacedCurrent
 	result.IgnoredEdits = edits.ignored
-	effectiveWriters := effectiveDeclarationWriters(proj)
-	result.HiddenEntries, result.HiddenCounts = classifyHiddenEntries(snap, proj, omittedTargets, effectiveWriters)
+	effectiveWriters := effectiveDeclarationWriters(origins, bySource)
+	result.HiddenEntries, result.HiddenCounts = classifyHiddenEntries(snap, proj, effectiveWriters)
 	result.Entries = state.sortedEntries()
 
 	if result.Window > 0 {
@@ -460,14 +445,15 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 	return result
 }
 
-// contextSources pairs projection entries with their projected messages and
-// converts each message in order. Each occurrence keeps its entry ID and
-// projected role; identical payloads remain separate sources.
-func contextSources(proj *session.Projection) []contextSource {
+// contextSources converts the projection while keeping a parallel source
+// slice. The request transform uses these converted input indices.
+func contextSources(proj *session.Projection) ([]session.AgentMessage, []contextSource) {
+	var messages []session.AgentMessage
 	var sources []contextSource
-	add := func(entryID, entryKind, originalRole string, original session.AgentMessage) {
+	add := func(entryID, entryKind string, original session.AgentMessage) {
 		for _, converted := range session.ConvertToLLM([]session.AgentMessage{original}) {
-			sources = append(sources, contextSource{entryID: entryID, entryKind: entryKind, originalRole: originalRole, message: converted})
+			messages = append(messages, converted)
+			sources = append(sources, contextSource{entryID: entryID, entryKind: entryKind, originalRole: original.Role})
 		}
 	}
 	if len(proj.Entries) == len(proj.Messages) && len(proj.Entries) > 0 {
@@ -477,53 +463,24 @@ func contextSources(proj *session.Projection) []contextSource {
 				entryID, entryKind = entry.ID(), entry.Kind
 			}
 			for _, original := range proj.Messages[i] {
-				add(entryID, entryKind, original.Role, original)
+				add(entryID, entryKind, original)
 			}
 		}
-		return sources
+	} else {
+		for _, original := range proj.Flat {
+			add("", "", original)
+		}
 	}
-	for _, original := range proj.Flat {
-		add("", "", original.Role, original)
-	}
-	return sources
+	return messages, sources
 }
 
-// sourceSurvives mirrors TransformMessagesForAPI: system messages stay for
-// replay but never enter the message composition, and failed or aborted
-// assistants are dropped before attribution.
-func sourceSurvives(message session.AgentMessage) bool {
-	switch message.Role {
-	case "system":
-		return false
-	case "assistant":
-		return message.Assistant != nil && message.Assistant.StopReason != "error" && message.Assistant.StopReason != "aborted"
-	default:
-		return true
-	}
-}
-
-func sameSourceMessage(a, b session.AgentMessage) bool {
-	if a.Role != b.Role {
-		return false
-	}
-	switch a.Role {
-	case "user":
-		return a.User == b.User
-	case "assistant":
-		return a.Assistant == b.Assistant
-	case "toolResult":
-		return a.ToolResult == b.ToolResult
-	}
-	return false
-}
-
-// compositionState accumulates live per-entry category costs and repair
-// counts while composing transformed messages. It holds no message bodies.
+// compositionState accumulates payload-free costs and repair counts. It
+// borrows the projection only to read edit outcomes during measurement.
 type compositionState struct {
-	entries  map[entryCostKey]*ContextEntryCost
-	replaced map[string]bool
-	anchorID string
-	repairs  int
+	entries    map[entryCostKey]*ContextEntryCost
+	projection *session.Projection
+	anchorID   string
+	repairs    int
 }
 
 type entryCostKey struct {
@@ -533,8 +490,8 @@ type entryCostKey struct {
 	repair   bool
 }
 
-func newCompositionState(replaced map[string]bool, anchorID string) *compositionState {
-	return &compositionState{entries: map[entryCostKey]*ContextEntryCost{}, replaced: replaced, anchorID: anchorID}
+func newCompositionState(proj *session.Projection, anchorID string) *compositionState {
+	return &compositionState{entries: map[entryCostKey]*ContextEntryCost{}, projection: proj, anchorID: anchorID}
 }
 
 func (s *compositionState) add(entryID, entryType, tool string, category ContextCategory, tokens int, checkpoint, errorFlag bool) {
@@ -554,7 +511,7 @@ func (s *compositionState) add(entryID, entryType, tool string, category Context
 	if errorFlag {
 		item.Error = true
 	}
-	if s.replaced[entryID] {
+	if s.projection.EditOutcome(entryID) == session.ContextEditReplaced {
 		item.Edited = true
 	}
 	if entryID == s.anchorID {
@@ -598,62 +555,26 @@ func (s *compositionState) sortedEntries() []ContextEntryCost {
 	return out
 }
 
-// composeMessageCategories converts every source in order, transforms the
-// concatenation once, and attributes each transformed message back to its
-// source occurrence. A result that does not match the next surviving source's
-// result pointer is a synthetic repair and never advances the source cursor.
+// composeMessageCategories measures each request-visible message once. The
+// transform supplies the source occurrence, even when payloads are identical.
 func composeMessageCategories(proj *session.Projection, categories map[ContextCategory]int, state *compositionState) []ContextToolResultGroup {
 	if proj == nil {
 		return nil
 	}
-	sources := contextSources(proj)
-	converted := make([]session.AgentMessage, 0, len(sources))
-	for _, source := range sources {
-		converted = append(converted, source.message)
-	}
-	transformed := session.TransformMessagesForAPI(converted)
-
-	survivors := make([]contextSource, 0, len(sources))
-	for _, source := range sources {
-		if sourceSurvives(source.message) {
-			survivors = append(survivors, source)
-		}
-	}
-
+	converted, sources := contextSources(proj)
 	groups := map[string]*ContextToolResultGroup{}
-	cursor := 0
-	for _, message := range transformed {
-		if message.Role == "system" {
-			continue
+	session.VisitMessagesForAPI(converted, func(message session.AgentMessage, source int) {
+		switch {
+		case message.Role == "system":
+			// System content is counted separately after replay.
+		case source < 0:
+			creditRepair(message, categories, groups, state)
+		case message.Role == "toolResult":
+			creditResult(message, &sources[source], categories, groups, state)
+		default:
+			creditMessage(message, &sources[source], categories, state)
 		}
-		if message.Role == "toolResult" {
-			if cursor < len(survivors) && survivors[cursor].message.Role == "toolResult" &&
-				survivors[cursor].message.ToolResult == message.ToolResult {
-				creditResult(message, &survivors[cursor], categories, groups, state)
-				cursor++
-			} else {
-				creditRepair(message, categories, groups, state)
-			}
-			continue
-		}
-		matched := -1
-		if cursor < len(survivors) && sameSourceMessage(survivors[cursor].message, message) {
-			matched = cursor
-		} else {
-			for j := cursor; j < len(survivors); j++ {
-				if sameSourceMessage(survivors[j].message, message) {
-					matched = j
-					break
-				}
-			}
-		}
-		if matched >= 0 {
-			creditMessage(message, &survivors[matched], categories, state)
-			cursor = matched + 1
-		} else {
-			creditMessage(message, &contextSource{}, categories, state)
-		}
-	}
+	})
 	return sortedResultGroups(groups)
 }
 
@@ -760,97 +681,48 @@ type promptPart struct {
 	entryID    string
 }
 
-type systemOccurrence struct {
-	message    *session.SystemMessage
-	checkpoint bool
+type contextOrigin struct {
 	entryID    string
+	checkpoint bool
 }
 
-// projectedSystemOccurrences lists projected system messages in order with
-// their source entry ID and checkpoint origin.
-func projectedSystemOccurrences(proj *session.Projection) []systemOccurrence {
-	if proj == nil {
+// systemOrigins translates the flat input indices used by replay into entry IDs.
+func systemOrigins(proj *session.Projection) map[int]contextOrigin {
+	if proj == nil || len(proj.Entries) != len(proj.Messages) {
 		return nil
 	}
-	var occurrences []systemOccurrence
-	if len(proj.Entries) == len(proj.Messages) && len(proj.Entries) > 0 {
-		for i, messages := range proj.Messages {
-			entryID := ""
-			checkpoint := false
-			if proj.Entries[i] != nil {
-				entryID = proj.Entries[i].ID()
-				checkpoint = proj.Entries[i].Kind == "compaction"
-			}
-			for _, message := range messages {
+	origins := make(map[int]contextOrigin)
+	first := 0
+	for i, messages := range proj.Messages {
+		if entry := proj.Entries[i]; entry != nil {
+			for j, message := range messages {
 				if message.Role == "system" && message.System != nil {
-					occurrences = append(occurrences, systemOccurrence{message: message.System, checkpoint: checkpoint, entryID: entryID})
+					origins[first+j] = contextOrigin{entryID: entry.ID(), checkpoint: entry.Kind == "compaction"}
 				}
 			}
 		}
-		return occurrences
+		first += len(messages)
 	}
-	for _, message := range proj.Flat {
-		if message.Role == "system" && message.System != nil {
-			occurrences = append(occurrences, systemOccurrence{message: message.System})
-		}
-	}
-	return occurrences
+	return origins
 }
 
-// systemContentText mirrors ReplaySystem's legacy plain-text fold: text
-// blocks join with a newline, and an empty result contributes no base.
-func systemContentText(message *session.SystemMessage) string {
-	blocks, err := session.UserBlocks(message.Content)
-	if err != nil {
-		return ""
-	}
-	var text []string
-	for _, block := range blocks {
-		if block.Text != nil {
-			text = append(text, block.Text.Text)
-		}
-	}
-	return strings.Join(text, "\n")
-}
-
-// recordedPromptParts replays projected system messages in order using the
-// same folding rules as session.ReplaySystem, while keeping each legacy base
-// contribution and each section's last writer. A compaction checkpoint writer
-// is marked as such; tombstones delete the section and its writer; same-value
-// replacements still move the writer to the later declaration.
-func recordedPromptParts(proj *session.Projection) []promptPart {
-	occurrences := projectedSystemOccurrences(proj)
-
+func recordedPromptParts(replayed session.EffectiveSystem, origins session.SystemReplayOrigins, bySource map[int]contextOrigin) []promptPart {
 	var parts []promptPart
-	sections := map[string]string{}
-	writers := map[string]systemOccurrence{}
-	for _, item := range occurrences {
-		s := item.message
-		if text := systemContentText(s); text != "" {
-			parts = append(parts, promptPart{name: "base", text: text, checkpoint: item.checkpoint, entryID: item.entryID})
+	for i, base := range origins.BaseParts {
+		name := "base"
+		if len(origins.BaseParts) > 1 {
+			name += " " + strconv.Itoa(i+1)
 		}
-		for name, value := range s.Sections {
-			if value == nil {
-				delete(sections, name)
-				delete(writers, name)
-				continue
-			}
-			sections[name] = *value
-			writers[name] = item
-		}
+		writer := bySource[base.Source]
+		parts = append(parts, promptPart{name: name, text: base.Text, checkpoint: writer.checkpoint, entryID: writer.entryID})
 	}
-
-	if len(parts) > 1 {
-		for i := range parts {
-			parts[i].name = "base " + strconv.Itoa(i+1)
-		}
-	}
+	sections := replayed.Checkpoint.Sections
 	for _, name := range session.OrderedSectionNames(sections) {
-		if sections[name] == "" {
+		if *sections[name] == "" {
 			continue
 		}
-		writer := writers[name]
-		parts = append(parts, promptPart{name: name, text: sections[name], checkpoint: writer.checkpoint, entryID: writer.entryID})
+		writer := bySource[origins.SectionWriters[name]]
+		parts = append(parts, promptPart{name: name, text: *sections[name], checkpoint: writer.checkpoint, entryID: writer.entryID})
 	}
 	return parts
 }
@@ -859,28 +731,22 @@ func recordedPromptParts(proj *session.Projection) []promptPart {
 // parts. Recorded content uses floor(bytes/3) cumulative totals; the current
 // configuration fallback uses ceil(bytes/3). A fallback shows as one base
 // part unless its sections reproduce cfg.System exactly.
-func measurePromptSections(proj *session.Projection, replayed session.EffectiveSystem, cfg Config) []ContextPromptSection {
+func measurePromptSections(replayed session.EffectiveSystem, origins session.SystemReplayOrigins, bySource map[int]contextOrigin, cfg Config) []ContextPromptSection {
 	if replayed.Content != "" {
-		parts := recordedPromptParts(proj)
-		if joinPromptParts(parts) != replayed.Content {
-			return []ContextPromptSection{{Name: "base", Tokens: len(replayed.Content) / 3}}
-		}
-		return allocatePromptParts(parts, false)
+		return allocatePromptParts(recordedPromptParts(replayed, origins, bySource), false)
 	}
 	if cfg.System == "" {
 		return nil
 	}
 	var parts []promptPart
-	var bodies []string
 	for _, section := range cfg.Sections {
 		body := strings.TrimSpace(section.Body)
 		if body == "" {
 			continue
 		}
 		parts = append(parts, promptPart{name: section.Name, text: body, fallback: true})
-		bodies = append(bodies, body)
 	}
-	if len(parts) == 0 || strings.Join(bodies, "\n\n") != cfg.System {
+	if joinPromptParts(parts) != cfg.System {
 		parts = []promptPart{{name: "base", text: cfg.System, fallback: true}}
 	}
 	return allocatePromptParts(parts, true)
@@ -918,15 +784,6 @@ func allocatePromptParts(parts []promptPart, ceiling bool) []ContextPromptSectio
 	return out
 }
 
-type editOutcome uint8
-
-const (
-	editOutcomeNone editOutcome = iota
-	editOutcomeOmitted
-	editOutcomeReplaced
-	editOutcomeIgnored
-)
-
 type editTotals struct {
 	targets          int
 	omitted          int
@@ -949,64 +806,13 @@ func standaloneTokens(messages []session.AgentMessage) int {
 	return total
 }
 
-// messageContentJSON returns only the editable content of one message for
-// comparison; message metadata and payload pointers are irrelevant.
-func messageContentJSON(message session.AgentMessage) ([]byte, bool) {
-	switch message.Role {
-	case "user":
-		if message.User == nil {
-			return nil, false
-		}
-		data, err := json.Marshal(message.User.Content)
-		return data, err == nil
-	case "custom":
-		if message.Custom == nil {
-			return nil, false
-		}
-		data, err := json.Marshal(message.Custom.Content)
-		return data, err == nil
-	case "assistant":
-		if message.Assistant == nil {
-			return nil, false
-		}
-		data, err := json.Marshal(message.Assistant.Content)
-		return data, err == nil
-	case "toolResult":
-		if message.ToolResult == nil {
-			return nil, false
-		}
-		data, err := json.Marshal(message.ToolResult.Content)
-		return data, err == nil
-	}
-	return nil, false
-}
-
-func sameContribution(a, b []session.AgentMessage) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Role != b[i].Role {
-			return false
-		}
-		left, okLeft := messageContentJSON(a[i])
-		right, okRight := messageContentJSON(b[i])
-		if !okLeft || !okRight || !bytes.Equal(left, right) {
-			return false
-		}
-	}
-	return true
-}
-
-// analyzeContextEdits uses the latest projected edit per target and compares
-// EntryToContextMessages against projected contributions. Ignored replacement
-// payloads stay ordinary live contributions and never count as replacements.
-func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, map[string]editOutcome, editTotals) {
-	records := []ContextEditRecord{}
-	outcomes := map[string]editOutcome{}
+// analyzeContextEdits compares original and current costs and reports the
+// outcome recorded by projection for each target's latest edit.
+func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, editTotals) {
+	var records []ContextEditRecord
 	var totals editTotals
 	if proj == nil {
-		return records, outcomes, totals
+		return records, totals
 	}
 	indexes := map[string]int{}
 	for i, entry := range proj.Entries {
@@ -1044,38 +850,6 @@ func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, map[str
 		originalTokens[target], currentTokens[target] = original, current
 		return original, current
 	}
-	for target, editEntry := range latest {
-		idx, ok := indexes[target]
-		if !ok {
-			continue
-		}
-		original, current := targetCost(target)
-		intrinsic := session.EntryToContextMessages(proj.Entries[idx])
-		projected := []session.AgentMessage(nil)
-		if idx < len(proj.Messages) {
-			projected = proj.Messages[idx]
-		}
-		raw := editEntry.ContextEdit.Replacement
-		outcome := editOutcomeReplaced
-		switch {
-		case len(raw) == 0 || string(raw) == "null":
-			outcome = editOutcomeOmitted
-		case sameContribution(intrinsic, projected):
-			outcome = editOutcomeIgnored
-		}
-		outcomes[target] = outcome
-		switch outcome {
-		case editOutcomeOmitted:
-			totals.omitted++
-			totals.omittedTokens += original
-		case editOutcomeReplaced:
-			totals.replaced++
-			totals.replacedOriginal += original
-			totals.replacedCurrent += current
-		case editOutcomeIgnored:
-			totals.ignored++
-		}
-	}
 	for _, editEntry := range editEntries {
 		target := editEntry.ContextEdit.TargetID
 		original, current := targetCost(target)
@@ -1083,65 +857,50 @@ func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, map[str
 		record := ContextEditRecord{
 			EditID: editEntry.ID(), TargetID: target, TargetUnavailable: !targetProjected,
 			OriginalTokens: original, CurrentTokens: current,
+			Latest: latest[target] == editEntry,
 		}
-		if latest[target] == editEntry {
-			record.Latest = true
-			switch outcomes[target] {
-			case editOutcomeOmitted:
+		if record.Latest {
+			switch proj.EditOutcome(target) {
+			case session.ContextEditOmitted:
 				record.Omitted = true
-			case editOutcomeReplaced:
+				totals.omitted++
+				totals.omittedTokens += original
+			case session.ContextEditReplaced:
 				record.Replaced = true
-			case editOutcomeIgnored:
+				totals.replaced++
+				totals.replacedOriginal += original
+				totals.replacedCurrent += current
+			case session.ContextEditIgnored:
 				record.Ignored = true
+				totals.ignored++
 			}
 		}
 		records = append(records, record)
 	}
-	return records, outcomes, totals
+	return records, totals
 }
 
 // effectiveDeclarationWriters returns every system-message entry ID that
 // still determines the effective prompt, recorded tool set, or tool state.
 // Overwritten sections and tools are superseded; a final tombstone or empty
 // write remains effective because it shapes the current state.
-func effectiveDeclarationWriters(proj *session.Projection) map[string]bool {
-	writers := map[string]bool{}
-	if proj == nil {
-		return writers
-	}
-	occurrences := projectedSystemOccurrences(proj)
-	sectionWriters := map[string]string{}
-	for _, item := range occurrences {
-		// Legacy plain text accumulates in the replayed base, so every
-		// nonempty content writer stays live.
-		if systemContentText(item.message) != "" && item.entryID != "" {
-			writers[item.entryID] = true
-		}
-		for name := range item.message.Sections {
-			sectionWriters[name] = item.entryID
-		}
-	}
-	for _, entryID := range sectionWriters {
-		if entryID != "" {
+func effectiveDeclarationWriters(origins session.SystemReplayOrigins, bySource map[int]contextOrigin) map[string]bool {
+	writers := make(map[string]bool)
+	add := func(source int) {
+		if entryID := bySource[source].entryID; entryID != "" {
 			writers[entryID] = true
 		}
 	}
-	for _, tool := range recordedToolWriters(proj) {
-		if tool.entryID != "" {
-			writers[tool.entryID] = true
-		}
+	for _, part := range origins.BaseParts {
+		add(part.Source)
 	}
-	if projectionHasRecordedTools(proj) {
-		last := ""
-		for _, item := range occurrences {
-			if item.message.ToolsAdded != nil || item.message.ToolsRemoved != nil {
-				last = item.entryID
-			}
-		}
-		if last != "" {
-			writers[last] = true
-		}
+	for _, source := range origins.SectionWriters {
+		add(source)
 	}
+	for _, source := range origins.ToolWriters {
+		add(source)
+	}
+	add(origins.LastToolDeclaration)
 	return writers
 }
 
@@ -1186,7 +945,7 @@ func droppedAssistantMessage(messages []session.AgentMessage) bool {
 // priority order: inactive, compacted, omitted by edit, excluded !!, dropped
 // assistant, then state/other. Superseded declarations are state/other with a
 // distinguishing kind label.
-func classifyHiddenEntries(snap *session.ContextSnapshot, proj *session.Projection, omittedTargets, effectiveWriters map[string]bool) ([]ContextHiddenEntry, ContextHiddenCounts) {
+func classifyHiddenEntries(snap *session.ContextSnapshot, proj *session.Projection, effectiveWriters map[string]bool) ([]ContextHiddenEntry, ContextHiddenCounts) {
 	entries := []ContextHiddenEntry{}
 	var counts ContextHiddenCounts
 	add := func(id string, reason ContextHiddenReason, kind string) {
@@ -1256,7 +1015,7 @@ func classifyHiddenEntries(snap *session.ContextSnapshot, proj *session.Projecti
 			continue
 		}
 		if len(intrinsic) > 0 && len(projected) == 0 {
-			if omittedTargets[id] {
+			if proj.EditOutcome(id) == session.ContextEditOmitted {
 				add(id, ContextHiddenOmittedByEdit, contextEntryType(entry.Kind, intrinsic[0].Role))
 			} else {
 				add(id, ContextHiddenState, contextEntryType(entry.Kind, ""))

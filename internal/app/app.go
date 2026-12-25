@@ -3336,7 +3336,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return
 		}
 		breakdown := agent.ContextBreakdown(snapshot, cfg)
-		r.contextPanel = newContextView(breakdown, cfg)
+		r.contextPanel = newContextView(breakdown)
 		r.draw(console)
 	}
 	startUsage := func(arg string, fromPicker bool) {

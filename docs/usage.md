@@ -62,8 +62,9 @@ prompt text.
 - System prompt uses floor(bytes/3) for recorded content, otherwise
   ceil(current baseline bytes/3). Tool definitions use ceil(JSON list bytes/3)
   from the last recorded declarations, or from the current configuration
-  baseline when no declaration exists. The screen labels that basis; an
-  unreadable schema omits the tool cost and marks the estimate incomplete.
+  baseline when no declaration exists. The screen labels that basis. If a
+  schema is missing, is not a JSON object, or cannot be encoded, the panel
+  omits the tool definition cost and marks the estimate incomplete.
 - Messages use UTF-8 bytes/4 with fixed overheads: +10 once for a user message
   after combining its text, +5 per assistant text or thinking block, +5 per
   tool-result text block, +20 per tool call, and 6,000 per image only under
@@ -100,8 +101,9 @@ Drill screens show the detail for the selected row:
 - Edits: every projected edit record and target ID, its outcome, and original to
   current standalone token sizes without synthetic repairs. If the target is
   outside the projection, the panel still counts it as a target but shows no
-  outcome or token comparison. Ignored edits are not counted as replacements;
-  only the latest edit per target applies.
+  outcome or token comparison. A valid replacement counts even if it keeps
+  the same content. Ignored edits do not count as replacements. Only the
+  latest edit per target applies.
 - Hidden / not sent: reasons then IDs. Each excluded entry is assigned once to
   inactive, compacted (including older summaries), omitted by edit, excluded
   `!!`, dropped assistant, or state/other. Superseded declarations are

@@ -544,6 +544,33 @@ func TestContextBreakdownRecordedToolsAndBaselines(t *testing.T) {
 		}
 	})
 
+	for _, schema := range []struct {
+		name string
+		raw  json.RawMessage
+	}{
+		{name: "missing"},
+		{name: "null", raw: json.RawMessage(`null`)},
+		{name: "array", raw: json.RawMessage(`[]`)},
+	} {
+		t.Run(schema.name+" recorded schema marks incomplete", func(t *testing.T) {
+			store := breakdownStore(t)
+			breakdownSystem(t, store, nil, []session.Tool{{Name: "read", Parameters: schema.raw}}, nil)
+			breakdown := ContextBreakdown(breakdownSnapshot(t, store), cfgBase)
+			if !breakdown.Incomplete || breakdown.ToolDefinitions != 0 {
+				t.Fatalf("incomplete=%v tool tokens=%d", breakdown.Incomplete, breakdown.ToolDefinitions)
+			}
+		})
+	}
+
+	t.Run("missing baseline schema marks incomplete", func(t *testing.T) {
+		cfg := cfgBase
+		cfg.Tools = []provider.ToolDef{{Name: "read"}}
+		breakdown := ContextBreakdown(nil, cfg)
+		if !breakdown.Incomplete || breakdown.ToolDefinitions != 0 {
+			t.Fatalf("incomplete=%v tool tokens=%d", breakdown.Incomplete, breakdown.ToolDefinitions)
+		}
+	})
+
 	t.Run("malformed baseline schema marks incomplete", func(t *testing.T) {
 		store := breakdownStore(t)
 		cfg := cfgBase
@@ -575,6 +602,16 @@ func TestEstimatedContextEncodesBaselineSchemaOnce(t *testing.T) {
 	// [{"Name":"read","Description":"","Schema":{"properties":{}}}] is 61 bytes.
 	if got := EstimatedContext(&session.Projection{}, cfg); got != 21 || schema.marshals != 1 {
 		t.Fatalf("estimated %d tokens with %d schema encodings, want 21 with one encoding", got, schema.marshals)
+	}
+}
+
+func TestContextBreakdownEncodesBaselineSchemaOnce(t *testing.T) {
+	schema := &countingToolSchema{}
+	cfg := Config{Tools: []provider.ToolDef{{Name: "read", Schema: map[string]any{"properties": schema}}}}
+	breakdown := ContextBreakdown(nil, cfg)
+	if breakdown.ToolDefinitions != 21 || len(breakdown.Tools) != 1 || breakdown.Tools[0].Tokens != 21 || schema.marshals != 1 {
+		t.Fatalf("tool cost = %d, details = %+v, encodings = %d; want 21 tokens in both views from one encoding",
+			breakdown.ToolDefinitions, breakdown.Tools, schema.marshals)
 	}
 }
 
@@ -1045,6 +1082,22 @@ func TestContextBreakdownAggregatedLegacyContentIsLive(t *testing.T) {
 		if !found {
 			t.Fatalf("missing cost attribution for writer %s: %+v", part.EntryID, b.Entries)
 		}
+	}
+}
+
+func TestContextBreakdownCountsSameContentReplacement(t *testing.T) {
+	store := breakdownStore(t)
+	target := breakdownUser(t, store, "hello")
+	if _, err := store.AppendContextEdit(target, json.RawMessage(`{"content":"hello"}`)); err != nil {
+		t.Fatal(err)
+	}
+	breakdown := ContextBreakdown(breakdownSnapshot(t, store), Config{})
+	if breakdown.ReplacedByEdit != 1 || breakdown.IgnoredEdits != 0 {
+		t.Fatalf("edits = %+v, want a replacement, not an ignored edit", breakdown.Edits)
+	}
+	entry := entryCostByID(breakdown, target, ContextCategoryUserMessages)
+	if entry == nil || !entry.Edited || entry.Tokens != 11 {
+		t.Fatalf("entry = %+v, want edited with unchanged cost", entry)
 	}
 }
 

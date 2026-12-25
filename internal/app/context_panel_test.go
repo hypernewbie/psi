@@ -63,7 +63,7 @@ func TestContextPanelLocal(t *testing.T) {
 }
 
 func TestContextPanelScrollsAggregate(t *testing.T) {
-	v := newContextView(contextViewFixture(), contextViewConfig())
+	v := newContextView(contextViewFixture())
 	// Four body rows put all the opening accounting rows on a page with
 	// no choices. Paging must work independently of the selected category.
 	const bodyRows = 4
@@ -85,7 +85,7 @@ func TestContextPanelScrollsAggregate(t *testing.T) {
 	if next := view(); !strings.Contains(next, "→ System prompt") || strings.Contains(next, "Headline") {
 		t.Fatalf("PageDown did not advance to categories: %q", next)
 	}
-	for i := 0; i < len(v.root.rows)/bodyRows; i++ {
+	for i := 0; i < len(v.current.rows)/bodyRows; i++ {
 		v.page(1)
 		view()
 	}
@@ -96,7 +96,7 @@ func TestContextPanelScrollsAggregate(t *testing.T) {
 	if !strings.Contains(view(), "→ Accounting details") || !v.open() || !strings.Contains(view(), "Context › Accounting") || !v.back() {
 		t.Fatal("visible accounting choice did not open and return")
 	}
-	for i := 0; i <= len(v.root.rows)/bodyRows; i++ {
+	for i := 0; i <= len(v.current.rows)/bodyRows; i++ {
 		v.page(-1)
 		view()
 	}
@@ -106,7 +106,7 @@ func TestContextPanelScrollsAggregate(t *testing.T) {
 }
 
 func TestContextPanelOneRowBudget(t *testing.T) {
-	v := newContextView(contextViewFixture(), contextViewConfig())
+	v := newContextView(contextViewFixture())
 	view := func() string {
 		t.Helper()
 		rows := v.view(80, 1, true, nil)
@@ -134,13 +134,22 @@ func TestContextPanelOneRowBudget(t *testing.T) {
 	}
 }
 
+func TestContextPanelRoundsHeadlineLikeFooter(t *testing.T) {
+	breakdown := contextViewFixture()
+	breakdown.Headline, breakdown.Window, breakdown.Free = 49, 400, 351
+	view := newContextView(breakdown)
+	if label := view.headlineLabel(); !strings.Contains(label, "49 / 400 tokens (12.3%)") {
+		t.Fatalf("headline = %q, want the footer's 12.3%%", label)
+	}
+}
+
 func TestContextPanelShowsThresholdExceededAt80Columns(t *testing.T) {
 	breakdown := contextViewFixture()
 	breakdown.Headline = 947
 	breakdown.Free = 53
 	breakdown.Room = 0
 	breakdown.ThresholdExceeded = true
-	v := newContextView(breakdown, contextViewConfig())
+	v := newContextView(breakdown)
 	root := strings.Join(v.view(80, 30, true, nil), "\n")
 	for _, want := range []string{"reserve 100 · threshold 900 · room 0", "threshold exceeded"} {
 		if !strings.Contains(root, want) {
@@ -185,10 +194,6 @@ func contextViewFixture() agent.ContextBreakdownResult {
 	}
 }
 
-func contextViewConfig() agent.Config {
-	return agent.Config{Model: provider.ModelMeta{ID: "m", Provider: "p", ContextWindow: 1000}}
-}
-
 func assertBoundedPanelRows(t *testing.T, rows []string, width, budget int) {
 	t.Helper()
 	if len(rows) > budget {
@@ -206,11 +211,11 @@ func assertBoundedPanelRows(t *testing.T, rows []string, width, budget int) {
 
 func TestContextPanelNavigationAndResize(t *testing.T) {
 	breakdown := contextViewFixture()
-	v := newContextView(breakdown, contextViewConfig())
+	v := newContextView(breakdown)
 	rows := v.view(80, 18, true, nil)
 	assertBoundedPanelRows(t, rows, 80, 18)
 	joined := strings.Join(rows, "\n")
-	if v.root.selected != 0 || !strings.Contains(joined, "→ System prompt") {
+	if v.current.selected != 0 || !strings.Contains(joined, "→ System prompt") {
 		t.Fatalf("initial selection: %q", joined)
 	}
 
@@ -314,13 +319,13 @@ func TestContextPanelNavigationAndResize(t *testing.T) {
 		if !strings.Contains(joined, "→ ") {
 			t.Fatalf("no selected row after resize to %dx%d: %q", size.width, size.budget, out)
 		}
-		if v.root.selected != 6 {
-			t.Fatalf("selection changed after resize to %dx%d: %d", size.width, size.budget, v.root.selected)
+		if v.current.selected != 6 {
+			t.Fatalf("selection changed after resize to %dx%d: %d", size.width, size.budget, v.current.selected)
 		}
 		if v.limit > 0 {
-			selectedRow := v.root.selectableRows[v.root.selected]
-			if selectedRow < v.root.offset || selectedRow >= v.root.offset+v.limit {
-				t.Fatalf("selected row %d outside viewport %d..%d after resize to %dx%d", selectedRow, v.root.offset, v.root.offset+v.limit, size.width, size.budget)
+			selectedRow := v.current.selectableRows[v.current.selected]
+			if selectedRow < v.current.offset || selectedRow >= v.current.offset+v.limit {
+				t.Fatalf("selected row %d outside viewport %d..%d after resize to %dx%d", selectedRow, v.current.offset, v.current.offset+v.limit, size.width, size.budget)
 			}
 		}
 	}
@@ -334,7 +339,7 @@ func TestContextPanelNavigationAndResize(t *testing.T) {
 	emptyBreakdown := contextViewFixture()
 	emptyBreakdown.ToolResultGroups = nil
 	emptyBreakdown.ToolResults, emptyBreakdown.ToolResultsBuiltIn, emptyBreakdown.ToolResultsMCP = 0, 0, 0
-	empty := newContextView(emptyBreakdown, contextViewConfig())
+	empty := newContextView(emptyBreakdown)
 	empty.view(80, 18, true, nil)
 	empty.moveSelection(6)
 	empty.view(80, 18, true, nil)
@@ -360,7 +365,7 @@ func TestContextPanelSanitizesDynamicLabels(t *testing.T) {
 	breakdown.PromptSections = []agent.ContextPromptSection{{Name: "sec\x1b[31mret\nline", Tokens: 10}}
 	breakdown.Tools = []agent.ContextToolCost{{Name: "\x1b[2Jbad\ntool", Tokens: 10, MCP: true}}
 	breakdown.ToolResultGroups = []agent.ContextToolResultGroup{{Name: "read\r\nnext", Tokens: 10, Results: 1}}
-	v := newContextView(breakdown, contextViewConfig())
+	v := newContextView(breakdown)
 
 	assertBoundedPanelRows(t, v.view(80, 20, true, nil), 80, 20)
 	v.open() // System prompt
@@ -451,7 +456,8 @@ func TestContextPanelDetailsAndHiddenRoot(t *testing.T) {
 		{EntryID: "user-ignored", Type: "user", Category: agent.ContextCategoryUserMessages, Tokens: 11},
 		{EntryID: "", Type: "toolResult", Tool: "read", Category: agent.ContextCategoryToolResults, Tokens: 9, Error: true, Repair: true},
 	}
-	v := newContextView(breakdown, contextViewConfig())
+	v := newContextView(breakdown)
+	rootScreen := v.current
 
 	root := strings.Join(v.view(80, 30, true, nil), "\n")
 	for _, forbidden := range []string{"anchor-entry", "user-replaced", "compaction-entry", "decl-entry", "result-entry", "hidden-inactive", "hidden-state", "edit-replaced-1", "edit-omitted", "user-omitted"} {
@@ -487,7 +493,7 @@ func TestContextPanelDetailsAndHiddenRoot(t *testing.T) {
 	}
 	selectRootRow := func(prefix string) {
 		t.Helper()
-		selectRow(v.root, prefix)
+		selectRow(rootScreen, prefix)
 	}
 
 	// Hidden / not sent -> reason -> IDs.

@@ -43,24 +43,14 @@ func (s *contextScreen) add(row contextPanelRow) {
 // from accounting data, never from the store or messages.
 type contextView struct {
 	breakdown agent.ContextBreakdownResult
-	provider  string
-	model     string
-	window    int
-	root      *contextScreen
 	stack     []*contextScreen
 	current   *contextScreen
 	limit     int
 }
 
-func newContextView(breakdown agent.ContextBreakdownResult, cfg agent.Config) *contextView {
-	v := &contextView{
-		breakdown: breakdown,
-		provider:  terminal.SanitizeStatusRow(cfg.Model.Provider),
-		model:     terminal.SanitizeStatusRow(cfg.Model.ID),
-		window:    cfg.Model.ContextWindow,
-	}
-	v.root = v.buildRoot()
-	v.current = v.root
+func newContextView(breakdown agent.ContextBreakdownResult) *contextView {
+	v := &contextView{breakdown: breakdown}
+	v.current = v.buildRoot()
 	return v
 }
 
@@ -359,21 +349,8 @@ func (v *contextView) buildEntryDetailScreen(entry agent.ContextEntryCost) *cont
 			if record.TargetID != entry.EntryID {
 				continue
 			}
-			outcome := "superseded"
-			if record.Latest {
-				switch {
-				case record.Omitted:
-					outcome = "omitted"
-				case record.Replaced:
-					outcome = "replaced"
-				case record.Ignored:
-					outcome = "ignored"
-				default:
-					outcome = "latest"
-				}
-			}
 			screen.add(contextPanelRow{text: fmt.Sprintf("Edit %s → target %s · %s · %d → %d tokens",
-				contextLabel(record.EditID), contextLabel(record.TargetID), outcome, record.OriginalTokens, record.CurrentTokens), token: terminal.TokenMuted})
+				contextLabel(record.EditID), contextLabel(record.TargetID), contextEditOutcome(record), record.OriginalTokens, record.CurrentTokens), token: terminal.TokenMuted})
 		}
 	}
 	return screen
@@ -415,19 +392,7 @@ func (v *contextView) buildHiddenReasonScreen(reason agent.ContextHiddenReason) 
 func (v *contextView) buildEditsScreen() *contextScreen {
 	screen := &contextScreen{path: []string{"Context", "Edits"}}
 	for _, record := range v.breakdown.Edits {
-		outcome := "superseded"
-		if record.Latest {
-			switch {
-			case record.Omitted:
-				outcome = "omitted"
-			case record.Replaced:
-				outcome = "replaced"
-			case record.Ignored:
-				outcome = "ignored"
-			default:
-				outcome = "latest"
-			}
-		}
+		outcome := contextEditOutcome(record)
 		if record.TargetUnavailable {
 			screen.add(contextPanelRow{
 				text:  fmt.Sprintf("Target unavailable · %s → %s · %s", contextLabel(record.EditID), contextLabel(record.TargetID), outcome),
@@ -445,6 +410,21 @@ func (v *contextView) buildEditsScreen() *contextScreen {
 		screen.add(contextPanelRow{text: "No edit records.", token: terminal.TokenMuted})
 	}
 	return screen
+}
+
+func contextEditOutcome(record agent.ContextEditRecord) string {
+	switch {
+	case !record.Latest:
+		return "superseded"
+	case record.Omitted:
+		return "omitted"
+	case record.Replaced:
+		return "replaced"
+	case record.Ignored:
+		return "ignored"
+	default:
+		return "latest"
+	}
 }
 
 func (v *contextView) buildAccountingScreen() *contextScreen {
@@ -472,7 +452,8 @@ func (v *contextView) headlineLabel() string {
 	}
 	usedPercent := 100 * float64(b.Headline) / float64(b.Window)
 	freePercent := 100 * float64(b.Free) / float64(b.Window)
-	text := fmt.Sprintf("Headline %d / %d tokens (%.1f%%) · free %d (%.1f%%)", b.Headline, b.Window, usedPercent, b.Free, freePercent)
+	text := fmt.Sprintf("Headline %d / %d tokens (%s) · free %d (%s)", b.Headline, b.Window,
+		formatFooterFixedOneDecimal(usedPercent, "%"), b.Free, formatFooterFixedOneDecimal(freePercent, "%"))
 	if b.FreeExceeded {
 		text += " · window exceeded"
 	}
@@ -520,14 +501,14 @@ func signedInt(value int) string {
 
 func (v *contextView) title() string {
 	title := "Context"
-	if v.model != "" {
-		title += " · " + v.model
+	if model := terminal.SanitizeStatusRow(v.breakdown.Model); model != "" {
+		title += " · " + model
 	}
-	if v.provider != "" {
-		title += " · " + v.provider
+	if provider := terminal.SanitizeStatusRow(v.breakdown.Provider); provider != "" {
+		title += " · " + provider
 	}
-	if v.window > 0 {
-		title += " · " + strconv.Itoa(v.window) + " window"
+	if v.breakdown.HasWindow {
+		title += " · " + strconv.Itoa(v.breakdown.Window) + " window"
 	} else {
 		title += " · window unknown"
 	}

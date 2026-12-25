@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -40,7 +41,7 @@ func (e Estimator) Estimate(proj *session.Projection, systemLen, toolCount int) 
 type encodedTool struct {
 	Name        string
 	Description string
-	Schema      json.RawMessage
+	Schema      any // json.RawMessage for recorded tools, map[string]any for baseline tools
 }
 
 // toolDefinitionEstimate is the shared tool-definition cost and attribution.
@@ -115,166 +116,107 @@ func systemEstablishesRecordedTools(message *session.SystemMessage) bool {
 	return message.Sections != nil || message.ToolsAdded != nil || message.ToolsRemoved != nil
 }
 
-// estimateToolDefinitions charges ceil(JSON list bytes/3). Recorded tools
-// marshal with raw parameter JSON; the cfg.Tools baseline preserves null versus
-// [] for nil and empty slices. On marshal failure the tool cost is omitted and
-// the estimate is marked incomplete. Only the panel needs per-tool costs and
-// provenance. Schema bytes never leave the estimator.
-func estimateToolDefinitions(proj *session.Projection, replayed session.EffectiveSystem, fallback []provider.ToolDef, withDetails bool) toolDefinitionEstimate {
-	if projectionHasRecordedTools(proj) {
-		return estimateRecordedTools(proj, replayed.Tools, withDetails)
-	}
-	estimate := toolDefinitionEstimate{}
-	data, err := json.Marshal(fallback)
-	if err != nil {
-		estimate.incomplete = true
-		if withDetails {
-			estimate.items = namedToolCosts(fallback, nil)
-		}
-		return estimate
-	}
-	estimate.tokens = (len(data) + 2) / 3
-	if !withDetails {
-		return estimate
-	}
-	if len(fallback) == 0 {
-		estimate.overhead = estimate.tokens
-		return estimate
-	}
-	names := make([]string, len(fallback))
-	itemBytes := make([]int, len(fallback))
-	for i, tool := range fallback {
-		encoded, err := json.Marshal(tool)
-		if err != nil {
-			estimate.incomplete = true
-			estimate.tokens = 0
-			estimate.items = namedToolCosts(fallback, nil)
-			return estimate
-		}
-		names[i] = tool.Name
-		itemBytes[i] = len(encoded)
-	}
-	estimate.items, estimate.overhead = allocateToolCosts(names, itemBytes, estimate.tokens, nil)
-	return estimate
-}
-
-// toolWriter is the last declaration that added or removed a tool.
-type toolWriter struct {
-	entryID    string
-	checkpoint bool
-}
-
-// recordedToolWriters keeps the last writer for each tool name, including
-// removals. As in ReplaySystem, additions override removals in the same
-// declaration. Costs are attributed only for tools present in the replay.
-func recordedToolWriters(proj *session.Projection) map[string]toolWriter {
-	writers := map[string]toolWriter{}
-	for _, item := range projectedSystemOccurrences(proj) {
-		s := item.message
-		writer := toolWriter{entryID: item.entryID, checkpoint: item.checkpoint}
-		for _, removed := range s.ToolsRemoved {
-			if removed.Name != nil {
-				writers[*removed.Name] = writer
-			}
-		}
-		for _, tool := range s.ToolsAdded {
-			writers[tool.Name] = writer
-		}
-	}
-	return writers
-}
-
-func estimateRecordedTools(proj *session.Projection, tools []session.Tool, withDetails bool) toolDefinitionEstimate {
-	estimate := toolDefinitionEstimate{recorded: true}
-	encoded := make([]encodedTool, 0, len(tools))
-	for _, tool := range tools {
-		encoded = append(encoded, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Parameters})
-	}
-	data, err := json.Marshal(encoded)
-	if err != nil {
-		estimate.incomplete = true
-	} else {
-		estimate.tokens = (len(data) + 2) / 3
-	}
-	if !withDetails {
-		return estimate
-	}
-	writers := recordedToolWriters(proj)
-	if estimate.incomplete {
-		estimate.items = make([]ContextToolCost, 0, len(tools))
+func estimateToolDefinitions(recorded bool, tools []session.Tool, fallback []provider.ToolDef, writers map[string]contextOrigin, withDetails bool) toolDefinitionEstimate {
+	var definitions []encodedTool
+	if recorded {
+		definitions = make([]encodedTool, 0, len(tools))
 		for _, tool := range tools {
+			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Parameters})
+		}
+	} else if fallback != nil {
+		definitions = make([]encodedTool, 0, len(fallback))
+		for _, tool := range fallback {
+			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema})
+		}
+	}
+
+	estimate := toolDefinitionEstimate{recorded: recorded}
+	listBytes := len("[]")
+	if definitions == nil {
+		listBytes = len("null")
+	}
+	var costs []toolEncodingCost
+	if withDetails {
+		costs = make([]toolEncodingCost, 0, len(definitions))
+	}
+	for i, tool := range definitions {
+		var size int
+		if !estimate.incomplete {
+			// Marshal each tool once. Its encoded bytes, plus list delimiters,
+			// give the same size as marshaling the whole compact JSON list.
+			if tool.hasSchemaObject() {
+				if encoded, err := json.Marshal(tool); err == nil {
+					size = len(encoded)
+				}
+			}
+			if size == 0 {
+				estimate.incomplete = true
+			}
+			if i > 0 {
+				listBytes++ // comma between items
+			}
+			listBytes += size
+		}
+		if withDetails {
 			writer := writers[tool.Name]
-			estimate.items = append(estimate.items, ContextToolCost{Name: tool.Name, MCP: isMCPToolName(tool.Name), EntryID: writer.entryID, Checkpoint: writer.checkpoint})
+			costs = append(costs, toolEncodingCost{
+				item:  ContextToolCost{Name: tool.Name, MCP: isMCPToolName(tool.Name), EntryID: writer.entryID, Checkpoint: writer.checkpoint},
+				bytes: size,
+			})
 		}
-		sortContextToolCosts(estimate.items)
-		return estimate
 	}
-	if len(tools) == 0 {
-		estimate.overhead = estimate.tokens
-		return estimate
+	if !estimate.incomplete {
+		estimate.tokens = (listBytes + 2) / 3
 	}
-	names := make([]string, len(tools))
-	itemBytes := make([]int, len(tools))
-	for i, tool := range tools {
-		names[i] = tool.Name
-		item, err := json.Marshal(encoded[i])
-		if err != nil {
-			estimate.incomplete = true
-			estimate.tokens = 0
-			return estimate
-		}
-		itemBytes[i] = len(item)
+	if withDetails {
+		estimate.items, estimate.overhead = allocateToolCosts(costs, estimate.tokens, estimate.incomplete)
 	}
-	estimate.items, estimate.overhead = allocateToolCosts(names, itemBytes, estimate.tokens, writers)
 	return estimate
 }
 
-func namedToolCosts(tools []provider.ToolDef, writers map[string]toolWriter) []ContextToolCost {
-	items := make([]ContextToolCost, 0, len(tools))
-	for _, tool := range tools {
-		writer := writers[tool.Name]
-		items = append(items, ContextToolCost{Name: tool.Name, MCP: isMCPToolName(tool.Name), EntryID: writer.entryID, Checkpoint: writer.checkpoint})
+func (tool encodedTool) hasSchemaObject() bool {
+	switch schema := tool.Schema.(type) {
+	case json.RawMessage:
+		// Marshal checks the syntax; the opening brace rules out absent,
+		// null, and non-object values that Marshal would otherwise accept.
+		trimmed := bytes.TrimSpace(schema)
+		return len(trimmed) > 0 && trimmed[0] == '{'
+	case map[string]any:
+		return schema != nil
+	default:
+		return false
 	}
-	sortContextToolCosts(items)
-	return items
 }
 
-// allocateToolCosts assigns the marshaled JSON list bytes in name order: '['
-// to the first tool, a comma to each following tool, and ']' to the last. Each
-// item cost is the difference of successive ceiling-divided cumulative byte
-// totals, so item costs plus the reported overhead sum to the list total.
-func allocateToolCosts(names []string, itemBytes []int, totalTokens int, writers map[string]toolWriter) ([]ContextToolCost, int) {
-	if len(names) == 0 {
+type toolEncodingCost struct {
+	item  ContextToolCost
+	bytes int
+}
+
+// allocateToolCosts distributes JSON list bytes in name order. The first
+// item owns '[', following items own their leading comma, and the last owns
+// ']'. Differences of rounded cumulative costs add up to the list cost.
+func allocateToolCosts(costs []toolEncodingCost, totalTokens int, incomplete bool) ([]ContextToolCost, int) {
+	if len(costs) == 0 {
 		return nil, totalTokens
 	}
-	order := make([]int, len(names))
-	for i := range order {
-		order[i] = i
-	}
-	sort.SliceStable(order, func(i, j int) bool { return names[order[i]] < names[order[j]] })
-	items := make([]ContextToolCost, 0, len(order))
-	cumulativeBytes := 0
-	previousTokens := 0
-	allocated := 0
-	for position, index := range order {
-		if position == 0 {
-			cumulativeBytes++ // '[' belongs to the first tool
-		} else {
-			cumulativeBytes++ // ',' belongs to the following tool
+	sort.SliceStable(costs, func(i, j int) bool { return costs[i].item.Name < costs[j].item.Name })
+	items := make([]ContextToolCost, 0, len(costs))
+	cumulativeBytes, previousTokens := 0, 0
+	for i, cost := range costs {
+		if !incomplete {
+			cumulativeBytes += cost.bytes + 1 // opening bracket or comma
+			if i == len(costs)-1 {
+				cumulativeBytes++ // closing bracket
+			}
+			currentTokens := (cumulativeBytes + 2) / 3
+			cost.item.Tokens = currentTokens - previousTokens
+			previousTokens = currentTokens
 		}
-		cumulativeBytes += itemBytes[index]
-		if position == len(order)-1 {
-			cumulativeBytes++ // ']' belongs to the last tool
-		}
-		currentTokens := (cumulativeBytes + 2) / 3
-		tokens := currentTokens - previousTokens
-		previousTokens = currentTokens
-		allocated += tokens
-		writer := writers[names[index]]
-		items = append(items, ContextToolCost{Name: names[index], MCP: isMCPToolName(names[index]), Tokens: tokens, EntryID: writer.entryID, Checkpoint: writer.checkpoint})
+		items = append(items, cost.item)
 	}
 	sortContextToolCosts(items)
-	return items, totalTokens - allocated
+	return items, 0
 }
 
 func sortContextToolCosts(items []ContextToolCost) {
@@ -286,47 +228,28 @@ func sortContextToolCosts(items []ContextToolCost) {
 	})
 }
 
-// estimatedContextCore is one shared full-context measurement. Integer
-// callers use total; the panel also reads the prompt and tool parts.
-type estimatedContextCore struct {
-	replayed     session.EffectiveSystem
-	promptTokens int
-	tools        toolDefinitionEstimate
-	messages     int
-	total        int
-	incomplete   bool
-}
-
-func measureContext(proj *session.Projection, cfg Config, withToolDetails bool) estimatedContextCore {
-	if proj == nil {
-		proj = &session.Projection{}
-	}
-	replayed := session.ReplaySystem(proj.Flat)
-	prompt := promptTokens(replayed, cfg)
-	tools := estimateToolDefinitions(proj, replayed, cfg.Tools, withToolDetails)
-	messages := transformedMessageTokens(proj.Flat)
-	return estimatedContextCore{
-		replayed: replayed, promptTokens: prompt, tools: tools, messages: messages,
-		total: prompt + tools.tokens + messages, incomplete: tools.incomplete,
-	}
-}
-
 // EstimatedContext includes the effective system, recorded or baseline tool
 // definitions, and the request-transformed message estimate. It is never
 // labeled as provider-reported usage.
 func EstimatedContext(proj *session.Projection, cfg Config) int {
-	return measureContext(proj, cfg, false).total
+	var flat []session.AgentMessage
+	if proj != nil {
+		flat = proj.Flat
+	}
+	replayed := session.ReplaySystem(flat)
+	tools := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed.Tools, cfg.Tools, nil, false)
+	return promptTokens(replayed, cfg) + tools.tokens + transformedMessageTokens(flat)
 }
 
 // transformedMessageTokens estimates the request-visible messages: conversion
 // first, then the shared API transform once, skipping system messages.
 func transformedMessageTokens(flat []session.AgentMessage) int {
 	total := 0
-	for _, message := range session.TransformMessagesForAPI(session.ConvertToLLM(flat)) {
+	session.VisitMessagesForAPI(session.ConvertToLLM(flat), func(message session.AgentMessage, _ int) {
 		if message.Role != "system" {
 			total += messageTokens(message)
 		}
-	}
+	})
 	return total
 }
 
@@ -335,7 +258,7 @@ func anchorIndex(proj *session.Projection, usageEntryID string) int {
 		return -1
 	}
 	for i := len(proj.Entries) - 1; i >= 0; i-- {
-		if proj.Entries[i].ID() == usageEntryID {
+		if entry := proj.Entries[i]; entry != nil && entry.ID() == usageEntryID {
 			return i
 		}
 	}
@@ -357,16 +280,16 @@ func anchorTailTokens(proj *session.Projection, anchor int) int {
 	}
 	anchorAssistant := anchorAssistantMessage(proj.Messages[anchor])
 	total := 0
-	for _, message := range session.TransformMessagesForAPI(session.ConvertToLLM(combined)) {
+	session.VisitMessagesForAPI(session.ConvertToLLM(combined), func(message session.AgentMessage, _ int) {
 		if message.Role == "system" {
-			continue
+			return
 		}
 		if anchorAssistant != nil && message.Role == "assistant" && message.Assistant == anchorAssistant {
 			anchorAssistant = nil
-			continue
+			return
 		}
 		total += messageTokens(message)
-	}
+	})
 	return total
 }
 
@@ -388,16 +311,25 @@ func anchorAssistantMessage(messages []session.AgentMessage) *session.AssistantM
 // fallback applies. A nil projection keeps the provider value alone for the
 // metadata-only footer path that must not decode the session to draw.
 func ProjectedContextTokens(proj *session.Projection, cfg Config, usageTokens int, usageEntryID string, hasUsage bool) int {
-	if !hasUsage {
-		return EstimatedContext(proj, cfg)
-	}
-	if proj == nil || usageEntryID == "" {
-		return usageTokens
-	}
-	if anchor := anchorIndex(proj, usageEntryID); anchor >= 0 {
-		return usageTokens + anchorTailTokens(proj, anchor)
+	if tail, anchored := contextUsageTail(proj, usageEntryID, hasUsage); anchored {
+		return usageTokens + tail
 	}
 	return EstimatedContext(proj, cfg)
+}
+
+// contextUsageTail resolves the common accounting basis for the footer and
+// context panel. A metadata-only view has an anchor but no measured tail.
+func contextUsageTail(proj *session.Projection, usageEntryID string, hasUsage bool) (tail int, anchored bool) {
+	if !hasUsage {
+		return 0, false
+	}
+	if proj == nil || usageEntryID == "" {
+		return 0, true
+	}
+	if anchor := anchorIndex(proj, usageEntryID); anchor >= 0 {
+		return anchorTailTokens(proj, anchor), true
+	}
+	return 0, false
 }
 
 // FooterContext keeps the previous name for the terminal footer and bridge

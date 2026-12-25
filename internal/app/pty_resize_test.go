@@ -227,10 +227,14 @@ func TestActualAppPTYResize(t *testing.T) {
 					continue
 				}
 				stats := rows[statsIndex]
-				// The VT model trims trailing spaces. At tiny widths the caption
-				// can fill the wrap-safe row and leave no room for the model side,
-				// so a shorter stats row is valid as long as it never overflows.
-				if terminal.CellWidth(stats) > width-1 {
+				wrapSafe := width - 1
+				// The VT model trims trailing spaces. Accept a short row only
+				// when the tiny layout has no room for even a truncated model
+				// label after the complete caption and minimum two-cell gap.
+				statsWidth := terminal.CellWidth(stats)
+				captionOnly := height < 8 && stats == referenceText &&
+					statsWidth < wrapSafe && statsWidth+2 >= wrapSafe
+				if statsWidth != wrapSafe && !captionOnly {
 					continue
 				}
 				if index == 0 {
@@ -280,7 +284,6 @@ func TestActualAppPTYResize(t *testing.T) {
 					if strings.ContainsAny(stats, "[]") {
 						continue
 					}
-					wrapSafe := max(1, width-1)
 					if terminal.CellWidth(referenceText) <= wrapSafe {
 						if !strings.HasPrefix(stats, referenceText) {
 							continue
