@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/terminal"
@@ -11,25 +12,27 @@ import (
 
 type contextView struct {
 	breakdown     agent.ContextBreakdownResult
+	body          []rune
+	width         int
 	rows          []string
 	offset, limit int
 }
 
 func newContextView(b agent.ContextBreakdownResult) *contextView {
 	v := &contextView{breakdown: b}
-	v.rows = append(v.rows, v.headlineLabel(), v.autoLabel())
+	lines := []string{v.headlineLabel(), v.autoLabel()}
 	if b.ThresholdExceeded {
-		v.rows = append(v.rows, "Native auto-compaction threshold exceeded")
+		lines = append(lines, "Native auto-compaction threshold exceeded")
 	}
-	v.rows = append(v.rows, v.basisLabel(), fmt.Sprintf("Composition total %d (estimated) · delta %s vs headline", b.CompositionTotal, signedInt(b.CompositionDelta)))
+	lines = append(lines, v.basisLabel(), fmt.Sprintf("Composition total %d (estimated) · delta %s vs headline", b.CompositionTotal, signedInt(b.CompositionDelta)))
 	for _, item := range b.Categories {
-		v.rows = append(v.rows, contextCategoryRow(item.Category, item.Tokens, b.CompositionTotal))
+		lines = append(lines, contextCategoryRow(item.Category, item.Tokens, b.CompositionTotal))
 	}
 	toolBasis := "Tool basis: " + string(b.ToolSource)
 	if b.Incomplete {
 		toolBasis += " · estimate incomplete"
 	}
-	v.rows = append(v.rows, toolBasis)
+	v.body = []rune(strings.Join(append(lines, toolBasis), "\n"))
 	return v
 }
 
@@ -114,6 +117,11 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 	}
 	if budget > 2 {
 		v.limit--
+	}
+	// Scroll physical rows so narrow terminals can reach every value and warning.
+	if width != v.width {
+		v.width = width
+		v.rows = terminal.LayoutDraft(v.body, 0, width).Rows
 	}
 	v.scroll(0)
 	for _, row := range v.rows[v.offset:min(len(v.rows), v.offset+v.limit)] {

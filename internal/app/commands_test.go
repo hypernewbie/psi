@@ -28,6 +28,35 @@ func TestCommandMetadataDescribesAuthenticationCommands(t *testing.T) {
 	}
 }
 
+func TestContextOverviewDuringBlockedRequest(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	prov := &blockingBumpProvider{entered: make(chan struct{}), release: make(chan struct{})}
+	settlement := &settleNotifyProvider{Provider: prov, notified: make(chan struct{}, 1)}
+	r.prov = settlement
+	_, out, send, finish := startBumpREPL(t, r)
+	defer prov.freeRun()
+	send("hello\r")
+	waitShellSignal(t, prov.entered, "provider request")
+	leaf := r.store.LeafID()
+	send("/context\r")
+	waitBumpOutput(t, out, "Composition total")
+	// Ctrl+C must close the panel, not cancel the outstanding request.
+	send("\x03/hotkeys\r")
+	waitBumpOutput(t, out, "Keys (fixed")
+	if r.store.LeafID() != leaf {
+		t.Fatal("opening and closing /context changed the active session")
+	}
+	prov.freeRun()
+	waitBumpSettlement(t, settlement.notified)
+	waitBumpOutput(t, out, "ANSWER")
+	send("/quit\r")
+	finish()
+	if prov.CallCount() != 1 || userMessages(r.store) != 1 {
+		t.Fatal("/context submitted another request or user message")
+	}
+}
+
 // The command table mirrors Pi's BUILTIN_SLASH_COMMANDS. Unknown commands
 // remain ordinary prompt text.
 func TestCommandTable(t *testing.T) {
@@ -36,11 +65,6 @@ func TestCommandTable(t *testing.T) {
 		if _, ok := terminal.ParseCommand("/" + c); !ok {
 			t.Errorf("parser rejects /%s", c)
 		}
-	}
-	// /context takes no argument: the deep view uses the panel's cursor keys,
-	// so a spelling with text stays ordinary prompt text.
-	if cmd, ok := terminal.ParseCommand("/context"); !ok || cmd.Name != "context" || cmd.Arg != "" {
-		t.Errorf("/context parse = %+v/%t", cmd, ok)
 	}
 	if _, ok := terminal.ParseCommand("/context all"); ok {
 		t.Error("/context all must remain ordinary prompt text")

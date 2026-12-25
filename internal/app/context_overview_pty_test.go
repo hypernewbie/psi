@@ -42,8 +42,17 @@ func TestContextOverviewBinary(t *testing.T) {
 	q.waitScreen("Headline 13")
 	q.write("\x1b[6~")
 	q.waitScreen("Native auto-compaction:")
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 40, Cols: 40}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(40, 40)
+	q.waitScreenMatch("narrow context warning", func(screen string) bool {
+		return strings.Contains(screen, "Tool basis: recorded declarations") && strings.Contains(screen, "estimate incomplete")
+	})
 	q.write("\x1b")
-	q.waitScreenMatch("panel closed", func(screen string) bool { return !strings.Contains(screen, "Native auto-compaction:") })
+	q.waitScreenMatch("panel closed", func(screen string) bool {
+		return !strings.Contains(screen, "estimate incomplete") && semanticEditorReady(q.screen)
+	})
 	q.write("/quit\r")
 	q.finish()
 }
