@@ -399,8 +399,9 @@ Session storage (Unix): new directories and missing parents use mode 0700. Exist
 Positional messages are sent in order after the terminal starts. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
-During a run, /session, /hotkeys, /name, /dequeue, and /usage work without cancelling it. /dequeue returns the queued messages to the editor. Unknown slash text queues like ordinary input. See --docs keyboard for command and queue behavior.
+During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue returns the queued messages to the editor. Unknown slash text queues like ordinary input. See --docs keyboard for command and queue behavior.
 Interactive /usage [provider] checks the active or named direct Z.AI or DeepSeek account. Accounts appears below the detail: Up/Down highlights, Enter loads, Page Up/Page Down scrolls the detail, and Esc closes the panel. The active model does not change.
+Interactive /context opens a local read-only snapshot of the context: headline and basis, estimated token costs by category, and native auto-compaction reserve, threshold, and room. Up/Down and Page Up/Page Down scroll; Esc closes the panel. It sends no provider request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
 The optional powershell tool is off by default and available on Windows only; enable it with --tools or defaultTools (for example ["-bash", "+powershell"]).
@@ -720,6 +721,9 @@ type runtime struct {
 	usagePanel     *usageView
 	usagePlanCheck func(context.Context, string, string, time.Time) provider.QuotaUsageResult
 	usageDiscover  func(context.Context, []usageCapture) ([]string, usageReason)
+	// contextPanel is the read-only context breakdown drawn in the editor
+	// region. It never writes to the transcript or model context.
+	contextPanel *contextView
 	// quota is REPL-owned quota state. It is nil outside an active REPL.
 	quota *quotaOwner
 	// quotaInstall records the inference client that configure installed so
@@ -1866,6 +1870,9 @@ func (r *runtime) refreshPickerRows(console *terminal.Console) {
 	} else if r.usagePanel != nil {
 		width, rows := console.PickerSize()
 		console.SetPickerChoiceRows(r.usagePanel.view(width, max(1, rows), r.footerSnapshot.NoColor, r.footerSnapshot.Theme))
+	} else if r.contextPanel != nil {
+		width, rows := console.PickerSize()
+		console.SetPickerChoiceRows(r.contextPanel.view(width, max(1, rows), r.footerSnapshot.NoColor, r.footerSnapshot.Theme))
 	} else if r.settingsPicker != nil {
 		width, rows := console.PickerSize()
 		console.SetPickerRows(r.settingsPicker.Rows(width, rows, r.footerSnapshot.NoColor, r.footerSnapshot.Theme))
@@ -3309,6 +3316,29 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 	}
 	defer retireUsage()
+	retireContext := func() {
+		r.contextPanel = nil
+	}
+	defer retireContext()
+	// openContext consumes a bare /context locally. The configuration is
+	// captured once on the REPL thread; the snapshot is measured after the
+	// store lock is released and never calls DynamicConfig.
+	openContext := func() {
+		if suspendPending || exiting {
+			return
+		}
+		cfg := r.cfg
+		snapshot, err := r.store.ContextSnapshot()
+		if err != nil {
+			retireContext()
+			notice(terminal.NoticeError, "Context unavailable: cannot read the active session path.")
+			r.draw(console)
+			return
+		}
+		breakdown := agent.ContextBreakdown(snapshot, cfg)
+		r.contextPanel = newContextView(breakdown)
+		r.draw(console)
+	}
 	startUsage := func(arg string, fromPicker bool) {
 		// The settling run can still take input after a suspend or shutdown
 		// request, but the usage worker has already been retired.
@@ -3434,6 +3464,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		quota.pauseAccount()
 		stopQuotaTimer()
 		retireUsage()
+		retireContext()
 		if err := r.lifecycle.Suspend(); err != nil {
 			return err
 		}
@@ -3486,6 +3517,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		released = true
 		suspendPending = false
 		retireUsage()
+		retireContext()
 		frameTimer.Stop()
 		resizeTimer.Stop()
 		frameTick, resizeTimeout, themeChanges = nil, nil, nil
@@ -3539,6 +3571,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if exiting {
 			stopQuotaTimer()
 			retireUsage()
+			retireContext()
 		} else {
 			quota.pump(r)
 			armQuotaTimer()
@@ -3629,10 +3662,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if operationActive() {
 					suspendPending = true
 					retireUsage()
+					retireContext()
 					cancelAll()
 				} else if login != nil {
 					suspendPending = true
 					retireUsage()
+					retireContext()
 					cancelLogin()
 				} else if err := suspend(); err != nil {
 					return err
@@ -4207,6 +4242,42 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				continue
 			}
+			if r.contextPanel != nil {
+				// The panel owns its keys and never submits, queues, or steers.
+				// Ctrl+Z falls through to the shared suspend path.
+				if input.Paste || input.PasteStart || input.PasteEnd {
+					continue
+				}
+				switch string(input.Key) {
+				case "\x1b", "\x03", "\x04":
+					retireContext()
+					console.RefreshCompletion()
+					r.draw(console)
+					continue
+				case "\x1b[A", "\x1bOA":
+					r.contextPanel.scroll(-1)
+					r.draw(console)
+					continue
+				case "\x1b[B", "\x1bOB":
+					r.contextPanel.scroll(1)
+					r.draw(console)
+					continue
+				case "\x1b[5~":
+					r.contextPanel.page(-1)
+					r.draw(console)
+					continue
+				case "\x1b[6~":
+					r.contextPanel.page(1)
+					r.draw(console)
+					continue
+				}
+				if len(input.Key) != 1 || input.Key[0] != 26 {
+					continue
+				}
+				retireContext()
+				console.RefreshCompletion()
+				r.draw(console)
+			}
 			if r.usagePanel != nil {
 				// The panel owns navigation and never submits, queues, or
 				// steers. Ctrl+Z falls through to the shared suspend path.
@@ -4252,6 +4323,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if operationActive() {
 					suspendPending = true
 					retireUsage()
+					retireContext()
 					cancelAll()
 				} else if err := suspend(); err != nil {
 					return err
@@ -4625,6 +4697,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 				continue
 			}
 			trimmed := strings.TrimSpace(text)
+			if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "context" {
+				openContext()
+				continue
+			}
 			if r.shellActive && strings.HasPrefix(trimmed, "/") {
 				cmd, known := terminal.ParseCommand(text)
 				if known {

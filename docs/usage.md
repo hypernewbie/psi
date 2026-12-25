@@ -44,6 +44,24 @@ width-adaptive bar can sit between them.
 - Sizing uses only the terminal width. psi does not request provider data to
   draw the bar.
 
+## Inspect context usage
+
+Enter `/context` for a local, read-only snapshot. The headline matches the
+footer and compaction estimate. Category counts are local estimates, not exact
+tokenization. The panel shows whether tool definitions come from recorded
+declarations or current configuration. An invalid or missing schema omits the
+tool definition cost and marks the estimate incomplete.
+
+The panel shows native auto-compaction reserve, threshold, and room when the
+window is known and auto-compaction is enabled. Up/Down and Page Up/Page Down
+scroll. Esc, Ctrl+C, or Ctrl+D closes only the panel. Close and reopen to
+refresh. The command takes no argument; `/context all` stays ordinary prompt
+text. If the active path cannot be read, psi shows a local notice.
+
+`/context` sends no provider request, writes no session entry, and does not
+interrupt an active run or shell command. It is available only in the
+interactive editor.
+
 ## Check provider usage
 
 Enter `/usage` to load the active provider's detail. **Accounts** appears below

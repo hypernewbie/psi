@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf16"
 
+	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 )
 
@@ -33,16 +36,189 @@ func (e Estimator) Estimate(proj *session.Projection, systemLen, toolCount int) 
 	return total, true
 }
 
-// EstimatedContext includes the effective system, actual tool schemas, and
-// selected message content. It is never labeled as provider-reported usage.
-func EstimatedContext(proj *session.Projection, cfg Config) int {
-	n, _ := (Estimator{}).Estimate(proj, 0, 0)
-	if session.ReplaySystem(proj.Flat).Content == "" {
-		n += (len(cfg.System) + 2) / 3
+// encodedTool matches provider.ToolDef's JSON field order (Name, Description,
+// Schema) while keeping recorded parameter JSON raw.
+type encodedTool struct {
+	Name        string
+	Description string
+	Schema      any // json.RawMessage for recorded tools, map[string]any for baseline tools
+}
+
+// messageParts is the additive split of messageTokens. Every field is UTF-8
+// byte arithmetic with integer division; the fields sum to messageTokens for
+// the same message. Images are separated so categories never double-count
+// them, and the fixed per-message or per-block overhead stays with its owner.
+type messageParts struct {
+	system            int
+	userText          int
+	assistantText     int
+	assistantThinking int
+	toolArguments     int
+	toolResultText    int
+	images            int
+}
+
+func (p messageParts) total() int {
+	return p.system + p.userText + p.assistantText + p.assistantThinking + p.toolArguments + p.toolResultText + p.images
+}
+
+// promptTokens counts the effective replay content at floor(bytes/3), or the
+// current configuration's rendered baseline at ceil(bytes/3) when the
+// projection carries no recorded prompt content.
+func promptTokens(replayed session.EffectiveSystem, cfg Config) int {
+	if replayed.Content != "" {
+		return len(replayed.Content) / 3
 	}
-	encoded, _ := json.Marshal(cfg.Tools)
-	n += (len(encoded) + 2) / 3
-	return n
+	return (len(cfg.System) + 2) / 3
+}
+
+// projectionHasRecordedTools reports whether any projected system message
+// establishes the effective tool set. A compaction checkpoint or a declaration
+// with sections, tool additions, or tool removals counts; legacy plain text
+// alone does not.
+func projectionHasRecordedTools(proj *session.Projection) bool {
+	if proj == nil {
+		return false
+	}
+	if len(proj.Entries) == len(proj.Messages) && len(proj.Entries) > 0 {
+		for i, messages := range proj.Messages {
+			checkpoint := proj.Entries[i] != nil && proj.Entries[i].Kind == "compaction"
+			for _, message := range messages {
+				if message.Role != "system" || message.System == nil {
+					continue
+				}
+				if checkpoint || systemEstablishesRecordedTools(message.System) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// Flat-only projections carry no entry pairing; inspect message markers.
+	for _, message := range proj.Flat {
+		if message.Role == "system" && message.System != nil && systemEstablishesRecordedTools(message.System) {
+			return true
+		}
+	}
+	return false
+}
+
+func systemEstablishesRecordedTools(message *session.SystemMessage) bool {
+	return message.Sections != nil || message.ToolsAdded != nil || message.ToolsRemoved != nil
+}
+
+func estimateToolDefinitions(recorded bool, tools []session.Tool, fallback []provider.ToolDef) (tokens int, incomplete bool) {
+	var definitions []encodedTool
+	if recorded {
+		definitions = make([]encodedTool, 0, len(tools))
+		for _, tool := range tools {
+			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Parameters})
+		}
+	} else if fallback != nil {
+		definitions = make([]encodedTool, 0, len(fallback))
+		for _, tool := range fallback {
+			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema})
+		}
+	}
+
+	for _, tool := range definitions {
+		if !tool.hasSchemaObject() {
+			return 0, true
+		}
+	}
+	encoded, err := json.Marshal(definitions)
+	if err != nil {
+		return 0, true
+	}
+	return (len(encoded) + 2) / 3, false
+}
+
+func (tool encodedTool) hasSchemaObject() bool {
+	switch schema := tool.Schema.(type) {
+	case json.RawMessage:
+		// Marshal checks the syntax; the opening brace rules out absent,
+		// null, and non-object values that Marshal would otherwise accept.
+		trimmed := bytes.TrimSpace(schema)
+		return len(trimmed) > 0 && trimmed[0] == '{'
+	case map[string]any:
+		return schema != nil
+	default:
+		return false
+	}
+}
+
+// EstimatedContext includes the effective system, recorded or baseline tool
+// definitions, and the request-transformed message estimate. It is never
+// labeled as provider-reported usage.
+func EstimatedContext(proj *session.Projection, cfg Config) int {
+	var flat []session.AgentMessage
+	if proj != nil {
+		flat = proj.Flat
+	}
+	replayed := session.ReplaySystem(flat)
+	tools, _ := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed.Tools, cfg.Tools)
+	return promptTokens(replayed, cfg) + tools + transformedMessageTokens(flat)
+}
+
+// transformedMessageTokens estimates the request-visible messages: conversion
+// first, then the shared API transform once, skipping system messages.
+func transformedMessageTokens(flat []session.AgentMessage) int {
+	total := 0
+	session.VisitMessagesForAPI(session.ConvertToLLM(flat), func(message session.AgentMessage, _ int) {
+		if message.Role != "system" {
+			total += messageTokens(message)
+		}
+	})
+	return total
+}
+
+func anchorIndex(proj *session.Projection, usageEntryID string) int {
+	if proj == nil || usageEntryID == "" {
+		return -1
+	}
+	for i := len(proj.Entries) - 1; i >= 0; i-- {
+		if entry := proj.Entries[i]; entry != nil && entry.ID() == usageEntryID {
+			return i
+		}
+	}
+	return -1
+}
+
+// anchorTailTokens estimates what the next request adds after the
+// provider-reported anchor. The anchor assistant and tail are converted and
+// transformed together so missing tool results for the anchor become
+// synthetic error results; the anchor assistant's own cost and all system
+// messages are skipped.
+func anchorTailTokens(proj *session.Projection, anchor int) int {
+	if proj == nil || anchor < 0 || anchor >= len(proj.Messages) {
+		return 0
+	}
+	var combined []session.AgentMessage
+	for _, messages := range proj.Messages[anchor:] {
+		combined = append(combined, messages...)
+	}
+	anchorAssistant := anchorAssistantMessage(proj.Messages[anchor])
+	total := 0
+	session.VisitMessagesForAPI(session.ConvertToLLM(combined), func(message session.AgentMessage, _ int) {
+		if message.Role == "system" {
+			return
+		}
+		if anchorAssistant != nil && message.Role == "assistant" && message.Assistant == anchorAssistant {
+			anchorAssistant = nil
+			return
+		}
+		total += messageTokens(message)
+	})
+	return total
+}
+
+func anchorAssistantMessage(messages []session.AgentMessage) *session.AssistantMessage {
+	for _, message := range messages {
+		if message.Role == "assistant" && message.Assistant != nil {
+			return message.Assistant
+		}
+	}
+	return nil
 }
 
 // ProjectedContextTokens mirrors Pi's estimateProjectedContextTokens: the newest
@@ -54,28 +230,34 @@ func EstimatedContext(proj *session.Projection, cfg Config) int {
 // fallback applies. A nil projection keeps the provider value alone for the
 // metadata-only footer path that must not decode the session to draw.
 func ProjectedContextTokens(proj *session.Projection, cfg Config, usageTokens int, usageEntryID string, hasUsage bool) int {
-	if !hasUsage {
-		return EstimatedContext(proj, cfg)
-	}
-	if proj == nil || usageEntryID == "" {
-		return usageTokens
-	}
-	for i := len(proj.Entries) - 1; i >= 0; i-- {
-		if proj.Entries[i].ID() != usageEntryID {
-			continue
-		}
-		var trailing []session.AgentMessage
-		for _, msgs := range proj.Messages[i+1:] {
-			trailing = append(trailing, msgs...)
-		}
-		for _, m := range session.ConvertToLLM(trailing) {
-			if m.Role != "system" {
-				usageTokens += messageTokens(m)
-			}
-		}
-		return usageTokens
+	if tail, anchored := contextUsageTail(proj, usageEntryID, hasUsage); anchored {
+		return addContextTail(usageTokens, tail)
 	}
 	return EstimatedContext(proj, cfg)
+}
+
+// addContextTail caps the estimate so unusually large provider usage plus
+// trailing messages cannot wrap to a small or negative context size.
+func addContextTail(usage, tail int) int {
+	if usage > math.MaxInt-tail {
+		return math.MaxInt
+	}
+	return usage + tail
+}
+
+// contextUsageTail resolves the common accounting basis for the footer and
+// context panel. A metadata-only view has an anchor but no measured tail.
+func contextUsageTail(proj *session.Projection, usageEntryID string, hasUsage bool) (tail int, anchored bool) {
+	if !hasUsage {
+		return 0, false
+	}
+	if proj == nil || usageEntryID == "" {
+		return 0, true
+	}
+	if anchor := anchorIndex(proj, usageEntryID); anchor >= 0 {
+		return anchorTailTokens(proj, anchor), true
+	}
+	return 0, false
 }
 
 // FooterContext keeps the previous name for the terminal footer and bridge
@@ -86,15 +268,22 @@ func FooterContext(proj *session.Projection, cfg Config, usageTokens int, usageE
 }
 
 func messageTokens(m session.AgentMessage) int {
-	n := 0
+	return messagePartsFor(m).total()
+}
+
+// messagePartsFor splits one message into additive token parts with UTF-8
+// byte arithmetic and integer division. The parts always sum to the message's
+// total estimate.
+func messagePartsFor(m session.AgentMessage) messageParts {
+	var parts messageParts
 	switch m.Role {
 	case "system":
 		if m.System != nil {
-			n += contentLen(m.System.Content)/4 + 50
+			parts.system = contentLen(m.System.Content)/4 + 50
 		}
 	case "user":
 		if m.User != nil {
-			n += userLen(m.User)/4 + 10
+			parts.userText, parts.images = userTextAndImages(m.User)
 		}
 	case "assistant":
 		if m.Assistant != nil {
@@ -102,17 +291,17 @@ func messageTokens(m session.AgentMessage) int {
 				switch b.Type {
 				case "text":
 					if b.Text != nil {
-						n += len(b.Text.Text)/4 + 5
+						parts.assistantText += len(b.Text.Text)/4 + 5
 					}
 				case "thinking":
-					// Exclude opaque reasoning from the estimate budget? No:
-					// reasoning still occupies context for replay. Count it.
+					// Reasoning occupies replay context through its text and
+					// opaque signature, so both are counted here.
 					if b.Thinking != nil {
-						n += (len(b.Thinking.Thinking)+lenString(b.Thinking.ThinkingSignature))/4 + 5
+						parts.assistantThinking += (len(b.Thinking.Thinking)+lenString(b.Thinking.ThinkingSignature))/4 + 5
 					}
 				case "toolCall":
 					if b.Call != nil {
-						n += len(fmt.Sprint(b.Call.Arguments))/4 + 20
+						parts.toolArguments += len(fmt.Sprint(b.Call.Arguments))/4 + 20
 					}
 				}
 			}
@@ -121,15 +310,37 @@ func messageTokens(m session.AgentMessage) int {
 		if m.ToolResult != nil {
 			for _, b := range m.ToolResult.Content {
 				if b.Text != nil {
-					n += len(b.Text.Text)/4 + 5
+					parts.toolResultText += len(b.Text.Text)/4 + 5
 				}
 				if b.Image != nil {
-					n += 6000 // conservative image cost
+					parts.images += 6000 // conservative image cost
 				}
 			}
 		}
 	}
-	return n
+	return parts
+}
+
+// userTextAndImages counts UTF-8 text bytes and image blocks for one user
+// message. Combined text divides by four once with the fixed +10 message
+// overhead; each image is 6,000 tokens. Invalid block content keeps the old
+// raw-bytes fallback.
+func userTextAndImages(u *session.UserMessage) (textTokens, imageTokens int) {
+	blocks, err := session.UserBlocks(u.Content)
+	if err != nil {
+		return len(u.Raw)/4 + 10, 0
+	}
+	textBytes := 0
+	images := 0
+	for _, b := range blocks {
+		if b.Text != nil {
+			textBytes += len(b.Text.Text)
+		}
+		if b.Image != nil {
+			images++
+		}
+	}
+	return textBytes/4 + 10, images * 6000
 }
 
 func contentLen(v any) int {
@@ -151,23 +362,6 @@ func lenString(s *string) int {
 		return 0
 	}
 	return len(*s)
-}
-
-func userLen(u *session.UserMessage) int {
-	blocks, err := session.UserBlocks(u.Content)
-	if err != nil {
-		return len(u.Raw)
-	}
-	n := 0
-	for _, b := range blocks {
-		if b.Text != nil {
-			n += len(b.Text.Text)
-		}
-		if b.Image != nil {
-			n += 24000
-		}
-	}
-	return n
 }
 
 // CompactionDisposition distinguishes legitimate no-work cases from failures.

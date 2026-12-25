@@ -7,31 +7,42 @@ import "time"
 // the result is never written to the session and the tool is never rerun.
 func TransformMessagesForAPI(messages []AgentMessage) []AgentMessage {
 	out := make([]AgentMessage, 0, len(messages))
+	VisitMessagesForAPI(messages, func(message AgentMessage, _ int) {
+		out = append(out, message)
+	})
+	return out
+}
+
+// VisitMessagesForAPI emits messages in request order. The source is the
+// input index, or -1 for a synthetic tool result with no input message.
+func VisitMessagesForAPI(messages []AgentMessage, visit func(message AgentMessage, source int)) {
 	var pending []ToolCall
 	results := map[string]bool{}
-	var heldSystem []AgentMessage
+	var heldSystem []int
 
 	closePending := func() {
 		for _, call := range pending {
 			if results[call.ID] {
 				continue
 			}
-			out = append(out, AgentMessage{Role: "toolResult", ToolResult: &ToolResultMessage{
+			visit(AgentMessage{Role: "toolResult", ToolResult: &ToolResultMessage{
 				Role:       "toolResult",
 				ToolCallID: call.ID,
 				ToolName:   call.Name,
 				Content:    []UserContentBlock{{Type: "text", Text: &TextContent{Type: "text", Text: "No result provided"}}},
 				IsError:    true,
 				Timestamp:  time.Now().UnixMilli(),
-			}})
+			}}, -1)
 		}
 		pending = nil
 		results = map[string]bool{}
-		out = append(out, heldSystem...)
+		for _, source := range heldSystem {
+			visit(messages[source], source)
+		}
 		heldSystem = nil
 	}
 
-	for _, message := range messages {
+	for source, message := range messages {
 		switch message.Role {
 		case "assistant":
 			closePending()
@@ -43,25 +54,19 @@ func TransformMessagesForAPI(messages []AgentMessage) []AgentMessage {
 					pending = append(pending, *block.Call)
 				}
 			}
-			out = append(out, message)
 		case "toolResult":
 			if message.ToolResult != nil {
 				results[message.ToolResult.ToolCallID] = true
 			}
-			out = append(out, message)
 		case "system":
 			if len(pending) > 0 {
-				heldSystem = append(heldSystem, message)
-			} else {
-				out = append(out, message)
+				heldSystem = append(heldSystem, source)
+				continue
 			}
 		case "user":
 			closePending()
-			out = append(out, message)
-		default:
-			out = append(out, message)
 		}
+		visit(message, source)
 	}
 	closePending()
-	return out
 }
