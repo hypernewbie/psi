@@ -12,26 +12,29 @@ import (
 
 type contextView struct {
 	breakdown     agent.ContextBreakdownResult
-	body          []rune
 	width         int
 	rows          []string
 	offset, limit int
 }
 
 func newContextView(b agent.ContextBreakdownResult) *contextView {
-	v := &contextView{breakdown: b}
+	return &contextView{breakdown: b}
+}
+
+func (v *contextView) layoutRows(width int) []string {
+	b := v.breakdown
 	lines := []string{v.headlineLabel(), v.autoLabel()}
 	if b.ThresholdExceeded {
 		lines = append(lines, "Native auto-compaction threshold exceeded")
 	}
 	lines = append(lines, v.basisLabel(), fmt.Sprintf("Composition total %d (estimated) · delta %s vs headline", b.CompositionTotal, signedInt(b.CompositionDelta)))
-	lines = append(lines, contextCategoryTable(b.Categories, b.CompositionTotal)...)
+	lines = append(lines, contextCategoryTable(b.Categories, b.CompositionTotal, width-1)...)
 	toolBasis := "Tool basis: " + string(b.ToolSource)
 	if b.Incomplete {
 		toolBasis += " · estimate incomplete"
 	}
-	v.body = []rune(strings.Join(append(lines, toolBasis), "\n"))
-	return v
+	body := strings.Join(append(lines, toolBasis), "\n")
+	return terminal.LayoutDraft([]rune(body), 0, width).Rows
 }
 
 func (v *contextView) headlineLabel() string {
@@ -67,7 +70,7 @@ func (v *contextView) basisLabel() string {
 	return "Basis: estimated (no usable provider usage)"
 }
 
-func contextCategoryTable(categories []agent.ContextCategoryCost, total int) []string {
+func contextCategoryTable(categories []agent.ContextCategoryCost, total, availableCells int) []string {
 	type row struct {
 		label, share string
 		tokens       int
@@ -80,6 +83,10 @@ func contextCategoryTable(categories []agent.ContextCategoryCost, total int) []s
 		share := ""
 		if total > 0 {
 			share = fmt.Sprintf("%.1f%%", 100*float64(item.Tokens)/float64(total))
+			if share == "0.0%" {
+				// Keep nonzero costs without presenting them as zero.
+				share = "<0.1%"
+			}
 		}
 		rows = append(rows, row{label: string(item.Category), tokens: item.Tokens, share: share})
 	}
@@ -93,7 +100,19 @@ func contextCategoryTable(categories []agent.ContextCategoryCost, total int) []s
 		shareWidth = max(shareWidth, len(row.share))
 	}
 	header := fmt.Sprintf("%-*s  %*s  %*s", labelWidth, "Category", tokenWidth, "Tokens", shareWidth, "Share")
-	lines := []string{header, strings.Repeat("─", len(header))}
+	if terminal.CellWidth(header) > availableCells {
+		// Let text wrap, not column padding. Each value carries its unit.
+		var lines []string
+		for _, row := range rows {
+			values := fmt.Sprintf("  %d tokens", row.tokens)
+			if row.share != "" {
+				values += " · " + row.share
+			}
+			lines = append(lines, row.label, values)
+		}
+		return lines
+	}
+	lines := []string{header, strings.Repeat("─", terminal.CellWidth(header))}
 	for _, row := range rows {
 		lines = append(lines, fmt.Sprintf("%-*s  %*d  %*s", labelWidth, row.label, tokenWidth, row.tokens, shareWidth, row.share))
 	}
@@ -142,9 +161,9 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 		v.limit--
 	}
 	// Scroll physical rows so narrow terminals can reach every value and warning.
-	if width != v.width {
+	if width != v.width || v.rows == nil {
 		v.width = width
-		v.rows = terminal.LayoutDraft(v.body, 0, width).Rows
+		v.rows = v.layoutRows(width)
 	}
 	v.scroll(0)
 	for _, row := range v.rows[v.offset:min(len(v.rows), v.offset+v.limit)] {

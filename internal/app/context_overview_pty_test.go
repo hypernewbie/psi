@@ -33,15 +33,16 @@ func TestContextOverviewBinary(t *testing.T) {
 	q.write("/context\r")
 	q.waitScreenMatch("local context estimates", func(screen string) bool {
 		return strings.Contains(screen, "Headline 13") && strings.Contains(screen, "Composition total 13") &&
-			strings.Contains(screen, "Category") && strings.Contains(screen, "Share") &&
-			!strings.Contains(screen, "Assistant text") &&
+			strings.Contains(screen, "Category       Tokens  Share") &&
 			strings.Contains(screen, "estimate incomplete")
 	})
 	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 6, Cols: 80}); err != nil {
 		t.Fatal(err)
 	}
 	q.screen.Resize(80, 6)
-	q.waitScreen("Headline 13")
+	q.waitScreenMatch("only the headline at one body row", func(screen string) bool {
+		return strings.Contains(screen, "Headline 13") && !strings.Contains(screen, "Native auto-compaction:")
+	})
 	q.write("\x1b[6~")
 	q.waitScreen("Native auto-compaction:")
 	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 40, Cols: 40}); err != nil {
@@ -51,9 +52,14 @@ func TestContextOverviewBinary(t *testing.T) {
 	q.waitScreenMatch("narrow context warning", func(screen string) bool {
 		return strings.Contains(screen, "Tool basis: recorded declarations") && strings.Contains(screen, "estimate incomplete")
 	})
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 40, Cols: 28}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(28, 40)
+	q.waitScreen("11 tokens · 84.6%")
 	q.write("\x1b")
 	q.waitScreenMatch("panel closed", func(screen string) bool {
-		return !strings.Contains(screen, "estimate incomplete") && semanticEditorReady(q.screen)
+		return !strings.Contains(screen, "11 tokens · 84.6%") && semanticEditorReady(q.screen)
 	})
 	q.write("/quit\r")
 	q.finish()

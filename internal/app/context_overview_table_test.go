@@ -34,4 +34,27 @@ func TestContextOverviewTableOmitsZeroCategories(t *testing.T) {
 			t.Errorf("zero-token category %q is visible:\n%s", hidden, screen)
 		}
 	}
+
+	// The 28-cell table cannot fit when the final cell is reserved against
+	// terminal autowrap. Keep values together rather than wrapping padding.
+	narrow := strings.Join(view.view(28, 40, true, nil), "\n")
+	for _, want := range []string{"System prompt\n  2 tokens · 15.4%", "User messages\n  11 tokens · 84.6%"} {
+		if !strings.Contains(narrow, want) {
+			t.Errorf("narrow layout is missing %q:\n%s", want, narrow)
+		}
+	}
+}
+
+func TestContextOverviewShowsTinyNonzeroShare(t *testing.T) {
+	view := newContextView(agent.ContextBreakdownResult{
+		Categories: []agent.ContextCategoryCost{
+			{Category: agent.ContextCategorySystemPrompt, Tokens: 1},
+			{Category: agent.ContextCategoryUserMessages, Tokens: 9999},
+		},
+		CompositionTotal: 10_000,
+	})
+	screen := strings.Join(view.view(80, 40, true, nil), "\n")
+	if !strings.Contains(strings.Join(strings.Fields(screen), " "), "System prompt 1 <0.1%") {
+		t.Fatalf("one token must not be omitted or displayed as 0%%:\n%s", screen)
+	}
 }
