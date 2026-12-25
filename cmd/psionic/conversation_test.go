@@ -16,14 +16,27 @@ import (
 )
 
 type recordingTransport struct {
-	mu      sync.Mutex
-	sent    []string
-	history []historyMessage
-	typing  []string
+	mu        sync.Mutex
+	sent      []string
+	history   []historyMessage
+	reference *historyMessage
+	roles     map[string][]string
+	typing    []string
 }
 
 func (r *recordingTransport) readMessages(context.Context, string, int, string, string) ([]historyMessage, error) {
 	return r.history, nil
+}
+
+func (r *recordingTransport) contextRoles(_ context.Context, _ string, userID string) []string {
+	return append([]string(nil), r.roles[userID]...)
+}
+
+func (r *recordingTransport) message(context.Context, string, string) (historyMessage, error) {
+	if r.reference == nil {
+		return historyMessage{}, fmt.Errorf("no referenced message")
+	}
+	return *r.reference, nil
 }
 
 func (r *recordingTransport) sendMessage(_ context.Context, _, _, text string) (string, error) {
@@ -318,6 +331,79 @@ func TestGroupReplyModeDoesNotChangeDirectMessages(t *testing.T) {
 	room.handle(sourceTurn{message: group, text: "hello room"})
 	if got := tr.messages(); len(got) != 1 {
 		t.Fatalf("group reply mode sent the private answer: %v", got)
+	}
+}
+
+func TestReferenceContextRespectsContextVisibility(t *testing.T) {
+	owner := "123456789012345678"
+	outsider := "555555555555555555"
+	cases := []struct {
+		name          string
+		visibility    string
+		refAuthor     string
+		wantReference bool
+	}{
+		{name: "default allowlist rejects outsider quote", refAuthor: outsider},
+		{name: "allowlist keeps trusted quote", refAuthor: owner, wantReference: true},
+		{name: "allowlist_quote keeps outsider quote", visibility: contextVisibilityAllowlistQuote, refAuthor: outsider, wantReference: true},
+		{name: "all keeps outsider quote", visibility: contextVisibilityAll, refAuthor: outsider, wantReference: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := writeWorkspace(t, map[string]string{"AGENTS.md": "rules"})
+			state, err := openState(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.close()
+			visibility := ""
+			if tc.visibility != "" {
+				visibility = fmt.Sprintf("contextVisibility: %q,", tc.visibility)
+			}
+			body := fmt.Sprintf(`{
+  agents: { defaults: { workspace: %s, model: "demo/large-model" } },
+  channels: { discord: {
+    token: "test-token", dmPolicy: "allowlist", allowFrom: ["123456789012345678"],
+    %s
+    groupPolicy: "open", historyLimit: 0,
+  } },
+  commands: { ownerAllowFrom: ["123456789012345678"] },
+  session: { reset: { mode: "none" } },
+}`, quoteJSON(workspace), visibility)
+			settings := mustSettings(t, body)
+			agentDir := t.TempDir()
+			tr := &recordingTransport{reference: &historyMessage{
+				ID: "ref-message", Author: "Quoted", AuthorID: tc.refAuthor, Text: "QUOTED_REFERENCE_TOKEN",
+			}}
+			factory := &fakeFactory{replies: []string{"answer"}}
+			rt := newRuntime(settings, selectedAgent{Workspace: workspace, Model: "demo/large-model"}, nil, agentDir, filepath.Join(agentDir, "auth.json"), state, configDefaults(), tr, log.New(io.Discard, "", 0))
+			rt.clients = factory.build
+			dm := inboundMessage{
+				MessageID: "223456789012345678", ChannelID: "323456789012345678", AuthorID: owner,
+				IsDM: true, ReferenceID: "ref-message",
+			}
+			chat := &conversation{key: "dm:reference", rt: rt}
+			chat.ctx, chat.cancel = context.WithCancel(context.Background())
+			chat.handle(sourceTurn{message: dm, text: "question"})
+			chat.close()
+			requests := factory.last().Requests()
+			if len(requests) == 0 {
+				t.Fatal("no model request")
+			}
+			var transcript strings.Builder
+			for _, message := range requests[0].Messages {
+				for _, block := range message.Content {
+					transcript.WriteString(block.Text)
+				}
+			}
+			if !strings.Contains(transcript.String(), "question") {
+				t.Fatalf("user message missing from transcript: %q", transcript.String())
+			}
+			hasReference := strings.Contains(transcript.String(), "QUOTED_REFERENCE_TOKEN")
+			if hasReference != tc.wantReference {
+				t.Fatalf("reference included = %v, want %v: %q", hasReference, tc.wantReference, transcript.String())
+			}
+		})
 	}
 }
 
