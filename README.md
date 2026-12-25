@@ -65,7 +65,7 @@ automatic retry or stale-binary fallback.
 `--no-js-only` runs only the Git file gate. Race tests run by default. On Linux
 and Windows, race tests require cgo and a compatible C compiler. If the
 required toolchain is unavailable, use `--skip-race` to run the other checks.
-Windows CI uses `--skip-race`.
+CI runs race tests only on Linux. macOS and Windows use `--skip-race`.
 
 ## Run
 
