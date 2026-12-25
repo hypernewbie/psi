@@ -28,14 +28,46 @@ func TestCommandMetadataDescribesAuthenticationCommands(t *testing.T) {
 	}
 }
 
+func TestContextOverviewDuringBlockedRequest(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	prov := &blockingBumpProvider{entered: make(chan struct{}), release: make(chan struct{})}
+	settlement := &settleNotifyProvider{Provider: prov, notified: make(chan struct{}, 1)}
+	r.prov = settlement
+	_, out, send, finish := startBumpREPL(t, r)
+	defer prov.freeRun()
+	send("hello\r")
+	waitShellSignal(t, prov.entered, "provider request")
+	leaf := r.store.LeafID()
+	send("/context\r")
+	waitBumpOutput(t, out, "Composition total")
+	// Ctrl+C must close the panel, not cancel the outstanding request.
+	send("\x03/hotkeys\r")
+	waitBumpOutput(t, out, "Keys (fixed")
+	if r.store.LeafID() != leaf {
+		t.Fatal("opening and closing /context changed the active session")
+	}
+	prov.freeRun()
+	waitBumpSettlement(t, settlement.notified)
+	waitBumpOutput(t, out, "ANSWER")
+	send("/quit\r")
+	finish()
+	if prov.CallCount() != 1 || userMessages(r.store) != 1 {
+		t.Fatal("/context submitted another request or user message")
+	}
+}
+
 // The command table mirrors Pi's BUILTIN_SLASH_COMMANDS. Unknown commands
 // remain ordinary prompt text.
 func TestCommandTable(t *testing.T) {
-	cmds := []string{"settings", "model", "thinking", "name", "session", "usage", "hotkeys", "clone", "trust", "login", "logout", "new", "compact", "resume", "reload", "mcp", "quit", "ac", "autocompact", "loop", "loop-stop"}
+	cmds := []string{"settings", "model", "thinking", "name", "session", "usage", "context", "hotkeys", "clone", "trust", "login", "logout", "new", "compact", "resume", "reload", "mcp", "quit", "ac", "autocompact", "loop", "loop-stop"}
 	for _, c := range cmds {
 		if _, ok := terminal.ParseCommand("/" + c); !ok {
 			t.Errorf("parser rejects /%s", c)
 		}
+	}
+	if _, ok := terminal.ParseCommand("/context all"); ok {
+		t.Error("/context all must remain ordinary prompt text")
 	}
 	// /usage keeps the provider argument for the async report handler.
 	if cmd, ok := terminal.ParseCommand("/usage zai"); !ok || cmd.Name != "usage" || cmd.Arg != "zai" {

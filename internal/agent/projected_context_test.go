@@ -62,6 +62,53 @@ func TestProjectedContextTokensAnchorsOnUsage(t *testing.T) {
 	}
 }
 
+func TestProjectedContextCountsOnlyOutstandingToolRepairs(t *testing.T) {
+	store, _, _, _, _ := testSetup(t)
+	cfg := Config{Model: provider.ModelMeta{ContextWindow: 120}, ReserveTokens: 12, AutoCompact: true}
+	anchor, err := store.AppendMessage(session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", StopReason: "toolUse", Usage: session.Usage{TotalTokens: 100},
+		Content: []session.ContentBlock{{Type: "toolCall", Call: &session.ToolCall{Type: "toolCall", ID: "call", Name: "read"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int, exceeded bool) {
+		t.Helper()
+		snap, err := store.ContextSnapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		panel := ContextBreakdown(snap, cfg)
+		if !snap.HasUsage || snap.UsageEntryID != anchor {
+			t.Fatalf("usage anchor = %q, want %q", snap.UsageEntryID, anchor)
+		}
+		footer := FooterContext(snap.Projection, cfg, snap.UsageTokens, snap.UsageEntryID, snap.HasUsage)
+		if panel.Headline != want || footer != want || panel.ThresholdExceeded != exceeded {
+			t.Fatalf("panel %d, footer %d, exceeded %t; want %d, exceeded %t", panel.Headline, footer, panel.ThresholdExceeded, want, exceeded)
+		}
+	}
+	// Only the result is new: the provider already counted the call. The
+	// synthetic "No result provided" costs 9 tokens, the real text costs 6.
+	check(109, true)
+	if _, err := store.AppendMessage(session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+		Role: "toolResult", ToolCallID: "call", ToolName: "read",
+		Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "done"}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	check(106, false)
+
+	// A connection failure can leave partial output and usage on disk, but
+	// the failed assistant is neither replayed nor used as a usage anchor.
+	if _, err := store.AppendMessage(session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", StopReason: "error", Usage: session.Usage{TotalTokens: 200},
+		Content: []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "partial"}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	check(106, false)
+}
+
 func usageDrivenSetup(t *testing.T, usage int) (*session.Store, *Loop, Config, *[]event.Event, *[]string, *[]provider.Request) {
 	t.Helper()
 	store, _, _, loop, _ := testSetup(t)
