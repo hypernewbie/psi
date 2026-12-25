@@ -200,7 +200,7 @@ func (a *oauthLoginAttempt) close() {
 }
 
 func (a *oauthLoginAttempt) handleCallback(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet || r.URL.Path != "/callback" || r.Host != a.callbackHost() || len(r.RequestURI) > 8192 {
+	if r.Method != http.MethodGet || r.URL.EscapedPath() != "/callback" || r.Host != a.callbackHost() || len(r.RequestURI) > 8192 {
 		http.Error(w, "Invalid OAuth callback.", http.StatusBadRequest)
 		return
 	}
@@ -256,12 +256,14 @@ func (a *oauthLoginAttempt) authorizationResult(query url.Values) (*OAuthResult,
 	return &OAuthResult{Code: code, State: state, Issuer: issuer, denied: denied}, nil
 }
 
+// parseManualRedirect borrows input. net/url requires a string copy, and the
+// SDK takes the decoded code and state as strings. The caller wipes input.
 func (a *oauthLoginAttempt) parseManualRedirect(input []byte) (*OAuthResult, error) {
-	if len(input) == 0 || len(input) > 8192 || bytes.ContainsAny(input, "\r\n") {
+	if len(input) == 0 || len(input) > 8192 || bytes.ContainsAny(input, "\r\n#") {
 		return nil, configErr("oauth", "Paste the full OAuth redirect URL")
 	}
 	u, err := url.Parse(string(input))
-	if err != nil || u.Scheme != "http" || u.Host != a.callbackHost() || u.Path != "/callback" || u.RawQuery == "" || u.Fragment != "" || u.User != nil {
+	if err != nil || u.Scheme != "http" || u.Host != a.callbackHost() || u.EscapedPath() != "/callback" || u.RawQuery == "" || u.User != nil {
 		return nil, configErr("oauth", "Paste the full OAuth redirect URL")
 	}
 	query, err := url.ParseQuery(u.RawQuery)
@@ -845,6 +847,8 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 		preregistered := &oauthex.ClientCredentials{ClientID: server.OAuth.ClientID, Issuer: oauthIssuerPin(server)}
 		if server.OAuth.ClientSecret != "" {
 			preregistered.ClientSecretAuth = &oauthex.ClientSecretAuth{ClientSecret: server.OAuth.ClientSecret}
+		} else {
+			backend.publicClientID = server.OAuth.ClientID
 		}
 		config.PreregisteredClient = preregistered
 	} else {
@@ -971,13 +975,13 @@ func validateOAuthDiscovery(ctx context.Context, server Server, challenges []str
 		return nil, errors.New("protected-resource metadata was not found")
 	}
 	issuer := selected.AuthorizationServers[0]
+	if pin := oauthIssuerPin(server); pin != "" && issuer != pin {
+		return nil, errors.New("authorization-server issuer does not match the configured pin")
+	}
 	metadata, err := sdkauth.GetAuthServerMetadata(ctx, issuer, client)
 	if err != nil || metadata == nil || metadata.Issuer != issuer || !containsString(metadata.CodeChallengeMethodsSupported, "S256") ||
 		metadata.AuthorizationEndpoint == "" || metadata.TokenEndpoint == "" {
 		return nil, errors.New("authorization-server metadata was rejected")
-	}
-	if pin := oauthIssuerPin(server); pin != "" && metadata.Issuer != pin {
-		return nil, errors.New("authorization-server issuer does not match the configured pin")
 	}
 	requiresRegistration := server.OAuth == nil || server.OAuth.ClientID == ""
 	if !requiresRegistration && !preregisteredAuthMethodsAllowed(server.OAuth.ClientSecret != "", metadata.TokenEndpointAuthMethodsSupported) {
@@ -1019,8 +1023,7 @@ func resourceOrigin(raw string) string {
 	if err != nil {
 		return ""
 	}
-	u.Path, u.RawPath, u.RawQuery, u.Fragment, u.User = "", "", "", "", nil
-	return u.String()
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 type oauthPRMCandidate struct {
@@ -1068,6 +1071,7 @@ type oauthBackendTransport struct {
 	mu             sync.Mutex
 	cache          map[string]oauthMetadataResponse
 	postURL        string
+	publicClientID string
 	metadataFrozen bool
 	policy         oauthNetworkPolicy
 }
@@ -1108,6 +1112,23 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 		if !allowed {
 			closeRequestBody()
 			return nil, errors.New("OAuth request destination was not validated")
+		}
+		// For a preregistered public client the SDK can select Basic with
+		// an empty password, even when the server advertises only "none".
+		// Send the ID in the form on the first and only exchange (RFC 6749
+		// §4.1.3). Stream the SDK body without copying the code or verifier.
+		if t.publicClientID != "" && request.Header.Get("Authorization") != "" {
+			prefix := "client_id=" + url.QueryEscape(t.publicClientID) + "&"
+			request = request.Clone(request.Context())
+			request.Header.Del("Authorization")
+			request.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(strings.NewReader(prefix), request.Body), request.Body}
+			if request.ContentLength > 0 {
+				request.ContentLength += int64(len(prefix))
+			}
+			request.GetBody = nil
 		}
 	}
 	response, err := t.base.RoundTrip(request)

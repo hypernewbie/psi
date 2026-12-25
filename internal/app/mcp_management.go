@@ -246,16 +246,21 @@ func ensureMCPManagementParent(scope, cwd, agentDir string) error {
 	return mcp.EnsureConfigDirectory(dir)
 }
 
-func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
-	if r.options.NoMCP {
-		fmt.Fprintln(out, "mcp: disabled by --no-mcp")
+func (r *runtime) runMCPPanel(parts []string, out io.Writer) (bool, error) {
+	named := parts[0] == "login" || parts[0] == "logout"
+	if (named && len(parts) != 2) || (!named && len(parts) != 1) {
+		fmt.Fprintln(out, mcpSlashUsage)
 		return false, nil
 	}
-	parts := strings.Fields(arg)
-	if len(parts) == 0 {
+	if named && mcpReservedTargetName(parts[1]) {
+		fmt.Fprintln(out, "MCP server name is reserved for an /mcp subcommand.")
 		return false, nil
 	}
-	if len(parts) == 2 && parts[0] == "login" {
+	if r.mcpEditPending {
+		fmt.Fprintln(out, mcpPendingEditNotice)
+		return false, nil
+	}
+	if parts[0] == "login" {
 		if !r.state.CanSubmit() {
 			fmt.Fprintln(out, "Finish the current run before signing in to MCP.")
 			return false, nil
@@ -283,7 +288,7 @@ func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
 		r.draw(r.lifecycle.console)
 		return false, nil
 	}
-	if len(parts) == 2 && parts[0] == "logout" {
+	if parts[0] == "logout" {
 		manager := r.mcpManager()
 		if manager == nil {
 			return false, fmt.Errorf("MCP is not available in this session")
@@ -299,16 +304,8 @@ func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
 		}
 		return false, nil
 	}
-	if len(parts) != 1 || (parts[0] != "add" && parts[0] != "remove") {
-		fmt.Fprintln(out, mcpSlashUsage)
-		return false, nil
-	}
 	if r.lifecycle == nil || r.lifecycle.console == nil {
 		return false, fmt.Errorf("MCP management requires the interactive terminal")
-	}
-	if r.mcpEditPending {
-		fmt.Fprintln(out, mcpPendingEditNotice)
-		return false, nil
 	}
 	var err error
 	if parts[0] == "add" {

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
@@ -805,7 +806,7 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 		// Use the same resource URL as the HTTP request and the SDK's
 		// discovery flow, including normalization of the URI scheme.
 		server.URL = endpoint.String()
-		if oauth.Issuer != "" && !validOAuthEndpoint(oauth.Issuer, oauthPolicyForResource(server.URL)) {
+		if oauth.Issuer != "" && (strings.ContainsAny(oauth.Issuer, "?#") || !validOAuthEndpoint(oauth.Issuer, oauthPolicyForResource(server.URL))) {
 			return Server{}, configErr("config", "oauth issuer is not permitted")
 		}
 		if oauth.ClientID != "" && oauth.Issuer == "" {
@@ -956,12 +957,12 @@ func parseOAuthConfig(value *jsonValue) (*OAuthConfig, error) {
 	for _, member := range value.members {
 		switch member.key {
 		case "clientId":
-			if member.value.kind != jsonString || member.value.str == "" || len(member.value.str) > 1024 || hasControl(member.value.str) {
+			if member.value.kind != jsonString || member.value.str == "" || len(member.value.str) > 1024 || strings.ContainsFunc(member.value.str, unicode.IsControl) {
 				return nil, configErr("config", "oauth clientId must be a non-empty string")
 			}
 			oauth.ClientID = member.value.str
 		case "clientSecret":
-			if member.value.kind != jsonString || member.value.str == "" || len(member.value.str) > 8192 || strings.ContainsAny(member.value.str, "\x00\r\n") {
+			if member.value.kind != jsonString || !validOAuthClientSecret(member.value.str) {
 				return nil, configErr("config", "oauth clientSecret must be a non-empty string")
 			}
 			oauth.ClientSecret = member.value.str
@@ -1007,13 +1008,8 @@ func parseOAuthConfig(value *jsonValue) (*OAuthConfig, error) {
 	return oauth, nil
 }
 
-func hasControl(value string) bool {
-	for _, r := range value {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-	}
-	return false
+func validOAuthClientSecret(value string) bool {
+	return value != "" && len(value) <= 8192 && !strings.ContainsAny(value, "\x00\r\n")
 }
 
 func validOAuthScopeToken(value string) bool {
@@ -1155,12 +1151,12 @@ func Resolve(ctx context.Context, server Server, allowProjectCommands bool) (Ser
 		oauth := *server.OAuth
 		oauth.Scopes = slices.Clone(server.OAuth.Scopes)
 		if oauth.ClientSecret != "" {
-			out, err := resolveValue(ctx, oauth.ClientSecret, false, allowProjectCommands)
+			out, err := resolveValue(ctx, oauth.ClientSecret, server.Source == "project", allowProjectCommands)
 			if err != nil {
 				return Server{}, fmt.Errorf("oauth clientSecret: %w", err)
 			}
-			if out == "" {
-				return Server{}, configErr("config", "oauth clientSecret resolved to an empty value")
+			if !validOAuthClientSecret(out) {
+				return Server{}, configErr("config", "oauth clientSecret resolved to an invalid value")
 			}
 			oauth.ClientSecret = out
 		}

@@ -259,7 +259,7 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 			r.printMCPStatus(out)
 			return false, nil
 		case "add", "remove", "login", "logout":
-			quit, err := r.runMCPPanel(arg, out)
+			quit, err := r.runMCPPanel(parts, out)
 			if errors.Is(err, errTerminalShutdown) {
 				return true, nil
 			}

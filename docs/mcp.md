@@ -106,10 +106,14 @@ loopback OAuth endpoints.
 OAuth fields:
 
 - `clientId` selects a preregistered client. `clientSecret` requires `clientId`
-  and accepts `${NAME}` or a whole-value `!command`.
+  and accepts `${NAME}` or a whole-value `!command`. The secret must be
+  nonempty, at most 8192 bytes, and free of NUL, CR, and LF before and
+  after interpolation. Omit `clientSecret` for a public client. Psi sends
+  its client ID in the token request form without a password.
 - `issuer` pins the authorization-server issuer. A preregistered client
   defaults the pin to the resource origin. For an issuer with a different
-  origin or a path, set its exact URL.
+  origin or a path, set its exact URL without a query or fragment. Psi
+  checks the pin before it requests metadata from the issuer.
 - Omit `scopes` to use discovery. Set `scopes: []` to request no scope, or
   provide the exact list to request.
 - `redirectHost` is `127.0.0.1` (default) or `localhost`. `redirectPort`
@@ -119,6 +123,8 @@ OAuth fields:
 Only `psi mcp login <name>` and `/mcp login <name>` start consent. Sign-in
 requires a terminal and refuses disabled entries. Standalone login reads
 only user MCP entries and refuses unreadable project disable preferences.
+The slash commands refuse reserved target names and do not run during a
+pending configuration edit. Use the standalone commands for reserved names.
 If the browser cannot return to psi, paste the full redirect URL into the
 masked prompt. The field is not saved or recalled. If sign-in ends during
 a paste, psi discards the rest of that paste.
@@ -134,8 +140,9 @@ filesystem operation already in progress.
 The grant file is `<agentDir>/mcp-auth.json`, separate from provider
 `auth.json`. It is plaintext with private access controls. Grants are
 bound to the server name, resource URL, client identity, and OAuth settings.
-Psi does not copy a preregistered secret into the grant. A missing, expired, or rejected
-grant requires sign-in. If the new grant has expired when Psi checks it
+Psi stores a hash of the configured client secret, not the secret itself.
+Sign in again if the secret changes or the grant is missing, expired, or
+rejected. If the new grant has expired when Psi checks it
 before replacement, sign-in fails and the previous grant stays on disk.
 Startup, health checks, and model calls do not start consent. A tool call
 or catalog refresh that receives a plain HTTP 403 reports a permission
@@ -144,7 +151,7 @@ replay a rejected tool call.
 
 `psi mcp logout <name>` and `/mcp logout <name>` remove the matching local
 grant, even when the server is disabled.
-It does not contact the authorization server or revoke remote access. Use
+Logout does not contact the authorization server or revoke remote access. Use
 the provider's account controls to revoke remote access. Logout cannot undo
 requests already in flight. Log out before changing or removing an OAuth
 entry, or restore the matching user entry to remove its grant later.

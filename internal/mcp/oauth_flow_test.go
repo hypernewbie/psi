@@ -34,6 +34,11 @@ func TestOAuthConfigIsUserHTTPOnly(t *testing.T) {
 		{"null", `"url":"http://127.0.0.1:1234/mcp","oauth":null`, false},
 		{"unknown key", `"url":"http://127.0.0.1:1234/mcp","oauth":{"unknown":true}`, false},
 		{"stdio", `"command":"fixture","oauth":{}`, false},
+		{"secret without ID", `"url":"https://example.test/mcp","oauth":{"clientSecret":"fixture"}`, false},
+		{"issuer with query", `"url":"https://example.test/mcp","oauth":{"issuer":"https://example.test?tenant=x"}`, false},
+		{"non-loopback redirect", `"url":"https://example.test/mcp","oauth":{"redirectHost":"0.0.0.0"}`, false},
+		{"port overflow", `"url":"https://example.test/mcp","oauth":{"redirectPort":65536}`, false},
+		{"combined scopes", `"url":"https://example.test/mcp","oauth":{"scopes":["read write"]}`, false},
 		{"authorization header", `"url":"http://127.0.0.1:1234/mcp","oauth":{},"headers":{"aUtHoRiZaTiOn":"Bearer fixture"}`, false},
 	}
 	for _, tc := range cases {
@@ -52,6 +57,16 @@ func TestOAuthConfigIsUserHTTPOnly(t *testing.T) {
 				t.Fatal("invalid OAuth entry was not rejected with a warning")
 			}
 		})
+	}
+}
+
+func TestOAuthResolvedSecretValidation(t *testing.T) {
+	server := Server{Source: "user", OAuth: &OAuthConfig{ClientID: "fixture", ClientSecret: "${PSI_TEST_CLIENT_SECRET}"}}
+	for _, value := range []string{"", "fixture\nsecret", strings.Repeat("x", 8193)} {
+		t.Setenv("PSI_TEST_CLIENT_SECRET", value)
+		if _, err := Resolve(t.Context(), server, false); ErrorClass(err) != "config" || (value != "" && strings.Contains(err.Error(), value)) {
+			t.Fatalf("invalid resolved secret of length %d was accepted or exposed", len(value))
+		}
 	}
 }
 

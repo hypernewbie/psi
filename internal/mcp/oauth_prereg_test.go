@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,10 +36,14 @@ type oauthPreregFixture struct {
 	mu            sync.Mutex
 	authQuery     url.Values
 	tokenForm     url.Values
+	basicAuth     bool
 }
 
-func newOAuthPreregFixture(t *testing.T, stateless bool) *oauthPreregFixture {
+func newOAuthPreregFixture(t *testing.T, stateless bool, authMethods ...string) *oauthPreregFixture {
 	t.Helper()
+	if len(authMethods) == 0 {
+		authMethods = []string{"client_secret_post"}
+	}
 	f := &oauthPreregFixture{t: t}
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "oauth-prereg-fixture", Version: "1"}, nil)
 	mcpServer.AddTool(&sdk.Tool{Name: "test-tool", Description: "OAuth prereg fixture", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
@@ -59,8 +64,9 @@ func newOAuthPreregFixture(t *testing.T, stateless bool) *oauthPreregFixture {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"issuer": f.origin, "authorization_endpoint": f.origin + "/authorize",
 			"token_endpoint":                                 f.origin + "/token",
+			"registration_endpoint":                          f.origin + "/register",
 			"code_challenge_methods_supported":               []string{"S256"},
-			"token_endpoint_auth_methods_supported":          []string{"client_secret_post"},
+			"token_endpoint_auth_methods_supported":          authMethods,
 			"scopes_supported":                               []string{"read", "write", "offline_access"},
 			"authorization_response_iss_parameter_supported": true,
 		})
@@ -86,12 +92,19 @@ func newOAuthPreregFixture(t *testing.T, stateless bool) *oauthPreregFixture {
 		http.Redirect(w, r, redirect.String(), http.StatusFound)
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("code") != "fixture-code" || r.PostForm.Get("code_verifier") == "" {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
 		}
 		f.mu.Lock()
 		f.tokenForm = r.PostForm
+		f.basicAuth = r.Header.Get("Authorization") != ""
+		if f.basicAuth {
+			id, secret, ok := r.BasicAuth()
+			if !ok || id != "fixture-client" || secret != "fixture-secret" {
+				t.Error("unexpected client authentication header")
+			}
+		}
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "prereg-access", "token_type": "Bearer", "expires_in": 3600, "scope": "read write"})
@@ -119,7 +132,8 @@ func newOAuthPreregFixture(t *testing.T, stateless bool) *oauthPreregFixture {
 
 func (f *oauthPreregFixture) writeConfig(scopes string) {
 	f.t.Helper()
-	oauth := `{"clientId":"fixture-client","clientSecret":"fixture-secret"`
+	f.t.Setenv("PSI_TEST_CLIENT_SECRET", "fixture-secret")
+	oauth := `{"clientId":"fixture-client","clientSecret":"${PSI_TEST_CLIENT_SECRET}"`
 	if scopes != "" {
 		oauth += `,"scopes":` + scopes
 	}
@@ -130,9 +144,13 @@ func (f *oauthPreregFixture) writeConfig(scopes string) {
 	}
 }
 
+func (f *oauthPreregFixture) input() Input {
+	return Input{UserPath: f.configPath, AuthPath: f.authPath, Cwd: f.profile, ReadAvailable: true}
+}
+
 func (f *oauthPreregFixture) login(t *testing.T) *Manager {
 	t.Helper()
-	manager := NewManager(Options{Input: Input{UserPath: f.configPath, AuthPath: f.authPath, Cwd: f.profile, ReadAvailable: true}, Version: "test"})
+	manager := NewManager(Options{Input: f.input(), Version: "test"})
 	if err := manager.PrepareLogin("demo"); err != nil {
 		t.Fatal(err)
 	}
@@ -185,10 +203,36 @@ func TestOAuthLoginWithoutStandaloneSSE(t *testing.T) {
 	}
 }
 
+func TestOAuthPreregisteredTokenAuthentication(t *testing.T) {
+	for _, method := range []string{"none", "client_secret_basic"} {
+		t.Run(method, func(t *testing.T) {
+			f := newOAuthPreregFixture(t, false, method)
+			if method == "none" {
+				writeTestFile(t, f.profile, "mcp.json", `{"mcpServers":{"demo":{"url":"`+f.resource+`","oauth":{"clientId":"fixture-client"}}}}`)
+			} else {
+				f.writeConfig("")
+			}
+			f.login(t)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.tokenForm.Has("client_secret") {
+				t.Fatal("unexpected secret in token form")
+			}
+			if method == "none" {
+				if f.basicAuth || !slices.Equal(f.tokenForm["client_id"], []string{"fixture-client"}) {
+					t.Fatal("public client must send its ID once in the form without authentication")
+				}
+			} else if !f.basicAuth || f.tokenForm.Has("client_id") {
+				t.Fatal("Basic credentials must appear only in the header")
+			}
+		})
+	}
+}
+
 func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 	t.Run("explicit", func(t *testing.T) {
 		f := newOAuthPreregFixture(t, false)
-		f.writeConfig(`["read","write"]`)
+		f.writeConfig(`["write","custom"]`)
 		manager := f.login(t)
 		snapshot := manager.Snapshot()
 		if tool, ok := snapshot.Find("mcp__demo__test_tool"); !ok {
@@ -204,7 +248,7 @@ func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 		f.mu.Unlock()
 		gotScope := strings.Fields(authQuery.Get("scope"))
 		sort.Strings(gotScope)
-		if got := strings.Join(gotScope, " "); got != "read write" {
+		if got := strings.Join(gotScope, " "); got != "custom write" {
 			t.Fatalf("authorization scope = %q", authQuery.Get("scope"))
 		}
 		if got := authQuery.Get("client_id"); got != "fixture-client" {
@@ -213,11 +257,11 @@ func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 		if got := tokenForm.Get("client_secret"); got != "fixture-secret" || tokenForm.Get("client_id") != "fixture-client" {
 			t.Fatal("token endpoint did not receive the configured client credentials")
 		}
-		if tokenForm.Get("code_verifier") == "" || tokenForm.Get("resource") != f.resource {
-			t.Fatal("token exchange omitted the verifier or used the wrong resource")
+		if tokenForm.Get("resource") != f.resource || tokenForm.Get("redirect_uri") != authQuery.Get("redirect_uri") {
+			t.Fatal("token exchange used the wrong resource or redirect URI")
 		}
 		grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
-		if err != nil || grant == nil || !grant.ScopesConfigured || strings.Join(grant.RequestedScopes, " ") != "read write" {
+		if err != nil || grant == nil || !grant.ScopesConfigured || strings.Join(grant.RequestedScopes, " ") != "write custom" {
 			t.Fatal("saved scope policy differs from the configured policy")
 		}
 		stored, err := os.ReadFile(f.authPath)
@@ -254,8 +298,15 @@ func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 		if authQuery.Has("scope") {
 			t.Fatalf("empty configured scope sent %q", authQuery.Get("scope"))
 		}
-		if f.registrations.Load() != 0 {
-			t.Fatal("empty-scope preregistered login used DCR")
+		// A change in the resolved secret must retire even an unchanged
+		// server definition and prevent reuse of the saved grant.
+		t.Setenv("PSI_TEST_CLIENT_SECRET", "rotated-secret")
+		manager.Reload(f.input())
+		manager.applyReload(<-manager.reloads)
+		manager.Wait()
+		snapshot := manager.Snapshot()
+		if _, ok := snapshot.Find("mcp__demo__test_tool"); ok || len(snapshot.Servers) != 1 || snapshot.Servers[0].Auth != "login-required" {
+			t.Fatal("rotating the client secret did not require a new login")
 		}
 	})
 
@@ -277,15 +328,22 @@ func TestOAuthScopesPreregisteredAndRegistration(t *testing.T) {
 	})
 }
 
-func TestOAuthManualRedirectRejectsBareCodeAndWrongState(t *testing.T) {
+func TestOAuthManualRedirectRequiresExactCallback(t *testing.T) {
 	attempt := &oauthLoginAttempt{callbackURL: "http://127.0.0.1:4321/callback", expectedState: "expected"}
-	if _, err := attempt.parseManualRedirect([]byte("bare-code")); err == nil {
-		t.Fatal("bare code was accepted")
+	const query = "?code=fixture&state=expected"
+	for _, invalid := range []string{
+		"bare-code",
+		attempt.callbackURL + "?code=fixture&state=wrong",
+		"http://localhost:4321/callback" + query,
+		"http://127.0.0.1:4321/%63allback" + query,
+		attempt.callbackURL + query + "#",
+		attempt.callbackURL + query + "&state=expected",
+	} {
+		if _, err := attempt.parseManualRedirect([]byte(invalid)); err == nil {
+			t.Fatal("invalid manual redirect was accepted")
+		}
 	}
-	if _, err := attempt.parseManualRedirect([]byte("http://127.0.0.1:4321/callback?code=fixture&state=wrong")); err == nil {
-		t.Fatal("wrong state was accepted")
-	}
-	if result, err := attempt.parseManualRedirect([]byte("http://127.0.0.1:4321/callback?code=fixture&state=expected")); err != nil || result.Code != "fixture" {
+	if result, err := attempt.parseManualRedirect([]byte(attempt.callbackURL + query)); err != nil || result.Code != "fixture" {
 		t.Fatal("valid manual redirect was not parsed correctly")
 	}
 }
@@ -392,6 +450,12 @@ func TestOAuthDiscoveryRejectsIssuerMismatch(t *testing.T) {
 	if !reachedIssuer.Load() {
 		t.Fatal("discovery failed before checking issuer metadata")
 	}
+	reachedIssuer.Store(false)
+	client, _ = oauthBackendClient(oauthLoopback, Options{})
+	pinned := Server{URL: server.URL + "/mcp", OAuth: &OAuthConfig{Issuer: server.URL + "/tenant"}}
+	if _, err := validateOAuthDiscovery(t.Context(), pinned, nil, client); err == nil || reachedIssuer.Load() {
+		t.Fatal("discovery contacted an issuer outside the configured pin")
+	}
 }
 
 func TestOAuthDiscoveryCanceled(t *testing.T) {
@@ -481,7 +545,13 @@ func TestOAuthDiscoveryRejectsOversizedMetadata(t *testing.T) {
 	}))
 	defer server.Close()
 	client, _ := oauthBackendClient(oauthLoopback, Options{})
-	if _, err := validateOAuthDiscovery(t.Context(), Server{Name: "demo", URL: server.URL + "/mcp", OAuth: &OAuthConfig{}}, nil, client); err == nil {
-		t.Fatal("oversized metadata was accepted")
+	// Check the transport directly: malformed metadata would also fail discovery
+	// if the byte limit were missing.
+	resp, err := client.Get(server.URL)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if ErrorClass(err) != "limit" {
+		t.Fatalf("oversized metadata did not hit the size limit: %v", err)
 	}
 }
