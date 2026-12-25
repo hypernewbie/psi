@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -312,9 +313,18 @@ func anchorAssistantMessage(messages []session.AgentMessage) *session.AssistantM
 // metadata-only footer path that must not decode the session to draw.
 func ProjectedContextTokens(proj *session.Projection, cfg Config, usageTokens int, usageEntryID string, hasUsage bool) int {
 	if tail, anchored := contextUsageTail(proj, usageEntryID, hasUsage); anchored {
-		return usageTokens + tail
+		return addContextTail(usageTokens, tail)
 	}
 	return EstimatedContext(proj, cfg)
+}
+
+// addContextTail caps the estimate so unusually large provider usage plus
+// trailing messages cannot wrap to a small or negative context size.
+func addContextTail(usage, tail int) int {
+	if usage > math.MaxInt-tail {
+		return math.MaxInt
+	}
+	return usage + tail
 }
 
 // contextUsageTail resolves the common accounting basis for the footer and

@@ -481,15 +481,15 @@ func (v *contextView) basisLabel() string {
 }
 
 func contextCategoryRow(category agent.ContextCategory, tokens, total int) string {
-	text := fmt.Sprintf("%-22s %8d", string(category), tokens)
+	text := fmt.Sprintf("%s  %d", category, tokens)
 	if total > 0 {
-		text += fmt.Sprintf(" %5.1f%%", 100*float64(tokens)/float64(total))
+		text += fmt.Sprintf("  %.1f%%", 100*float64(tokens)/float64(total))
 	}
 	return text
 }
 
 func contextSubtotalRow(label string, tokens int) string {
-	return fmt.Sprintf("    %-20s %8d", label, tokens)
+	return fmt.Sprintf("    %s  %d", label, tokens)
 }
 
 func signedInt(value int) string {

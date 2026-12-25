@@ -134,6 +134,19 @@ func TestContextPanelOneRowBudget(t *testing.T) {
 	}
 }
 
+func TestContextPanelShowsCategoryCostInNarrowTerminal(t *testing.T) {
+	view := newContextView(contextViewFixture())
+	const width, budget = 24, 18
+	rows := view.view(width, budget, true, nil)
+	assertBoundedPanelRows(t, rows, width, budget)
+	for _, row := range rows {
+		if strings.HasPrefix(row, "→ System prompt  15") {
+			return
+		}
+	}
+	t.Fatalf("selected category lost its token cost: %q", rows)
+}
+
 func TestContextPanelRoundsHeadlineLikeFooter(t *testing.T) {
 	breakdown := contextViewFixture()
 	breakdown.Headline, breakdown.Window, breakdown.Free = 49, 400, 351
@@ -801,6 +814,10 @@ func TestContextPanelBusyREPL(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.waitContainsFrom(t, "Context › Tool definitions", base)
+	// A paste must not reach the editor or be queued while Send is blocked.
+	if _, err := input.WriteString("\x1b[200~discard this paste\r\x1b[201~"); err != nil {
+		t.Fatal(err)
+	}
 	// Esc closes only the panel; /hotkeys works while the provider is blocked.
 	base = out.Len()
 	if _, err := input.WriteString("\x1b"); err != nil {
@@ -858,7 +875,7 @@ func TestContextPanelShellREPL(t *testing.T) {
 	var startOnce sync.Once
 	var calls atomic.Int32
 	ctxErrCh := make(chan error, 1)
-	r.shellRunner = func(ctx context.Context, _ *tools.BashTool, _ string, onOutput func([]byte)) tools.BashRunResult {
+	r.shellRunner = func(ctx context.Context, _ *tools.BashTool, _ string, _ func([]byte)) tools.BashRunResult {
 		calls.Add(1)
 		startOnce.Do(func() { close(started) })
 		select {
@@ -868,8 +885,7 @@ func TestContextPanelShellREPL(t *testing.T) {
 		case <-release:
 			ctxErrCh <- ctx.Err()
 		}
-		onOutput([]byte("CONTEXT_SHELL_DONE\n"))
-		return tools.BashRunResult{Output: "CONTEXT_SHELL_DONE\n", ExitCode: intPtr(0)}
+		return tools.BashRunResult{ExitCode: intPtr(0)}
 	}
 	input, out, _, finished := startShellTestREPL(t, r)
 	if _, err := input.WriteString("!hold shell\r"); err != nil {
@@ -905,8 +921,8 @@ func TestContextPanelShellREPL(t *testing.T) {
 	if err := <-ctxErrCh; err != nil {
 		t.Fatalf("shell context was cancelled: %v", err)
 	}
-	out.waitContains(t, "CONTEXT_SHELL_DONE")
-	messages := waitShellMessages(t, r.store, 1)
+	// Only the settled shell block shows this marker, after the store append.
+	out.waitContainsFrom(t, "(no output)", base)
 	if calls.Load() != 1 {
 		t.Fatalf("shell calls = %d, want 1", calls.Load())
 	}
@@ -916,7 +932,8 @@ func TestContextPanelShellREPL(t *testing.T) {
 	if err := waitShellRepl(t, finished); err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 1 || messages[0].Command != "hold shell" || messages[0].Output != "CONTEXT_SHELL_DONE\n" ||
+	messages := shellMessages(r.store)
+	if len(messages) != 1 || messages[0].Command != "hold shell" ||
 		messages[0].Cancelled || messages[0].ExitCode == nil || *messages[0].ExitCode != 0 {
 		t.Fatalf("shell messages = %+v", messages)
 	}

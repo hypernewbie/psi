@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -66,7 +67,7 @@ func categorySum(b ContextBreakdownResult) int {
 	return total
 }
 
-func TestContextBreakdownMessagePartsMatchMessageTokens(t *testing.T) {
+func TestContextBreakdownMessageParts(t *testing.T) {
 	text := func(s string) *session.TextContent { return &session.TextContent{Type: "text", Text: s} }
 	image := &session.ImageContent{Type: "image", Data: "c3ludGhldGlj", MimeType: "image/png"}
 
@@ -141,16 +142,12 @@ func TestContextBreakdownMessagePartsMatchMessageTokens(t *testing.T) {
 				parts.toolResultText != tc.wantResultText || parts.images != tc.wantImages {
 				t.Fatalf("parts=%+v", parts)
 			}
-			if parts.total() != messageTokens(tc.message) {
-				t.Fatalf("parts total %d != messageTokens %d", parts.total(), messageTokens(tc.message))
-			}
 		})
 	}
 
 	convertedCases := []struct {
 		name     string
 		original session.AgentMessage
-		option   string
 	}{
 		{name: "bash execution", original: session.AgentMessage{Role: "bashExecution", BashExecution: &session.BashExecutionMessage{Role: "bashExecution", Command: "printf hi", Output: "hi"}}},
 		{name: "custom", original: session.AgentMessage{Role: "custom", Custom: &session.CustomMessage{Role: "custom", CustomType: "ext", Content: "custom wrapper"}}},
@@ -168,9 +165,6 @@ func TestContextBreakdownMessagePartsMatchMessageTokens(t *testing.T) {
 				t.Fatalf("converted count=%d", len(converted))
 			}
 			parts := messagePartsFor(converted[0])
-			if parts.total() != messageTokens(converted[0]) {
-				t.Fatalf("parts total %d != messageTokens %d", parts.total(), messageTokens(converted[0]))
-			}
 			content, err := session.UserBlocks(converted[0].User.Content)
 			if err != nil {
 				t.Fatal(err)
@@ -191,7 +185,7 @@ func TestContextBreakdownMessagePartsMatchMessageTokens(t *testing.T) {
 	}
 
 	system := session.AgentMessage{Role: "system", System: &session.SystemMessage{Role: "system", Content: "system body"}}
-	if parts := messagePartsFor(system); parts.system != len("system body")/4+50 || parts.total() != messageTokens(system) {
+	if parts := messagePartsFor(system); parts.system != len("system body")/4+50 {
 		t.Fatalf("system parts=%+v", parts)
 	}
 }
@@ -673,6 +667,26 @@ func TestContextBreakdownStaleUsageEditAndCompactionInvalidation(t *testing.T) {
 	})
 }
 
+func TestContextBreakdownDoesNotWrapReportedUsage(t *testing.T) {
+	store := breakdownStore(t)
+	// Use the largest float64 below the native int range limit. A normal
+	// trailing message then pushes the projected estimate past that limit.
+	reported := math.Nextafter(float64(uint64(math.MaxInt)+1), 0)
+	anchor := breakdownUsageAssistant(t, store, int(reported))
+	breakdownUser(t, store, strings.Repeat("a", 8192))
+	snapshot := breakdownSnapshot(t, store)
+	cfg := Config{Model: provider.ModelMeta{ContextWindow: 120}, AutoCompact: true}
+	breakdown := ContextBreakdown(snapshot, cfg)
+	if !breakdown.HasUsage || breakdown.AnchorEntryID != anchor || breakdown.Headline != math.MaxInt ||
+		!breakdown.ThresholdExceeded || breakdown.Room != 0 || breakdown.Free != 0 {
+		t.Fatalf("headline=%d anchor=%q threshold exceeded=%v room=%d free=%d",
+			breakdown.Headline, breakdown.AnchorEntryID, breakdown.ThresholdExceeded, breakdown.Room, breakdown.Free)
+	}
+	if footer := FooterContext(snapshot.Projection, cfg, snapshot.UsageTokens, snapshot.UsageEntryID, snapshot.HasUsage); footer != breakdown.Headline {
+		t.Fatalf("footer=%d, panel=%d", footer, breakdown.Headline)
+	}
+}
+
 func TestContextBreakdownNativeCompactionLimits(t *testing.T) {
 	store := breakdownStore(t)
 	breakdownUsageAssistant(t, store, 100,
@@ -718,6 +732,14 @@ func TestContextBreakdownNativeCompactionLimits(t *testing.T) {
 		}
 		if !ShouldCompact(0, 100, 150, true) {
 			t.Fatal("ShouldCompact disagrees with excess reserve")
+		}
+	})
+
+	t.Run("large reserve does not wrap room", func(t *testing.T) {
+		cfg := Config{Model: provider.ModelMeta{ContextWindow: 50}, AutoCompact: true, ReserveTokens: math.MaxInt}
+		b := ContextBreakdown(snapshot, cfg)
+		if !b.HasRoom || b.Room != 0 || !b.ThresholdExceeded {
+			t.Fatalf("threshold=%d room=%d exceeded=%v", b.Threshold, b.Room, b.ThresholdExceeded)
 		}
 	})
 

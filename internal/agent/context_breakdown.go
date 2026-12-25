@@ -365,7 +365,7 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 	}
 	result.Headline = result.CompositionTotal
 	if result.HasUsage {
-		result.Headline = result.UsageTokens + result.TailTokens
+		result.Headline = addContextTail(result.UsageTokens, result.TailTokens)
 	}
 	result.CompositionDelta = result.CompositionTotal - result.Headline
 
@@ -438,7 +438,9 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 			result.Threshold = result.Window - result.Reserve
 			result.HasThreshold = true
 			result.ThresholdExceeded = ShouldCompact(result.Headline, result.Window, cfg.ReserveTokens, true)
-			result.Room = max(0, result.Threshold-result.Headline)
+			if !result.ThresholdExceeded {
+				result.Room = result.Threshold - result.Headline
+			}
 			result.HasRoom = true
 		}
 	}
