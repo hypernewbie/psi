@@ -78,6 +78,76 @@ func TestOAuthAuthorizeClosesChallengeBodyBeforeDiscovery(t *testing.T) {
 	}
 }
 
+func TestOAuthLostExchangeResponseDoesNotReplay(t *testing.T) {
+	const endpoint = "https://issuer.example/token"
+	calls := 0
+	transport := &oauthBackendTransport{policy: oauthPublic, base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		_ = req.Body.Close()
+		return nil, errors.New("fixture connection lost after sending request")
+	})}
+	transport.allowPost(endpoint)
+	for range 2 {
+		body := &closeTrackingBody{closed: make(chan struct{})}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := transport.RoundTrip(req); err == nil {
+			t.Fatal("unexpected token exchange success")
+		}
+		select {
+		case <-body.closed:
+		default:
+			t.Error("request body was not closed")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("sent %d token requests, want exactly one", calls)
+	}
+}
+
+func TestOAuthEndpointPortBounds(t *testing.T) {
+	if validOAuthEndpoint("https://issuer.example:65536/token", oauthPublic) ||
+		validOAuthEndpoint("http://127.0.0.1:0/register", oauthLoopback) {
+		t.Error("OAuth accepted an unusable endpoint port")
+	}
+	if !validOAuthEndpoint("https://issuer.example:65535/token", oauthPublic) {
+		t.Error("OAuth rejected the highest valid port")
+	}
+	for _, raw := range []string{
+		"http://127.0.0.1/callback",
+		"http://127.0.0.1:0/callback",
+		"http://127.0.0.1:65536/callback",
+		"http://127.0.0.1:4321/callback#fragment",
+	} {
+		if validLoopbackCallback(raw) {
+			t.Errorf("accepted invalid saved callback %s", raw)
+		}
+	}
+}
+
+func TestOAuthFailedReloadSettlesCancelledLogin(t *testing.T) {
+	manager := NewManager(Options{})
+	defer manager.Stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := Server{Name: "demo", Source: "user", Enabled: true, OAuth: &OAuthConfig{}}
+	manager.order = []string{server.Name}
+	manager.servers[server.Name] = &serverState{
+		cfg: server, status: serverStateConnecting, setupActive: true, loginCancel: cancel,
+	}
+	manager.Reload(Input{UserPath: writeTestFile(t, t.TempDir(), "mcp.json", "{")})
+	manager.applyReload(<-manager.reloads)
+	snapshot := manager.Snapshot()
+	if ctx.Err() == nil || snapshot.ReloadError == "" {
+		t.Fatal("expected a cancelled login and a failed reload")
+	}
+	if got := snapshot.Servers[0]; got.State != serverStateFailed || got.ErrorClass != "cancelled" {
+		t.Fatalf("cancelled login after failed reload = %s (%s)", got.State, got.ErrorClass)
+	}
+}
+
 func TestOAuthStoreRejectsAmbiguousFields(t *testing.T) {
 	for _, data := range []string{
 		`{"version":1,"servers":{"demo":{},"demo":{}}}`,

@@ -220,7 +220,10 @@ func TestOAuthDCRFlow(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/missing", func(w http.ResponseWriter, r *http.Request) {
 		prmRequests.Add(1)
-		http.NotFound(w, r)
+		// A truncated error page must not prevent discovery at the next URL.
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "not found")
 	})
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
 		prmRequests.Add(1)

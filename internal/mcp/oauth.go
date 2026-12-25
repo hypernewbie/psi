@@ -364,8 +364,9 @@ func validOAuthResource(serverURL, resource string) bool {
 }
 
 func validLoopbackCallback(raw string) bool {
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Path == "/callback" && u.RawQuery == "" && u.User == nil
+	u, err := validateEndpoint(raw)
+	return err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "" &&
+		u.EscapedPath() == "/callback" && u.RawQuery == "" && !u.ForceQuery
 }
 
 type oauthGrantLease struct {
@@ -909,7 +910,14 @@ type oauthBackendTransport struct {
 }
 
 func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	// When we answer locally, the underlying transport cannot close the body.
+	closeRequestBody := func() {
+		if request.Body != nil {
+			_ = request.Body.Close()
+		}
+	}
 	if !validOAuthEndpoint(request.URL.String(), t.policy) {
+		closeRequestBody()
 		return nil, errors.New("OAuth request destination is not permitted")
 	}
 	if request.Method == http.MethodGet {
@@ -917,6 +925,9 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 		cached, ok := t.cache[request.URL.String()]
 		frozen := t.metadataFrozen
 		t.mu.Unlock()
+		if ok || frozen {
+			closeRequestBody()
+		}
 		if ok {
 			return &http.Response{StatusCode: cached.status, Status: http.StatusText(cached.status), Header: cached.header.Clone(), Body: io.NopCloser(bytes.NewReader(cached.body)), ContentLength: int64(len(cached.body)), Request: request}, nil
 		}
@@ -932,6 +943,7 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 		}
 		t.mu.Unlock()
 		if !allowed {
+			closeRequestBody()
 			return nil, errors.New("OAuth request destination was not validated")
 		}
 	}
@@ -946,11 +958,15 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 		response.Body = &boundedReadCloser{body: response.Body, remaining: maxOAuthStoreSize}
 		return response, nil
 	}
-	body, err := readBounded(response.Body, maxOAuthStoreSize)
-	_ = response.Body.Close()
-	if err != nil {
-		secretmem.Wipe(body)
-		return nil, err
+	defer response.Body.Close()
+	var body []byte
+	// A 404 selects the next discovery URL. Cache the status for the SDK,
+	// but do not wait for an error page that can stall or end early.
+	if response.StatusCode != http.StatusNotFound {
+		body, err = readBounded(response.Body, maxOAuthStoreSize)
+		if err != nil {
+			return nil, err
+		}
 	}
 	entry := oauthMetadataResponse{status: response.StatusCode, header: response.Header.Clone(), body: body}
 	t.mu.Lock()
@@ -1018,8 +1034,8 @@ func oauthPolicyForResource(raw string) oauthNetworkPolicy {
 }
 
 func validOAuthEndpoint(raw string, policy oauthNetworkPolicy) bool {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+	u, err := validateEndpoint(raw)
+	if err != nil {
 		return false
 	}
 	if policy == oauthLoopback {

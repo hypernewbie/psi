@@ -681,6 +681,14 @@ func (m *Manager) applyReload(req reloadRequest) {
 		m.reloadErr = ErrorClass(err)
 		m.reloadDetail = safeMCPConfigDetail(err)
 		m.applyPolicyLossLocked(req.input)
+		// A successful reload schedules replacement setup for cancelled logins.
+		// With no new config, these servers have no worker to finish connecting.
+		for _, state := range m.servers {
+			if state.cfg.OAuth != nil && state.status == serverStateConnecting && !state.setupActive {
+				state.status = serverStateFailed
+				state.errClass = "cancelled"
+			}
+		}
 	} else {
 		m.reloadErr = ""
 		m.reloadDetail = ""
