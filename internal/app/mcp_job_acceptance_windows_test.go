@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"net"
@@ -40,6 +42,8 @@ const (
 
 	winMCPJobOutcomeReady    = "ready-tree-exited"
 	winMCPJobOutcomeRejected = "launch-rejected-chat-ok"
+
+	winMCPJobShellHelperTest = "TestWinMCPJobShellHelper"
 )
 
 type winMCPJobEvent struct {
@@ -173,6 +177,7 @@ func runWinMCPJobReadyScenario(t *testing.T, r *runtime, manager *mcp.Manager, s
 	for _, role := range roles {
 		blocked.Ping(role)
 	}
+	checkWinMCPJobShell(t, true)
 	result := manager.Call(context.Background(), echo, tools.Invocation{Name: echo.Name})
 	if result.IsError || len(result.Content) != 1 || result.Content[0].Text != "ok" {
 		t.Fatalf("blocked echo = %+v", result)
@@ -197,6 +202,7 @@ func runWinMCPJobRejectedScenario(t *testing.T, r *runtime, manager *mcp.Manager
 	if !ok {
 		t.Fatalf("healthy route missing beside failed stdio launch: %+v", snapshot.Tools)
 	}
+	checkWinMCPJobShell(t, false)
 	output := mcpCommandOutput(t, r)
 	blockedRow := requireMCPHealthRow(t, output, "user", "blocked", "stdio", "failed")
 	if !strings.Contains(blockedRow, "(stdio-launch)") {
@@ -293,6 +299,89 @@ func (l *winMCPJobLog) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.buf.String()
+}
+
+// TestWinMCPJobShellHelper is the exact-selector helper used as a synthetic
+// shell. It prints the fresh marker carried in the fixture run environment.
+func TestWinMCPJobShellHelper(t *testing.T) {
+	if !testutil.MCPTreeHelperActive(winMCPJobShellHelperTest) {
+		return
+	}
+	marker := os.Getenv(testutil.MCPTreeRunEnv)
+	if marker == "" {
+		os.Exit(2)
+	}
+	if _, err := os.Stdout.WriteString(marker + "\n"); err != nil {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+func checkWinMCPJobShell(t *testing.T, expectSuccess bool) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	marker := "psi-job-shell-" + hex.EncodeToString(raw[:])
+	envNames := []string{
+		testutil.MCPTreeHelperEnv,
+		testutil.MCPTreeRoleEnv,
+		testutil.MCPTreeRunEnv,
+		testutil.MCPTreeHelperTestEnv,
+	}
+	envValues := []string{"1", "leader", marker, winMCPJobShellHelperTest}
+	type prior struct {
+		value string
+		set   bool
+	}
+	priors := make([]prior, len(envNames))
+	for i, name := range envNames {
+		value, ok := os.LookupEnv(name)
+		priors[i] = prior{value: value, set: ok}
+	}
+	defer func() {
+		for i, name := range envNames {
+			if priors[i].set {
+				_ = os.Setenv(name, priors[i].value)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		}
+	}()
+	for i, name := range envNames {
+		if err := os.Setenv(name, envValues[i]); err != nil {
+			t.Fatalf("set synthetic shell environment %s: %v", name, err)
+		}
+	}
+
+	tool := &tools.BashTool{Cwd: t.TempDir(), ShellPath: exe}
+	run := tool.Run(context.Background(), marker, 0, nil)
+	if expectSuccess {
+		if run.InfraErr != nil || run.Cancelled || run.TimedOut || run.ExitCode == nil || *run.ExitCode != 0 {
+			t.Fatalf("unrestricted shell launch = infra:%v cancelled:%v timedOut:%v exit:%v", run.InfraErr, run.Cancelled, run.TimedOut, run.ExitCode)
+		}
+		if run.Output != marker+"\n" {
+			t.Fatalf("unrestricted shell output length = %d, want fresh marker line", len(run.Output))
+		}
+		return
+	}
+	if run.InfraErr == nil || run.Cancelled || run.TimedOut {
+		t.Fatalf("restricted shell launch = infra:%v cancelled:%v timedOut:%v", run.InfraErr, run.Cancelled, run.TimedOut)
+	}
+	if run.Output != "" {
+		t.Fatalf("restricted shell launch produced output of length %d", len(run.Output))
+	}
+	if strings.Contains(run.InfraErr.Error(), marker) {
+		t.Fatal("restricted shell launch error leaked the fresh marker")
+	}
+	if !strings.Contains(run.InfraErr.Error(), "managed process launch failed") {
+		t.Fatalf("restricted shell launch error = %v, want shell infrastructure error", run.InfraErr)
+	}
 }
 
 func TestWinMCPJobRejection(t *testing.T) {

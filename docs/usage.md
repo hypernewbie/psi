@@ -317,7 +317,9 @@ logical lines, capped at 20 wrapped rows. `Ctrl+O` expands the retained tail
 (up to the last 50 KiB and 2000 lines). `!!` dims the header and body and uses a
 plain `!!` cue when color is off. The command row and output stay visible
 locally. Esc/Ctrl+C, quit, EOF, suspend, and terminal failure cancel and join the
-owned process before psi returns.
+owned process tree before psi returns. On Windows, each launch owns a
+kill-on-close Job Object; quitting psi also stops remaining job members.
+Processes outside the job are not covered. See [Limitations](limitations.md).
 
 A running shell may overlap one ordinary model run. A completed result waits
 for the model boundary before psi appends it, so a tool exchange never contains

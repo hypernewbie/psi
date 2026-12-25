@@ -37,10 +37,14 @@ capture can hold raw bytes and is never displayed automatically.
 
 The shell resolver differs from Pi on Unix: psi uses inherited `SHELL`, then
 `sh`, rather than Bash first. `PSI_SHELL` remains a psi-specific explicit
-override. On Windows, psi discovers Git Bash and uses a Job Object for process
-tree cleanup when it can attach one. Otherwise cleanup is best-effort and
-descendants can outlive cancellation. Legacy WSL `System32`/`Sysnative`
-launchers take the command on stdin instead of `-c`.
+override. On Windows, psi discovers Git Bash and creates one kill-on-close Job
+Object per managed launch at process creation. Closing the job, cancellation,
+timeout, output settlement, or psi exiting stops the remaining job members. An
+enclosing job must accept nested jobs; if it rejects the launch or a job limit
+blocks it, that command fails without an unmanaged fallback. Processes outside
+the job, including processes started by an external broker or by a Linux-side
+WSL layer, are not covered. Legacy WSL `System32`/`Sysnative` launchers take
+the command on stdin instead of `-c`.
 
 ## Phi integration
 

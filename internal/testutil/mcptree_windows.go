@@ -7,15 +7,19 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -25,6 +29,13 @@ const (
 	MCPTreeRunEnv     = "PSI_MCP_TREE_RUN"
 	MCPTreeRoleEnv    = "PSI_MCP_TREE_ROLE"
 	MCPTreeControlEnv = "PSI_MCP_TREE_CONTROL"
+
+	// MCPTreeHelperTestEnv selects the tagged helper test for a fixture leader
+	// when a test binary hosts more than one helper protocol.
+	MCPTreeHelperTestEnv = "PSI_MCP_TREE_HELPER_TEST"
+	// MCPTreeNullChildStdioEnv makes fixture descendants start with null stdio
+	// so only the leader holds the captured output pipe open.
+	MCPTreeNullChildStdioEnv = "PSI_MCP_TREE_NULL_CHILD_STDIO"
 
 	// mcpTreeWaitTimeout is WAIT_TIMEOUT from WaitForSingleObject.
 	mcpTreeWaitTimeout = 0x00000102
@@ -40,11 +51,22 @@ const (
 
 // MCPTreeEvent is one fixture control-stream message.
 type MCPTreeEvent struct {
-	Run       string `json:"run"`
-	Role      string `json:"role"`
-	Event     string `json:"event"`
-	PID       int    `json:"pid"`
-	ParentPID int    `json:"parent_pid"`
+	Run       string      `json:"run"`
+	Role      string      `json:"role"`
+	Event     string      `json:"event"`
+	PID       int         `json:"pid"`
+	ParentPID int         `json:"parent_pid"`
+	Job       *MCPTreeJob `json:"job,omitempty"`
+}
+
+// MCPTreeJob is a helper's report of its immediate Windows job.
+type MCPTreeJob struct {
+	Flags      uint32   `json:"flags"`
+	Assigned   uint32   `json:"assigned"`
+	Listed     uint32   `json:"listed"`
+	PIDs       []uint32 `json:"pids,omitempty"`
+	Incomplete bool     `json:"incomplete,omitempty"`
+	Error      string   `json:"error,omitempty"`
 }
 
 var mcpTreeRoles = []string{"leader", "child", "grandchild", "control"}
@@ -64,6 +86,26 @@ func RunMCPTreeHelper(t *testing.T, testName string, leader func(net.Conn, MCPTr
 	if !MCPTreeHelperActive(testName) {
 		return
 	}
+	var withCommands func(net.Conn, MCPTreeEvent, <-chan string) error
+	if leader != nil {
+		withCommands = func(conn net.Conn, event MCPTreeEvent, _ <-chan string) error {
+			return leader(conn, event)
+		}
+	}
+	runMCPTreeHelper(t, testName, withCommands)
+}
+
+// RunMCPTreeHelperWithCommands runs the shared fixture protocol and delivers
+// non-reserved control lines to leader. The commands channel is closed only by
+// process exit; callbacks should select on it and exit explicitly.
+func RunMCPTreeHelperWithCommands(t *testing.T, testName string, leader func(net.Conn, MCPTreeEvent, <-chan string) error) {
+	if !MCPTreeHelperActive(testName) {
+		return
+	}
+	runMCPTreeHelper(t, testName, leader)
+}
+
+func runMCPTreeHelper(t *testing.T, testName string, leader func(net.Conn, MCPTreeEvent, <-chan string) error) {
 	watchdog := time.AfterFunc(mcpTreeWatchdog, func() { os.Exit(3) })
 	defer watchdog.Stop()
 
@@ -98,9 +140,13 @@ func RunMCPTreeHelper(t *testing.T, testName string, leader func(net.Conn, MCPTr
 	if err := encoder.Encode(event); err != nil {
 		os.Exit(2)
 	}
-	go handleMCPTreeControl(conn, encoder, event)
+	var commands chan string
+	if leader != nil {
+		commands = make(chan string, 8)
+	}
+	go handleMCPTreeControl(conn, encoder, event, commands)
 	if role == "leader" && leader != nil {
-		if err := leader(conn, event); err != nil {
+		if err := leader(conn, event, commands); err != nil {
 			os.Exit(2)
 		}
 		os.Exit(0)
@@ -108,10 +154,11 @@ func RunMCPTreeHelper(t *testing.T, testName string, leader func(net.Conn, MCPTr
 	select {}
 }
 
-func handleMCPTreeControl(conn net.Conn, encoder *json.Encoder, event MCPTreeEvent) {
-	commands := bufio.NewScanner(conn)
-	for commands.Scan() {
-		switch commands.Text() {
+func handleMCPTreeControl(conn net.Conn, encoder *json.Encoder, event MCPTreeEvent, commands chan<- string) {
+	scanner := bufio.NewScanner(conn)
+	for scanner.Scan() {
+		text := scanner.Text()
+		switch text {
 		case "ping":
 			ping := MCPTreeEvent{Run: event.Run, Role: event.Role, Event: "alive", PID: event.PID}
 			if err := encoder.Encode(ping); err != nil {
@@ -119,9 +166,99 @@ func handleMCPTreeControl(conn net.Conn, encoder *json.Encoder, event MCPTreeEve
 			}
 		case "exit":
 			os.Exit(0)
+		case "job":
+			job := queryMCPTreeJob()
+			reply := MCPTreeEvent{Run: event.Run, Role: event.Role, Event: "job", PID: event.PID, Job: &job}
+			if err := encoder.Encode(reply); err != nil {
+				os.Exit(2)
+			}
+		default:
+			if commands != nil && text != "" {
+				commands <- text
+			}
 		}
 	}
 	os.Exit(0)
+}
+
+// queryMCPTreeJob reports the calling process's immediate job without
+// duplicating the job handle (NULL selects the current process's job).
+func queryMCPTreeJob() MCPTreeJob {
+	return queryMCPTreeJobHandle(0)
+}
+
+// queryMCPTreeJobHandle reports the job for jobHandle (zero selects the
+// calling process's job). The process list is retried with the reported
+// assigned count because QueryInformationJobObject returns ERROR_MORE_DATA
+// when the fixed initial buffer is too small.
+func queryMCPTreeJobHandle(jobHandle windows.Handle) MCPTreeJob {
+	var job MCPTreeJob
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	var pinner runtime.Pinner
+	pinner.Pin(&limits)
+	var returned uint32
+	err := windows.QueryInformationJobObject(
+		jobHandle,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)),
+		uint32(unsafe.Sizeof(limits)),
+		&returned,
+	)
+	runtime.KeepAlive(&limits)
+	pinner.Unpin()
+	if err != nil {
+		job.Error = fmt.Sprintf("query immediate job limits: %v", err)
+		return job
+	}
+	job.Flags = limits.BasicLimitInformation.LimitFlags
+
+	const (
+		initialSlots = 16
+		maxSlots     = 1 << 16
+	)
+	slots := initialSlots
+	for {
+		headerSize := uintptr(2 * unsafe.Sizeof(uint32(0)))
+		entrySize := unsafe.Sizeof(uintptr(0))
+		buf := make([]byte, headerSize+uintptr(slots)*entrySize)
+		var listReturned uint32
+		err := windows.QueryInformationJobObject(
+			jobHandle,
+			windows.JobObjectBasicProcessIdList,
+			uintptr(unsafe.Pointer(&buf[0])),
+			uint32(len(buf)),
+			&listReturned,
+		)
+		runtime.KeepAlive(buf)
+		assigned := *(*uint32)(unsafe.Pointer(&buf[0]))
+		listed := *(*uint32)(unsafe.Pointer(&buf[unsafe.Sizeof(uint32(0))]))
+		job.Assigned = assigned
+		job.Listed = listed
+		if err != nil && !errors.Is(err, windows.ERROR_MORE_DATA) {
+			job.Error = fmt.Sprintf("query immediate job processes: %v", err)
+			return job
+		}
+		if err != nil || assigned > uint32(slots) || listed > uint32(slots) {
+			required := assigned
+			if required <= uint32(slots) {
+				required = uint32(slots) * 2
+			}
+			if required > maxSlots {
+				job.Incomplete = true
+				job.Error = "immediate job process list exceeds 65536 entries"
+				return job
+			}
+			slots = int(required)
+			continue
+		}
+		job.PIDs = make([]uint32, 0, listed)
+		for i := uint32(0); i < listed; i++ {
+			pid := *(*uintptr)(unsafe.Pointer(&buf[headerSize+uintptr(i)*entrySize]))
+			job.PIDs = append(job.PIDs, uint32(pid))
+		}
+		job.Incomplete = job.Listed != job.Assigned || uint32(len(job.PIDs)) != job.Listed
+		return job
+	}
 }
 
 func startMCPTreeChild(exe, testName, run, control, role string) error {
@@ -132,7 +269,9 @@ func startMCPTreeChild(exe, testName, run, control, role string) error {
 		MCPTreeRoleEnv:    role,
 		MCPTreeControlEnv: control,
 	})
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if os.Getenv(MCPTreeNullChildStdioEnv) != "1" {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	}
 	return cmd.Start()
 }
 
@@ -226,6 +365,19 @@ func mcpTreeRunID(t *testing.T) string {
 
 // Executable returns the test binary that serves the helper roles.
 func (f *MCPTreeFixture) Executable() string { return f.exe }
+
+// RunID returns the fixture run identifier.
+func (f *MCPTreeFixture) RunID() string { return f.run }
+
+// ParentPID returns the observed parent PID for a fixture role.
+func (f *MCPTreeFixture) ParentPID(role string) uint32 {
+	f.t.Helper()
+	proc := f.procs[role]
+	if proc == nil {
+		f.t.Fatalf("fixture role %q is not ready", role)
+	}
+	return proc.parentPID
+}
 
 // HelperArgs returns the exact helper test selector arguments.
 func (f *MCPTreeFixture) HelperArgs() []string {
@@ -367,6 +519,26 @@ func (f *MCPTreeFixture) RequireLive(roles ...string) {
 	}
 }
 
+// SendControl writes one non-empty control command line to a role. Reserved
+// commands (ping, exit, job) are handled by the fixture protocol; other
+// commands are delivered to a leader using RunMCPTreeHelperWithCommands.
+func (f *MCPTreeFixture) SendControl(role, command string) {
+	f.t.Helper()
+	proc := f.procs[role]
+	if proc == nil {
+		f.t.Fatalf("fixture role %q is not ready", role)
+	}
+	if command == "" || strings.ContainsAny(command, "\r\n") {
+		f.t.Fatalf("invalid fixture control command %q", command)
+	}
+	if err := proc.conn.SetWriteDeadline(time.Now().Add(mcpTreeWait)); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := proc.conn.Write([]byte(command + "\n")); err != nil {
+		f.t.Fatalf("send %s control command: %v", role, err)
+	}
+}
+
 // Ping asks one role to reply on its control stream.
 func (f *MCPTreeFixture) Ping(role string) {
 	f.t.Helper()
@@ -383,6 +555,70 @@ func (f *MCPTreeFixture) Ping(role string) {
 	}
 	if event.Run != f.run || event.Role != role || event.Event != "alive" || event.PID != int(proc.pid) {
 		f.t.Fatalf("unexpected %s ping reply: %+v", role, event)
+	}
+}
+
+// QueryJob asks one role to report its immediate Windows job. The report is
+// validated for identity, completeness, and exact counts before return.
+func (f *MCPTreeFixture) QueryJob(role string) MCPTreeJob {
+	f.t.Helper()
+	proc := f.procs[role]
+	if proc == nil {
+		f.t.Fatalf("fixture role %q is not ready", role)
+	}
+	if err := proc.conn.SetDeadline(time.Now().Add(mcpTreeWait)); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := proc.conn.Write([]byte("job\n")); err != nil {
+		f.t.Fatalf("query %s job: %v", role, err)
+	}
+	var event MCPTreeEvent
+	if err := proc.decoder.Decode(&event); err != nil {
+		f.t.Fatalf("read %s job report: %v", role, err)
+	}
+	if event.Run != f.run {
+		f.t.Fatalf("job report run mismatch for role %q", role)
+	}
+	if event.Role != role || event.Event != "job" || event.PID != int(proc.pid) {
+		f.t.Fatalf("unexpected %s job report identity: role=%q event=%q pid=%d", role, event.Role, event.Event, event.PID)
+	}
+	if event.Job == nil {
+		f.t.Fatalf("%s job report has no job data", role)
+	}
+	job := *event.Job
+	if job.Error != "" {
+		f.t.Fatalf("%s immediate job query failed: %s", role, job.Error)
+	}
+	if job.Incomplete || job.Assigned != job.Listed || uint32(len(job.PIDs)) != job.Listed {
+		f.t.Fatalf("%s immediate job list is incomplete: assigned=%d listed=%d pids=%d", role, job.Assigned, job.Listed, len(job.PIDs))
+	}
+	return job
+}
+
+// Exited reports whether a role's retained process handle is signaled and its
+// exit code when it is. A still-live process returns false.
+func (f *MCPTreeFixture) Exited(role string) (bool, uint32) {
+	f.t.Helper()
+	proc := f.procs[role]
+	if proc == nil || proc.handle == 0 {
+		f.t.Fatalf("fixture role %q has no retained handle", role)
+	}
+	event, err := windows.WaitForSingleObject(proc.handle, 0)
+	if err != nil {
+		f.t.Fatalf("%s wait = %#x, %v", role, event, err)
+	}
+	switch event {
+	case windows.WAIT_OBJECT_0:
+		var code uint32
+		if err := windows.GetExitCodeProcess(proc.handle, &code); err != nil {
+			f.t.Fatalf("%s exit code: %v", role, err)
+		}
+		return true, code
+	case uint32(windows.WAIT_TIMEOUT):
+		return false, 0
+	default:
+		f.t.Fatalf("%s unexpected wait result %#x", role, event)
+		return false, 0
 	}
 }
 
