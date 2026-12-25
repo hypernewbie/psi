@@ -1,9 +1,9 @@
 package testutil
 
 import (
-	"io/fs"
+	"maps"
 	"os"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,70 +13,56 @@ import (
 type ciWorkflow struct {
 	On          map[string]yaml.Node `yaml:"on"`
 	Concurrency struct {
-		Group            string `yaml:"group"`
-		CancelInProgress bool   `yaml:"cancel-in-progress"`
-	} `yaml:"concurrency"`
+		Group            string
+		CancelInProgress bool `yaml:"cancel-in-progress"`
+	}
 	Jobs map[string]struct {
+		RunsOn   string `yaml:"runs-on"`
 		Strategy struct {
-			Matrix struct {
-				OS []string `yaml:"os"`
-			} `yaml:"matrix"`
-		} `yaml:"strategy"`
-		Steps []workflowStep `yaml:"steps"`
-	} `yaml:"jobs"`
+			Matrix struct{ OS []string }
+		}
+		Steps []struct{ ID, If, Run string }
+	}
 }
 
-type workflowStep struct {
-	If  string `yaml:"if"`
-	Run string `yaml:"run"`
-}
-
-func decodeWorkflowYAML(t *testing.T, path string, target any) {
+func readWorkflow(t *testing.T, name string) ciWorkflow {
 	t.Helper()
-	data, err := fs.ReadFile(os.DirFS("../.."), path)
+	data, err := os.ReadFile("../../.github/workflows/" + name)
 	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatal(err)
 	}
-	if err := yaml.Unmarshal(data, target); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
+	var workflow ciWorkflow
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatalf("parse %s: %v", name, err)
 	}
+	return workflow
 }
 
 func TestCIWorkflowKeepsHostedRunnerDemandLow(t *testing.T) {
-	var workflow ciWorkflow
-	decodeWorkflowYAML(t, ".github/workflows/ci.yml", &workflow)
-
-	pushNode, ok := workflow.On["push"]
-	if !ok {
-		t.Fatal("ci workflow has no push trigger")
-	}
-	var push struct {
-		Branches []string `yaml:"branches"`
-	}
+	workflow := readWorkflow(t, "ci.yml")
+	// A feature branch with a PR should request one matrix, not two.
+	pushNode := workflow.On["push"]
+	var push struct{ Branches []string }
 	if err := pushNode.Decode(&push); err != nil {
 		t.Fatalf("decode push trigger: %v", err)
 	}
-	if !reflect.DeepEqual(push.Branches, []string{"main"}) {
+	if !slices.Equal(push.Branches, []string{"main"}) {
 		t.Fatalf("push branches = %q, want only main", push.Branches)
 	}
 	if _, ok := workflow.On["pull_request"]; !ok {
 		t.Fatal("ci workflow must run on pull_request")
 	}
-
-	// Superseded PR and branch runs must yield their runner slots.
 	const wantGroup = "ci-${{ github.event.pull_request.number || github.ref }}"
 	if workflow.Concurrency.Group != wantGroup || !workflow.Concurrency.CancelInProgress {
 		t.Fatalf("concurrency = %+v, want group %q with cancel-in-progress", workflow.Concurrency, wantGroup)
 	}
 
-	job, ok := workflow.Jobs["ci"]
-	if !ok {
-		t.Fatal("ci workflow has no ci job")
+	job := workflow.Jobs["ci"]
+	runners := job.Strategy.Matrix.OS
+	slices.Sort(runners)
+	if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(runners, []string{"macos-latest", "ubuntu-latest", "windows-latest"}) {
+		t.Fatalf("runs-on %q with matrix %q, want one job per supported platform", job.RunsOn, runners)
 	}
-	if !reflect.DeepEqual(job.Strategy.Matrix.OS, []string{"ubuntu-latest", "windows-latest", "macos-latest"}) {
-		t.Fatalf("matrix os = %q, want all three supported platforms", job.Strategy.Matrix.OS)
-	}
-
 	wantChecks := map[string]string{
 		"runner.os == 'Linux'":   "go tool dev check",
 		"runner.os == 'macOS'":   "go tool dev check --skip-race",
@@ -88,38 +74,40 @@ func TestCIWorkflowKeepsHostedRunnerDemandLow(t *testing.T) {
 		if !strings.HasPrefix(run, "go tool dev check") {
 			continue
 		}
-		condition := strings.TrimSpace(step.If)
-		if _, exists := gotChecks[condition]; exists {
-			t.Fatalf("duplicate check step for condition %q", condition)
+		if _, exists := gotChecks[step.If]; exists {
+			t.Fatalf("duplicate check step for condition %q", step.If)
 		}
-		gotChecks[condition] = run
+		gotChecks[step.If] = run
 	}
-	if !reflect.DeepEqual(gotChecks, wantChecks) {
+	if !maps.Equal(gotChecks, wantChecks) {
 		t.Fatalf("check steps = %q, want %q", gotChecks, wantChecks)
 	}
 }
 
 func TestStressWorkflowKeepsMacOSRaceCoverage(t *testing.T) {
-	var workflow struct {
-		Jobs map[string]struct {
-			Steps []workflowStep `yaml:"steps"`
-		} `yaml:"jobs"`
+	workflow := readWorkflow(t, "stress.yml")
+	if len(workflow.On["schedule"].Content) == 0 || len(workflow.On) != 2 {
+		t.Fatal("stress checks must run only on a schedule or manual dispatch")
 	}
-	decodeWorkflowYAML(t, ".github/workflows/stress.yml", &workflow)
-
-	profiles, ok := workflow.Jobs["profiles"]
-	if !ok {
-		t.Fatal("stress workflow has no profiles job")
+	if _, ok := workflow.On["workflow_dispatch"]; !ok {
+		t.Fatal("missing manual stress trigger")
 	}
-	found := false
+	profiles := workflow.Jobs["profiles"]
+	if profiles.RunsOn != "${{ matrix.os }}" || !slices.Contains(profiles.Strategy.Matrix.OS, "macos-latest") {
+		t.Fatal("stress workflow must allocate a macOS runner for race tests")
+	}
+	// A timing profile can fail under load. That must not suppress the race suite.
+	setupSeen := false
 	for _, step := range profiles.Steps {
-		if strings.TrimSpace(step.If) == "runner.os == 'macOS'" &&
-			strings.TrimSpace(step.Run) == "go test -race ./... -count=1" {
-			found = true
-			break
+		if step.ID == "setup_go" {
+			setupSeen = true
+		}
+		if strings.TrimSpace(step.Run) == "go test -race ./... -count=1" {
+			if !setupSeen || step.If != "runner.os == 'macOS' && !cancelled() && steps.setup_go.outcome == 'success'" {
+				t.Fatalf("macOS race suite must run after successful setup even if a profile fails; got condition %q", step.If)
+			}
+			return
 		}
 	}
-	if !found {
-		t.Fatal("stress workflow must run the full macOS race suite")
-	}
+	t.Fatal("stress workflow must run the full macOS race suite")
 }
