@@ -335,10 +335,14 @@ func (s *Store) projectionCacheValidLocked() bool {
 }
 
 // ContextSnapshot is one read-only view of the active context captured under
-// the store lock. Its projection and usage describe the same leaf. The
-// projection's entries and messages are shared and must not be modified.
+// the store lock. The projection header, active path, entry IDs, and usage
+// tuple all describe the same leaf; the entry and message slices are shared
+// and must be treated as read-only by callers. EntryIDs holds every session
+// entry ID without touching sibling entry bodies.
 type ContextSnapshot struct {
 	Projection   *Projection
+	Path         []*Entry
+	EntryIDs     []string
 	UsageTokens  int
 	UsageEntryID string
 	HasUsage     bool
@@ -373,8 +377,8 @@ func (s *Store) projectionForPathLocked(path []*Entry) *Projection {
 	return s.projectionViewLocked()
 }
 
-// ContextSnapshot returns the active projection and its usable provider usage
-// anchor in one locked view. On a path error it returns no
+// ContextSnapshot returns the active path, its projection, and the usable
+// provider usage anchor in one locked view. On a path error it returns no
 // snapshot. Measurement happens after this call, without the store lock.
 func (s *Store) ContextSnapshot() (*ContextSnapshot, error) {
 	s.mu.Lock()
@@ -383,7 +387,16 @@ func (s *Store) ContextSnapshot() (*ContextSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	snapshot := &ContextSnapshot{Projection: s.projectionForPathLocked(path)}
+	snapshot := &ContextSnapshot{
+		Projection: s.projectionForPathLocked(path),
+		Path:       path,
+		EntryIDs:   make([]string, 0, len(s.entries)),
+	}
+	for _, entry := range s.entries {
+		if entry != nil {
+			snapshot.EntryIDs = append(snapshot.EntryIDs, entry.ID())
+		}
+	}
 	snapshot.UsageTokens, snapshot.UsageEntryID, snapshot.HasUsage = lastContextUsage(path)
 	return snapshot, nil
 }

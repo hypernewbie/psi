@@ -241,6 +241,27 @@ type Projection struct {
 	// Flattened model-visible messages.
 	Flat  []AgentMessage
 	State ModelState
+
+	editOutcomes map[string]ContextEditOutcome
+}
+
+// ContextEditOutcome describes what the latest edit did to a projected target.
+type ContextEditOutcome uint8
+
+const (
+	ContextEditNone ContextEditOutcome = iota
+	ContextEditOmitted
+	ContextEditReplaced
+	ContextEditIgnored
+)
+
+// EditOutcome reports the outcome for a target entry, or ContextEditNone if
+// there is no edit or the target is outside this projection.
+func (p *Projection) EditOutcome(targetID string) ContextEditOutcome {
+	if p == nil {
+		return ContextEditNone
+	}
+	return p.editOutcomes[targetID]
 }
 
 // BuildProjection applies context edits (latest wins) over compaction-aware entries.
@@ -265,7 +286,12 @@ func projectEntries(ctxEntries []*Entry, state ModelState) *Projection {
 			msgs = nil
 		}
 		if edit, ok := edits[e.ID()]; ok {
-			msgs = applyEdit(msgs, edit)
+			var outcome ContextEditOutcome
+			msgs, outcome = applyEdit(msgs, edit)
+			if p.editOutcomes == nil {
+				p.editOutcomes = make(map[string]ContextEditOutcome)
+			}
+			p.editOutcomes[e.ID()] = outcome
 		}
 		p.Entries = append(p.Entries, e)
 		p.Messages = append(p.Messages, msgs)
@@ -274,112 +300,93 @@ func projectEntries(ctxEntries []*Entry, state ModelState) *Projection {
 	return p
 }
 
-func applyEdit(msgs []AgentMessage, edit *ContextEditEntry) []AgentMessage {
+func applyEdit(msgs []AgentMessage, edit *ContextEditEntry) ([]AgentMessage, ContextEditOutcome) {
 	if len(edit.Replacement) == 0 || string(edit.Replacement) == "null" {
-		return nil
+		return nil, ContextEditOmitted
 	}
 	var rep struct {
 		Content json.RawMessage `json:"content"`
 	}
 	if err := json.Unmarshal(edit.Replacement, &rep); err != nil {
-		return msgs
+		return msgs, ContextEditIgnored
 	}
-	// Null content already handled; determine string vs array.
 	var asString string
 	isString := json.Unmarshal(rep.Content, &asString) == nil
 	out := make([]AgentMessage, 0, len(msgs))
+	outcome := ContextEditIgnored
 	for _, m := range msgs {
-		switch m.Role {
-		case "user", "custom":
-			out = append(out, replaceContent(m, rep.Content, false)...)
-		case "assistant", "toolResult":
-			if isString {
-				// Normalize string replacements for roles requiring content arrays.
-				arr, _ := json.Marshal([]map[string]string{{"type": "text", "text": asString}})
-				out = append(out, replaceContent(m, arr, true)...)
-			} else {
-				out = append(out, replaceContent(m, rep.Content, true)...)
-			}
-		default:
-			out = append(out, m)
+		content := rep.Content
+		if isString && (m.Role == "assistant" || m.Role == "toolResult") {
+			// These roles require an array of content blocks.
+			content, _ = json.Marshal([]map[string]string{{"type": "text", "text": asString}})
 		}
+		replaced, applied := replaceContent(m, content)
+		if applied {
+			outcome = ContextEditReplaced
+		}
+		out = append(out, replaced)
 	}
-	return out
+	return out, outcome
 }
 
-func replaceContent(m AgentMessage, contentRaw json.RawMessage, _ bool) []AgentMessage {
-	// Rebuild the message with replaced content, preserving metadata.
-	raw := append(json.RawMessage(nil), m.Raw...)
+// replaceContent preserves message metadata and reports whether it accepted
+// the replacement, even when the replacement has the same content.
+func replaceContent(m AgentMessage, raw json.RawMessage) (AgentMessage, bool) {
 	switch m.Role {
 	case "user":
 		if m.User == nil {
-			return []AgentMessage{m}
+			break
 		}
 		cp := *m.User
 		cp.Raw = nil
-		if tryUserBlocks(contentRaw, &cp) {
-			return []AgentMessage{{Role: "user", User: &cp}}
+		var blocks []UserContentBlock
+		if json.Unmarshal(raw, &blocks) == nil {
+			cp.Content = blocks
+			return AgentMessage{Role: "user", User: &cp}, true
 		}
-		// String content.
-		var s string
-		if err := json.Unmarshal(contentRaw, &s); err == nil {
-			cp.Content = s
-			return []AgentMessage{{Role: "user", User: &cp}}
+		var text string
+		if json.Unmarshal(raw, &text) == nil {
+			cp.Content = text
+			return AgentMessage{Role: "user", User: &cp}, true
 		}
-		_ = raw
-		return []AgentMessage{m}
 	case "custom":
 		if m.Custom == nil {
-			return []AgentMessage{m}
+			break
 		}
 		cp := *m.Custom
 		cp.Raw = nil
-		var s string
-		if err := json.Unmarshal(contentRaw, &s); err == nil {
-			cp.Content = s
-			return []AgentMessage{{Role: "custom", Custom: &cp}}
+		var text string
+		if json.Unmarshal(raw, &text) == nil {
+			cp.Content = text
+			return AgentMessage{Role: "custom", Custom: &cp}, true
 		}
-		var v any
-		if err := json.Unmarshal(contentRaw, &v); err == nil {
-			cp.Content = v
-			return []AgentMessage{{Role: "custom", Custom: &cp}}
+		var content any
+		if json.Unmarshal(raw, &content) == nil {
+			cp.Content = content
+			return AgentMessage{Role: "custom", Custom: &cp}, true
 		}
-		return []AgentMessage{m}
 	case "assistant":
 		if m.Assistant == nil {
-			return []AgentMessage{m}
+			break
 		}
-		cp := *m.Assistant
-		cp.Raw = nil
 		var blocks []ContentBlock
-		if err := json.Unmarshal(contentRaw, &blocks); err == nil {
-			cp.Content = blocks
-			return []AgentMessage{{Role: "assistant", Assistant: &cp}}
+		if json.Unmarshal(raw, &blocks) == nil {
+			cp := *m.Assistant
+			cp.Raw, cp.Content = nil, blocks
+			return AgentMessage{Role: "assistant", Assistant: &cp}, true
 		}
-		return []AgentMessage{m}
 	case "toolResult":
 		if m.ToolResult == nil {
-			return []AgentMessage{m}
+			break
 		}
-		cp := *m.ToolResult
-		cp.Raw = nil
 		var blocks []UserContentBlock
-		if err := json.Unmarshal(contentRaw, &blocks); err == nil {
-			cp.Content = blocks
-			return []AgentMessage{{Role: "toolResult", ToolResult: &cp}}
+		if json.Unmarshal(raw, &blocks) == nil {
+			cp := *m.ToolResult
+			cp.Raw, cp.Content = nil, blocks
+			return AgentMessage{Role: "toolResult", ToolResult: &cp}, true
 		}
-		return []AgentMessage{m}
 	}
-	return []AgentMessage{m}
-}
-
-func tryUserBlocks(raw json.RawMessage, u *UserMessage) bool {
-	var blocks []UserContentBlock
-	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return false
-	}
-	u.Content = blocks
-	return true
+	return m, false
 }
 
 // ConvertToLLM maps agent messages (including historical custom types) to
@@ -661,12 +668,14 @@ type SystemBasePart struct {
 	Source int
 }
 
-// SystemReplayOrigins pairs live prompt parts and tool definitions with their
-// input indices.
+// SystemReplayOrigins pairs the replayed parts with input indices. The writer
+// maps include final removals. LastToolDeclaration is -1 when no message has
+// an explicit tool list or tool removal list.
 type SystemReplayOrigins struct {
-	BaseParts      []SystemBasePart
-	SectionWriters map[string]int
-	ToolWriters    map[string]int
+	BaseParts           []SystemBasePart
+	SectionWriters      map[string]int
+	ToolWriters         map[string]int
+	LastToolDeclaration int
 }
 
 // ReplaySystem folds system messages in order: content appends, sections
@@ -678,8 +687,9 @@ func ReplaySystem(msgs []AgentMessage) EffectiveSystem {
 // ReplaySystemWithOrigins runs the same fold and also records who wrote each part.
 func ReplaySystemWithOrigins(msgs []AgentMessage) (EffectiveSystem, SystemReplayOrigins) {
 	origins := SystemReplayOrigins{
-		SectionWriters: make(map[string]int),
-		ToolWriters:    make(map[string]int),
+		SectionWriters:      make(map[string]int),
+		ToolWriters:         make(map[string]int),
+		LastToolDeclaration: -1,
 	}
 	replayed := replaySystem(msgs, &origins)
 	return replayed, origins
@@ -714,17 +724,17 @@ func replaySystem(msgs []AgentMessage, origins *SystemReplayOrigins) EffectiveSy
 			}
 		}
 		for name, value := range s.Sections {
+			if origins != nil {
+				origins.SectionWriters[name] = source
+			}
 			if value == nil {
 				delete(sections, name)
-				if origins != nil {
-					delete(origins.SectionWriters, name)
-				}
 			} else {
 				sections[name] = value
-				if origins != nil {
-					origins.SectionWriters[name] = source
-				}
 			}
+		}
+		if origins != nil && (s.ToolsAdded != nil || s.ToolsRemoved != nil) {
+			origins.LastToolDeclaration = source
 		}
 		// Pi removes first, then adds, so a changed declaration can use both.
 		for _, r := range s.ToolsRemoved {
@@ -732,7 +742,7 @@ func replaySystem(msgs []AgentMessage, origins *SystemReplayOrigins) EffectiveSy
 				delete(tools, *r.Name)
 				delete(mcpToolServers, *r.Name)
 				if origins != nil {
-					delete(origins.ToolWriters, *r.Name)
+					origins.ToolWriters[*r.Name] = source
 				}
 			}
 		}

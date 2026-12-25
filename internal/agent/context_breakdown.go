@@ -89,6 +89,100 @@ type ContextPromptSection struct {
 	EntryID    string
 }
 
+// ContextHiddenReason classifies one excluded session entry. Every excluded
+// entry is assigned to exactly one reason in this priority order.
+type ContextHiddenReason string
+
+const (
+	ContextHiddenInactive         ContextHiddenReason = "inactive"
+	ContextHiddenCompacted        ContextHiddenReason = "compacted"
+	ContextHiddenOmittedByEdit    ContextHiddenReason = "omitted by edit"
+	ContextHiddenExcludedShell    ContextHiddenReason = "excluded !!"
+	ContextHiddenDroppedAssistant ContextHiddenReason = "dropped assistant"
+	ContextHiddenState            ContextHiddenReason = "state/other"
+)
+
+// ContextHiddenReasonOrder is the stable display order for hidden reasons.
+var ContextHiddenReasonOrder = []ContextHiddenReason{
+	ContextHiddenInactive,
+	ContextHiddenCompacted,
+	ContextHiddenOmittedByEdit,
+	ContextHiddenExcludedShell,
+	ContextHiddenDroppedAssistant,
+	ContextHiddenState,
+}
+
+// ContextHiddenEntry is one excluded entry ID and its reason. Kind is a short
+// label such as "state" or "superseded declaration"; it carries no payload.
+type ContextHiddenEntry struct {
+	EntryID string
+	Reason  ContextHiddenReason
+	Kind    string
+}
+
+// ContextHiddenCounts aggregates hidden entries by reason.
+type ContextHiddenCounts struct {
+	Total            int
+	Inactive         int
+	Compacted        int
+	OmittedByEdit    int
+	ExcludedShell    int
+	DroppedAssistant int
+	StateOther       int
+}
+
+func (c *ContextHiddenCounts) add(reason ContextHiddenReason) {
+	c.Total++
+	switch reason {
+	case ContextHiddenInactive:
+		c.Inactive++
+	case ContextHiddenCompacted:
+		c.Compacted++
+	case ContextHiddenOmittedByEdit:
+		c.OmittedByEdit++
+	case ContextHiddenExcludedShell:
+		c.ExcludedShell++
+	case ContextHiddenDroppedAssistant:
+		c.DroppedAssistant++
+	default:
+		c.StateOther++
+	}
+}
+
+// Count returns the hidden entry count for one reason.
+func (c ContextHiddenCounts) Count(reason ContextHiddenReason) int {
+	switch reason {
+	case ContextHiddenInactive:
+		return c.Inactive
+	case ContextHiddenCompacted:
+		return c.Compacted
+	case ContextHiddenOmittedByEdit:
+		return c.OmittedByEdit
+	case ContextHiddenExcludedShell:
+		return c.ExcludedShell
+	case ContextHiddenDroppedAssistant:
+		return c.DroppedAssistant
+	default:
+		return c.StateOther
+	}
+}
+
+// ContextEditRecord is one projected context_edit entry. Only the latest edit
+// for a target is outcome-bearing; earlier records are superseded. Ignored
+// replacements never count as replacements. An unavailable target has no
+// token comparison because it is outside the projection.
+type ContextEditRecord struct {
+	EditID            string
+	TargetID          string
+	TargetUnavailable bool
+	Latest            bool
+	Omitted           bool
+	Replaced          bool
+	Ignored           bool
+	OriginalTokens    int
+	CurrentTokens     int
+}
+
 // ContextEntryCost is one live entry's combined cost within one category.
 // Repairs are synthetic and carry no entry ID. No payload text is kept.
 type ContextEntryCost struct {
@@ -97,6 +191,7 @@ type ContextEntryCost struct {
 	Tool       string
 	Category   ContextCategory
 	Tokens     int
+	Edited     bool
 	Checkpoint bool
 	Error      bool
 	Repair     bool
@@ -150,6 +245,17 @@ type ContextBreakdownResult struct {
 	ToolResultGroups   []ContextToolResultGroup
 
 	Entries                 []ContextEntryCost
+	HiddenEntries           []ContextHiddenEntry
+	HiddenCounts            ContextHiddenCounts
+	Edits                   []ContextEditRecord
+	EditRecords             int
+	EditTargets             int
+	OmittedByEdit           int
+	OmittedByEditTokens     int
+	ReplacedByEdit          int
+	ReplacedOriginalTokens  int
+	ReplacedCurrentTokens   int
+	IgnoredEdits            int
 	CompactionID            string
 	CompactionTokensBefore  float64
 	CompactionSummaryTokens int
@@ -235,7 +341,8 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 		}
 	}
 
-	state := newCompositionState(result.AnchorEntryID)
+	editRecords, edits := analyzeContextEdits(proj)
+	state := newCompositionState(proj, result.AnchorEntryID)
 	categories := map[ContextCategory]int{
 		ContextCategorySystemPrompt:    promptTokens(replayed, cfg),
 		ContextCategoryToolDefinitions: tools.tokens,
@@ -309,6 +416,17 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 		}
 	}
 
+	result.Edits = editRecords
+	result.EditRecords = len(editRecords)
+	result.EditTargets = edits.targets
+	result.OmittedByEdit = edits.omitted
+	result.OmittedByEditTokens = edits.omittedTokens
+	result.ReplacedByEdit = edits.replaced
+	result.ReplacedOriginalTokens = edits.replacedOriginal
+	result.ReplacedCurrentTokens = edits.replacedCurrent
+	result.IgnoredEdits = edits.ignored
+	effectiveWriters := effectiveDeclarationWriters(origins, bySource)
+	result.HiddenEntries, result.HiddenCounts = classifyHiddenEntries(snap, proj, effectiveWriters)
 	result.Entries = state.sortedEntries()
 
 	if result.Window > 0 {
@@ -360,11 +478,13 @@ func contextSources(proj *session.Projection) ([]session.AgentMessage, []context
 	return messages, sources
 }
 
-// compositionState accumulates payload-free costs and repair counts.
+// compositionState accumulates payload-free costs and repair counts. It
+// borrows the projection only to read edit outcomes during measurement.
 type compositionState struct {
-	entries  map[entryCostKey]*ContextEntryCost
-	anchorID string
-	repairs  int
+	entries    map[entryCostKey]*ContextEntryCost
+	projection *session.Projection
+	anchorID   string
+	repairs    int
 }
 
 type entryCostKey struct {
@@ -374,8 +494,8 @@ type entryCostKey struct {
 	repair   bool
 }
 
-func newCompositionState(anchorID string) *compositionState {
-	return &compositionState{entries: map[entryCostKey]*ContextEntryCost{}, anchorID: anchorID}
+func newCompositionState(proj *session.Projection, anchorID string) *compositionState {
+	return &compositionState{entries: map[entryCostKey]*ContextEntryCost{}, projection: proj, anchorID: anchorID}
 }
 
 func (s *compositionState) add(entryID, entryType, tool string, category ContextCategory, tokens int, checkpoint, errorFlag bool) {
@@ -394,6 +514,9 @@ func (s *compositionState) add(entryID, entryType, tool string, category Context
 	}
 	if errorFlag {
 		item.Error = true
+	}
+	if s.projection.EditOutcome(entryID) == session.ContextEditReplaced {
+		item.Edited = true
 	}
 	if entryID == s.anchorID {
 		item.Anchor = true
@@ -663,4 +786,264 @@ func allocatePromptParts(parts []promptPart, ceiling bool) []ContextPromptSectio
 		out = append(out, ContextPromptSection{Name: part.name, Tokens: tokens, Checkpoint: part.checkpoint, Fallback: part.fallback, EntryID: part.entryID})
 	}
 	return out
+}
+
+type editTotals struct {
+	targets          int
+	omitted          int
+	omittedTokens    int
+	replaced         int
+	replacedOriginal int
+	replacedCurrent  int
+	ignored          int
+}
+
+// standaloneTokens estimates one entry's own converted messages without the
+// API transform, so synthetic repairs never enter an edit comparison.
+func standaloneTokens(messages []session.AgentMessage) int {
+	total := 0
+	for _, message := range session.ConvertToLLM(messages) {
+		if message.Role != "system" {
+			total += messageTokens(message)
+		}
+	}
+	return total
+}
+
+// analyzeContextEdits compares original and current costs and reports the
+// outcome recorded by projection for each target's latest edit.
+func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, editTotals) {
+	var records []ContextEditRecord
+	var totals editTotals
+	if proj == nil {
+		return records, totals
+	}
+	indexes := map[string]int{}
+	for i, entry := range proj.Entries {
+		if entry != nil {
+			indexes[entry.ID()] = i
+		}
+	}
+	latest := map[string]*session.Entry{}
+	var editEntries []*session.Entry
+	for _, entry := range proj.Entries {
+		if entry != nil && entry.Kind == "context_edit" && entry.ContextEdit != nil {
+			editEntries = append(editEntries, entry)
+			latest[entry.ContextEdit.TargetID] = entry
+		}
+	}
+	// Count distinct targets mentioned by the surviving edit records, even
+	// when compaction removed a target. Only projected targets have outcomes.
+	totals.targets = len(latest)
+	originalTokens := map[string]int{}
+	currentTokens := map[string]int{}
+	targetCost := func(target string) (int, int) {
+		if original, ok := originalTokens[target]; ok {
+			return original, currentTokens[target]
+		}
+		idx, ok := indexes[target]
+		if !ok {
+			originalTokens[target], currentTokens[target] = 0, 0
+			return 0, 0
+		}
+		original := standaloneTokens(session.EntryToContextMessages(proj.Entries[idx]))
+		current := 0
+		if idx < len(proj.Messages) {
+			current = standaloneTokens(proj.Messages[idx])
+		}
+		originalTokens[target], currentTokens[target] = original, current
+		return original, current
+	}
+	for _, editEntry := range editEntries {
+		target := editEntry.ContextEdit.TargetID
+		original, current := targetCost(target)
+		_, targetProjected := indexes[target]
+		record := ContextEditRecord{
+			EditID: editEntry.ID(), TargetID: target, TargetUnavailable: !targetProjected,
+			OriginalTokens: original, CurrentTokens: current,
+			Latest: latest[target] == editEntry,
+		}
+		if record.Latest {
+			switch proj.EditOutcome(target) {
+			case session.ContextEditOmitted:
+				record.Omitted = true
+				totals.omitted++
+				totals.omittedTokens += original
+			case session.ContextEditReplaced:
+				record.Replaced = true
+				totals.replaced++
+				totals.replacedOriginal += original
+				totals.replacedCurrent += current
+			case session.ContextEditIgnored:
+				record.Ignored = true
+				totals.ignored++
+			}
+		}
+		records = append(records, record)
+	}
+	return records, totals
+}
+
+// effectiveDeclarationWriters returns every system-message entry ID that
+// still determines the effective prompt, recorded tool set, or tool state.
+// Overwritten sections and tools are superseded; a final tombstone or empty
+// write remains effective because it shapes the current state.
+func effectiveDeclarationWriters(origins session.SystemReplayOrigins, bySource map[int]contextOrigin) map[string]bool {
+	writers := make(map[string]bool)
+	add := func(source int) {
+		if entryID := bySource[source].entryID; entryID != "" {
+			writers[entryID] = true
+		}
+	}
+	for _, part := range origins.BaseParts {
+		add(part.Source)
+	}
+	for _, source := range origins.SectionWriters {
+		add(source)
+	}
+	for _, source := range origins.ToolWriters {
+		add(source)
+	}
+	add(origins.LastToolDeclaration)
+	return writers
+}
+
+func stateEntryKind(entry *session.Entry) string {
+	if entry == nil {
+		return "state"
+	}
+	switch entry.Kind {
+	case "context_edit":
+		return "edit record"
+	case "message":
+		if entry.Message != nil && entry.Message.Message.Role != "" {
+			return entry.Message.Message.Role
+		}
+		return "message"
+	default:
+		return entry.Kind
+	}
+}
+
+func excludedShell(messages []session.AgentMessage) bool {
+	for _, message := range messages {
+		if message.Role == "bashExecution" && message.BashExecution != nil &&
+			message.BashExecution.ExcludeFromContext != nil && *message.BashExecution.ExcludeFromContext {
+			return true
+		}
+	}
+	return false
+}
+
+func droppedAssistantMessage(messages []session.AgentMessage) bool {
+	for _, message := range messages {
+		if message.Role == "assistant" && (message.Assistant == nil ||
+			message.Assistant.StopReason == "error" || message.Assistant.StopReason == "aborted") {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyHiddenEntries assigns every excluded entry exactly once in reason
+// priority order: inactive, compacted, omitted by edit, excluded !!, dropped
+// assistant, then state/other. Superseded declarations are state/other with a
+// distinguishing kind label.
+func classifyHiddenEntries(snap *session.ContextSnapshot, proj *session.Projection, effectiveWriters map[string]bool) ([]ContextHiddenEntry, ContextHiddenCounts) {
+	entries := []ContextHiddenEntry{}
+	var counts ContextHiddenCounts
+	add := func(id string, reason ContextHiddenReason, kind string) {
+		entries = append(entries, ContextHiddenEntry{EntryID: id, Reason: reason, Kind: kind})
+		counts.add(reason)
+	}
+	activeSet := map[string]bool{}
+	if snap != nil {
+		for _, entry := range snap.Path {
+			if entry != nil {
+				activeSet[entry.ID()] = true
+			}
+		}
+		for _, id := range snap.EntryIDs {
+			if !activeSet[id] {
+				add(id, ContextHiddenInactive, "inactive branch")
+			}
+		}
+	}
+	if proj == nil {
+		return entries, counts
+	}
+	projectedSet := map[string]bool{}
+	for _, entry := range proj.Entries {
+		if entry != nil {
+			projectedSet[entry.ID()] = true
+		}
+	}
+	if snap != nil {
+		for _, entry := range snap.Path {
+			if entry != nil && !projectedSet[entry.ID()] {
+				add(entry.ID(), ContextHiddenCompacted, "compacted context")
+			}
+		}
+	}
+	latestCompactionID := ""
+	for _, entry := range proj.Entries {
+		if entry != nil && entry.Kind == "compaction" {
+			latestCompactionID = entry.ID()
+			break
+		}
+	}
+	for i, entry := range proj.Entries {
+		if entry == nil {
+			continue
+		}
+		id := entry.ID()
+		if entry.Kind == "context_edit" {
+			add(id, ContextHiddenState, "edit record")
+			continue
+		}
+		if entry.Kind == "compaction" {
+			if id != latestCompactionID {
+				add(id, ContextHiddenCompacted, "older compaction")
+			}
+			continue
+		}
+		intrinsic := session.EntryToContextMessages(entry)
+		var projected []session.AgentMessage
+		if i < len(proj.Messages) {
+			projected = proj.Messages[i]
+		}
+		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.System != nil {
+			if entry.Message.Message.System.IsMCPAttributionUpdate() {
+				add(id, ContextHiddenState, "MCP attribution update")
+			} else if !effectiveWriters[id] {
+				add(id, ContextHiddenState, "superseded declaration")
+			}
+			continue
+		}
+		if len(intrinsic) > 0 && len(projected) == 0 {
+			if proj.EditOutcome(id) == session.ContextEditOmitted {
+				add(id, ContextHiddenOmittedByEdit, contextEntryType(entry.Kind, intrinsic[0].Role))
+			} else {
+				add(id, ContextHiddenState, contextEntryType(entry.Kind, ""))
+			}
+			continue
+		}
+		if len(projected) == 0 {
+			add(id, ContextHiddenState, stateEntryKind(entry))
+			continue
+		}
+		if excludedShell(projected) {
+			add(id, ContextHiddenExcludedShell, "shell command")
+			continue
+		}
+		if droppedAssistantMessage(projected) {
+			add(id, ContextHiddenDroppedAssistant, "assistant")
+			continue
+		}
+		if len(session.ConvertToLLM(projected)) == 0 {
+			add(id, ContextHiddenState, stateEntryKind(entry))
+			continue
+		}
+	}
+	return entries, counts
 }

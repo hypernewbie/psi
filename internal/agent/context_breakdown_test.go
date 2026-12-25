@@ -2,8 +2,10 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -130,6 +132,10 @@ func TestContextBreakdownKeepsSavedMCPServerUntilNextRequest(t *testing.T) {
 	}
 	if newCost.Tools[0].EntryID != oldCost.Tools[0].EntryID {
 		t.Fatalf("server-only change replaced the tool declaration writer: %+v", newCost.Tools)
+	}
+	update := ContextHiddenEntry{EntryID: reopened.LeafID(), Reason: ContextHiddenState, Kind: "MCP attribution update"}
+	if !slices.Contains(newCost.HiddenEntries, update) {
+		t.Fatalf("hidden entries = %+v; want the local attribution update %+v", newCost.HiddenEntries, update)
 	}
 	checkpoint := session.ReplaySystem(after.Projection.Flat).Checkpoint
 	checkpointID, err := reopened.AppendCompaction("Lookup summary", firstUser, 100, checkpoint)
@@ -1105,6 +1111,81 @@ func replacementJSON(content string) json.RawMessage {
 	return data
 }
 
+func TestContextBreakdownDeclarationRemovalIsEffective(t *testing.T) {
+	store := breakdownStore(t)
+	rules := "abcdef"
+	added := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "", Sections: map[string]*string{"rules": &rules},
+		ToolsAdded: []session.Tool{{Name: "read", Description: "", Parameters: json.RawMessage(`{}`)}},
+	}})
+	removedName := "read"
+	removed := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "", Sections: map[string]*string{"rules": nil},
+		ToolsRemoved: []session.ToolReference{{Name: &removedName}},
+	}})
+	snapshot := breakdownSnapshot(t, store)
+	cfg := Config{Model: provider.ModelMeta{ID: "m", Provider: "p", ContextWindow: 120}}
+	b := ContextBreakdown(snapshot, cfg)
+	if got := b.CategoryTokens(ContextCategorySystemPrompt); got != 0 {
+		t.Fatalf("system prompt=%d, want 0 after tombstone", got)
+	}
+	if b.ToolSource != ContextToolSourceRecorded || b.ToolDefinitions != 1 || b.ToolDefinitionOverhead != 1 {
+		t.Fatalf("recorded empty tools=%+v", b)
+	}
+	if len(b.PromptSections) != 0 {
+		t.Fatalf("prompt sections=%+v, want none after tombstone", b.PromptSections)
+	}
+	if b.HiddenCounts.StateOther != 1 || len(b.HiddenEntries) != 1 {
+		t.Fatalf("hidden=%+v", b.HiddenEntries)
+	}
+	if b.HiddenEntries[0].EntryID != added || b.HiddenEntries[0].Reason != ContextHiddenState || b.HiddenEntries[0].Kind != "superseded declaration" {
+		t.Fatalf("added declaration should be superseded: %+v", b.HiddenEntries[0])
+	}
+	for _, entry := range b.HiddenEntries {
+		if entry.EntryID == removed {
+			t.Fatalf("removal declaration wrongly hidden as superseded: %+v", entry)
+		}
+	}
+	if categorySum(b) != b.CompositionTotal || b.CompositionTotal != EstimatedContext(snapshot.Projection, cfg) {
+		t.Fatalf("categories=%d composition=%d estimate=%d", categorySum(b), b.CompositionTotal, EstimatedContext(snapshot.Projection, cfg))
+	}
+}
+
+func TestContextBreakdownToolRemovalSurvivesUnrelatedDeclaration(t *testing.T) {
+	store := breakdownStore(t)
+	declare := func(added []session.Tool, removed ...string) string {
+		t.Helper()
+		msg := &session.SystemMessage{Role: "system", Content: "", ToolsAdded: added}
+		for _, name := range removed {
+			msg.ToolsRemoved = append(msg.ToolsRemoved, session.ToolReference{Name: &name})
+		}
+		return breakdownAppend(t, store, session.AgentMessage{Role: "system", System: msg})
+	}
+	read := session.Tool{Name: "read", Parameters: json.RawMessage(`{}`)}
+	original := declare([]session.Tool{read})
+	removed := declare(nil, read.Name)
+	unrelated := declare([]session.Tool{{Name: "grep", Parameters: json.RawMessage(`{}`)}})
+	check := func(wantHidden string) ContextBreakdownResult {
+		t.Helper()
+		b := ContextBreakdown(breakdownSnapshot(t, store), Config{})
+		if len(b.HiddenEntries) != 1 || b.HiddenEntries[0].EntryID != wantHidden || b.HiddenEntries[0].Kind != "superseded declaration" {
+			t.Fatalf("hidden = %+v, want only superseded declaration %s", b.HiddenEntries, wantHidden)
+		}
+		return b
+	}
+	b := check(original)
+	if len(b.Tools) != 1 || b.Tools[0].Name != "grep" || b.Tools[0].EntryID != unrelated {
+		t.Fatalf("effective tools = %+v, want grep from %s", b.Tools, unrelated)
+	}
+
+	// Reintroducing the tool supersedes the earlier removal, not the grep writer.
+	declare([]session.Tool{read})
+	b = ContextBreakdown(breakdownSnapshot(t, store), Config{})
+	if len(b.HiddenEntries) != 2 || b.HiddenEntries[0].EntryID != original || b.HiddenEntries[1].EntryID != removed {
+		t.Fatalf("hidden after re-add = %+v, want original %s and removal %s", b.HiddenEntries, original, removed)
+	}
+}
+
 func TestContextBreakdownAggregatedLegacyContentIsLive(t *testing.T) {
 	store := breakdownStore(t)
 	first := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{Role: "system", Content: "legacy one"}})
@@ -1112,6 +1193,9 @@ func TestContextBreakdownAggregatedLegacyContentIsLive(t *testing.T) {
 	snapshot := breakdownSnapshot(t, store)
 	cfg := Config{Model: provider.ModelMeta{ID: "m", Provider: "p", ContextWindow: 120}}
 	b := ContextBreakdown(snapshot, cfg)
+	if len(b.HiddenEntries) != 0 || b.HiddenCounts.Total != 0 {
+		t.Fatalf("legacy content writers hidden: %+v", b.HiddenEntries)
+	}
 	content := "legacy one\n\nlegacy two"
 	if got := b.CategoryTokens(ContextCategorySystemPrompt); got != len(content)/3 {
 		t.Fatalf("prompt=%d, want %d", got, len(content)/3)
@@ -1132,6 +1216,434 @@ func TestContextBreakdownAggregatedLegacyContentIsLive(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("missing cost attribution for writer %s: %+v", part.EntryID, b.Entries)
+		}
+	}
+}
+
+func TestContextBreakdownCountsSameContentReplacement(t *testing.T) {
+	store := breakdownStore(t)
+	target := breakdownUser(t, store, "hello")
+	if _, err := store.AppendContextEdit(target, json.RawMessage(`{"content":"hello"}`)); err != nil {
+		t.Fatal(err)
+	}
+	breakdown := ContextBreakdown(breakdownSnapshot(t, store), Config{})
+	if breakdown.ReplacedByEdit != 1 || breakdown.IgnoredEdits != 0 {
+		t.Fatalf("edits = %+v, want a replacement, not an ignored edit", breakdown.Edits)
+	}
+	entry := entryCostByID(breakdown, target, ContextCategoryUserMessages)
+	if entry == nil || !entry.Edited || entry.Tokens != 11 {
+		t.Fatalf("entry = %+v, want edited with unchanged cost", entry)
+	}
+}
+
+func TestContextBreakdownCountsEditsToCompactedTarget(t *testing.T) {
+	store := breakdownStore(t)
+	target := breakdownUser(t, store, "compacted text")
+	kept := breakdownUser(t, store, "kept text")
+	if _, err := store.AppendCompactionWithUsage("summary", kept, 123, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Both edit records survive the compaction even though their target does not.
+	replace, err := store.AppendContextEdit(target, json.RawMessage(`{"content":"replacement"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	omit, err := store.AppendContextEdit(target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := ContextBreakdown(breakdownSnapshot(t, store), Config{})
+	if b.EditRecords != 2 || b.EditTargets != 1 || b.OmittedByEdit != 0 || b.ReplacedByEdit != 0 || b.IgnoredEdits != 0 {
+		t.Fatalf("unexpected edit aggregates: records=%d targets=%d omitted=%d replaced=%d ignored=%d",
+			b.EditRecords, b.EditTargets, b.OmittedByEdit, b.ReplacedByEdit, b.IgnoredEdits)
+	}
+	if b.Edits[0].EditID != replace || b.Edits[0].Latest || b.Edits[1].EditID != omit || !b.Edits[1].Latest {
+		t.Fatalf("unexpected edit records: %+v", b.Edits)
+	}
+	for _, edit := range b.Edits {
+		if edit.TargetID != target || !edit.TargetUnavailable || edit.Omitted || edit.Replaced || edit.Ignored {
+			t.Fatalf("edit to compacted target has an available target or effective outcome: %+v", edit)
+		}
+	}
+	for _, entry := range b.HiddenEntries {
+		if entry.EntryID == target && entry.Reason == ContextHiddenCompacted {
+			return
+		}
+	}
+	t.Fatalf("missing compacted target %q: %+v", target, b.HiddenEntries)
+}
+
+func TestContextBreakdownBranchedFixtureHiddenAndEdits(t *testing.T) {
+	store := breakdownStore(t)
+	readTool := session.Tool{Name: "read", Description: "", Parameters: json.RawMessage(`{}`)}
+	mcpTool := session.Tool{Name: "mcp__docs__search", Description: "docs", Parameters: json.RawMessage(`{"d":"CANARY_MCP_SCHEMA"}`)}
+
+	sysOld := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "CANARY_OLD_BASE", Sections: map[string]*string{"old": stringPtr("CANARY_OLD_PROMPT")},
+		ToolsAdded: []session.Tool{{Name: "oldtool", Description: "", Parameters: json.RawMessage(`{"x":"CANARY_OLD_SCHEMA"}`)}},
+	}})
+	userA := breakdownUser(t, store, "repeat CANARY_REPEAT")
+	assistantA := breakdownAppend(t, store, session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", StopReason: "stop",
+		Content: []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "CANARY_ASSISTANT_ONE"}}},
+	}})
+
+	// Sibling branch entries stay inactive and must never decode payloads.
+	if err := store.Branch(userA); err != nil {
+		t.Fatal(err)
+	}
+	sibUser := breakdownUser(t, store, "CANARY_INACTIVE_USER")
+	sibAssistant := breakdownAppend(t, store, session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", StopReason: "stop",
+		Content: []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "CANARY_INACTIVE_ASSISTANT"}}},
+	}})
+	if err := store.Branch(assistantA); err != nil {
+		t.Fatal(err)
+	}
+
+	shellExcl := breakdownAppend(t, store, session.AgentMessage{Role: "bashExecution", BashExecution: &session.BashExecutionMessage{
+		Role: "bashExecution", Command: "echo CANARY_SHELL_CMD", Output: "CANARY_SHELL_OUT", ExcludeFromContext: boolPtr(true),
+	}})
+	metaModel, err := store.AppendModelChange("p", "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaThinking, err := store.AppendThinkingLevelChange("high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaUsage, err := store.AppendUsage("run", "p", "m", session.Usage{TotalTokens: 5}, "CANARY_NOTE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaInfo, err := store.AppendSessionInfo("CANARY_NAME")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaCustom, err := store.AppendCustomEntry("ext", map[string]string{"k": "CANARY_CUSTOM"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldCheckpoint := &session.SystemMessage{
+		Role: "system", Content: "CANARY_OLD_BASE", Sections: map[string]*string{"old": stringPtr("CANARY_OLD_SECTION")},
+		ToolsAdded: []session.Tool{{Name: "oldtool", Description: "", Parameters: json.RawMessage(`{"x":"CANARY_OLD_SCHEMA"}`)}},
+	}
+	compaction1, err := store.AppendCompactionWithUsage("CANARY_OLD_SUMMARY", userA, 111, oldCheckpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCheckpoint := &session.SystemMessage{
+		Role: "system", Content: "", Sections: map[string]*string{"rules": stringPtr("CANARY_CHECKPOINT_RULES"), "skills": stringPtr("CANARY_CHECKPOINT_SKILL")},
+		ToolsAdded: []session.Tool{readTool},
+	}
+	compaction2, err := store.AppendCompactionWithUsage("CANARY_NEW_SUMMARY", userA, 222, newCheckpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two post-compaction declarations: decl1 is fully overwritten by decl2
+	// (including same-value preamble and tool re-additions) and stays hidden
+	// as a superseded declaration; decl2 is the effective writer.
+	decl1 := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "", Sections: map[string]*string{"rules": stringPtr("CANARY_DECL1_RULES"), "preamble": stringPtr("pre")},
+		ToolsAdded: []session.Tool{readTool},
+	}})
+	decl2 := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "", Sections: map[string]*string{"rules": stringPtr("CANARY_DECL2_RULES"), "preamble": stringPtr("pre")},
+		ToolsAdded: []session.Tool{readTool, mcpTool},
+	}})
+	breakdownUser(t, store, "repeat CANARY_REPEAT")
+	assistantRich := breakdownAppend(t, store, session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", StopReason: "toolUse",
+		Content: []session.ContentBlock{
+			{Type: "text", Text: &session.TextContent{Type: "text", Text: "CANARY_TEXT"}},
+			{Type: "thinking", Thinking: &session.ThinkingContent{Type: "thinking", Thinking: "CANARY_THINK", ThinkingSignature: stringPtr("CANARY_SIG")}},
+			{Type: "toolCall", Call: &session.ToolCall{Type: "toolCall", ID: "call-1", Name: "read", Arguments: map[string]any{"q": "CANARY_ARG"}}},
+		},
+	}})
+	_ = assistantRich
+	result1 := breakdownAppend(t, store, session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+		Role: "toolResult", ToolCallID: "call-1", ToolName: "read", Details: json.RawMessage(`{"d":"CANARY_DETAILS"}`),
+		Content: []session.UserContentBlock{
+			{Type: "text", Text: &session.TextContent{Type: "text", Text: "CANARY_RESULT"}},
+			{Type: "image", Image: &session.ImageContent{Type: "image", Data: "CANARY_IMAGE", MimeType: "image/png"}},
+		},
+	}})
+	_ = result1
+	resultErr := breakdownAppend(t, store, session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+		Role: "toolResult", ToolCallID: "call-err", ToolName: "bash", IsError: true,
+		Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "CANARY_ERROR_RESULT"}}},
+	}})
+	_ = resultErr
+	for i := 0; i < 2; i++ {
+		breakdownAppend(t, store, session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+			Role: "assistant", StopReason: "toolUse",
+			Content: []session.ContentBlock{{Type: "toolCall", Call: &session.ToolCall{Type: "toolCall", ID: "call-same", Name: "read", Arguments: map[string]any{}}}},
+		}})
+		breakdownAppend(t, store, session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+			Role: "toolResult", ToolCallID: "call-same", ToolName: "read",
+			Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "same CANARY_REPEAT_RESULT"}}},
+		}})
+	}
+	assistantError := breakdownAppend(t, store, session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", StopReason: "aborted",
+		Content: []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "CANARY_ABORTED"}}},
+	}})
+
+	origReplaceText := "ORIGINAL_REPLACE"
+	newReplaceText := "NEW_REPLACEMENT_TEXT_LONGER"
+	omitText := "OMIT_ME_BODY"
+	ignoredText := "IGNORED_BODY"
+	userOmit := breakdownUser(t, store, omitText)
+	userReplace := breakdownUser(t, store, origReplaceText)
+	userIgnored := breakdownUser(t, store, ignoredText)
+	userImage := breakdownUser(t, store, []session.UserContentBlock{
+		{Type: "text", Text: &session.TextContent{Type: "text", Text: "CANARY_USER_IMAGE_TEXT"}},
+		{Type: "image", Image: &session.ImageContent{Type: "image", Data: "CANARY_USER_IMAGE", MimeType: "image/png"}},
+	})
+	customMsg, err := store.AppendCustomMessage("ext", "CANARY_CUSTOM_MESSAGE", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	editReplace1, err := store.AppendContextEdit(userReplace, replacementJSON("OLD_REPL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	editReplace2, err := store.AppendContextEdit(userReplace, replacementJSON(newReplaceText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	editOmit1, err := store.AppendContextEdit(userOmit, replacementJSON("TEMP_REPLACED"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	editOmit2, err := store.AppendContextEdit(userOmit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editIgnored, err := store.AppendContextEdit(userIgnored, json.RawMessage(`{"content":123}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const interruptedArgs = "map[m:CANARY_MISSING_ARG]"
+	assistantInterrupted := breakdownAppend(t, store, session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", StopReason: "toolUse", Usage: session.Usage{TotalTokens: 100},
+		Content: []session.ContentBlock{{Type: "toolCall", Call: &session.ToolCall{
+			Type: "toolCall", ID: "call-missing", Name: "read", Arguments: map[string]any{"m": "CANARY_MISSING_ARG"},
+		}}},
+	}})
+
+	snapshot := breakdownSnapshot(t, store)
+	if !snapshot.HasUsage || snapshot.UsageTokens != 100 || snapshot.UsageEntryID != assistantInterrupted {
+		t.Fatalf("snapshot usage=%d/%q/%v", snapshot.UsageTokens, snapshot.UsageEntryID, snapshot.HasUsage)
+	}
+	cfg := Config{Model: provider.ModelMeta{ID: "m", Provider: "p", ContextWindow: 120}, AutoCompact: true, ReserveTokens: 15}
+	b := ContextBreakdown(snapshot, cfg)
+
+	// Headline anchors at the interrupted assistant: 100 + one 9-token repair.
+	if b.Headline != 109 || !b.HasUsage || b.UsageTokens != 100 || b.TailTokens != 9 || b.AnchorEntryID != assistantInterrupted {
+		t.Fatalf("headline basis=%+v", b)
+	}
+	if !b.ThresholdExceeded || b.Threshold != 105 {
+		t.Fatalf("threshold=%d exceeded=%v", b.Threshold, b.ThresholdExceeded)
+	}
+
+	// One live summary (latest compaction only).
+	compEntry := store.GetEntry(compaction2)
+	summaryTokens := 0
+	for _, message := range session.ConvertToLLM(session.EntryToContextMessages(compEntry)) {
+		if message.Role != "system" {
+			summaryTokens += messageTokens(message)
+		}
+	}
+	if got := b.CategoryTokens(ContextCategoryCompactionSummary); got != summaryTokens {
+		t.Fatalf("compaction summary=%d, want %d", got, summaryTokens)
+	}
+	if b.CompactionID != compaction2 || b.CompactionTokensBefore != 222 || b.CompactionSummaryTokens != summaryTokens {
+		t.Fatalf("compaction aggregate id=%q before=%v summary=%d", b.CompactionID, b.CompactionTokensBefore, b.CompactionSummaryTokens)
+	}
+	compactionRows := 0
+	for _, entry := range b.Entries {
+		if entry.Category == ContextCategoryCompactionSummary {
+			compactionRows++
+			if entry.EntryID != compaction2 || !entry.Checkpoint || entry.Tokens != summaryTokens {
+				t.Fatalf("compaction summary row=%+v", entry)
+			}
+		}
+	}
+	if compactionRows != 1 {
+		t.Fatalf("compaction summary rows=%d, want 1", compactionRows)
+	}
+
+	// Exact hidden ID sets per reason.
+	sets := map[ContextHiddenReason]map[string]bool{}
+	for _, entry := range b.HiddenEntries {
+		if sets[entry.Reason] == nil {
+			sets[entry.Reason] = map[string]bool{}
+		}
+		if sets[entry.Reason][entry.EntryID] {
+			t.Fatalf("hidden entry %s assigned twice to %s", entry.EntryID, entry.Reason)
+		}
+		sets[entry.Reason][entry.EntryID] = true
+	}
+	assertHidden := func(reason ContextHiddenReason, want ...string) {
+		t.Helper()
+		if len(sets[reason]) != len(want) {
+			t.Fatalf("%s hidden=%v, want %v", reason, sets[reason], want)
+		}
+		for _, id := range want {
+			if !sets[reason][id] {
+				t.Fatalf("%s hidden=%v, missing %s", reason, sets[reason], id)
+			}
+		}
+	}
+	assertHidden(ContextHiddenInactive, sibUser, sibAssistant)
+	assertHidden(ContextHiddenCompacted, sysOld, compaction1)
+	assertHidden(ContextHiddenOmittedByEdit, userOmit)
+	assertHidden(ContextHiddenExcludedShell, shellExcl)
+	assertHidden(ContextHiddenDroppedAssistant, assistantError)
+	assertHidden(ContextHiddenState, metaModel, metaThinking, metaUsage, metaInfo, metaCustom, decl1,
+		editReplace1, editReplace2, editOmit1, editOmit2, editIgnored)
+	if b.HiddenCounts.Total != 18 || b.HiddenCounts.StateOther != 11 || b.HiddenCounts.Compacted != 2 {
+		t.Fatalf("hidden counts=%+v", b.HiddenCounts)
+	}
+	for _, entry := range b.HiddenEntries {
+		if entry.EntryID == decl1 && entry.Kind != "superseded declaration" {
+			t.Fatalf("superseded declaration kind=%q", entry.Kind)
+		}
+	}
+	for _, entry := range b.HiddenEntries {
+		if entry.EntryID == decl2 || entry.EntryID == compaction2 || entry.EntryID == userReplace {
+			t.Fatalf("live entry %s listed hidden: %+v", entry.EntryID, entry)
+		}
+	}
+
+	// Competing edits: only the latest applies; replacement cost is live and
+	// ignored or omitted edits never count as replacements.
+	origReplaceCost := len(origReplaceText)/4 + 10
+	newReplaceCost := len(newReplaceText)/4 + 10
+	if origReplaceCost == newReplaceCost {
+		t.Fatal("fixture replacement costs must differ")
+	}
+	if b.ReplacedByEdit != 1 || b.ReplacedOriginalTokens != origReplaceCost || b.ReplacedCurrentTokens != newReplaceCost {
+		t.Fatalf("replaced aggregates count=%d orig=%d current=%d", b.ReplacedByEdit, b.ReplacedOriginalTokens, b.ReplacedCurrentTokens)
+	}
+	if b.OmittedByEdit != 1 || b.OmittedByEditTokens != len(omitText)/4+10 {
+		t.Fatalf("omitted aggregates count=%d tokens=%d", b.OmittedByEdit, b.OmittedByEditTokens)
+	}
+	if b.IgnoredEdits != 1 || b.EditRecords != 5 || b.EditTargets != 3 {
+		t.Fatalf("edit aggregates records=%d targets=%d ignored=%d", b.EditRecords, b.EditTargets, b.IgnoredEdits)
+	}
+	records := map[string]ContextEditRecord{}
+	for _, record := range b.Edits {
+		records[record.EditID] = record
+	}
+	if record := records[editReplace1]; record.Latest || record.Replaced || record.Omitted || record.Ignored {
+		t.Fatalf("superseded replace=%+v", record)
+	}
+	if record := records[editReplace2]; !record.Latest || !record.Replaced || record.Omitted || record.Ignored || record.OriginalTokens != origReplaceCost || record.CurrentTokens != newReplaceCost {
+		t.Fatalf("latest replace=%+v", record)
+	}
+	if record := records[editOmit1]; record.Latest || record.Omitted || record.Replaced {
+		t.Fatalf("superseded omit=%+v", record)
+	}
+	if record := records[editOmit2]; !record.Latest || !record.Omitted || record.Replaced || record.CurrentTokens != 0 || record.OriginalTokens != len(omitText)/4+10 {
+		t.Fatalf("latest omit=%+v", record)
+	}
+	if record := records[editIgnored]; !record.Latest || !record.Ignored || record.Replaced || record.Omitted || record.OriginalTokens != len(ignoredText)/4+10 || record.CurrentTokens != record.OriginalTokens {
+		t.Fatalf("ignored edit=%+v", record)
+	}
+	var replacedRow *ContextEntryCost
+	for i := range b.Entries {
+		entry := &b.Entries[i]
+		if entry.EntryID == userReplace && entry.Category == ContextCategoryUserMessages {
+			replacedRow = entry
+		}
+		if entry.EntryID == userOmit {
+			t.Fatalf("omitted entry stayed live: %+v", *entry)
+		}
+	}
+	if replacedRow == nil || replacedRow.Tokens != newReplaceCost || !replacedRow.Edited {
+		t.Fatalf("replacement live row=%+v, want cost %d edited", replacedRow, newReplaceCost)
+	}
+	ignoredRow := entryCostByID(b, userIgnored, ContextCategoryUserMessages)
+	if ignoredRow == nil || ignoredRow.Tokens != len(ignoredText)/4+10 || ignoredRow.Edited {
+		t.Fatalf("ignored edit row=%+v", ignoredRow)
+	}
+
+	// Extra live entry/flag assertions.
+	if row := entryCostByID(b, assistantInterrupted, ContextCategoryToolArguments); row == nil || !row.Anchor || row.Tokens != len(interruptedArgs)/4+20 {
+		t.Fatalf("anchor row=%+v", row)
+	}
+	if row := entryCostByID(b, decl2, ContextCategoryToolDefinitions); row == nil || row.EntryID != decl2 {
+		t.Fatalf("decl2 tool row=%+v", row)
+	}
+	if row := entryCostByID(b, compaction2, ContextCategorySystemPrompt); row == nil || !row.Checkpoint {
+		t.Fatalf("checkpoint prompt row=%+v", row)
+	}
+	if row := entryCostByID(b, resultErr, ContextCategoryToolResults); row == nil || !row.Error || row.Tool != "bash" {
+		t.Fatalf("error result row=%+v", row)
+	}
+	if row := entryCostByID(b, userImage, ContextCategoryImages); row == nil || row.Tokens != 6000 {
+		t.Fatalf("user image row=%+v", row)
+	}
+	if row := entryCostByID(b, customMsg, ContextCategoryOtherConverted); row == nil {
+		t.Fatalf("custom message row=%+v", row)
+	}
+
+	// Repairs count as error results and have no invented entry ID.
+	if b.RepairCount != 1 {
+		t.Fatalf("repair count=%d, want 1", b.RepairCount)
+	}
+	var repairRow *ContextEntryCost
+	for i := range b.Entries {
+		if b.Entries[i].Repair {
+			repairRow = &b.Entries[i]
+		}
+	}
+	if repairRow == nil || repairRow.EntryID != "" || !repairRow.Error || repairRow.Tool != "read" || repairRow.Tokens != 9 || repairRow.Category != ContextCategoryToolResults {
+		t.Fatalf("repair row=%+v", repairRow)
+	}
+	for _, group := range b.ToolResultGroups {
+		switch group.Name {
+		case "read":
+			wantTokens := len("CANARY_RESULT")/4 + 5 + 2*(len("same CANARY_REPEAT_RESULT")/4+5) + 9
+			if group.Results != 4 || group.Errors != 1 || group.Repairs != 1 || group.Tokens != wantTokens {
+				t.Fatalf("read group=%+v, want tokens %d", group, wantTokens)
+			}
+		case "bash":
+			if group.Results != 1 || group.Errors != 1 || group.Repairs != 0 || group.Tokens != len("CANARY_ERROR_RESULT")/4+5 {
+				t.Fatalf("bash group=%+v", group)
+			}
+		}
+	}
+
+	// Category sum equals the full estimate; hidden amounts stay outside it.
+	if categorySum(b) != b.CompositionTotal || b.CompositionTotal != EstimatedContext(snapshot.Projection, cfg) {
+		t.Fatalf("categories=%d composition=%d estimate=%d", categorySum(b), b.CompositionTotal, EstimatedContext(snapshot.Projection, cfg))
+	}
+
+	// No payload canary reaches the result, its JSON, or its formatted text.
+	canaries := []string{
+		"CANARY_OLD_BASE", "CANARY_OLD_PROMPT", "CANARY_OLD_SCHEMA", "CANARY_REPEAT", "CANARY_ASSISTANT_ONE",
+		"CANARY_INACTIVE_USER", "CANARY_INACTIVE_ASSISTANT", "CANARY_SHELL_CMD", "CANARY_SHELL_OUT", "CANARY_NOTE",
+		"CANARY_NAME", "CANARY_CUSTOM", "CANARY_OLD_SECTION", "CANARY_OLD_SUMMARY", "CANARY_DECL1_RULES",
+		"CANARY_CHECKPOINT_RULES", "CANARY_CHECKPOINT_SKILL", "CANARY_NEW_SUMMARY", "CANARY_DECL2_RULES",
+		"CANARY_MCP_SCHEMA", "CANARY_TEXT", "CANARY_THINK", "CANARY_SIG", "CANARY_ARG", "CANARY_DETAILS",
+		"CANARY_RESULT", "CANARY_IMAGE", "CANARY_ERROR_RESULT", "CANARY_REPEAT_RESULT", "CANARY_ABORTED",
+		"ORIGINAL_REPLACE", "NEW_REPLACEMENT_TEXT_LONGER", "OLD_REPL", "TEMP_REPLACED", "OMIT_ME_BODY",
+		"IGNORED_BODY", "CANARY_USER_IMAGE_TEXT", "CANARY_USER_IMAGE", "CANARY_CUSTOM_MESSAGE",
+		"CANARY_MISSING_ARG", "CANARY_DECL", "CANARY_EXCERPT",
+	}
+	encoded, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(encoded) + fmt.Sprintf("%+v", b)
+	for _, canary := range canaries {
+		if strings.Contains(text, canary) {
+			t.Errorf("panel data leaked payload canary %q", canary)
 		}
 	}
 }
