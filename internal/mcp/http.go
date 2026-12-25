@@ -370,6 +370,11 @@ func (t *headerRoundTripper) recordConnectionResponse(req *http.Request, resp *h
 			status.class = ""
 		} else {
 			status.class = oauthResponseClass(resp.StatusCode, resp.Header.Values("WWW-Authenticate"), status.class)
+			if status.class == "auth" && req.Method == http.MethodPost {
+				// Authorize returns a per-request denial. Do not let a
+				// forbidden POST mask a later connection failure.
+				status.class = ""
+			}
 		}
 	}
 	if status.transient {

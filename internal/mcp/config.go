@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -762,8 +763,11 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 	if server.Transport == TransportHTTP && server.URL == "" {
 		return Server{}, configErr("config", "http entry needs url")
 	}
+	var endpoint *url.URL
 	if server.Transport == TransportHTTP {
-		if _, err := validateEndpoint(server.URL); err != nil {
+		var err error
+		endpoint, err = validateEndpoint(server.URL)
+		if err != nil {
 			return Server{}, err
 		}
 	}
@@ -778,10 +782,12 @@ func parseTransportEntry(raw *rawServer) (Server, error) {
 		if server.Transport != TransportHTTP {
 			return Server{}, configErr("unsupported", "OAuth is supported only for user HTTP entries")
 		}
-		policy := oauthPolicyForResource(server.URL)
-		if policy == oauthPublic && !strings.HasPrefix(server.URL, "https://") {
+		if endpoint.Scheme != "https" && !isLoopbackHost(endpoint.Hostname()) {
 			return Server{}, configErr("config", "public OAuth MCP URLs must use https")
 		}
+		// Use the same resource URL as the HTTP request and the SDK's
+		// discovery flow, including normalization of the URI scheme.
+		server.URL = endpoint.String()
 		server.OAuth = oauth
 	}
 	if value := raw.fields["args"]; value != nil {

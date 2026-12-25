@@ -62,6 +62,7 @@ type oauthLoginAttempt struct {
 	callbackURL string
 	callback    chan OAuthResult
 	backend     *http.Client
+	delegate    *sdkauth.AuthorizationCodeHandler // Set before the transport starts using the attempt.
 
 	mu               sync.Mutex
 	expectedState    string
@@ -548,22 +549,6 @@ func canonicalOAuthRecordFields(record *jsonValue) bool {
 	return true
 }
 
-type storedOAuthHandler struct {
-	source oauth2.TokenSource
-	conn   *connection
-}
-
-func (h *storedOAuthHandler) TokenSource(context.Context) (oauth2.TokenSource, error) {
-	return h.source, nil
-}
-func (h *storedOAuthHandler) Authorize(_ context.Context, _ *http.Request, response *http.Response) error {
-	if response != nil && response.Body != nil {
-		_ = response.Body.Close()
-	}
-	h.conn.latchClass("login-required")
-	return configErr("login-required", "MCP server requires an explicit OAuth login")
-}
-
 // storedOAuthTokenSource reads the saved grant for each request so that a
 // running process notices logout in another process.
 type storedOAuthTokenSource struct {
@@ -595,31 +580,47 @@ func (s *storedOAuthTokenSource) loginRequired(message string) error {
 	return configErr("login-required", "%s", message)
 }
 
-type explicitOAuthHandler struct {
-	delegate *sdkauth.AuthorizationCodeHandler
-	attempt  *oauthLoginAttempt
-	server   Server
-	conn     *connection
+// oauthHandler keeps only the stored-grant path after setup. The SDK retains
+// this handler for the session, so keep the delegate and its pending token on
+// the short-lived attempt instead.
+type oauthHandler struct {
+	stored storedOAuthTokenSource
 }
 
-func (h *explicitOAuthHandler) TokenSource(ctx context.Context) (oauth2.TokenSource, error) {
-	return h.delegate.TokenSource(ctx)
+func (h *oauthHandler) TokenSource(ctx context.Context) (oauth2.TokenSource, error) {
+	if attempt := h.stored.conn.setupOAuthAttempt(); attempt != nil {
+		return attempt.delegate.TokenSource(ctx)
+	}
+	return &h.stored, nil
 }
-func (h *explicitOAuthHandler) Authorize(ctx context.Context, request *http.Request, response *http.Response) error {
+
+func (h *oauthHandler) Authorize(ctx context.Context, request *http.Request, response *http.Response) error {
+	conn := h.stored.conn
+	attempt := conn.setupOAuthAttempt()
+	if attempt == nil || response == nil || !validOAuthChallenge(response) {
+		// Return an error so the SDK never replays the request. The HTTP
+		// transport owns connection and per-call status for this rejection.
+		if response != nil {
+			if response.Body != nil {
+				_ = response.Body.Close()
+			}
+			if oauthResponseClass(response.StatusCode, response.Header.Values("WWW-Authenticate"), "auth") == "login-required" {
+				return configErr("login-required", "MCP server requires an explicit OAuth login")
+			}
+		}
+		return configErr("auth", "MCP server denied the request")
+	}
 	deny := func(class string) error {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
 		}
-		h.conn.latchClass(class)
+		conn.latchClass(class)
 		return configErr(class, "MCP OAuth authorization was refused")
 	}
 	if ctx.Err() != nil {
 		return deny("cancelled")
 	}
-	if !h.attempt.current() || request == nil || response == nil || request.URL == nil || request.URL.String() != h.server.URL || oauthSetupRequest(ctx) != h.attempt || !h.attempt.permit.CompareAndSwap(true, false) {
-		return deny("login-required")
-	}
-	if !validOAuthChallenge(response) {
+	if !attempt.current() || request == nil || request.URL == nil || request.URL.String() != attempt.server.URL || oauthSetupRequest(ctx) != attempt || !attempt.permit.CompareAndSwap(true, false) {
 		return deny("login-required")
 	}
 	// Discovery uses only the challenge headers. The SDK drains the body on
@@ -630,14 +631,14 @@ func (h *explicitOAuthHandler) Authorize(ctx context.Context, request *http.Requ
 	challenge := *response
 	challenge.Body = http.NoBody
 	response = &challenge
-	discovery, err := validateOAuthDiscovery(ctx, h.server, response.Header.Values("WWW-Authenticate"), h.attempt.backend)
+	discovery, err := validateOAuthDiscovery(ctx, attempt.server, response.Header.Values("WWW-Authenticate"), attempt.backend)
 	if err != nil {
 		return deny("oauth")
 	}
-	h.attempt.mu.Lock()
-	h.attempt.discovery = *discovery
-	h.attempt.mu.Unlock()
-	if err := h.delegate.Authorize(ctx, request, response); err != nil {
+	attempt.mu.Lock()
+	attempt.discovery = *discovery
+	attempt.mu.Unlock()
+	if err := attempt.delegate.Authorize(ctx, request, response); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -700,7 +701,7 @@ func hasBearerChallenge(values []string, requiredError string) bool {
 }
 
 func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) (sdkauth.OAuthHandler, error) {
-	policy := oauthPolicyForResource(server.URL)
+	handler := &oauthHandler{stored: storedOAuthTokenSource{server: server, conn: conn, authPath: authPath}}
 	if attempt == nil {
 		grant, err := readOAuthGrant(authPath, server.Name, server.URL)
 		if err != nil {
@@ -711,8 +712,9 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 			conn.latchClass("login-required")
 			return nil, configErr("login-required", "MCP OAuth grant is missing for this server")
 		}
-		return &storedOAuthHandler{source: &storedOAuthTokenSource{server: server, conn: conn, authPath: authPath}, conn: conn}, nil
+		return handler, nil
 	}
+	policy := oauthPolicyForResource(server.URL)
 	opts := conn.manager.opts
 	client, backend := oauthBackendClient(policy, opts)
 	attempt.backend = client
@@ -774,18 +776,19 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 				RedirectURL: oauthConfig.RedirectURL, RequestedScopes: oauthConfig.Scopes,
 				Token: oauthTokenRecord{AccessToken: token.AccessToken, TokenType: token.TokenType, Expiry: token.Expiry, Scope: scope},
 			}
-			return &loginTokenSource{pending: token, stored: storedOAuthTokenSource{server: server, conn: conn, authPath: authPath}}, nil
+			return &loginTokenSource{pending: token, stored: handler.stored}, nil
 		},
 	}
 	config.DynamicClientRegistrationConfig = &sdkauth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
 		RedirectURIs: []string{attempt.callbackURL}, TokenEndpointAuthMethod: "none",
 		GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}, ClientName: "psi",
 	}}
-	handler, err := sdkauth.NewAuthorizationCodeHandler(config)
+	delegate, err := sdkauth.NewAuthorizationCodeHandler(config)
 	if err != nil {
 		return nil, configErr("oauth", "cannot initialize OAuth authorization")
 	}
-	return &explicitOAuthHandler{delegate: handler, attempt: attempt, server: server, conn: conn}, nil
+	attempt.delegate = delegate
+	return handler, nil
 }
 
 // During the handshake the grant is not on disk. After the commit, every
@@ -994,16 +997,26 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 	return response, nil
 }
 
+// Compare metadata URLs in the form used by http.NewRequest. For example,
+// url.Parse lowercases the scheme without changing the path or query identity.
+func oauthRequestURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return parsed.String()
+}
+
 func (t *oauthBackendTransport) status(rawURL string) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.cache[rawURL].status
+	return t.cache[oauthRequestURL(rawURL)].status
 }
 
 func (t *oauthBackendTransport) allowPost(rawURL string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.postURL = rawURL
+	t.postURL = oauthRequestURL(rawURL)
 	t.metadataFrozen = true
 }
 

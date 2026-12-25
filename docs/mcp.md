@@ -122,8 +122,10 @@ The grant file is `<agentDir>/mcp-auth.json`, separate from provider
 bound to the server name and resource URL. A missing, expired, or rejected
 grant requires sign-in. If the new grant has expired when Psi checks it
 before replacement, sign-in fails and the previous grant stays on disk.
-Startup, health checks, and model calls do not start consent. Psi does not
-refresh the grant or replay a rejected tool call.
+Startup, health checks, and model calls do not start consent. A tool call
+or catalog refresh that receives a plain HTTP 403 reports a permission
+denial, not a request to sign in again. Psi does not refresh the grant or
+replay a rejected tool call.
 
 Logout removes the matching local grant, even when the server is disabled.
 It does not contact the authorization server or revoke remote access. Use

@@ -194,10 +194,10 @@ func TestOAuthDCRFlow(t *testing.T) {
 	var initializes atomic.Int32
 	var challengeCall atomic.Int32
 	var challengeGet atomic.Int32
-	var insufficientScope atomic.Bool
+	var insufficientScope, denyList atomic.Bool
 	var replacementPosts atomic.Int32
 	var prmRequests, metadataRequests atomic.Int32
-	var expectedResource string
+	var expectedResource, missingMetadata string
 	var flowMu sync.Mutex
 	var expectedChallenge, expectedRedirect string
 	type registrationRequest struct {
@@ -234,9 +234,12 @@ func TestOAuthDCRFlow(t *testing.T) {
 		metadataRequests.Add(1)
 		issuer := strings.TrimSuffix(resource, "/mcp")
 		w.Header().Set("Content-Type", "application/json")
+		// URI schemes are case-insensitive; net/http normalizes them before
+		// the transport matches requests to the validated metadata.
+		endpointBase := "HTTP://" + strings.TrimPrefix(issuer, "http://")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
-			"registration_endpoint": issuer + "/register", "code_challenge_methods_supported": []string{"S256"},
+			"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": endpointBase + "/token",
+			"registration_endpoint": endpointBase + "/register", "code_challenge_methods_supported": []string{"S256"},
 			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 			"response_types_supported":                       []string{"code"},
 			"authorization_response_iss_parameter_supported": true,
@@ -310,11 +313,15 @@ func TestOAuthDCRFlow(t *testing.T) {
 			if method == "initialize" {
 				initializes.Add(1)
 			}
+			if method == "tools/list" && denyList.Load() {
+				http.Error(w, "permission denied", http.StatusForbidden)
+				return
+			}
 			if method == "tools/call" {
 				toolCalls.Add(1)
 				if status := challengeCall.Load(); status != 0 {
 					if status == http.StatusUnauthorized {
-						w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+strings.TrimSuffix(resource, "/mcp")+`/.well-known/missing"`)
+						w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+missingMetadata+`"`)
 					} else if insufficientScope.Load() {
 						w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="tools"`)
 					} else {
@@ -326,12 +333,12 @@ func TestOAuthDCRFlow(t *testing.T) {
 			}
 		}
 		if r.Method == http.MethodGet && challengeGet.Load() != 0 {
-			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+strings.TrimSuffix(resource, "/mcp")+`/.well-known/missing"`)
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+missingMetadata+`"`)
 			http.Error(w, "authorization required", int(challengeGet.Load()))
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer fixture-access-token" {
-			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+strings.TrimSuffix(resource, "/mcp")+`/.well-known/missing"`)
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+missingMetadata+`"`)
 			http.Error(w, "authorization required", http.StatusUnauthorized)
 			return
 		}
@@ -347,6 +354,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	server := httptest.NewUnstartedServer(mux)
 	resource = "http://" + server.Listener.Addr().String() + "/mcp"
 	expectedResource = strings.TrimSuffix(resource, "/mcp")
+	missingMetadata = "HTTP://" + server.Listener.Addr().String() + "/.well-known/missing"
 	server.Start()
 	t.Cleanup(server.Close)
 
@@ -356,7 +364,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	}
 	configPath := filepath.Join(profile, "mcp.json")
 	configData, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
-		"demo":    map[string]any{"url": resource, "oauth": map[string]any{}, "exposure": "direct"},
+		"demo":    map[string]any{"url": "HTTP://" + strings.TrimPrefix(resource, "http://"), "oauth": map[string]any{}, "exposure": "direct"},
 		"sibling": map[string]any{"url": server.URL + "/plain", "exposure": "direct"},
 	}})
 	if err != nil {
@@ -533,6 +541,40 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if registrations.Load() != 2 || authorizations.Load() != 2 || exchanges.Load() != 2 {
 		t.Fatalf("second explicit login did not obtain a new grant: DCR=%d authorization=%d exchange=%d", registrations.Load(), authorizations.Load(), exchanges.Load())
 	}
+	// A plain permission denial does not ask for more scopes. Neither a
+	// tool call nor a catalog refresh should turn it into a sign-in failure.
+	tool, ok = fresh.Snapshot().Find("mcp__demo__test_tool")
+	if !ok {
+		t.Fatal("tool missing before generic 403")
+	}
+	beforeCalls := toolCalls.Load()
+	challengeCall.Store(http.StatusForbidden)
+	result = fresh.Call(t.Context(), tool, tools.Invocation{Name: tool.Name})
+	challengeCall.Store(0)
+	if !result.IsError || !strings.Contains(result.Content[0].Text, "(auth)") {
+		t.Fatalf("generic 403 result = %+v", result)
+	}
+	fresh.mu.Lock()
+	conn := fresh.servers["demo"].conn
+	fresh.mu.Unlock()
+	if conn == nil {
+		t.Fatal("generic 403 withdrew the published route")
+	}
+	denyList.Store(true)
+	err = conn.refreshCatalog()
+	denyList.Store(false)
+	snapshot = fresh.Snapshot()
+	if ErrorClass(err) != "auth" || snapshot.Servers[0].RefreshWarning != "auth" || conn.latchedClass() != "" {
+		t.Errorf("generic 403 refresh = %q; warning = %q; connection error = %q; want only a permission warning",
+			ErrorClass(err), snapshot.Servers[0].RefreshWarning, conn.latchedClass())
+	}
+	if toolCalls.Load()-beforeCalls != 1 || registrations.Load() != 2 || authorizations.Load() != 2 || exchanges.Load() != 2 {
+		t.Fatal("generic 403 replayed the request or started consent")
+	}
+	if _, ok := snapshot.Find(tool.Name); !ok || snapshot.Servers[0].State != serverStateReady {
+		t.Fatal("generic 403 withdrew the published route")
+	}
+
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		if status == http.StatusForbidden {
 			if err := fresh.Login(t.Context(), "demo", interaction); err != nil {
@@ -563,31 +605,6 @@ func TestOAuthDCRFlow(t *testing.T) {
 		if _, ok := fresh.Snapshot().Find("mcp__demo__test_tool"); ok || fresh.Snapshot().Servers[0].ErrorClass != "login-required" {
 			t.Fatalf("HTTP %d challenge left a callable route: %+v", status, fresh.Snapshot().Servers)
 		}
-	}
-
-	// A generic 403 is a denial, not a scope request, and leaves the route in
-	// place without starting consent.
-	if err := fresh.Login(t.Context(), "demo", interaction); err != nil {
-		t.Fatalf("login before generic denial failed: %v", err)
-	}
-	snapshot = fresh.Snapshot()
-	tool, ok = snapshot.Find("mcp__demo__test_tool")
-	if !ok {
-		t.Fatal("tool missing before generic 403")
-	}
-	beforeDCR, beforeAuthorization, beforeExchange = registrations.Load(), authorizations.Load(), exchanges.Load()
-	beforeCalls := toolCalls.Load()
-	challengeCall.Store(http.StatusForbidden)
-	result = fresh.Call(t.Context(), tool, tools.Invocation{Name: tool.Name})
-	challengeCall.Store(0)
-	if !result.IsError || !strings.Contains(result.Content[0].Text, "auth") {
-		t.Fatalf("generic 403 result = %+v", result)
-	}
-	if toolCalls.Load()-beforeCalls != 1 || registrations.Load() != beforeDCR || authorizations.Load() != beforeAuthorization || exchanges.Load() != beforeExchange {
-		t.Fatal("generic 403 replayed the request or started consent")
-	}
-	if _, ok := fresh.Snapshot().Find("mcp__demo__test_tool"); !ok || fresh.Snapshot().Servers[0].State != serverStateReady {
-		t.Fatalf("generic 403 withdrew the published route: %+v", fresh.Snapshot().Servers)
 	}
 
 	// One pending login excludes another. Cancellation cannot publish a tool

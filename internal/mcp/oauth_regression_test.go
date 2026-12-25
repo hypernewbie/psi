@@ -134,9 +134,9 @@ func TestOAuthAuthorizeClosesChallengeBodyBeforeDiscovery(t *testing.T) {
 		})},
 	}
 	attempt.permit.Store(true)
-	conn := &connection{}
+	conn := &connection{oauthAttempt: attempt}
 	conn.errClass.Store("")
-	handler := &explicitOAuthHandler{attempt: attempt, server: server, conn: conn}
+	handler := &oauthHandler{stored: storedOAuthTokenSource{conn: conn}}
 	ctx := withOAuthSetupRequest(t.Context(), attempt)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, nil)
 	if err != nil {
