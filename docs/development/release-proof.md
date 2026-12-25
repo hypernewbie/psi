@@ -8,21 +8,27 @@ manual `release-proof` GitHub Actions workflow calls the same script on an
 ## Prerequisites
 
 Run the script from the root of a clean Git checkout at the candidate commit.
-`git status --porcelain` must be empty, including untracked files. Use a
-normal clone, not a linked Git worktree or submodule: Go omits `vcs.*` metadata
-when `.git` is a file, and the script rejects that checkout before building.
+Do not leave untracked or ignored files in the checkout. Go can include them
+as source or embed inputs even though they are not part of the commit. Use a
+normal clone with a complete working tree and no `assume-unchanged` or
+`skip-worktree` paths. The script
+rejects linked Git worktrees and submodule checkouts because Go omits `vcs.*`
+metadata when `.git` is a file.
 
-The host needs Bash 3.2 or newer, Git, Go 1.27 or later, awk, tar, zip,
-unzip, cmp, sort, diff, and sha256sum. Cross-compilation needs no C compiler
+The host needs Bash 3.2 or newer, Git, Go with automatic toolchain selection
+(Go 1.21 or later), awk, tar, zip, unzip, cmp, sort, diff, and sha256sum.
+The build requires Go 1.27 or later. Cross-compilation needs no C compiler
 because the script sets `CGO_ENABLED=0`.
 
-The script pins `GOWORK=off`, `GOENV=off`, and an empty `GOFLAGS` so caller
-settings cannot change the build. It sets `GOTOOLCHAIN=auto`, so Go selects the
-repository toolchain (`toolchain go1.27.5`) and downloads it when the host
-toolchain is older. Set `GOPROXY=https://proxy.golang.org` for a normal run.
-For an offline run, populate `GOMODCACHE` first and set `GOPROXY=off`. The
-script records `vcs.revision`, `vcs.time`, and `vcs.modified=false`, so a
-shallow clone with a clean working tree is sufficient.
+The script pins `GOWORK=off`, `GOENV=off`, an empty `GOFLAGS`, and the
+baseline CPU levels (`GOAMD64=v1` and `GOARM64=v8.0`). It clears caller
+`GOEXPERIMENT` and `GOFIPS140` overrides. With `GOTOOLCHAIN=auto`, an older
+host Go can select or download the toolchain declared in `go.mod` before
+any target builds start. A newer host toolchain can also build the proof;
+use the declared toolchain to match the runner. Set
+`GOPROXY=https://proxy.golang.org` for a normal run. For an offline run,
+make the selected toolchain and required modules available locally first,
+then set `GOPROXY=off`. A shallow clone is sufficient.
 
 ## Run the proof
 
@@ -61,11 +67,12 @@ The license files are byte-identical to `LICENSE`, `internal/ac/LICENSE`,
 `internal/loop/LICENSE`, and `cmd/catalog-bake/LICENSE.pi`.
 
 The script verifies every executable with `go version -m`: module path
-`github.com/hypernewbie/psi`, the target `GOOS` and `GOARCH`, `CGO_ENABLED=0`,
-`-trimpath=true`, `vcs.revision` equal to the checkout commit, a nonempty
-`vcs.time`, and `vcs.modified=false`. It checks each archive member list before
-extraction, compares extracted bytes with the inputs, and checks that only the
-Unix executable is executable. It does not execute the built binaries.
+`github.com/hypernewbie/psi`, the selected Go toolchain, the target `GOOS`,
+`GOARCH`, and CPU level, `CGO_ENABLED=0`, `-trimpath=true`, `vcs.revision`
+equal to the checkout commit, a nonempty `vcs.time`, and `vcs.modified=false`.
+It checks each archive member list before extraction, compares extracted bytes
+with the inputs, and checks that only the Unix executable is executable.
+It does not execute the built binaries.
 
 Two target builds run at a time. The script waits for both builds of each pair
 and stops before the next pair or packaging if either build fails.
@@ -87,8 +94,10 @@ A failed run leaves its run directory and any partial files in it. Read the
 error and the named target or member, then fix the cause. Use a new run
 directory for the next attempt; the script refuses an occupied path.
 
-The script stops on any tag, version, checkout, archive inventory, build
-metadata, or checksum mismatch. Do not bypass a mismatch.
+If Go cannot obtain the selected toolchain or a required dependency, the
+proof fails without creating `<run>/assets`. Fix network access or warm the
+cache before trying again. The script also stops on any tag, version,
+checkout, archive inventory, build metadata, or checksum mismatch.
 
 ## Distribution limits
 

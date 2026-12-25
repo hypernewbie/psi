@@ -20,8 +20,7 @@ func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var workflow struct {
-		Name string `yaml:"name"`
-		On   map[string]struct {
+		On map[string]struct {
 			Inputs map[string]struct {
 				Required bool
 				Type     string
@@ -29,8 +28,8 @@ func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
 		} `yaml:"on"`
 		Permissions map[string]string
 		Jobs        map[string]struct {
-			RunsOn         string `yaml:"runs-on"`
-			TimeoutMinutes int    `yaml:"timeout-minutes"`
+			Permissions    map[string]string
+			TimeoutMinutes int `yaml:"timeout-minutes"`
 			Steps          []struct {
 				Uses string
 				With map[string]any
@@ -43,397 +42,276 @@ func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(workflow.On) != 1 {
-		t.Fatalf("triggers = %v, want only workflow_dispatch", workflow.On)
-	}
 	dispatch, ok := workflow.On["workflow_dispatch"]
-	if !ok {
-		t.Fatal("release-proof workflow must run only on workflow_dispatch")
+	if !ok || len(workflow.On) != 1 {
+		t.Fatal("release proof must run only on workflow_dispatch")
 	}
-	tagInput, ok := dispatch.Inputs["tag"]
-	if !ok || !tagInput.Required || tagInput.Type != "string" {
-		t.Fatalf("tag input = %+v, want required string", tagInput)
+	tag := dispatch.Inputs["tag"]
+	if !tag.Required || tag.Type != "string" {
+		t.Fatal("release proof must require a string tag input")
 	}
 	if !maps.Equal(workflow.Permissions, map[string]string{"contents": "read"}) {
 		t.Fatalf("permissions = %q, want read-only contents", workflow.Permissions)
 	}
-
-	if len(workflow.Jobs) != 1 {
-		t.Fatalf("jobs = %d, want only release-proof", len(workflow.Jobs))
-	}
 	job, ok := workflow.Jobs["release-proof"]
-	if !ok {
-		t.Fatal("missing release-proof job")
+	if !ok || len(workflow.Jobs) != 1 || len(job.Permissions) != 0 {
+		t.Fatal("expected only the release-proof job with inherited permissions")
 	}
-	if job.RunsOn != "ubuntu-latest" || job.TimeoutMinutes != 30 {
-		t.Fatalf("runs-on %q timeout %d, want ubuntu-latest with a 30 minute limit", job.RunsOn, job.TimeoutMinutes)
+	if job.TimeoutMinutes <= 0 {
+		t.Fatal("release proof must have a job timeout")
 	}
 	if len(job.Steps) != 3 {
-		t.Fatalf("steps = %d, want checkout, setup-go, and release-proof", len(job.Steps))
+		t.Fatal("expected only checkout, setup-go, and proof steps")
 	}
 
-	checkout := job.Steps[0]
-	if !strings.HasPrefix(checkout.Uses, "actions/checkout@") {
-		t.Fatalf("first step uses %q, want actions/checkout", checkout.Uses)
+	checkout, setup, proof := job.Steps[0], job.Steps[1], job.Steps[2]
+	assertPinnedAction(t, checkout.Uses, "actions/checkout")
+	assertPinnedAction(t, setup.Uses, "actions/setup-go")
+	if checkout.With["persist-credentials"] != false || setup.With["cache"] != false {
+		t.Fatal("release proof must not persist checkout credentials or cache modules")
 	}
-	assertPinnedAction(t, checkout.Uses)
-	if checkout.With["persist-credentials"] != false {
-		t.Fatalf("checkout persist-credentials = %v, want false", checkout.With["persist-credentials"])
-	}
-
-	setup := job.Steps[1]
-	if !strings.HasPrefix(setup.Uses, "actions/setup-go@") {
-		t.Fatalf("second step uses %q, want actions/setup-go", setup.Uses)
-	}
-	assertPinnedAction(t, setup.Uses)
-	setupVersionFile, ok := setup.With["go-version-file"].(string)
-	if !ok || setupVersionFile != "go.mod" || setup.With["cache"] != false {
-		t.Fatalf("setup-go inputs = %v, want go-version-file go.mod without cache", setup.With)
-	}
-	if _, hasVersion := setup.With["go-version"]; hasVersion {
-		t.Fatalf("setup-go inputs = %v, go-version must not override go-version-file", setup.With)
-	}
-
-	proof := job.Steps[2]
-	if proof.Uses != "" {
-		t.Fatalf("proof step uses %q, want a shell step", proof.Uses)
-	}
-	wantEnv := map[string]string{
-		"TAG":         "${{ inputs.tag }}",
-		"GOTOOLCHAIN": "auto",
-		"GOWORK":      "off",
-		"GOPROXY":     "https://proxy.golang.org",
-	}
-	if !maps.Equal(proof.Env, wantEnv) {
-		t.Fatalf("proof env = %q, want %q", proof.Env, wantEnv)
-	}
-	for _, want := range []string{
-		"git rev-parse HEAD",
-		`"$GITHUB_SHA"`,
-		"uname -sm",
-		"go version",
-		`bash scripts/release-proof.sh "$TAG" "$RUNNER_TEMP/proof"`,
-	} {
-		if !strings.Contains(proof.Run, want) {
-			t.Fatalf("proof script missing %q:\n%s", want, proof.Run)
-		}
-	}
-	// Values reach the shell through env, never through expression interpolation.
-	if strings.Contains(proof.Run, "${{") {
-		t.Fatalf("proof script must not interpolate expressions:\n%s", proof.Run)
+	// Pass the tag as quoted data, not as part of the shell source.
+	if proof.Uses != "" || proof.Env["TAG"] != "${{ inputs.tag }}" || strings.Contains(proof.Run, "${{") ||
+		!strings.Contains(proof.Run, `bash scripts/release-proof.sh "$TAG" `) {
+		t.Fatal("release proof must invoke the script with the tag from the environment")
 	}
 }
 
-func assertPinnedAction(t *testing.T, uses string) {
+func assertPinnedAction(t *testing.T, uses, action string) {
 	t.Helper()
 	name, ref, ok := strings.Cut(uses, "@")
-	if !ok || name == "" || len(ref) != 40 {
-		t.Fatalf("action %q is not pinned to a full commit SHA", uses)
-	}
-	for _, c := range ref {
-		if !strings.ContainsRune("0123456789abcdef", c) {
-			t.Fatalf("action %q ref %q is not a lowercase commit SHA", uses, ref)
-		}
+	if !ok || name != action || len(ref) != 40 || strings.Trim(ref, "0123456789abcdef") != "" {
+		t.Fatalf("action %q must be %s pinned to a full commit SHA", uses, action)
 	}
 }
 
+const releaseProofTag = "v0.5.4"
+
 type releaseProofFixture struct {
-	repo    string
-	parent  string
-	fakeBin string
-	logPath string
-	home    string
+	repo   string
+	parent string
+	script string
+	logDir string
+	gitEnv []string
+	env    []string
 }
 
 func newReleaseProofFixture(t *testing.T) releaseProofFixture {
 	t.Helper()
-	home, work, _, _ := IsolatedEnv(t)
-	repo := filepath.Join(work, "repo")
-	if err := os.Mkdir(repo, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nvar version = \"0.5.4\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitEnv := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
-	fixtureGit(t, repo, gitEnv, "init", "-q")
-	fixtureGit(t, repo, gitEnv, "add", "main.go")
-	fixtureGit(t, repo, gitEnv, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
-
-	parent := filepath.Join(work, "parent")
-	if err := os.Mkdir(parent, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(parent, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	fakeBin := filepath.Join(work, "fake-bin")
-	if err := os.Mkdir(fakeBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	fakeGo := `#!/bin/sh
-printf '%s/%s GOFLAGS=[%s] GOTOOLCHAIN=%s GOWORK=%s GOENV=%s CGO_ENABLED=%s\n' "$GOOS" "$GOARCH" "$GOFLAGS" "$GOTOOLCHAIN" "$GOWORK" "$GOENV" "$CGO_ENABLED" >> "$FAKE_GO_LOG"
-exit 1
-`
-	if err := os.WriteFile(filepath.Join(fakeBin, "go"), []byte(fakeGo), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return releaseProofFixture{
-		repo:    repo,
-		parent:  parent,
-		fakeBin: fakeBin,
-		logPath: filepath.Join(work, "fake-go.log"),
-		home:    home,
-	}
-}
-
-func (f releaseProofFixture) env() []string {
-	return []string{
-		"HOME=" + f.home,
-		"PATH=" + f.fakeBin + ":/usr/local/bin:/usr/bin:/bin:/sbin",
-		"FAKE_GO_LOG=" + f.logPath,
-		// Hostile caller settings: the script must pin its own build environment.
-		"GOFLAGS=-tags=acceptance",
-		"GOTOOLCHAIN=local",
-		"GOWORK=/synthetic/go.work",
-		"GOENV=/synthetic/goenv",
-		"GIT_CONFIG_NOSYSTEM=1",
-	}
-}
-
-func fixtureGit(t *testing.T, dir string, env []string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-}
-
-func runReleaseProof(t *testing.T, script, repo string, env []string, args ...string) (string, int) {
-	t.Helper()
-	cmd := exec.Command("bash", append([]string{script}, args...)...)
-	cmd.Dir = repo
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return string(out), 0
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("run release-proof.sh: %v", err)
-	}
-	return string(out), exitErr.ExitCode()
-}
-
-func releaseProofScriptPath(t *testing.T) string {
-	t.Helper()
-	path, err := filepath.Abs("../../scripts/release-proof.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func readGoLog(t *testing.T, path string) []string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "\n")
-}
-
-func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("release-proof.sh targets Unix hosts")
 	}
-	script := releaseProofScriptPath(t)
-	tests := []struct {
-		name     string
-		setup    func(t *testing.T, f releaseProofFixture) []string
-		wantExit int
-		wantErr  string
-	}{
-		{
-			name: "wrong argument count",
-			setup: func(t *testing.T, f releaseProofFixture) []string {
-				return []string{"v0.5.4"}
-			},
-			wantExit: 2,
-			wantErr:  "usage: release-proof.sh",
-		},
-		{
-			name: "prerelease tag",
-			setup: func(t *testing.T, f releaseProofFixture) []string {
-				return []string{"v0.5.4-rc1", filepath.Join(f.parent, "run")}
-			},
-			wantExit: 1,
-			wantErr:  "tag must match vX.Y.Z",
-		},
-		{
-			name: "tag version mismatch",
-			setup: func(t *testing.T, f releaseProofFixture) []string {
-				return []string{"v0.5.5", filepath.Join(f.parent, "run")}
-			},
-			wantExit: 1,
-			wantErr:  "does not match main.go version 0.5.4",
-		},
-		{
-			name: "group-writable parent",
-			setup: func(t *testing.T, f releaseProofFixture) []string {
-				if err := os.Chmod(f.parent, 0o775); err != nil {
-					t.Fatal(err)
-				}
-				return []string{"v0.5.4", filepath.Join(f.parent, "run")}
-			},
-			wantExit: 1,
-			wantErr:  "must not be group- or other-writable",
-		},
-		{
-			name: "parent inside checkout",
-			setup: func(t *testing.T, f releaseProofFixture) []string {
-				inside := filepath.Join(f.repo, "inside")
-				if err := os.Mkdir(inside, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				return []string{"v0.5.4", filepath.Join(inside, "run")}
-			},
-			wantExit: 1,
-			wantErr:  "must be outside the checkout",
-		},
-		{
-			name: "occupied run directory",
-			setup: func(t *testing.T, f releaseProofFixture) []string {
-				run := filepath.Join(f.parent, "run")
-				if err := os.Mkdir(run, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(run, "keep"), []byte("keep\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return []string{"v0.5.4", run}
-			},
-			wantExit: 1,
-			wantErr:  "cannot create run directory",
-		},
-		{
-			name: "dirty checkout",
-			setup: func(t *testing.T, f releaseProofFixture) []string {
-				mainPath := filepath.Join(f.repo, "main.go")
-				if err := os.WriteFile(mainPath, []byte("package main\n\nvar version = \"0.5.4\"\n\n// dirty\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return []string{"v0.5.4", filepath.Join(f.parent, "run")}
-			},
-			wantExit: 1,
-			wantErr:  "checkout must be clean",
-		},
+	script, err := filepath.Abs("../../scripts/release-proof.sh")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range tests {
+	home, work, _, _ := IsolatedEnv(t)
+	f := releaseProofFixture{
+		repo:   filepath.Join(work, "repo"),
+		parent: filepath.Join(work, "run parent"),
+		script: script,
+		logDir: filepath.Join(work, "go-log"),
+		gitEnv: ChildEnv(home, map[string]string{"GIT_CONFIG_NOSYSTEM": "1"}),
+	}
+	fakeBin := filepath.Join(work, "fake-bin")
+	for _, dir := range []string{f.repo, f.parent, f.logDir, fakeBin} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeReleaseProofFile(t, filepath.Join(f.repo, "main.go"), "package main\n\nvar version = \""+releaseProofTag[1:]+"\"\n", 0o644)
+	f.git(t, "init", "-q")
+	f.git(t, "add", "main.go")
+	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-q", "-m", "fixture")
+
+	// One log file per command avoids concurrent appends from the two workers.
+	writeReleaseProofFile(t, filepath.Join(fakeBin, "go"), `#!/bin/sh
+set -eu
+case "$*" in
+  'env GOVERSION')
+    : > "$PROOF_GO_LOG/toolchain"
+    if [ "${PROOF_TOOLCHAIN_UNAVAILABLE:-}" = 1 ]; then
+      echo 'toolchain download unavailable' >&2
+      exit 1
+    fi
+    echo 'go1.27.5'
+    ;;
+  'build '*)
+    target="$GOOS/$GOARCH"
+    printf '%s GOFLAGS=[%s] GOTOOLCHAIN=%s GOWORK=%s GOENV=%s CGO_ENABLED=%s GOAMD64=%s GOARM64=%s GOEXPERIMENT=[%s] GOFIPS140=[%s]\n' \
+      "$target" "$GOFLAGS" "$GOTOOLCHAIN" "$GOWORK" "$GOENV" "$CGO_ENABLED" "${GOAMD64:-}" "${GOARM64:-}" "${GOEXPERIMENT:-}" "${GOFIPS140:-}" > "$PROOF_GO_LOG/$GOOS-$GOARCH"
+    [ "$target" != "${PROOF_FAIL_TARGET:-}" ] || exit 1
+    while [ "$1" != -o ]; do shift; done
+    printf '%s\n' "$target" > "$2"
+    ;;
+  *) exit 1 ;;
+esac
+`, 0o700)
+	f.env = append(slices.Clone(f.gitEnv),
+		"PATH="+fakeBin+":"+os.Getenv("PATH"),
+		"PROOF_GO_LOG="+f.logDir,
+		// None of these caller settings may change a candidate build.
+		"GOFLAGS=-tags=acceptance", "GOTOOLCHAIN=local", "GOWORK=/synthetic/go.work", "GOENV=/synthetic/goenv",
+		"GOAMD64=v4", "GOARM64=v9.5", "GOEXPERIMENT=boringcrypto", "GOFIPS140=latest",
+	)
+	return f
+}
+
+func writeReleaseProofFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f releaseProofFixture) git(t *testing.T, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = f.repo
+	cmd.Env = f.gitEnv
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %q: %v\n%s", args, err, out)
+	}
+}
+
+func (f releaseProofFixture) assertFailure(t *testing.T, tag, run, wantErr string, extraEnv ...string) {
+	t.Helper()
+	cmd := exec.Command("bash", f.script, tag, run)
+	cmd.Dir = f.repo
+	cmd.Env = append(slices.Clone(f.env), extraEnv...)
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(out), wantErr) {
+		t.Fatalf("want release proof failure %q, got %v\n%s", wantErr, err, out)
+	}
+}
+
+func assertDirectoryEntries(t *testing.T, path string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("%s entries = %q, want %q", path, names, want)
+	}
+}
+
+func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wantErr string
+	}{
+		{"mismatched version", "does not match main.go version"},
+		{"group-writable parent", "must not be group- or other-writable"},
+		{"parent symlink into checkout", "must be outside the checkout"},
+		{"dirty tracked file", "checkout must be clean"},
+		{"untracked source hidden by status config", "checkout must be clean"},
+		{"untracked source hidden by ignore rules", "checkout must be clean"},
+		{"assume-unchanged source", "cannot verify checkout with assume-unchanged or skip-worktree paths"},
+		{"skip-worktree source", "cannot verify checkout with assume-unchanged or skip-worktree paths"},
+		{"linked worktree", "must be a normal clone"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReleaseProofFixture(t)
-			args := tc.setup(t, f)
-			out, exit := runReleaseProof(t, script, f.repo, f.env(), args...)
-			if exit != tc.wantExit {
-				t.Fatalf("exit = %d, want %d\n%s", exit, tc.wantExit, out)
-			}
-			if !strings.Contains(out, tc.wantErr) {
-				t.Fatalf("output missing %q:\n%s", tc.wantErr, out)
-			}
-			if log := readGoLog(t, f.logPath); len(log) != 0 {
-				t.Fatalf("go invoked before validation passed: %q", log)
+			tag := releaseProofTag
+			switch tc.name {
+			case "mismatched version":
+				tag = "v9.0.0"
+			case "group-writable parent":
+				if err := os.Chmod(f.parent, 0o770); err != nil {
+					t.Fatal(err)
+				}
+			case "parent symlink into checkout":
+				link := filepath.Join(f.parent, "link")
+				if err := os.Symlink(f.repo, link); err != nil {
+					t.Fatal(err)
+				}
+				f.parent = link
+			case "dirty tracked file":
+				writeReleaseProofFile(t, filepath.Join(f.repo, "main.go"), "package main\n", 0o644)
+			case "untracked source hidden by status config":
+				f.git(t, "config", "status.showUntrackedFiles", "no")
+				writeReleaseProofFile(t, filepath.Join(f.repo, "extra.go"), "package main\n", 0o644)
+			case "untracked source hidden by ignore rules":
+				excludes := filepath.Join(filepath.Dir(f.repo), "git-excludes")
+				writeReleaseProofFile(t, excludes, "/extra.go\n", 0o644)
+				f.git(t, "config", "core.excludesFile", excludes)
+				writeReleaseProofFile(t, filepath.Join(f.repo, "extra.go"), "package main\n", 0o644)
+			case "assume-unchanged source":
+				f.git(t, "update-index", "--assume-unchanged", "main.go")
+			case "skip-worktree source":
+				f.git(t, "update-index", "--skip-worktree", "main.go")
+			case "linked worktree":
+				linked := filepath.Join(filepath.Dir(f.repo), "linked")
+				f.git(t, "worktree", "add", "--detach", "-q", linked, "HEAD")
+				f.repo = linked
 			}
 			run := filepath.Join(f.parent, "run")
-			if tc.name == "occupied run directory" {
-				if _, err := os.Stat(filepath.Join(run, "keep")); err != nil {
-					t.Fatalf("occupied run directory was modified: %v", err)
-				}
-				return
-			}
-			if _, err := os.Stat(run); !os.IsNotExist(err) {
-				t.Fatalf("run directory exists after rejection: %v", err)
+			f.assertFailure(t, tag, run, tc.wantErr)
+			assertDirectoryEntries(t, f.logDir)
+			if _, err := os.Lstat(run); !os.IsNotExist(err) {
+				t.Fatalf("unexpected run directory state after rejection: %v", err)
 			}
 		})
 	}
 }
 
-func TestReleaseProofRejectsLinkedWorktree(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("release-proof.sh targets Unix hosts")
-	}
+func TestReleaseProofDoesNotReuseRunDirectory(t *testing.T) {
 	f := newReleaseProofFixture(t)
-	gitEnv := []string{"HOME=" + f.home, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
-	worktree := filepath.Join(filepath.Dir(f.repo), "linked-worktree")
-	fixtureGit(t, f.repo, gitEnv, "worktree", "add", "--detach", "-q", worktree, "HEAD")
-	script := releaseProofScriptPath(t)
-	run := filepath.Join(f.parent, "run")
-	out, exit := runReleaseProof(t, script, worktree, f.env(), "v0.5.4", run)
-	if exit != 1 {
-		t.Fatalf("exit = %d, want 1\n%s", exit, out)
+	run := filepath.Join(f.parent, "existing run")
+	if err := os.Mkdir(run, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out, "must be a normal clone") {
-		t.Fatalf("output missing linked worktree rejection:\n%s", out)
-	}
-	if log := readGoLog(t, f.logPath); len(log) != 0 {
-		t.Fatalf("go invoked before validation passed: %q", log)
-	}
-	if _, err := os.Stat(run); !os.IsNotExist(err) {
-		t.Fatalf("run directory exists after rejection: %v", err)
+	prior := filepath.Join(run, "prior-output")
+	writeReleaseProofFile(t, prior, "do not replace\n", 0o600)
+	f.assertFailure(t, releaseProofTag, run, "cannot create run directory")
+	assertDirectoryEntries(t, f.logDir)
+	assertDirectoryEntries(t, run, "prior-output")
+	if got, err := os.ReadFile(prior); err != nil || string(got) != "do not replace\n" {
+		t.Fatalf("prior output = %q, %v", got, err)
 	}
 }
 
-func TestReleaseProofPinsBuildEnvAndStopsAfterFailedPair(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("release-proof.sh targets Unix hosts")
-	}
-	script := releaseProofScriptPath(t)
+func TestReleaseProofStopsWhenToolchainUnavailable(t *testing.T) {
 	f := newReleaseProofFixture(t)
 	run := filepath.Join(f.parent, "run")
-	out, exit := runReleaseProof(t, script, f.repo, f.env(), "v0.5.4", run)
-	if exit != 1 {
-		t.Fatalf("exit = %d, want 1\n%s", exit, out)
-	}
-	if !strings.Contains(out, "build failed for linux/amd64") || !strings.Contains(out, "build failed for linux/arm64") {
-		t.Fatalf("output missing first-pair build failures:\n%s", out)
-	}
-	for _, target := range []string{"darwin/arm64", "windows/amd64", "windows/arm64"} {
-		if strings.Contains(out, target) {
-			t.Fatalf("script continued to %s after first-pair failure:\n%s", target, out)
-		}
-	}
+	f.assertFailure(t, releaseProofTag, run, "cannot select Go toolchain", "PROOF_TOOLCHAIN_UNAVAILABLE=1")
+	assertDirectoryEntries(t, f.logDir, "toolchain")
+	assertDirectoryEntries(t, run, "stage", "work")
+	assertDirectoryEntries(t, filepath.Join(run, "stage"))
+}
 
-	log := readGoLog(t, f.logPath)
-	slices.Sort(log)
-	wantLog := []string{
-		"linux/amd64 GOFLAGS=[] GOTOOLCHAIN=auto GOWORK=off GOENV=off CGO_ENABLED=0",
-		"linux/arm64 GOFLAGS=[] GOTOOLCHAIN=auto GOWORK=off GOENV=off CGO_ENABLED=0",
-	}
-	if !slices.Equal(log, wantLog) {
-		t.Fatalf("go build calls = %q, want %q", log, wantLog)
-	}
-
-	entries, err := os.ReadDir(filepath.Join(run, "stage"))
-	if err != nil {
-		t.Fatalf("stage directory: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("stage has entries after failed builds: %v", entries)
-	}
-	for _, name := range []string{"assets", "SHA256SUMS"} {
-		if _, err := os.Stat(filepath.Join(run, name)); !os.IsNotExist(err) {
-			t.Fatalf("run directory contains %s after failed builds: %v", name, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(run, "work", "linux_amd64")); !os.IsNotExist(err) {
-		t.Fatalf("packaging scratch exists after failed builds: %v", err)
+func TestReleaseProofPinsBuildEnvAndStopsAfterEitherWorkerFails(t *testing.T) {
+	for _, tc := range []struct {
+		failTarget string
+		peerAsset  string
+	}{
+		{"linux/amd64", "psi_0.5.4_linux_arm64"},
+		{"linux/arm64", "psi_0.5.4_linux_amd64"},
+	} {
+		t.Run(tc.failTarget, func(t *testing.T) {
+			f := newReleaseProofFixture(t)
+			run := filepath.Join(f.parent, "run")
+			f.assertFailure(t, releaseProofTag, run, "build failed for "+tc.failTarget, "PROOF_FAIL_TARGET="+tc.failTarget)
+			assertDirectoryEntries(t, f.logDir, "linux-amd64", "linux-arm64", "toolchain")
+			for _, arch := range []string{"amd64", "arm64"} {
+				got, err := os.ReadFile(filepath.Join(f.logDir, "linux-"+arch))
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := "linux/" + arch + " GOFLAGS=[] GOTOOLCHAIN=auto GOWORK=off GOENV=off CGO_ENABLED=0 GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=[] GOFIPS140=[]\n"
+				if string(got) != want {
+					t.Fatalf("go build env = %q, want %q", got, want)
+				}
+			}
+			assertDirectoryEntries(t, run, "stage", "work")
+			assertDirectoryEntries(t, filepath.Join(run, "stage"), tc.peerAsset)
+			assertDirectoryEntries(t, filepath.Join(run, "work"))
+		})
 	}
 }

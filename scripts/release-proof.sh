@@ -6,12 +6,10 @@
 set -euo pipefail
 export LC_ALL=C
 
-# Pin build settings so caller environment cannot change the artifacts.
-# Auto toolchain selection uses the toolchain declared in go.mod.
-export GOTOOLCHAIN=auto
-export GOWORK=off
-export GOENV=off
-export GOFLAGS=''
+# Honor go.mod's toolchain and build for baseline amd64 and arm64 CPUs.
+export GOTOOLCHAIN=auto GOWORK=off GOENV=off GOFLAGS=''
+export GOAMD64=v1 GOARM64=v8.0
+unset GOEXPERIMENT GOFIPS140
 
 fail() {
   printf 'release-proof: %s\n' "$*" >&2
@@ -43,14 +41,12 @@ esac
 case "$RUN" in
   */) fail "run directory must not end with a slash: $RUN" ;;
 esac
-if [ "$RUN" = "/" ]; then
-  fail "run directory must not be /"
-fi
 PARENT=$(dirname "$RUN")
 if [ ! -d "$PARENT" ]; then
   fail "run directory parent must be an existing directory: $PARENT"
 fi
 PARENT_PHYS=$(cd "$PARENT" && pwd -P) || fail "cannot resolve run directory parent: $PARENT"
+RUN="${PARENT_PHYS%/}/${RUN##*/}"
 
 # Run from the root of a Git work tree.
 ROOT=$(git rev-parse --show-toplevel) || fail "not inside a Git work tree"
@@ -61,7 +57,7 @@ if [ "$CWD_PHYS" != "$ROOT_PHYS" ]; then
 fi
 
 # Go skips VCS stamping when .git is a file (linked worktree or submodule).
-if [ -e "$ROOT_PHYS/.git" ] && [ ! -d "$ROOT_PHYS/.git" ]; then
+if [ ! -d "$ROOT_PHYS/.git" ]; then
   fail "checkout must be a normal clone, not a linked worktree or submodule: $ROOT_PHYS"
 fi
 
@@ -94,11 +90,19 @@ if (( 8#$PARENT_MODE & 8#022 )); then
   fail "run directory parent must not be group- or other-writable (mode $PARENT_MODE): $PARENT_PHYS"
 fi
 
-# Require a clean checkout and record its commit.
-STATUS=$(git status --porcelain) || fail "git status failed"
-if [ -n "$STATUS" ]; then
-  fail "checkout must be clean"
-fi
+require_clean_checkout() {
+  local status
+  # Untracked and ignored files can still be Go source or embed inputs.
+  status=$(git status --porcelain --untracked-files=normal --ignored=matching) || fail "git status failed"
+  [ -z "$status" ] || fail "$1"
+  # Git may omit edits to tracked files marked assume-unchanged (lowercase)
+  # or skip-worktree (S) from status, including files left by a sparse checkout.
+  local hidden
+  hidden=$(git ls-files -v | awk '/^[a-zS] / { hidden = 1 } END { if (hidden) print "yes" }') || fail "cannot check Git index flags"
+  [ -z "$hidden" ] || fail "cannot verify checkout with assume-unchanged or skip-worktree paths"
+}
+
+require_clean_checkout "checkout must be clean (including ignored files)"
 HEAD=$(git rev-parse HEAD) || fail "git rev-parse HEAD failed"
 case "$HEAD" in
   ''|*[!0-9a-f]*) fail "unexpected HEAD: $HEAD" ;;
@@ -130,6 +134,9 @@ mkdir "$RUN/stage" || fail "cannot create stage directory: $RUN/stage"
 WORK="$RUN/work"
 mkdir "$WORK" || fail "cannot create work directory: $WORK"
 
+# Resolve (and, if needed, download) the toolchain before starting workers.
+GO_VERSION=$(go env GOVERSION) || fail "cannot select Go toolchain"
+
 TARGETS=(linux/amd64 linux/arm64 darwin/arm64 windows/amd64 windows/arm64)
 
 build_target() {
@@ -157,7 +164,26 @@ check_metadata() {
   if ! go version -m "$file" > "$metadata"; then
     fail "cannot read build metadata for $target ($file)"
   fi
-  if ! awk -v want_os="$os" -v want_arch="$arch" -v want_head="$HEAD" '
+  local tuning=$GOAMD64
+  if [ "$arch" = arm64 ]; then
+    tuning=$GOARM64
+  fi
+  if ! awk -v want_os="$os" -v want_arch="$arch" -v want_head="$HEAD" \
+    -v want_toolchain="$GO_VERSION" -v want_tuning="$tuning" '
+    BEGIN {
+      expected["GOOS"] = want_os
+      expected["GOARCH"] = want_arch
+      expected["GO" toupper(want_arch)] = want_tuning
+      expected["CGO_ENABLED"] = "0"
+      expected["-trimpath"] = "true"
+      expected["vcs.revision"] = want_head
+      expected["vcs.modified"] = "false"
+    }
+    # The header ends in the Go version; the executable path can contain spaces.
+    NR == 1 {
+      if ($NF != want_toolchain) bad = 1
+      next
+    }
     $1 == "path" {
       path_count++
       if (NF != 2 || $2 != "github.com/hypernewbie/psi") bad = 1
@@ -174,14 +200,20 @@ check_metadata() {
       if (eq == 0) { bad = 1; next }
       key = substr($2, 1, eq - 1)
       val = substr($2, eq + 1)
-      if (key == "GOOS") { goos_count++; if (val != want_os) bad = 1 } else if (key == "GOARCH") { goarch_count++; if (val != want_arch) bad = 1 } else if (key == "CGO_ENABLED") { cgo_count++; if (val != "0") bad = 1 } else if (key == "-trimpath") { trim_count++; if (val != "true") bad = 1 } else if (key == "vcs.revision") { rev_count++; if (val != want_head) bad = 1 } else if (key == "vcs.time") { time_count++; if (val == "") bad = 1 } else if (key == "vcs.modified") { modified_count++; if (val != "false") bad = 1 }
+      if (key in expected) {
+        seen[key]++
+        if (val != expected[key]) bad = 1
+      } else if (key == "vcs.time") {
+        time_count++
+        if (val == "") bad = 1
+      }
       next
     }
     END {
-      if (bad) exit 1
-      if (path_count != 1 || mod_count != 1) exit 1
-      if (goos_count != 1 || goarch_count != 1 || cgo_count != 1) exit 1
-      if (trim_count != 1 || rev_count != 1 || time_count != 1 || modified_count != 1) exit 1
+      if (bad || path_count != 1 || mod_count != 1 || time_count != 1) exit 1
+      for (key in expected) {
+        if (seen[key] != 1) exit 1
+      }
     }
   ' "$metadata"; then
     fail "build metadata check failed for $target ($file)"
@@ -277,14 +309,12 @@ package_target() {
   check_metadata "$target" "$standalone" "$metadata"
   check_metadata "$target" "$extract/$exe" "$scratch/metadata-extracted.txt"
 
-  local toolchain revision commit_time members archive_name
-  toolchain=$(awk 'NR == 1 { print $2 }' "$metadata") || fail "cannot read toolchain stamp for $target"
-  revision=$(awk '$1 == "build" && $2 ~ /^vcs\.revision=/ { sub(/^vcs\.revision=/, "", $2); print $2 }' "$metadata") || fail "cannot read revision stamp for $target"
+  local commit_time members archive_name
   commit_time=$(awk '$1 == "build" && $2 ~ /^vcs\.time=/ { sub(/^vcs\.time=/, "", $2); print $2 }' "$metadata") || fail "cannot read time stamp for $target"
   members=$(awk '{ printf "%s%s", sep, $0; sep = " " } END { print "" }' "$expected") || fail "cannot format member list for $target"
   archive_name=${archive##*/}
   printf 'release-proof: verified %s: %s members=%s\n' "$target" "$archive_name" "$members"
-  printf 'release-proof:   %s vcs.revision=%s vcs.time=%s vcs.modified=false\n' "$toolchain" "$revision" "$commit_time"
+  printf 'release-proof:   %s vcs.revision=%s vcs.time=%s vcs.modified=false\n' "$GO_VERSION" "$HEAD" "$commit_time"
 }
 
 index=0
@@ -354,10 +384,7 @@ fi
 if [ -e "$RUN/assets" ] || [ -L "$RUN/assets" ]; then
   fail "run directory already contains assets: $RUN/assets"
 fi
-STATUS=$(git status --porcelain) || fail "git status failed"
-if [ -n "$STATUS" ]; then
-  fail "checkout changed during proof"
-fi
+require_clean_checkout "checkout changed during proof"
 FINAL_HEAD=$(git rev-parse HEAD) || fail "git rev-parse HEAD failed"
 if [ "$FINAL_HEAD" != "$HEAD" ]; then
   fail "HEAD changed during proof"
