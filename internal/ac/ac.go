@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 Hypernewbie
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2027 UAA Software <https://uaasoftware.com/>
 //
-// Native Go port of the policy in hypernewbie/pi-ac, based on local source
+// Native Go port of the policy in hypernewbie/pi-ac, based on upstream source
 // revision 96e92f5fcfe046466366bc5bc2972b813c03b09a.
 // See LICENSE in this directory.
 package ac

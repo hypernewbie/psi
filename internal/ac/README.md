@@ -1,6 +1,6 @@
 # Native pi-ac port
 
-`internal/ac` is a native Go port of the session-local policy in `hypernewbie/pi-ac` revision `96e92f5fcfe046466366bc5bc2972b813c03b09a` (local install: `~/.pi/agent/git/github.com/hypernewbie/pi-ac`). The upstream extension is AGPL-3.0-or-later; its license is preserved in `internal/ac/LICENSE`.
+`internal/ac` is a native Go port of the session-local policy in `hypernewbie/pi-ac` revision `96e92f5fcfe046466366bc5bc2972b813c03b09a`. This Psi-owned port is licensed under the same [MIT + NO CLAUDE License (MITNC-1.0)](../../LICENSE) terms as Psi's root license; see also `internal/ac/LICENSE`.
 
 Psi exposes the controls through `/ac` and the `/autocompact` alias:
 
