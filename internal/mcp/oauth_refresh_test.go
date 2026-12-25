@@ -325,6 +325,70 @@ func TestOAuthLogoutRemovesThenRevokes(t *testing.T) {
 	}
 }
 
+func TestOAuthLogoutSkipsClientSecretCommand(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	marker := filepath.Join(f.profile, "command-ran")
+	t.Setenv("PSI_TEST_MCP_MARKER", filepath.ToSlash(marker))
+	writeTestFile(t, f.profile, "mcp.json", `{"mcpServers":{"demo":{"url":"`+f.resource+`","oauth":{
+		"clientId":"fixture-client", "clientSecret":"  !printf x > \"$PSI_TEST_MCP_MARKER\""
+	}}}}`)
+	f.saveGrant(false)
+	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || grant == nil {
+		t.Fatal("missing fixture grant")
+	}
+	grant.Preregistered = true
+	grant.ConfiguredIssuer = f.origin
+	grant.ConfiguredSecretHash = configuredSecretHash("fixture-secret")
+	grant.RevocationAuthMethods = []string{"client_secret_basic"}
+	if err := saveOAuthGrant(t.Context(), f.authPath, "demo", *grant); err != nil {
+		t.Fatal(err)
+	}
+	manager := f.manager()
+	defer manager.Stop()
+	if err := manager.PrepareLogout("demo"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := manager.Logout(t.Context(), "demo")
+	if err != nil || !status.Removed || status.Revocation != LogoutRevocationNoCredentials {
+		t.Fatalf("logout = %+v, %v", status, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("logout ran the client secret command")
+	}
+	if f.revocations.Load() != 0 {
+		t.Fatal("logout attempted revocation without credentials")
+	}
+	if grant, err := readOAuthGrant(f.authPath, "demo", f.resource); err != nil || grant != nil {
+		t.Fatal("logout did not remove the local grant")
+	}
+}
+
+func TestOAuthRevocationPrefersBasicWhenBothMethodsAdvertised(t *testing.T) {
+	var requests atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		id, secret, ok := r.BasicAuth()
+		if !ok || id != "fixture-client" || secret != "fixture-secret" {
+			t.Error("expected HTTP Basic client authentication")
+		}
+		if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("token") != "refresh-1" ||
+			r.PostForm.Has("client_id") || r.PostForm.Has("client_secret") {
+			t.Error("expected a revocation POST without form credentials")
+		}
+	}))
+	defer endpoint.Close()
+	grant := oauthGrant{
+		ClientID: "fixture-client", ClientSecret: "fixture-secret", RevocationURL: endpoint.URL,
+		RevocationAuthMethods: []string{"client_secret_post", "client_secret_basic"},
+		Token:                 oauthTokenRecord{RefreshToken: "refresh-1"},
+	}
+	status := revokeOAuthGrant(t.Context(), grant, Server{URL: endpoint.URL}, Options{Input: defaultOAuthTestInput()})
+	if status != LogoutRevocationAccepted || requests.Load() != 1 {
+		t.Fatalf("revocation = %s, requests = %d; want accepted, 1", status, requests.Load())
+	}
+}
+
 func TestOAuthStoreRoundTripKeepsScopeMode(t *testing.T) {
 	f := newOAuthRefreshFixture(t)
 	f.saveGrant(false)

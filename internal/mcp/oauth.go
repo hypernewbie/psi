@@ -588,6 +588,10 @@ func revokeOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opts
 	transport.allowPost(grant.RevocationURL)
 	secret := grant.ClientSecret
 	if grant.Preregistered && grant.ConfiguredSecretHash != "" {
+		// Logout must not start a command, even for a user-defined server.
+		if isCommand(server.OAuth.ClientSecret) {
+			return LogoutRevocationNoCredentials
+		}
 		resolved, err := resolveValue(ctx, server.OAuth.ClientSecret, false, false)
 		if err != nil || configuredSecretHash(resolved) != grant.ConfiguredSecretHash {
 			return LogoutRevocationNoCredentials
@@ -599,11 +603,12 @@ func revokeOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opts
 		useParams := containsString(methods, "client_secret_post") || len(methods) == 0 && grant.AuthStyle == oauth2.AuthStyleInParams
 		useBasic := containsString(methods, "client_secret_basic") || len(methods) == 0 && grant.AuthStyle == oauth2.AuthStyleInHeader
 		switch {
-		case useParams && !useBasic:
+		case useBasic:
+			// Prefer Basic to keep the secret out of the form when both are supported.
+			request.SetBasicAuth(url.QueryEscape(grant.ClientID), url.QueryEscape(secret))
+		case useParams:
 			form.Set("client_id", grant.ClientID)
 			form.Set("client_secret", secret)
-		case useBasic && !useParams:
-			request.SetBasicAuth(url.QueryEscape(grant.ClientID), url.QueryEscape(secret))
 		default:
 			return LogoutRevocationFailed
 		}
