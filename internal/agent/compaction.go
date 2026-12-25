@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"unicode/utf16"
 
@@ -42,6 +43,15 @@ type encodedTool struct {
 	Name        string
 	Description string
 	Schema      any // json.RawMessage for recorded tools, map[string]any for baseline tools
+}
+
+// toolDefinitionEstimate is the shared tool-definition cost and attribution.
+type toolDefinitionEstimate struct {
+	tokens     int
+	incomplete bool
+	recorded   bool
+	items      []ContextToolCost
+	overhead   int
 }
 
 // messageParts is the additive split of messageTokens. Every field is UTF-8
@@ -107,7 +117,7 @@ func systemEstablishesRecordedTools(message *session.SystemMessage) bool {
 	return message.Sections != nil || message.ToolsAdded != nil || message.ToolsRemoved != nil
 }
 
-func estimateToolDefinitions(recorded bool, tools []session.Tool, fallback []provider.ToolDef) (tokens int, incomplete bool) {
+func estimateToolDefinitions(recorded bool, tools []session.Tool, fallback []provider.ToolDef, writers map[string]contextOrigin, withDetails bool) toolDefinitionEstimate {
 	var definitions []encodedTool
 	if recorded {
 		definitions = make([]encodedTool, 0, len(tools))
@@ -121,16 +131,48 @@ func estimateToolDefinitions(recorded bool, tools []session.Tool, fallback []pro
 		}
 	}
 
-	for _, tool := range definitions {
-		if !tool.hasSchemaObject() {
-			return 0, true
+	estimate := toolDefinitionEstimate{recorded: recorded}
+	listBytes := len("[]")
+	if definitions == nil {
+		listBytes = len("null")
+	}
+	var costs []toolEncodingCost
+	if withDetails {
+		costs = make([]toolEncodingCost, 0, len(definitions))
+	}
+	for i, tool := range definitions {
+		var size int
+		if !estimate.incomplete {
+			// Marshal each tool once. Its encoded bytes, plus list delimiters,
+			// give the same size as marshaling the whole compact JSON list.
+			if tool.hasSchemaObject() {
+				if encoded, err := json.Marshal(tool); err == nil {
+					size = len(encoded)
+				}
+			}
+			if size == 0 {
+				estimate.incomplete = true
+			}
+			if i > 0 {
+				listBytes++ // comma between items
+			}
+			listBytes += size
+		}
+		if withDetails {
+			writer := writers[tool.Name]
+			costs = append(costs, toolEncodingCost{
+				item:  ContextToolCost{Name: tool.Name, MCP: isMCPToolName(tool.Name), EntryID: writer.entryID, Checkpoint: writer.checkpoint},
+				bytes: size,
+			})
 		}
 	}
-	encoded, err := json.Marshal(definitions)
-	if err != nil {
-		return 0, true
+	if !estimate.incomplete {
+		estimate.tokens = (listBytes + 2) / 3
 	}
-	return (len(encoded) + 2) / 3, false
+	if withDetails {
+		estimate.items, estimate.overhead = allocateToolCosts(costs, estimate.tokens, estimate.incomplete)
+	}
+	return estimate
 }
 
 func (tool encodedTool) hasSchemaObject() bool {
@@ -147,6 +189,46 @@ func (tool encodedTool) hasSchemaObject() bool {
 	}
 }
 
+type toolEncodingCost struct {
+	item  ContextToolCost
+	bytes int
+}
+
+// allocateToolCosts distributes JSON list bytes in name order. The first
+// item owns '[', following items own their leading comma, and the last owns
+// ']'. Differences of rounded cumulative costs add up to the list cost.
+func allocateToolCosts(costs []toolEncodingCost, totalTokens int, incomplete bool) ([]ContextToolCost, int) {
+	if len(costs) == 0 {
+		return nil, totalTokens
+	}
+	sort.SliceStable(costs, func(i, j int) bool { return costs[i].item.Name < costs[j].item.Name })
+	items := make([]ContextToolCost, 0, len(costs))
+	cumulativeBytes, previousTokens := 0, 0
+	for i, cost := range costs {
+		if !incomplete {
+			cumulativeBytes += cost.bytes + 1 // opening bracket or comma
+			if i == len(costs)-1 {
+				cumulativeBytes++ // closing bracket
+			}
+			currentTokens := (cumulativeBytes + 2) / 3
+			cost.item.Tokens = currentTokens - previousTokens
+			previousTokens = currentTokens
+		}
+		items = append(items, cost.item)
+	}
+	sortContextToolCosts(items)
+	return items, 0
+}
+
+func sortContextToolCosts(items []ContextToolCost) {
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Tokens != items[j].Tokens {
+			return items[i].Tokens > items[j].Tokens
+		}
+		return items[i].Name < items[j].Name
+	})
+}
+
 // EstimatedContext includes the effective system, recorded or baseline tool
 // definitions, and the request-transformed message estimate. It is never
 // labeled as provider-reported usage.
@@ -156,8 +238,8 @@ func EstimatedContext(proj *session.Projection, cfg Config) int {
 		flat = proj.Flat
 	}
 	replayed := session.ReplaySystem(flat)
-	tools, _ := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed.Tools, cfg.Tools)
-	return promptTokens(replayed, cfg) + tools + transformedMessageTokens(flat)
+	tools := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed.Tools, cfg.Tools, nil, false)
+	return promptTokens(replayed, cfg) + tools.tokens + transformedMessageTokens(flat)
 }
 
 // transformedMessageTokens estimates the request-visible messages: conversion
