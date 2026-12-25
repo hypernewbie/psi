@@ -22,7 +22,15 @@ func TestGoBaselineMatchesWorkflowsAndDocs(t *testing.T) {
 		t.Fatal("go.mod must declare a Go version")
 	}
 	goLine := string(match[1]) + "." + string(match[2])
-	wantSetupGo := goLine + ".x"
+	toolchainMatch := regexp.MustCompile(`(?m)^toolchain (go\d+\.\d+\.\d+)$`).FindSubmatch(goMod)
+	if toolchainMatch == nil {
+		t.Fatal("go.mod must declare a toolchain")
+	}
+	toolchain := string(toolchainMatch[1])
+	if !strings.HasPrefix(toolchain, "go"+goLine+".") {
+		t.Fatalf("go.mod toolchain %q must match Go %s", toolchain, goLine)
+	}
+	wantSetupGo := strings.TrimPrefix(toolchain, "go")
 
 	for _, name := range []string{"ci.yml", "stress.yml", "release-proof.yml"} {
 		data, err := os.ReadFile(filepath.Join("../../.github/workflows", name))

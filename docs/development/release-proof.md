@@ -16,12 +16,13 @@ The host needs Bash 3.2 or newer, Git, Go 1.27 or later, awk, tar, zip,
 unzip, cmp, sort, diff, and sha256sum. Cross-compilation needs no C compiler
 because the script sets `CGO_ENABLED=0`.
 
-The script pins `GOTOOLCHAIN=local`, `GOWORK=off`, `GOENV=off`, and an empty
-`GOFLAGS` so caller settings cannot change the build. Set
-`GOPROXY=https://proxy.golang.org` for a normal run. For an offline run,
-populate `GOMODCACHE` first and set `GOPROXY=off`. The script records
-`vcs.revision`, `vcs.time`, and `vcs.modified=false`, so a shallow clone with a
-clean working tree is sufficient.
+The script pins `GOWORK=off`, `GOENV=off`, and an empty `GOFLAGS` so caller
+settings cannot change the build. It sets `GOTOOLCHAIN=auto`, so Go selects the
+repository toolchain (`toolchain go1.27.5`) and downloads it when the host
+toolchain is older. Set `GOPROXY=https://proxy.golang.org` for a normal run.
+For an offline run, populate `GOMODCACHE` first and set `GOPROXY=off`. The
+script records `vcs.revision`, `vcs.time`, and `vcs.modified=false`, so a
+shallow clone with a clean working tree is sufficient.
 
 ## Run the proof
 

@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.5"
           cache: true
           # Keep checksum-based keys; setup-go v7 defaults to go.mod.
           cache-dependency-path: go.sum

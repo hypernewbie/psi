@@ -7,7 +7,8 @@ set -euo pipefail
 export LC_ALL=C
 
 # Pin build settings so caller environment cannot change the artifacts.
-export GOTOOLCHAIN=local
+# Auto toolchain selection uses the toolchain declared in go.mod.
+export GOTOOLCHAIN=auto
 export GOWORK=off
 export GOENV=off
 export GOFLAGS=''

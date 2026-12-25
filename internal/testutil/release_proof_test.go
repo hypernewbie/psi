@@ -97,7 +97,7 @@ func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
 	}
 	wantEnv := map[string]string{
 		"TAG":         "${{ inputs.tag }}",
-		"GOTOOLCHAIN": "local",
+		"GOTOOLCHAIN": "auto",
 		"GOWORK":      "off",
 		"GOPROXY":     "https://proxy.golang.org",
 	}
@@ -191,7 +191,7 @@ func (f releaseProofFixture) env() []string {
 		"FAKE_GO_LOG=" + f.logPath,
 		// Hostile caller settings: the script must pin its own build environment.
 		"GOFLAGS=-tags=acceptance",
-		"GOTOOLCHAIN=auto",
+		"GOTOOLCHAIN=local",
 		"GOWORK=/synthetic/go.work",
 		"GOENV=/synthetic/goenv",
 		"GIT_CONFIG_NOSYSTEM=1",
@@ -411,8 +411,8 @@ func TestReleaseProofPinsBuildEnvAndStopsAfterFailedPair(t *testing.T) {
 	log := readGoLog(t, f.logPath)
 	slices.Sort(log)
 	wantLog := []string{
-		"linux/amd64 GOFLAGS=[] GOTOOLCHAIN=local GOWORK=off GOENV=off CGO_ENABLED=0",
-		"linux/arm64 GOFLAGS=[] GOTOOLCHAIN=local GOWORK=off GOENV=off CGO_ENABLED=0",
+		"linux/amd64 GOFLAGS=[] GOTOOLCHAIN=auto GOWORK=off GOENV=off CGO_ENABLED=0",
+		"linux/arm64 GOFLAGS=[] GOTOOLCHAIN=auto GOWORK=off GOENV=off CGO_ENABLED=0",
 	}
 	if !slices.Equal(log, wantLog) {
 		t.Fatalf("go build calls = %q, want %q", log, wantLog)
