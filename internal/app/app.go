@@ -1054,7 +1054,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: append(tools.Definitions(r.settings.DefaultTools), r.webDefinitions()...), System: r.prompt, Sections: r.sections,
 		AutoCompact: r.settings.Compaction.Enabled, ReserveTokens: r.settings.Compaction.ReserveForModel(ov.Provider, ov.Model), KeepRecentTokens: r.settings.Compaction.KeepRecentTokens,
 		RetryAttempts: r.settings.MaxRetries, RetryBaseDelayMs: r.settings.RetryBaseDelayMs,
-		RetryMaxAgentDelayMs: r.settings.RetryMaxAgentDelayMs}
+		RetryMaxAgentDelayMs: r.settings.RetryMaxAgentDelayMs, ServiceTier: r.currentServiceTier()}
 	// The display hook is interactive-only: RPC keeps its config and the
 	// model-facing messages unchanged.
 	if r.web != nil {
@@ -1466,6 +1466,7 @@ func (r *runtime) requestSettings() agent.LiveSettings {
 		ReserveTokens:    r.cfg.ReserveTokens,
 		KeepRecentTokens: r.cfg.KeepRecentTokens,
 		AuthErr:          r.authErr,
+		ServiceTier:      r.currentServiceTier(),
 	}
 }
 
@@ -1600,7 +1601,7 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 	}
 	projection := r.store.ProjectionIfCached()
 	branch := r.gitBranchFor(r.store.Cwd())
-	key := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%s/%t/%d/%d/%d/%q/%t/%t/%t/%q/%s/%t", r.store.Header().ID, r.store.LeafID(), r.store.EntryCount(), r.ov.Provider, r.ov.Model, r.ov.Thinking, r.store.Cwd(), r.cfg.AutoCompact, r.settings.OutputPad, r.settings.EditorPaddingX, r.settings.AutocompleteMaxVisible, r.settings.MarkdownCodeBlockIndent, r.settings.HideThinkingBlock, projection != nil, r.skillExpanded, branch, r.settings.ContextUsageDisplay, r.settings.SoftWrap)
+	key := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%s/%t/%d/%d/%d/%q/%t/%t/%t/%q/%s/%t/%s", r.store.Header().ID, r.store.LeafID(), r.store.EntryCount(), r.ov.Provider, r.ov.Model, r.ov.Thinking, r.store.Cwd(), r.cfg.AutoCompact, r.settings.OutputPad, r.settings.EditorPaddingX, r.settings.AutocompleteMaxVisible, r.settings.MarkdownCodeBlockIndent, r.settings.HideThinkingBlock, projection != nil, r.skillExpanded, branch, r.settings.ContextUsageDisplay, r.settings.SoftWrap, footerServiceTierLabel(r.cfg.Model, r.currentServiceTier()))
 	if key != r.footerKey {
 		home := os.Getenv("HOME")
 		if home == "" {
@@ -1615,7 +1616,8 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 			Display:          display,
 			WorkingDirectory: r.store.Cwd(), HomeDirectory: home, SessionName: sessionName, GitBranch: branch,
 			Provider: r.ov.Provider, ProviderCount: footerProviderCount(r.models), Model: r.ov.Model,
-			Thinking: footerThinkingLabel(r.cfg.Model, r.ov.Thinking), AutoCompact: r.cfg.AutoCompact, Theme: r.theme,
+			Thinking: footerThinkingLabel(r.cfg.Model, r.ov.Thinking), ServiceTier: footerServiceTierLabel(r.cfg.Model, r.currentServiceTier()),
+			AutoCompact: r.cfg.AutoCompact, Theme: r.theme,
 			NoColor: noColorEnvironment(),
 		}
 		if accounting, err := r.store.Accounting(); err == nil {
@@ -2664,6 +2666,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				r.state = StateWaiting
 				showRetry(ev.RetryAttempt, ev.RetryMaximum, time.Duration(ev.RetryDelayMs)*time.Millisecond)
 			}
+		case event.ServiceTierDowngraded:
+			notice(terminal.NoticeWarning, ev.Text)
 		case event.AutoRetryEnd:
 			// A failed end is reported once the run settles; a success needs no
 			// notice, because the retried response is already on screen.
@@ -3248,6 +3252,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 		}, cancelACEndTurn,
 			func() bool { return acEndTurnTimeout != nil }, scheduleEndTurn)
+	}
+	fastCommand := func(args string) {
+		r.handleFastCommand(args, out)
 	}
 	stopLoopCommand := func() {
 		if r.loops == nil {
@@ -4830,6 +4837,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.draw(console)
 						continue
 					}
+					// Fast mode changes the next request's tier, so it needs no
+					// turn boundary of its own and applies while a run streams.
+					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "fast" {
+						fastCommand(cmd.Arg)
+						r.draw(console)
+						continue
+					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "loop-stop" {
 						if strings.TrimSpace(cmd.Arg) != "" {
 							notice(terminal.NoticeError, "use /loop-stop")
@@ -4982,6 +4996,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "ac" || cmd.Name == "autocompact" {
 					acCommand(cmd.Arg)
+					r.draw(console)
+					continue
+				}
+				if cmd.Name == "fast" {
+					fastCommand(cmd.Arg)
 					r.draw(console)
 					continue
 				}

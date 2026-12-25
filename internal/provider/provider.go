@@ -67,6 +67,10 @@ type Request struct {
 	Tools     []ToolDef
 	Thinking  string
 	MaxTokens int
+	// ServiceTier is the OpenAI processing tier to request: empty for the
+	// account default, or ServiceTierFast. Only the OpenAI Responses and
+	// Codex adapters send it; see SupportsServiceTier.
+	ServiceTier string
 
 	// chatGPTSignIn is set by ResponsesClient after resolving the bearer.
 	// Direct ChatGPT subscription tokens reject configuration_update items.
@@ -133,6 +137,10 @@ type Response struct {
 	ResponseID    string
 	RawStopReason string
 	ThinkingLevel string
+	// ServiceTier is the tier the provider reports for the completed response,
+	// such as "priority", "fast", or "default". It is empty when the
+	// provider reports none.
+	ServiceTier string
 }
 
 type Usage struct {

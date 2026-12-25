@@ -39,6 +39,9 @@ type LiveSettings struct {
 	ReserveTokens    int
 	KeepRecentTokens int
 	AuthErr          error
+	// ServiceTier is the OpenAI processing tier to request, or empty for the
+	// account default. A model whose API takes none ignores it.
+	ServiceTier string
 }
 
 // ErrNotBumpable reports that interactive bump admission is unavailable or
@@ -55,6 +58,7 @@ type Config struct {
 	AutoCompact      bool
 	ReserveTokens    int
 	KeepRecentTokens int
+	ServiceTier      string
 	// LiveSettings returns the mutable request configuration for the next
 	// provider request. It is called at each turn boundary. A nil callback, or
 	// a snapshot without a provider or model, keeps the submitted
@@ -657,6 +661,7 @@ func applyLiveSettings(cfg *Config, l *Loop) {
 		cfg.Thinking = live.Thinking
 	}
 	cfg.AutoCompact = live.AutoCompact
+	cfg.ServiceTier = live.ServiceTier
 	// A reserve or retained-token budget of zero is a valid setting.
 	cfg.ReserveTokens = live.ReserveTokens
 	cfg.KeepRecentTokens = live.KeepRecentTokens
@@ -939,6 +944,11 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 				return errors.Join(cause, aerr)
 			}
 			return cause
+		}
+		// The tier is compared with the request, not the live setting, which may
+		// have changed while the response streamed.
+		if provider.ServiceTierDowngraded(req.ServiceTier, resp.ServiceTier) {
+			l.sink(event.Event{Type: event.ServiceTierDowngraded, Text: "Fast mode was not applied: the provider served the reply at the standard tier."})
 		}
 		providerFailure := ""
 		var providerErr error
@@ -1355,7 +1365,18 @@ func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, c
 	if sys == "" {
 		sys = cfg.System
 	}
-	return provider.Request{Model: cfg.Model, System: sys, Messages: msgs, Tools: cfg.Tools, Thinking: cfg.Thinking, MaxTokens: cfg.MaxTokens}, nil
+	return provider.Request{Model: cfg.Model, System: sys, Messages: msgs, Tools: cfg.Tools, Thinking: cfg.Thinking, MaxTokens: cfg.MaxTokens,
+		ServiceTier: requestServiceTier(cfg.Model, cfg.ServiceTier)}, nil
+}
+
+// requestServiceTier returns the tier to request for a model: the configured
+// tier, or empty for a model whose API takes none, so a session-wide Fast
+// mode setting simply does not apply to other models.
+func requestServiceTier(model provider.ModelMeta, tier string) string {
+	if provider.SupportsServiceTier(model) {
+		return tier
+	}
+	return ""
 }
 
 func responseToolDefinitions(tools []session.Tool) ([]provider.ToolDef, error) {

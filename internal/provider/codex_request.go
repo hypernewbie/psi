@@ -16,6 +16,9 @@ func BuildCodexRequest(req Request) (map[string]any, error) {
 	if err := validateProviderAPI(req.Model, "openai-codex-responses"); err != nil {
 		return nil, err
 	}
+	if err := validateServiceTier(req.ServiceTier); err != nil {
+		return nil, err
+	}
 	level := req.Thinking
 	if level == "" {
 		level = "off"
@@ -150,6 +153,9 @@ func BuildCodexRequest(req Request) (map[string]any, error) {
 	}
 	out := map[string]any{"model": req.Model.ID, "store": false, "stream": true, "input": input,
 		"include": []string{"reasoning.encrypted_content"}, "text": map[string]any{"verbosity": "low"}, "tool_choice": "auto", "parallel_tool_calls": true}
+	if req.ServiceTier != "" {
+		out["service_tier"] = serviceTierWireValue
+	}
 	if req.Model.Reasoning {
 		if configUpdates {
 			// configuration_update items carry the level; keep one fixed effort

@@ -231,6 +231,23 @@ A `:<thinking>` suffix is accepted in `--model` and in `defaultModel`. The level
 is clamped to what the model supports: `off`, `minimal`, `low`, `medium`,
 `high`, `xhigh`, or `max`.
 
+### Fast mode
+
+`/fast` asks OpenAI for Fast mode (called priority processing before its
+2026-07-30 rename) on `openai-responses` and `openai-codex-responses` requests,
+compaction summaries included: psi sends `service_tier: "priority"`, which
+OpenAI documents as equivalent to `fast`. Replies arrive faster and the tokens
+cost about twice the standard rate on GPT-5.6 and GPT-6 models; OpenAI lists
+the supported models on its pricing page, and psi does not pre-check the model,
+so a request for a model without the tier fails with the provider's error. The
+setting lasts for the session, reaches the next request even
+while a run is active, and the footer shows `fast` while the active model takes
+a tier; on any other model it is kept but not sent. Pi has no Fast mode
+setting. Under its ramp-rate limit OpenAI serves a Fast request at the
+standard tier and charges the standard rate; the response then reports
+`service_tier: default`, and psi shows a warning for that reply. psi does not
+track cost, and the Ultrafast tier is not available.
+
 ## models.json
 
 Declare extra models or override a catalog entry in

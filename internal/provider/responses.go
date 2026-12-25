@@ -257,11 +257,12 @@ type responsesOutputItem struct {
 }
 
 type responsesFinal struct {
-	ID         string            `json:"id"`
-	Model      string            `json:"model"`
-	Status     string            `json:"status"`
-	Output     []json.RawMessage `json:"output"`
-	Incomplete struct {
+	ID          string            `json:"id"`
+	Model       string            `json:"model"`
+	Status      string            `json:"status"`
+	Output      []json.RawMessage `json:"output"`
+	ServiceTier string            `json:"service_tier"`
+	Incomplete  struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
 	Error struct {
@@ -384,6 +385,7 @@ func parseResponsesSSE(r io.Reader, idle time.Duration, ctx context.Context, onD
 			if terminal.Model != "" {
 				response.Model = terminal.Model
 			}
+			response.ServiceTier = terminal.ServiceTier
 			setResponsesUsage(response, terminal.Usage)
 		case "response.created":
 			if event.Response == nil || event.Response.ID == "" {
