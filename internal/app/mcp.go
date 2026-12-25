@@ -92,12 +92,18 @@ func (r *runtime) mcpInput() mcp.Input {
 }
 
 func newMCPInput(cwd, agentDir string, trust projectTrustDecision, allowProjectCommands bool) mcp.Input {
+	input := newUserMCPInput(cwd, agentDir)
+	input.ProjectPath = filepath.Join(cwd, ".pi", "mcp.json")
+	input.ProjectTrusted = trust.allowsMCP()
+	input.AllowProjectCommands = allowProjectCommands
+	return input
+}
+
+func newUserMCPInput(cwd, agentDir string) mcp.Input {
 	return mcp.Input{
-		UserPath:             filepath.Join(agentDir, "mcp.json"),
-		ProjectPath:          filepath.Join(cwd, ".pi", "mcp.json"),
-		ProjectTrusted:       trust.allowsMCP(),
-		AllowProjectCommands: allowProjectCommands,
-		Cwd:                  cwd,
+		UserPath: filepath.Join(agentDir, "mcp.json"),
+		AuthPath: filepath.Join(agentDir, "mcp-auth.json"),
+		Cwd:      cwd,
 	}
 }
 

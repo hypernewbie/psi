@@ -2,15 +2,19 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hypernewbie/psi/internal/mcp"
@@ -19,7 +23,14 @@ import (
 
 func TestMCPManagementHelpIsVisible(t *testing.T) {
 	help := helpText("test")
-	for _, want := range []string{"psi mcp or psi mcp list", "Servers disabled for this project are not checked", "psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http", "psi mcp remove --scope user|project", "/mcp opens the server list", "/mcp status", "/mcp add and /mcp remove", "/mcp enable|disable <name>", "/mcp reconnect <name|all>", "<agentDir>/mcp-disabled.json", "enabled:false wins as a hard off", "Use --name=<name>"} {
+	for _, want := range []string{
+		"psi mcp or psi mcp list", "Servers disabled for this project are not checked", "Use --name=<name>",
+		"psi mcp add --scope user|project --transport stdio", "psi mcp add --scope user|project --transport http",
+		"psi mcp remove --scope user|project", "psi mcp add --scope user --transport http --oauth",
+		"psi mcp login <name>", "psi mcp logout <name>", "MCP logout removes the local grant only",
+		"/mcp opens the server list", "/mcp status", "/mcp add and /mcp remove",
+		"/mcp enable|disable <name>", "/mcp reconnect <name|all>", "<agentDir>/mcp-disabled.json", "enabled:false wins as a hard off",
+	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help text missing %q", want)
 		}
@@ -127,6 +138,131 @@ func TestMCPManagementCLIAddRemove(t *testing.T) {
 	}
 	if err := os.Remove(lockPath); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMCPManagementCLIOAuthFlag(t *testing.T) {
+	dir := t.TempDir()
+	agentDir := filepath.Join(dir, "agent")
+	t.Chdir(dir)
+	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
+	handled, err := runMCPCLI([]string{"mcp", "add", "--scope=user", "--transport=http", "--oauth", "demo", "http://127.0.0.1:4321/mcp"}, "test", io.Discard, io.Discard)
+	if !handled || err != nil {
+		t.Fatalf("oauth add handled=%v err=%v", handled, err)
+	}
+	data, err := os.ReadFile(filepath.Join(agentDir, "mcp.json"))
+	if err != nil || !strings.Contains(string(data), `"oauth":{}`) {
+		t.Fatalf("saved OAuth config = %s, %v", data, err)
+	}
+	for _, args := range [][]string{
+		{"mcp", "add", "--scope=project", "--transport=http", "--oauth", "demo", "http://127.0.0.1:4321/mcp"},
+		{"mcp", "add", "--scope=user", "--transport=stdio", "--oauth", "demo", "--", "fixture"},
+		{"mcp", "login", "--oauth", "demo"},
+		{"mcp", "logout", "--scope=user", "demo"},
+	} {
+		handled, err := runMCPCLI(args, "test", io.Discard, io.Discard)
+		if !handled || err == nil {
+			t.Fatalf("args %q: handled=%t, want an error", args, handled)
+		}
+	}
+}
+
+func TestMCPOAuthCancelSettlesWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		keys   string
+		result error
+	}{
+		{name: "saved during cancel", keys: "\x03"},
+		{name: "failed during cancel", keys: "\x03", result: errors.New("grant save failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			console := authCommandConsole(t)
+			console.Pause()
+			keys := tc.keys
+			if goruntime.GOOS == "windows" {
+				// Ctrl+Z must not pause input on a system without job control.
+				keys = "\x1a" + keys
+			}
+			inputs := make(chan terminal.Input, len(keys))
+			for _, key := range []byte(keys) {
+				inputs <- terminal.Input{Key: []byte{key}}
+			}
+			close(inputs)
+			console.Inputs = inputs
+			login := func(ctx context.Context, _ string, _ mcp.OAuthInteraction) error {
+				// A save already in progress can settle after the cancel request.
+				<-ctx.Done()
+				return tc.result
+			}
+			var out bytes.Buffer
+			lifecycle := &terminalLifecycle{console: console}
+			if err := runMCPOAuthConsent(lifecycle, "demo", login, &out); !errors.Is(err, tc.result) {
+				t.Fatalf("sign-in returned %v, want worker result %v", err, tc.result)
+			}
+			if confirmed := out.String() == "Signed in to MCP server demo.\n"; confirmed != (tc.result == nil) {
+				t.Fatalf("sign-in confirmation = %v, worker result = %v", confirmed, tc.result)
+			}
+		})
+	}
+}
+
+func TestMCPOAuthStopsWaitingForUnresponsiveWorker(t *testing.T) {
+	for _, cancelInput := range []bool{true, false} {
+		name := "consent timeout"
+		if cancelInput {
+			name = "explicit cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			console := authCommandConsole(t)
+			console.Pause()
+			synctest.Test(t, func(t *testing.T) {
+				inputs := make(chan terminal.Input, 1)
+				if cancelInput {
+					inputs <- terminal.Input{Key: []byte("\x03")}
+				}
+				console.Inputs = inputs
+				release := make(chan struct{})
+				defer close(release)
+				login := func(ctx context.Context, _ string, _ mcp.OAuthInteraction) error {
+					<-ctx.Done()
+					<-release
+					return nil // Do not report success if this result arrives too late.
+				}
+				start := time.Now()
+				var out bytes.Buffer
+				err := runMCPOAuthConsent(&terminalLifecycle{console: console}, "demo", login, &out)
+				if !errors.Is(err, errMCPOAuthUnconfirmed) || out.Len() != 0 {
+					t.Fatalf("unresponsive login returned %v, confirmation = %t", err, out.Len() != 0)
+				}
+				want := mcpOAuthCleanupTimeout
+				if !cancelInput {
+					want += mcpOAuthConsentTimeout
+				}
+				if elapsed := time.Since(start); elapsed != want {
+					t.Fatalf("synthetic elapsed time = %v, want %v", elapsed, want)
+				}
+			})
+		})
+	}
+}
+
+func TestMCPManagementCLILogoutWithoutGrant(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	t.Chdir(t.TempDir())
+	t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
+	writeAppFile(t, filepath.Join(agentDir, "mcp.json"), `{"mcpServers":{"demo":{"url":"https://example.test/mcp","oauth":{}}}}`)
+
+	var out bytes.Buffer
+	handled, err := runMCPCLI([]string{"mcp", "logout", "demo"}, "test", &out, io.Discard)
+	if !handled || err != nil {
+		t.Fatalf("logout handled=%v err=%v", handled, err)
+	}
+	if want := "MCP server demo is already signed out.\n"; out.String() != want {
+		t.Fatalf("logout output = %q, want %q", out.String(), want)
+	}
+	if _, err := os.Stat(filepath.Join(agentDir, "mcp-auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("logout must not create a missing grant store: %v", err)
 	}
 }
 
