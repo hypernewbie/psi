@@ -1,5 +1,7 @@
 # psi
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 Go coding agent with an inline terminal. Four file/shell tools: `read`, `write`, `edit`, `bash`, plus native web access: `web_search`, `fetch_content`, and `get_search_content`. MCP tools over stdio and streamable HTTP come from `mcp.json`. In the editor, `!command` runs a local shell command with live output and `!!command` also excludes its saved command and output from model context. `Ctrl+O` expands retained output. RPC mode provides `bash` and `abort_bash`. See [Web access](docs/web.md), [MCP servers](docs/mcp.md), [Providers](docs/providers.md), and [Sessions](docs/sessions.md). Sessions use Pi-compatible v3 JSONL.
 
 ## Install
@@ -96,3 +98,9 @@ go tool dev check
 ```
 
 `./scripts/check.sh` remains available as a compatibility shim. Live provider tests stay off unless you pass the `liveprovider` tag yourself.
+
+## License
+
+Psi is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), a custom license derived from MIT. It is not OSI Open Source. In-tree third-party components retain their own licenses and notices in their directories.
+
+The project also states its [Anthropic AI-training refusal](ANTHROPIC-AI-TRAINING-REFUSAL.md).
