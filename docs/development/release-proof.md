@@ -12,9 +12,9 @@ Run the script from the root of a clean Git checkout at the candidate commit.
 normal clone, not a linked Git worktree or submodule: Go omits `vcs.*` metadata
 when `.git` is a file, and the script rejects that checkout before building.
 
-The host needs Bash 3.2 or newer, Git, Go, awk, tar, zip, unzip, cmp, sort,
-diff, and sha256sum. Cross-compilation needs no C compiler because the script
-sets `CGO_ENABLED=0`.
+The host needs Bash 3.2 or newer, Git, Go 1.27 or later, awk, tar, zip,
+unzip, cmp, sort, diff, and sha256sum. Cross-compilation needs no C compiler
+because the script sets `CGO_ENABLED=0`.
 
 The script pins `GOTOOLCHAIN=local`, `GOWORK=off`, `GOENV=off`, and an empty
 `GOFLAGS` so caller settings cannot change the build. Set

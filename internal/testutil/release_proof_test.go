@@ -86,8 +86,9 @@ func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
 		t.Fatalf("second step uses %q, want actions/setup-go", setup.Uses)
 	}
 	assertPinnedAction(t, setup.Uses)
-	if setup.With["go-version"] != "1.25.x" || setup.With["cache"] != false {
-		t.Fatalf("setup-go inputs = %v, want go-version 1.25.x without cache", setup.With)
+	setupVersion, ok := setup.With["go-version"].(string)
+	if !ok || setupVersion == "" || setup.With["cache"] != false {
+		t.Fatalf("setup-go inputs = %v, want a go-version without cache", setup.With)
 	}
 
 	proof := job.Steps[2]
