@@ -74,10 +74,12 @@ and stops before the next pair or packaging if either build fails.
 
 The `release-proof` workflow runs only on `workflow_dispatch` with a required
 `tag` input. It has read-only permissions and keeps no cache or artifact
-uploads. The workflow must be on the default branch before dispatch; select
-the branch that contains the approved candidate commit, with the candidate tag
-as input. The step checks that `HEAD` equals `GITHUB_SHA`, logs `uname -sm` and
-`go version`, and runs the same script with `$RUNNER_TEMP/proof`.
+uploads. The runner installs the Go toolchain declared in `go.mod` through
+`go-version-file`. The workflow must be on the default branch before dispatch;
+select the branch that contains the approved candidate commit, with the
+candidate tag as input. The step checks that `HEAD` equals `GITHUB_SHA`, logs
+`uname -sm` and `go version`, and runs the same script with
+`$RUNNER_TEMP/proof`.
 
 ## Failure recovery
 

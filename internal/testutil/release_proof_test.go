@@ -86,9 +86,12 @@ func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
 		t.Fatalf("second step uses %q, want actions/setup-go", setup.Uses)
 	}
 	assertPinnedAction(t, setup.Uses)
-	setupVersion, ok := setup.With["go-version"].(string)
-	if !ok || setupVersion == "" || setup.With["cache"] != false {
-		t.Fatalf("setup-go inputs = %v, want a go-version without cache", setup.With)
+	setupVersionFile, ok := setup.With["go-version-file"].(string)
+	if !ok || setupVersionFile != "go.mod" || setup.With["cache"] != false {
+		t.Fatalf("setup-go inputs = %v, want go-version-file go.mod without cache", setup.With)
+	}
+	if _, hasVersion := setup.With["go-version"]; hasVersion {
+		t.Fatalf("setup-go inputs = %v, go-version must not override go-version-file", setup.With)
 	}
 
 	proof := job.Steps[2]

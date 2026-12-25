@@ -11,7 +11,7 @@ import (
 )
 
 // TestGoBaselineMatchesWorkflowsAndDocs keeps go.mod, workflow setup-go
-// versions, and user-facing Go prerequisites on one supported line.
+// configuration, and user-facing Go prerequisites aligned.
 func TestGoBaselineMatchesWorkflowsAndDocs(t *testing.T) {
 	goMod, err := os.ReadFile("../../go.mod")
 	if err != nil {
@@ -30,7 +30,6 @@ func TestGoBaselineMatchesWorkflowsAndDocs(t *testing.T) {
 	if !strings.HasPrefix(toolchain, "go"+goLine+".") {
 		t.Fatalf("go.mod toolchain %q must match Go %s", toolchain, goLine)
 	}
-	wantSetupGo := strings.TrimPrefix(toolchain, "go")
 
 	for _, name := range []string{"ci.yml", "stress.yml", "release-proof.yml"} {
 		data, err := os.ReadFile(filepath.Join("../../.github/workflows", name))
@@ -55,9 +54,12 @@ func TestGoBaselineMatchesWorkflowsAndDocs(t *testing.T) {
 					continue
 				}
 				found++
-				got, _ := step.With["go-version"].(string)
-				if got != wantSetupGo {
-					t.Errorf("%s setup-go go-version = %q, want %q", name, got, wantSetupGo)
+				got, ok := step.With["go-version-file"].(string)
+				if !ok || got != "go.mod" {
+					t.Errorf("%s setup-go go-version-file = %v, want go.mod", name, step.With["go-version-file"])
+				}
+				if _, hasVersion := step.With["go-version"]; hasVersion {
+					t.Errorf("%s setup-go must not set go-version over go-version-file", name)
 				}
 			}
 		}
