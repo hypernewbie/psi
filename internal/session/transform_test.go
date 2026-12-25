@@ -1,6 +1,9 @@
 package session
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestTransformMessagesForAPIRepairsOrphanedCallsLikePi(t *testing.T) {
 	call := func(id, name string) ContentBlock {
@@ -32,6 +35,15 @@ func TestTransformMessagesForAPIRepairsOrphanedCallsLikePi(t *testing.T) {
 	}
 	if len(messages) != 5 {
 		t.Fatal("transform mutated its input")
+	}
+	var sources []int
+	VisitMessagesForAPI(messages, func(_ AgentMessage, source int) {
+		sources = append(sources, source)
+	})
+	// The real result keeps its source. The repair has none, and the held
+	// declaration moves after both results without losing its source.
+	if want := []int{0, 1, 3, -1, 2, 4}; !slices.Equal(sources, want) {
+		t.Fatalf("source indices = %v, want %v", sources, want)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -117,10 +118,19 @@ func RestoreModelState(path []*Entry) ModelState {
 // ContextTokens matches Pi's calculateContextTokens: native totalTokens wins,
 // otherwise sum the component counters.
 func ContextTokens(u Usage) int {
+	tokens := u.Input + u.Output + u.CacheRead + u.CacheWrite
 	if u.TotalTokens > 0 {
-		return int(u.TotalTokens)
+		tokens = u.TotalTokens
 	}
-	return int(u.Input + u.Output + u.CacheRead + u.CacheWrite)
+	// Out-of-range float-to-int conversions are platform dependent. Keep
+	// oversized usage above the compaction threshold, not a negative count.
+	if tokens >= float64(math.MaxInt) {
+		return math.MaxInt
+	}
+	if tokens > 0 {
+		return int(tokens)
+	}
+	return 0
 }
 
 // EntryToContextMessages projects one entry to model-visible messages.

@@ -1,6 +1,9 @@
 package session
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func appendUsageMessage(t *testing.T, store *Store, usage Usage, stop string) string {
 	t.Helper()
@@ -12,6 +15,28 @@ func appendUsageMessage(t *testing.T, store *Store, usage Usage, stop string) st
 		t.Fatal(err)
 	}
 	return id
+}
+
+func TestContextSnapshotKeepsOversizedUsageAnchor(t *testing.T) {
+	store, err := New(OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendUsageMessage(t, store, Usage{TotalTokens: 42}, "stop")
+	// A provider's maximum int64 rounds up to 2^63 in session storage.
+	for _, usage := range []Usage{
+		{TotalTokens: float64(math.MaxInt64)},
+		{Input: 1 << 62, Output: 1 << 62},
+	} {
+		id := appendUsageMessage(t, store, usage, "stop")
+		snap, err := store.ContextSnapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !snap.HasUsage || snap.UsageEntryID != id || snap.UsageTokens != math.MaxInt {
+			t.Fatalf("usage %+v: got anchor %q with %d tokens, want %q with %d", usage, snap.UsageEntryID, snap.UsageTokens, id, math.MaxInt)
+		}
+	}
 }
 
 func TestLastContextTokens(t *testing.T) {
