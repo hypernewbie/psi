@@ -422,6 +422,11 @@ func writeEditedConfigWithStage(path, parent string, parentInfo os.FileInfo, bef
 		return configErr("lock", "MCP config lock changed; refusing to write")
 	}
 	if err := replace(tempName, path); err != nil {
+		// An OAuth commit guard can refuse the write before the rename.
+		// Preserve its fixed diagnostic, never the OS error with file paths.
+		if refusal, ok := err.(*ConfigError); ok {
+			return refusal
+		}
 		return configErr("io", "cannot replace MCP config")
 	}
 	if directory, err := os.Open(parent); err == nil {

@@ -81,7 +81,10 @@ Discovery, registration, and exchange use a separate HTTP client without
 configured MCP headers or bearer tokens. OAuth does not use environment
 proxies. Public endpoints require HTTPS and public addresses. Psi checks the
 resolved addresses before dialing. OAuth backend responses are bounded and
-redirects are refused.
+redirects are refused. Psi does not retry a registration or token exchange
+if the response is lost, even when both operations use the same URL.
+Sign-in errors from configuration interpolation report the error class,
+not header or environment variable names.
 
 `<agentDir>/mcp-auth.json` stores grants in plaintext. On Unix, access is
 owner-only. On Windows, the grant file has a protected user-only DACL. Psi

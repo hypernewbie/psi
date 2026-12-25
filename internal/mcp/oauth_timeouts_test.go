@@ -3,11 +3,42 @@ package mcp
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 )
+
+func TestOAuthDialReservesTimeForNextAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, peer := net.Pipe()
+		defer client.Close()
+		defer peer.Close()
+		transport := oauthGuardedTransport(oauthLoopback, Options{
+			resolve: func(context.Context, string) ([]net.IPAddr, error) {
+				return []net.IPAddr{{IP: net.IPv6loopback}, {IP: net.IPv4(127, 0, 0, 1)}}, nil
+			},
+			dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				switch address {
+				case "[::1]:443":
+					<-ctx.Done() // The first address never responds.
+					return nil, ctx.Err()
+				case "127.0.0.1:443":
+					return client, ctx.Err()
+				default:
+					t.Fatalf("unexpected destination %q", address)
+					return nil, context.Canceled
+				}
+			},
+		})
+		started := time.Now()
+		conn, err := transport.DialContext(t.Context(), "tcp", "localhost:443")
+		if err != nil || conn != client || time.Since(started) == 0 || time.Since(started) >= oauthDialTimeout {
+			t.Fatalf("did not reach the second address within the shared synthetic deadline: %v", err)
+		}
+	})
+}
 
 func TestOAuthLogoutStopsWaitingForReplacement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

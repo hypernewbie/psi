@@ -414,7 +414,14 @@ func saveOAuthGrantLocked(ctx context.Context, lease *oauthGrantLease, name stri
 	}
 	replace := os.Rename
 	if attempt != nil {
-		replace = func(temporary, target string) error { return attempt.replace(ctx, temporary, target, os.Rename) }
+		replace = func(temporary, target string) error {
+			// Discovery and the store lock can outlast a short-lived token.
+			// Do not displace the old grant if the new one is already unusable.
+			if !grant.token().Valid() {
+				return configErr("login-required", "MCP OAuth grant expired; sign in again")
+			}
+			return attempt.replace(ctx, temporary, target, os.Rename)
+		}
 	}
 	return editOAuthStore(ctx, lease, replace, func(grants map[string]oauthGrant) (bool, error) {
 		grants[name] = grant
@@ -707,7 +714,7 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 		return &storedOAuthHandler{source: &storedOAuthTokenSource{server: server, conn: conn, authPath: authPath}, conn: conn}, nil
 	}
 	opts := conn.manager.opts
-	client := oauthBackendClient(policy, opts)
+	client, backend := oauthBackendClient(policy, opts)
 	attempt.backend = client
 	config := &sdkauth.AuthorizationCodeHandlerConfig{
 		RedirectURL: attempt.callbackURL,
@@ -744,6 +751,9 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 			if result.denied {
 				return nil, errOAuthAuthorizationDenied
 			}
+			// Registration and exchange can share a URL. Only authorize the
+			// second POST after consent, never as a retry of registration.
+			backend.allowPost(attempt.discovery.tokenEndpoint)
 			return &sdkauth.AuthorizationResult{Code: result.Code, State: result.State, Iss: result.Issuer}, nil
 		},
 		NewTokenSource: func(_ context.Context, oauthConfig *oauth2.Config, token *oauth2.Token) (oauth2.TokenSource, error) {
@@ -787,6 +797,9 @@ type loginTokenSource struct {
 
 func (s *loginTokenSource) Token() (*oauth2.Token, error) {
 	if s.stored.conn.setupOAuthAttempt() != nil {
+		if !s.pending.Valid() {
+			return nil, s.stored.loginRequired("MCP OAuth grant expired; sign in again")
+		}
 		return s.pending, nil
 	}
 	return s.stored.Token()
@@ -849,9 +862,7 @@ func validateOAuthDiscovery(ctx context.Context, server Server, challenges []str
 		return nil, errors.New("registration endpoint is not permitted")
 	}
 	if cache != nil {
-		cache.allowPost(metadata.TokenEndpoint)
 		cache.allowPost(metadata.RegistrationEndpoint)
-		cache.discoveryComplete()
 	}
 	return &oauthDiscovery{
 		issuer: issuer, resource: selected.Resource, authorizationEndpoint: metadata.AuthorizationEndpoint,
@@ -904,7 +915,7 @@ type oauthBackendTransport struct {
 	base           http.RoundTripper
 	mu             sync.Mutex
 	cache          map[string]oauthMetadataResponse
-	posts          map[string]int
+	postURL        string
 	metadataFrozen bool
 	policy         oauthNetworkPolicy
 }
@@ -936,10 +947,10 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 		}
 	} else {
 		t.mu.Lock()
-		key := request.URL.String()
-		allowed := request.Method == http.MethodPost && t.posts[key] > 0
+		allowed := request.Method == http.MethodPost && t.postURL == request.URL.String()
 		if allowed {
-			t.posts[key]-- // do not retry an ambiguous exchange or registration
+			// Consume permission before sending: a lost response is ambiguous.
+			t.postURL = ""
 		}
 		t.mu.Unlock()
 		if !allowed {
@@ -992,15 +1003,7 @@ func (t *oauthBackendTransport) status(rawURL string) int {
 func (t *oauthBackendTransport) allowPost(rawURL string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.posts == nil {
-		t.posts = make(map[string]int)
-	}
-	t.posts[rawURL]++
-}
-
-func (t *oauthBackendTransport) discoveryComplete() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.postURL = rawURL
 	t.metadataFrozen = true
 }
 
@@ -1083,9 +1086,16 @@ func oauthGuardedTransport(policy oauthNetworkPolicy, opts Options) *http.Transp
 	return transport
 }
 
-func oauthBackendClient(policy oauthNetworkPolicy, opts Options) *http.Client {
+func oauthBackendClient(policy oauthNetworkPolicy, opts Options) (*http.Client, *oauthBackendTransport) {
 	transport := &oauthBackendTransport{base: oauthGuardedTransport(policy, opts), policy: policy}
-	return &http.Client{Transport: transport, Timeout: oauthRequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("OAuth redirects are not supported") }}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   oauthRequestTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("OAuth redirects are not supported")
+		},
+	}
+	return client, transport
 }
 
 func resolveOAuthHost(ctx context.Context, host string, opts Options) ([]net.IPAddr, error) {

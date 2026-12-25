@@ -174,24 +174,17 @@ func TestProjectCannotStartUserDisabledMCPServers(t *testing.T) {
 	}})
 	t.Cleanup(func() { manager.Stop(); manager.Wait() })
 	manager.Start()
-	for {
-		snapshot := manager.Snapshot()
-		if len(snapshot.Servers) == 3 {
-			for _, server := range snapshot.Servers {
-				if server.State != serverStateDisabled || server.EnabledSource != "user" || server.ConfigEnabled {
-					t.Errorf("trusted project enabled %s: %+v", server.Name, server)
-				}
-			}
-			if len(snapshot.Tools) != 0 || requests.Load() != 0 {
-				t.Fatal("disabled server published tools or contacted the endpoint")
-			}
-			break
+	snapshot, settled := manager.WaitSettled(t.Context())
+	if !settled || len(snapshot.Servers) != 3 {
+		t.Fatal("disabled servers did not settle")
+	}
+	for _, server := range snapshot.Servers {
+		if server.State != serverStateDisabled || server.EnabledSource != "user" || server.ConfigEnabled {
+			t.Errorf("trusted project enabled %s: %+v", server.Name, server)
 		}
-		select {
-		case <-manager.snapshotChange:
-		case <-t.Context().Done():
-			t.Fatal(t.Context().Err())
-		}
+	}
+	if len(snapshot.Tools) != 0 || requests.Load() != 0 {
+		t.Fatal("disabled server published tools or contacted the endpoint")
 	}
 }
 
@@ -380,16 +373,37 @@ func TestOAuthDCRFlow(t *testing.T) {
 	manager := newManager()
 	manager.Start()
 	t.Cleanup(func() { manager.Stop(); manager.Wait() })
-	waitHTTPServerState(t, manager, "demo", serverStateFailed)
-	siblingSnapshot := waitHTTPServerState(t, manager, "sibling", serverStateReady)
-	siblingTool, ok := siblingSnapshot.Find("mcp__sibling__test_tool")
+	waitSetup := func(m *Manager) *Snapshot {
+		t.Helper()
+		snapshot, settled := m.WaitSettled(t.Context())
+		if !settled || snapshot.ReloadError != "" || len(snapshot.Servers) == 0 {
+			t.Fatal("OAuth fixture did not load and settle")
+		}
+		return snapshot
+	}
+	reload := func(m *Manager, next Input) *Snapshot {
+		t.Helper()
+		previous := m.Snapshot().Revision
+		m.Reload(next)
+		// WaitSettled alone could return the previous ready snapshot.
+		for m.Snapshot().Revision == previous {
+			select {
+			case <-m.snapshotChange:
+			case <-t.Context().Done():
+				t.Fatal(t.Context().Err())
+			}
+		}
+		return waitSetup(m)
+	}
+	snapshot := waitSetup(manager)
+	siblingTool, ok := snapshot.Find("mcp__sibling__test_tool")
 	if !ok {
 		t.Fatal("sibling tool was not available before OAuth login")
 	}
-	if status := manager.Snapshot().Servers[0]; status.ErrorClass != "login-required" {
+	if status := snapshot.Servers[0]; status.ErrorClass != "login-required" {
 		t.Fatalf("startup without a grant reported %q", status.ErrorClass)
 	}
-	if _, ok := manager.Snapshot().Find("mcp__demo__test_tool"); ok {
+	if _, ok := snapshot.Find("mcp__demo__test_tool"); ok {
 		t.Fatal("startup without a grant published an OAuth tool")
 	}
 	if got := registrations.Load() + authorizations.Load() + exchanges.Load(); got != 0 {
@@ -422,7 +436,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if err := manager.Login(t.Context(), "demo", interaction); err != nil {
 		t.Fatalf("OAuth login failed: %v (PRM=%d AS=%d DCR=%d authorization=%d exchange=%d)", err, prmRequests.Load(), metadataRequests.Load(), registrations.Load(), authorizations.Load(), exchanges.Load())
 	}
-	snapshot := manager.Snapshot()
+	snapshot = manager.Snapshot()
 	tool, ok := snapshot.Find("mcp__demo__test_tool")
 	if !ok {
 		t.Fatalf("OAuth tool not published: %+v", snapshot.Servers)
@@ -448,8 +462,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if err := os.WriteFile(configPath, plainConfig, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manager.Reload(input)
-	snapshot = waitHTTPServerState(t, manager, "demo", serverStateFailed)
+	snapshot = reload(manager, input)
 	if _, ok := snapshot.Find(tool.Name); ok || snapshot.Servers[0].ErrorClass != "auth" {
 		t.Fatal("plain HTTP reused the OAuth connection or grant")
 	}
@@ -465,7 +478,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	fresh := newManager()
 	fresh.Start()
 	t.Cleanup(func() { fresh.Stop(); fresh.Wait() })
-	snapshot = waitHTTPServerState(t, fresh, "demo", serverStateReady)
+	snapshot = waitSetup(fresh)
 	tool, ok = snapshot.Find("mcp__demo__test_tool")
 	if !ok {
 		t.Fatal("saved grant did not publish the tool")
@@ -477,15 +490,27 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if registrations.Load() != 1 || authorizations.Load() != 1 || exchanges.Load() != 1 {
 		t.Fatalf("saved grant caused a new consent flow: DCR=%d authorize=%d exchange=%d", registrations.Load(), authorizations.Load(), exchanges.Load())
 	}
+	// A different store must retire the active route even if mcp.json did not change.
+	siblingTool, ok = snapshot.Find(siblingTool.Name)
+	if !ok {
+		t.Fatal("missing plain sibling before store change")
+	}
+	other := input
+	other.AuthPath = filepath.Join(profile, "other-store.json")
+	snapshot = reload(fresh, other)
+	if _, ok := snapshot.Find(tool.Name); ok || snapshot.Servers[0].ErrorClass != "login-required" {
+		t.Fatal("changing the OAuth store retained the previous grant")
+	}
+	if sibling, ok := snapshot.Find(siblingTool.Name); !ok || sibling.Epoch != siblingTool.Epoch {
+		t.Fatal("changing the OAuth store disturbed a plain sibling")
+	}
 	beforeDCR, beforeAuthorization, beforeExchange := registrations.Load(), authorizations.Load(), exchanges.Load()
 	fresh.Stop()
 	fresh.Wait()
 	challengeGet.Store(http.StatusUnauthorized)
 	fresh = newManager()
 	fresh.Start()
-	snapshot = waitHTTPServerState(t, fresh, "demo", serverStateFailed)
-	waitHTTPServerState(t, fresh, "sibling", serverStateReady)
-	snapshot = fresh.Snapshot()
+	snapshot = waitSetup(fresh)
 	challengeGet.Store(0)
 	if snapshot.Servers[0].ErrorClass != "login-required" {
 		t.Fatalf("standalone GET challenge had class %q", snapshot.Servers[0].ErrorClass)
@@ -646,9 +671,10 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(`{"mcpServers":{"demo":{"url":"`+strings.TrimSuffix(resource, "/mcp")+`/replacement","oauth":{},"exposure":"direct"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fresh.Reload(Input{UserPath: configPath, AuthPath: authPath, Cwd: profile, ReadAvailable: true})
-	waitHTTPServerState(t, fresh, "demo", serverStateFailed)
 	defer cancelLogin()
+	if got := reload(fresh, input).Servers[0]; got.ErrorClass != "login-required" {
+		t.Fatalf("replacement target error class = %q", got.ErrorClass)
+	}
 	if err := <-firstDone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("replaced login returned %v", err)
 	}

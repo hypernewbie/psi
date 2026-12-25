@@ -3,10 +3,82 @@ package mcp
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestOAuthLoginRedactsInterpolationFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MCP_FIXTURE_VALUE", "invalid\nheader")
+	path := writeTestFile(t, dir, "mcp.json", `{"mcpServers":{"demo":{
+		"url":"https://example.test/mcp", "oauth":{},
+		"headers":{"X-Private-Fixture":"${MCP_FIXTURE_VALUE}"}
+	}}}`)
+	manager := NewManager(Options{Input: Input{UserPath: path, AuthPath: filepath.Join(dir, "mcp-auth.json")}})
+	defer manager.Stop()
+	if err := manager.PrepareLogin("demo"); err != nil {
+		t.Fatal(err)
+	}
+	err := manager.Login(t.Context(), "demo", func(context.Context, string, <-chan OAuthResult) (*OAuthResult, error) {
+		t.Error("invalid header reached consent")
+		return nil, context.Canceled
+	})
+	if ErrorClass(err) != "config" || strings.Contains(err.Error(), "Private-Fixture") {
+		t.Fatal("login lost the error class or disclosed the configured header name")
+	}
+}
+
+func TestOAuthExpiredHandshakePreservesStoredGrant(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mcp-auth.json")
+	server := Server{Name: "demo", URL: "https://example.test/mcp", Source: "user", Enabled: true, OAuth: &OAuthConfig{}}
+	grant := oauthGrant{
+		ServerURL: server.URL, Resource: server.URL, ClientID: "fixture", Issuer: "https://example.test",
+		TokenURL: "https://example.test/token", AuthorizationURL: "https://example.test/authorize",
+		RedirectURL: "http://127.0.0.1:4321/callback", Token: oauthTokenRecord{AccessToken: "fixture-old", TokenType: "Bearer"},
+	}
+	if err := saveOAuthGrant(t.Context(), path, server.Name, grant); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(Options{Input: Input{AuthPath: path}})
+	defer manager.Stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	manager.servers[server.Name] = &serverState{cfg: server, setupActive: true, loginCancel: cancel}
+	// Model a slow handshake that outlived the new token after exchange.
+	grant.Token.AccessToken = "fixture-new"
+	grant.Token.Expiry = time.Unix(0, 0) // The Unix epoch is expired, unlike the zero time.
+	attempt := &oauthLoginAttempt{manager: manager, server: server, authPath: path, pending: &grant}
+	conn := &connection{manager: manager, server: server.Name, oauthAttempt: attempt}
+	source := loginTokenSource{pending: grant.token(), stored: storedOAuthTokenSource{conn: conn}}
+	if token, err := source.Token(); err == nil || token != nil {
+		t.Error("handshake returned an expired bearer token")
+	}
+	lease, err := acquireOAuthGrant(ctx, path, server.Name, oauthStoreLockTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.unlock()
+	if err := savePendingOAuthGrant(ctx, attempt, lease); ErrorClass(err) != "login-required" {
+		t.Errorf("expired grant save class = %q, want login-required", ErrorClass(err))
+	}
+	stored, err := readOAuthGrant(path, server.Name, server.URL)
+	if err != nil || stored == nil || stored.Token.AccessToken != "fixture-old" {
+		t.Fatal("expired handshake displaced the saved grant")
+	}
+}
 
 func TestOAuthCallbackAcceptsOnlyOneValidResult(t *testing.T) {
 	attempt := &oauthLoginAttempt{
@@ -78,32 +150,60 @@ func TestOAuthAuthorizeClosesChallengeBodyBeforeDiscovery(t *testing.T) {
 	}
 }
 
-func TestOAuthLostExchangeResponseDoesNotReplay(t *testing.T) {
-	const endpoint = "https://issuer.example/token"
+func TestOAuthSharedEndpointDoesNotReplayLostPost(t *testing.T) {
+	const endpoint = "https://issuer.example/shared"
 	calls := 0
 	transport := &oauthBackendTransport{policy: oauthPublic, base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			var body string
+			switch req.URL.Path {
+			case "/.well-known/oauth-protected-resource/mcp":
+				body = `{"resource":"https://issuer.example/mcp","authorization_servers":["https://issuer.example"]}`
+			case "/.well-known/oauth-authorization-server":
+				body = `{
+					"issuer":"https://issuer.example",
+					"authorization_endpoint":"https://issuer.example/auth",
+					"registration_endpoint":"https://issuer.example/shared",
+					"token_endpoint":"https://issuer.example/shared",
+					"code_challenge_methods_supported":["S256"]
+				}`
+			default:
+				t.Fatalf("unexpected discovery path %s", req.URL.Path)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
 		calls++
 		_ = req.Body.Close()
 		return nil, errors.New("fixture connection lost after sending request")
 	})}
-	transport.allowPost(endpoint)
-	for range 2 {
-		body := &closeTrackingBody{closed: make(chan struct{})}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := transport.RoundTrip(req); err == nil {
-			t.Fatal("unexpected token exchange success")
-		}
-		select {
-		case <-body.closed:
-		default:
-			t.Error("request body was not closed")
-		}
+	server := Server{URL: "https://issuer.example/mcp"}
+	discovery, err := validateOAuthDiscovery(t.Context(), server, []string{"Bearer"}, &http.Client{Transport: transport})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if calls != 1 {
-		t.Fatalf("sent %d token requests, want exactly one", calls)
+	for _, phase := range []string{"registration", "exchange"} {
+		if phase == "exchange" {
+			transport.allowPost(discovery.tokenEndpoint)
+		}
+		calls = 0
+		for range 2 {
+			body := &closeTrackingBody{closed: make(chan struct{})}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := transport.RoundTrip(req); err == nil {
+				t.Fatal("unexpected POST success")
+			}
+			select {
+			case <-body.closed:
+			default:
+				t.Error("request body was not closed")
+			}
+		}
+		if calls != 1 {
+			t.Errorf("sent %d %s requests, want exactly one", calls, phase)
+		}
 	}
 }
 

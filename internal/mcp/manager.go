@@ -496,6 +496,14 @@ func (m *Manager) Login(parent context.Context, name string, interaction OAuthIn
 	// setup timeout to a human authorization attempt.
 	resolved, err := Resolve(ctx, server, input.AllowProjectCommands)
 	if err != nil {
+		// Resolve can quote header and environment names. The standalone
+		// login prints this error directly, unlike a status snapshot.
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		} else {
+			class := ErrorClass(err)
+			err = configErr(class, "MCP OAuth configuration failed (%s)", class)
+		}
 		m.setupFailed(state, epoch, err)
 		return err
 	}
@@ -629,8 +637,7 @@ func (m *Manager) ReloadAfterRemoval(input Input, scope, name string, preference
 	if m.stopped {
 		return
 	}
-	m.cancelLoginsLocked()
-	m.input = input
+	m.setReloadInputLocked(input)
 	if preferenceCleared {
 		delete(m.projectDisabled, name)
 	}
@@ -649,19 +656,26 @@ func (m *Manager) reload(input Input, management bool) {
 	if m.stopped {
 		return
 	}
-	m.cancelLoginsLocked()
-	m.input = input
+	m.setReloadInputLocked(input)
 	m.enqueueReloadLocked(management)
 }
 
-func (m *Manager) cancelLoginsLocked() {
+func (m *Manager) setReloadInputLocked(input Input) {
+	storeChanged := m.input.AuthPath != input.AuthPath
+	m.input = input
 	for _, state := range m.servers {
-		if state.loginCancel == nil {
+		// A token source captures its store path. Retire it before the
+		// config read, even if that read fails or another reload supersedes it.
+		oldStore := storeChanged && state.cfg.OAuth != nil && serverActive(state.cfg)
+		if state.loginCancel == nil && !oldStore {
 			continue
 		}
 		m.withdrawLocked(state, "")
 		state.status = serverStateConnecting
 		state.errClass = ""
+	}
+	if storeChanged {
+		m.publishLocked()
 	}
 }
 
@@ -681,7 +695,7 @@ func (m *Manager) applyReload(req reloadRequest) {
 		m.reloadErr = ErrorClass(err)
 		m.reloadDetail = safeMCPConfigDetail(err)
 		m.applyPolicyLossLocked(req.input)
-		// A successful reload schedules replacement setup for cancelled logins.
+		// A successful reload schedules setup for retired OAuth connections.
 		// With no new config, these servers have no worker to finish connecting.
 		for _, state := range m.servers {
 			if state.cfg.OAuth != nil && state.status == serverStateConnecting && !state.setupActive {
