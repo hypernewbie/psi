@@ -12,8 +12,10 @@ import (
 func TestCheckOutputDescribesNewCapabilities(t *testing.T) {
 	settings := &fileSettings{
 		Channels: &channelsSettings{Discord: &discordSettings{
-			DM: &dmSettings{GroupEnabled: boolPointer(true)},
+			DM:        &dmSettings{GroupEnabled: boolPointer(true)},
+			AllowFrom: stringList{"123456789012345678"},
 		}},
+		Commands: &commandsSettings{OwnerAllowFrom: stringList{"123456789012345678"}},
 		Tools: &toolsSettings{Exec: &execSettings{
 			Enabled:        boolPointer(true),
 			TimeoutMs:      int64Ptr(2000),
@@ -56,12 +58,15 @@ func TestCheckOutputReportsDisabledCapabilities(t *testing.T) {
 }
 
 func TestCheckOutputReportsStrictAccessControls(t *testing.T) {
-	settings := &fileSettings{Channels: &channelsSettings{Discord: &discordSettings{
-		DMPolicy:          "pairing",
-		AllowFrom:         stringList{"123456789012345678"},
-		ContextVisibility: contextVisibilityAllowlistQuote,
-		DM:                &dmSettings{Enabled: boolPointer(false), GroupEnabled: boolPointer(true)},
-	}}}
+	settings := &fileSettings{
+		Channels: &channelsSettings{Discord: &discordSettings{
+			DMPolicy:          "pairing",
+			AllowFrom:         stringList{"123456789012345678"},
+			ContextVisibility: contextVisibilityAllowlistQuote,
+			DM:                &dmSettings{Enabled: boolPointer(false), GroupEnabled: boolPointer(true)},
+		}},
+		Tools: &toolsSettings{Exec: &execSettings{Enabled: boolPointer(true)}},
+	}
 	loaded := &loaded{settings: settings, agent: selectedAgent{Model: "demo/large-model"}}
 	var output bytes.Buffer
 	if err := printCheck(&output, loaded); err != nil {
@@ -73,6 +78,7 @@ func TestCheckOutputReportsStrictAccessControls(t *testing.T) {
 		"direct messages: disabled",
 		"private memory: unavailable (no owner is configured)",
 		"owner commands: unavailable (no owner is configured)",
+		"exec tool: unavailable (no owner is configured)",
 		"group direct messages: enabled (all current members must be allowed by the shared allowFrom list)",
 	} {
 		if !strings.Contains(text, expected) {
@@ -98,6 +104,7 @@ func TestHelpDescribesCommandsAndGates(t *testing.T) {
 		"channels.discord.dm.enabled",
 		"channels.discord.dm.groupEnabled",
 		"channels.discord.contextVisibility",
+		"Unverified destinations are ignored.",
 		"tools.exec.enabled",
 	} {
 		if !strings.Contains(text, expected) {

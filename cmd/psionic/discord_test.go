@@ -16,21 +16,9 @@ import (
 )
 
 func TestNormalizeDiscord(t *testing.T) {
-	session, err := discordgo.New("Bot test")
-	if err != nil {
-		t.Fatal(err)
-	}
 	botID := "999999999999999999"
 	const guildID = "323456789012345678"
 	const channelID = "423456789012345678"
-	if err := session.State.GuildAdd(&discordgo.Guild{ID: guildID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.State.ChannelAdd(&discordgo.Channel{
-		ID: channelID, GuildID: guildID, Type: discordgo.ChannelTypeGuildText,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	event := &discordgo.MessageCreate{Message: &discordgo.Message{
 		ID:        "123456789012345678",
 		GuildID:   guildID,
@@ -40,7 +28,7 @@ func TestNormalizeDiscord(t *testing.T) {
 		Member:    &discordgo.Member{Roles: []string{"623456789012345678"}},
 		Mentions:  []*discordgo.User{{ID: botID}},
 	}}
-	msg := normalizeDiscord(session, event, botID)
+	msg := normalizeDiscord(event, botID)
 	if !msg.MentionsBot || msg.FromSelf || msg.FromBot || msg.IsDM {
 		t.Fatalf("normalized = %+v", msg)
 	}
@@ -49,20 +37,20 @@ func TestNormalizeDiscord(t *testing.T) {
 	}
 	event.MessageReference = &discordgo.MessageReference{MessageID: "723456789012345678"}
 	event.ReferencedMessage = &discordgo.Message{Author: &discordgo.User{ID: botID}}
-	if got := normalizeDiscord(session, event, botID); !got.RepliesToBot || got.ReferenceID != event.MessageReference.MessageID {
+	if got := normalizeDiscord(event, botID); !got.RepliesToBot || got.ReferenceID != event.MessageReference.MessageID {
 		t.Fatal("reply to the bot was not recognized")
 	}
 	event.Author.Bot = true
-	if got := normalizeDiscord(session, event, botID); !got.FromBot {
+	if got := normalizeDiscord(event, botID); !got.FromBot {
 		t.Fatal("bot author was not recognized")
 	}
 	event.WebhookID = "823456789012345678"
-	if got := normalizeDiscord(session, event, botID); !got.FromWebhook {
+	if got := normalizeDiscord(event, botID); !got.FromWebhook {
 		t.Fatal("webhook was not recognized")
 	}
 }
 
-func TestNormalizeDiscordGroupDMRefreshesMembership(t *testing.T) {
+func TestDiscordDestinationRefreshesGroupMembership(t *testing.T) {
 	session, err := discordgo.New("Bot test")
 	if err != nil {
 		t.Fatal(err)
@@ -87,12 +75,8 @@ func TestNormalizeDiscordGroupDMRefreshesMembership(t *testing.T) {
 		}
 		return jsonHTTPResponse(req, http.StatusOK, `{"id":"`+channelID+`","type":3,"recipients":[{"id":"`+alice+`"},{"id":"`+bob+`"},{"id":"`+botID+`"}]}`), nil
 	})}
-	event := &discordgo.MessageCreate{Message: &discordgo.Message{
-		ID: "623456789012345678", ChannelID: channelID, Content: "hi",
-		Author: &discordgo.User{ID: alice},
-	}}
-	msg := normalizeDiscord(session, event, botID)
-	if !msg.IsGroupDM || msg.IsDM || !msg.GroupMembersKnown {
+	msg := inboundMessage{ChannelID: channelID, AuthorID: alice}
+	if !resolveDiscordDestination(context.Background(), session, &msg, botID) || !msg.IsGroupDM || msg.IsDM || !msg.GroupMembersKnown {
 		t.Fatalf("normalized group DM = %+v", msg)
 	}
 	if requests != 1 {
@@ -110,75 +94,78 @@ func TestNormalizeDiscordGroupDMRefreshesMembership(t *testing.T) {
 	}
 }
 
-func TestNormalizeDiscordGroupDMRefreshFailureFailsClosed(t *testing.T) {
-	session, err := discordgo.New("Bot test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const (
-		botID     = "999999999999999999"
-		alice     = "223456789012345678"
-		channelID = "523456789012345678"
-	)
-	if err := session.State.ChannelAdd(&discordgo.Channel{
-		ID: channelID, Type: discordgo.ChannelTypeGroupDM,
-		Recipients: []*discordgo.User{{ID: alice}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	session.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"unknown channel"}`), nil
-	})}
-	event := &discordgo.MessageCreate{Message: &discordgo.Message{
-		ID: "623456789012345678", ChannelID: channelID, Content: "hi",
-		Author: &discordgo.User{ID: alice},
-	}}
-	msg := normalizeDiscord(session, event, botID)
-	if !msg.IsGroupDM || msg.IsDM || msg.GroupMembersKnown {
-		t.Fatalf("unverified group DM = %+v", msg)
-	}
-	settings := mustSettings(t, `{ channels: { discord: {
-  dmPolicy: "allowlist", allowFrom: ["`+alice+`"],
-  dm: { groupEnabled: true },
-} } }`)
-	if got := newAccessPolicy(settings).admit(msg, false); got.Allowed {
-		t.Fatal("group DM with failed membership refresh was admitted")
+func TestDiscordDestinationRejectsUnverifiedChannels(t *testing.T) {
+	const channelID, guildID, senderID, botID = "523456789012345678", "623456789012345678", "223456789012345678", "999999999999999999"
+	for _, tc := range []struct {
+		name, guild, body string
+		status            int
+		cachedGroupDM     bool
+	}{
+		{name: "null DM metadata", status: http.StatusOK, body: `null`},
+		{name: "different DM ID", status: http.StatusOK, body: `{"id":"` + senderID + `","type":1}`},
+		{name: "thread with no parent", guild: guildID, status: http.StatusOK, body: `{"id":"` + channelID + `","guild_id":"` + guildID + `","type":11}`},
+		{name: "unknown guild destination", guild: guildID, status: http.StatusNotFound, body: `{}`},
+		{name: "group refresh fails", cachedGroupDM: true, status: http.StatusNotFound, body: `{}`},
+		{name: "group refresh changes type", cachedGroupDM: true, status: http.StatusOK, body: `{"id":"` + channelID + `","type":1}`},
+		{name: "group refresh rate limited", cachedGroupDM: true, status: http.StatusTooManyRequests, body: `{"retry_after":0}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, err := discordgo.New("Bot test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.cachedGroupDM {
+				if err := session.State.ChannelAdd(&discordgo.Channel{
+					ID: channelID, Type: discordgo.ChannelTypeGroupDM,
+					Recipients: []*discordgo.User{{ID: senderID}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requests := 0
+			session.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if requests > 1 {
+					return nil, fmt.Errorf("unexpected retry")
+				}
+				return jsonHTTPResponse(req, tc.status, tc.body), nil
+			})}
+			msg := inboundMessage{ChannelID: channelID, GuildID: tc.guild, AuthorID: senderID}
+			if resolveDiscordDestination(context.Background(), session, &msg, botID) {
+				t.Fatal("accepted an unverified destination")
+			}
+			if requests != 1 {
+				t.Fatalf("channel lookup requests = %d, want 1", requests)
+			}
+		})
 	}
 }
 
-func TestNormalizeDiscordGroupDMRefreshRejectsTypeDowngrade(t *testing.T) {
+func TestGuildChannelUsesItsOwnPolicyNotTheCategory(t *testing.T) {
+	const guildID, channelID, categoryID = "623456789012345678", "523456789012345678", "423456789012345678"
 	session, err := discordgo.New("Bot test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const (
-		botID     = "999999999999999999"
-		alice     = "223456789012345678"
-		channelID = "523456789012345678"
-	)
-	if err := session.State.ChannelAdd(&discordgo.Channel{
-		ID: channelID, Type: discordgo.ChannelTypeGroupDM,
-		Recipients: []*discordgo.User{{ID: alice}},
-	}); err != nil {
+	// Guild create can omit guild_id from its channel entries.
+	if err := session.State.GuildAdd(&discordgo.Guild{ID: guildID, Channels: []*discordgo.Channel{{
+		ID: channelID, ParentID: categoryID, Type: discordgo.ChannelTypeGuildText,
+	}}}); err != nil {
 		t.Fatal(err)
 	}
-	session.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return jsonHTTPResponse(req, http.StatusOK, `{"id":"`+channelID+`","type":1,"recipients":[{"id":"`+alice+`"}]}`), nil
+	session.Client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("made a network request for a cached guild channel")
+		return nil, nil
 	})}
-	event := &discordgo.MessageCreate{Message: &discordgo.Message{
-		ID: "623456789012345678", ChannelID: channelID, Content: "hi",
-		Author: &discordgo.User{ID: alice},
-	}}
-	msg := normalizeDiscord(session, event, botID)
-	if !msg.IsGroupDM || msg.IsDM || msg.GroupMembersKnown {
-		t.Fatalf("downgraded group DM = %+v", msg)
+	settings := mustSettings(t, `{channels:{discord:{guilds:{"`+guildID+`":{
+		channels:{"`+channelID+`":{enabled:false},"*":{enabled:true}}
+	}}}}}`)
+	msg := inboundMessage{GuildID: guildID, ChannelID: channelID, AuthorID: "223456789012345678"}
+	if !resolveDiscordDestination(context.Background(), session, &msg, "999999999999999999") {
+		t.Fatal("valid cached guild channel was not resolved")
 	}
-	settings := mustSettings(t, `{ channels: { discord: {
-  dmPolicy: "open", allowFrom: ["*"],
-  dm: { groupEnabled: true },
-} } }`)
-	if got := newAccessPolicy(settings).admit(msg, false); got.Allowed {
-		t.Fatal("group DM with inconsistent metadata was admitted")
+	if newAccessPolicy(settings).admit(msg, true).Allowed {
+		t.Fatal("category replaced the channel's disabled rule")
 	}
 }
 
@@ -408,7 +395,7 @@ func TestUnauthorizedCommandDoesNotAdmitAnEvent(t *testing.T) {
 		Author:   &discordgo.User{ID: "223456789012345678"},
 		Mentions: []*discordgo.User{{ID: botID}},
 	}}
-	rt.handleDiscord(d, event)
+	rt.handleDiscord(context.Background(), d, event)
 	if admitted, err := state.admitEvent(botID+"\x00"+event.ID, time.Now()); err != nil || !admitted {
 		t.Fatalf("unauthorized command was admitted: admitted=%v err=%v", admitted, err)
 	}
@@ -542,55 +529,6 @@ func TestTurnHistoryAppliesContextVisibility(t *testing.T) {
 	}
 }
 
-type routedHistoryIO struct {
-	messages []historyMessage
-}
-
-func (r routedHistoryIO) readMessages(context.Context, string, int, string, string) ([]historyMessage, error) {
-	return r.messages, nil
-}
-
-func (r routedHistoryIO) message(_ context.Context, _, id string) (historyMessage, error) {
-	for _, message := range r.messages {
-		if message.ID == id {
-			return message, nil
-		}
-	}
-	return historyMessage{}, fmt.Errorf("message is missing")
-}
-
-func TestRouteConversationIOAppliesContextVisibility(t *testing.T) {
-	const alice, bob = "123456789012345678", "555555555555555555"
-	settings := mustSettings(t, `{ channels: { discord: { dmPolicy: "allowlist", allowFrom: ["123456789012345678"] } } }`)
-	rt := &runtime{settings: settings, policy: newAccessPolicy(settings), botID: "999999999999999999"}
-	io := routeConversationIO{
-		rt:  rt,
-		msg: inboundMessage{AuthorID: alice, IsDM: true},
-		next: routedHistoryIO{messages: []historyMessage{
-			{ID: "alice", Author: "Alice", AuthorID: alice, Text: "trusted"},
-			{ID: "bob", Author: "Bob", AuthorID: bob, Text: "outsider"},
-		}},
-	}
-	got, err := io.readMessages(context.Background(), "channel", 10, "", "")
-	if err != nil || len(got) != 1 || got[0].AuthorID != alice {
-		t.Fatalf("filtered read = %+v, err = %v", got, err)
-	}
-	if _, err := io.message(context.Background(), "channel", "bob"); err == nil {
-		t.Fatal("outsider message lookup was allowed")
-	}
-	if got, err := io.message(context.Background(), "channel", "alice"); err != nil || got.AuthorID != alice {
-		t.Fatalf("trusted message lookup = %+v, err = %v", got, err)
-	}
-	allSettings := mustSettings(t, `{ channels: { discord: { dmPolicy: "allowlist", allowFrom: ["123456789012345678"], contextVisibility: "all" } } }`)
-	rt.policy = newAccessPolicy(allSettings)
-	if got, err := io.readMessages(context.Background(), "channel", 10, "", ""); err != nil || len(got) != 2 {
-		t.Fatalf("all-mode read = %+v, err = %v", got, err)
-	}
-	if _, err := io.message(context.Background(), "channel", "bob"); err != nil {
-		t.Fatalf("all-mode lookup = %v", err)
-	}
-}
-
 func TestDiscordHistoryAndReferenceCarryAuthorMetadata(t *testing.T) {
 	session, err := discordgo.New("Bot test")
 	if err != nil {
@@ -599,19 +537,8 @@ func TestDiscordHistoryAndReferenceCarryAuthorMetadata(t *testing.T) {
 	const (
 		guildID   = "323456789012345678"
 		channelID = "423456789012345678"
-		roleID    = "623456789012345678"
 		userID    = "444444444444444444"
 	)
-	if err := session.State.GuildAdd(&discordgo.Guild{
-		ID: guildID, Members: []*discordgo.Member{{User: &discordgo.User{ID: userID}, Roles: []string{roleID}}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.State.ChannelAdd(&discordgo.Channel{
-		ID: channelID, GuildID: guildID, Type: discordgo.ChannelTypeGuildText,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	session.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/messages/ref"):
@@ -619,7 +546,8 @@ func TestDiscordHistoryAndReferenceCarryAuthorMetadata(t *testing.T) {
 		case strings.HasSuffix(req.URL.Path, "/messages"):
 			return jsonHTTPResponse(req, http.StatusOK, `[
   {"id":"2","content":"hook","author":{"id":"555555555555555555","username":"Hook","bot":true},"webhook_id":"777777777777777777"},
-  {"id":"1","content":" from rest ","author":{"id":"`+userID+`","username":"Dana"},"webhook_id":""}
+  {"id":"1","content":" from rest ","author":{"id":"`+userID+`","username":"Dana"},"webhook_id":""},
+  null
 ]`), nil
 		default:
 			return nil, fmt.Errorf("unexpected request path %s", req.URL.Path)
@@ -637,7 +565,7 @@ func TestDiscordHistoryAndReferenceCarryAuthorMetadata(t *testing.T) {
 	for _, message := range history {
 		byID[message.ID] = message
 	}
-	if got := byID["1"]; got.AuthorID != userID || len(got.RoleIDs) != 1 || got.RoleIDs[0] != roleID || got.IsBot || got.IsWebhook || got.Text != "from rest" {
+	if got := byID["1"]; got.AuthorID != userID || got.IsBot || got.IsWebhook || got.Text != "from rest" {
 		t.Fatalf("REST history metadata = %+v", got)
 	}
 	if got := byID["2"]; !got.IsBot || !got.IsWebhook {
@@ -647,34 +575,102 @@ func TestDiscordHistoryAndReferenceCarryAuthorMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ref.AuthorID != userID || len(ref.RoleIDs) != 1 || ref.RoleIDs[0] != roleID || ref.Text != "quoted" {
+	if ref.AuthorID != userID || ref.Text != "quoted" {
 		t.Fatalf("reference metadata = %+v", ref)
 	}
 }
 
-func TestDiscordContextRolesFetchesMissingMember(t *testing.T) {
-	session, err := discordgo.New("Bot test")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestDiscordHistoryRequiresCurrentRoleMembership(t *testing.T) {
 	const (
 		guildID = "323456789012345678"
 		userID  = "444444444444444444"
 		roleID  = "623456789012345678"
+		trusted = "223456789012345678"
 	)
-	if err := session.State.GuildAdd(&discordgo.Guild{ID: guildID}); err != nil {
+	settings := mustSettings(t, `{ channels:{ discord:{ guilds:{"`+guildID+`":{users:["`+trusted+`"],roles:["`+roleID+`"]}} } } }`)
+	currentMember := `{"user":{"id":"` + userID + `"},"roles":["` + roleID + `"]}`
+	for _, tc := range []struct {
+		name, body      string
+		status          int
+		cancelInRequest bool
+		wantRoleHistory bool
+	}{
+		{name: "current role", status: http.StatusOK, body: currentMember, wantRoleHistory: true},
+		{name: "revoked role", status: http.StatusOK, body: `{"user":{"id":"` + userID + `"},"roles":[]}`},
+		{name: "null member", status: http.StatusOK, body: `null`},
+		{name: "invalid JSON", status: http.StatusOK, body: `{`},
+		{name: "different member", status: http.StatusOK, body: `{"user":{"id":"` + trusted + `"},"roles":["` + roleID + `"]}`},
+		{name: "rate limit", status: http.StatusTooManyRequests, body: `{"retry_after":0}`},
+		{name: "canceled request", status: http.StatusOK, body: currentMember, cancelInRequest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, err := discordgo.New("Bot test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The gateway snapshot still grants the role in every case.
+			if err := session.State.GuildAdd(&discordgo.Guild{ID: guildID, Members: []*discordgo.Member{{
+				User: &discordgo.User{ID: userID}, Roles: []string{roleID},
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			requests := 0
+			session.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if requests > 1 || !strings.HasSuffix(req.URL.Path, "/guilds/"+guildID+"/members/"+userID) {
+					return nil, fmt.Errorf("unexpected member request: %s", req.URL.Path)
+				}
+				if tc.cancelInRequest {
+					cancel()
+					if req.Context().Err() == nil {
+						t.Error("member request did not inherit cancellation")
+					}
+				}
+				return jsonHTTPResponse(req, tc.status, tc.body), nil
+			})}
+			rt := &runtime{policy: newAccessPolicy(settings), transport: &discordTransport{session: session}}
+			got := rt.filterTurnHistory(ctx, inboundMessage{GuildID: guildID}, []historyMessage{
+				{ID: "role-1", AuthorID: userID}, {ID: "role-2", AuthorID: userID}, {ID: "trusted", AuthorID: trusted},
+			})
+			want := 1
+			if tc.wantRoleHistory {
+				want = 3
+			}
+			if len(got) != want || got[len(got)-1].ID != "trusted" || requests != 1 {
+				t.Fatalf("filtered history = %+v, want %d messages ending with trusted; member requests = %d, want 1", got, want, requests)
+			}
+		})
+	}
+}
+
+func TestUnverifiedDiscordDestinationDoesNotAdmitEvents(t *testing.T) {
+	const botID, sender, channel, message, interaction = "999999999999999999", "123456789012345678", "323456789012345678", "423456789012345678", "523456789012345678"
+	state, err := openState(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	session.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if !strings.HasSuffix(req.URL.Path, "/guilds/"+guildID+"/members/"+userID) {
-			return nil, fmt.Errorf("unexpected request path %s", req.URL.Path)
+	defer state.close()
+	settings := mustSettings(t, `{ channels:{ discord:{ dmPolicy:"open",allowFrom:["*"] } }, commands:{ ownerAllowFrom:["`+sender+`"] } }`)
+	d, _ := newInteractionTransport(t, botID)
+	d.session.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/channels/"+channel) {
+			t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+			return nil, fmt.Errorf("unexpected request")
 		}
-		return jsonHTTPResponse(req, http.StatusOK, `{"user":{"id":"`+userID+`"},"roles":["`+roleID+`"]}`), nil
+		return jsonHTTPResponse(req, http.StatusOK, `{"id":"`+channel+`"}`), nil
 	})}
-	d := &discordTransport{session: session}
-	roles := d.contextRoles(context.Background(), guildID, userID)
-	if len(roles) != 1 || roles[0] != roleID {
-		t.Fatalf("context roles = %v", roles)
+	rt := &runtime{settings: settings, policy: newAccessPolicy(settings), state: state, logger: d.logger}
+	ctx := context.Background()
+	rt.handleDiscord(ctx, d, &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID: message, ChannelID: channel, Author: &discordgo.User{ID: sender}, Content: "hello",
+	}})
+	rt.handleInteraction(ctx, d, interactionEvent(interaction, channel, "", sender))
+	for _, key := range []string{botID + "\x00" + message, botID + "\x00interaction:" + interaction} {
+		if admitted, err := state.admitEvent(key, time.Now()); err != nil || !admitted {
+			t.Fatalf("unverified event touched admission state: admitted=%v err=%v", admitted, err)
+		}
 	}
 }
 
@@ -722,7 +718,7 @@ func TestDeniedInteractionsGetNoResponse(t *testing.T) {
 			settings := mustSettings(t, tc.body)
 			rt := &runtime{settings: settings, policy: newAccessPolicy(settings), logger: log.New(io.Discard, "", 0)}
 			d, responses := newInteractionTransport(t, botID, tc.channel)
-			rt.handleInteraction(d, interactionEvent("623456789012345678", tc.channel.ID, tc.guildID, tc.userID))
+			rt.handleInteraction(context.Background(), d, interactionEvent("623456789012345678", tc.channel.ID, tc.guildID, tc.userID))
 			if len(*responses) != 0 {
 				t.Fatalf("denied interaction responded: %+v", *responses)
 			}
@@ -737,7 +733,7 @@ func TestAdmittedNonOwnerInteractionGetsFixedDenial(t *testing.T) {
 	d, responses := newInteractionTransport(t, "999999999999999999", &discordgo.Channel{
 		ID: "323456789012345678", Type: discordgo.ChannelTypeDM,
 	})
-	rt.handleInteraction(d, interactionEvent("623456789012345678", "323456789012345678", "", "223456789012345678"))
+	rt.handleInteraction(context.Background(), d, interactionEvent("623456789012345678", "323456789012345678", "", "223456789012345678"))
 	if len(*responses) != 1 {
 		t.Fatalf("responses = %+v", *responses)
 	}

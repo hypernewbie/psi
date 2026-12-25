@@ -59,28 +59,43 @@ func TestMessageToolReadAndSend(t *testing.T) {
 }
 
 func TestMessageToolReadAppliesRouteContextVisibility(t *testing.T) {
-	dir := writeWorkspace(t, map[string]string{"AGENTS.md": "rules"})
-	settings := mustSettings(t, `{ channels: { discord: { dmPolicy: "allowlist", allowFrom: ["123456789012345678"] } } }`)
-	rt := &runtime{settings: settings, policy: newAccessPolicy(settings), botID: "999999999999999999"}
-	io := routeConversationIO{
-		rt:  rt,
-		msg: inboundMessage{AuthorID: "123456789012345678", IsDM: true},
-		next: fakeConversationIO{messages: []historyMessage{
-			{ID: "1", Author: "Aster", AuthorID: "123456789012345678", Text: "trusted hello"},
-			{ID: "2", Author: "Stranger", AuthorID: "888888888888888888", Text: "outsider secret"},
-		}},
-	}
-	set, err := buildTools(dir, false, false, toolPolicy{}, nil, &activeTurn{channelID: "323456789012345678"}, io, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := set.handlers["message"](context.Background(), tools.Invocation{Arguments: map[string]any{"action": "read", "limit": float64(10)}})
-	if read.IsError {
-		t.Fatalf("read failed: %+v", read)
-	}
-	text := read.Content[0].Text
-	if !strings.Contains(text, "trusted hello") || strings.Contains(text, "outsider secret") {
-		t.Fatalf("filtered read = %q", text)
+	const trusted, outsider = "123456789012345678", "888888888888888888"
+	workspace := writeWorkspace(t, map[string]string{"AGENTS.md": "rules"})
+	outsideMessage := historyMessage{ID: "2", Author: "Stranger", AuthorID: outsider, Text: "outsider text"}
+	tr := &recordingTransport{reference: &outsideMessage, history: []historyMessage{
+		{ID: "1", Author: "Aster", AuthorID: trusted, Text: "trusted hello"}, outsideMessage,
+	}}
+	for _, tc := range []struct {
+		visibility  string
+		wantOutside bool
+	}{
+		{visibility: contextVisibilityAllowlist},
+		{visibility: contextVisibilityAllowlistQuote},
+		{visibility: contextVisibilityAll, wantOutside: true},
+	} {
+		t.Run(tc.visibility, func(t *testing.T) {
+			rt := testRuntime(t, workspace, nil, tr, &fakeFactory{}, trusted)
+			rt.settings.Channels.Discord.ContextVisibility = tc.visibility
+			rt.policy = newAccessPolicy(rt.settings)
+			chat := &conversation{rt: rt, clients: &providerSet{model: testModelMeta()}}
+			cfg, _, err := chat.buildTurnConfig(inboundMessage{IsDM: true, AuthorID: trusted, ChannelID: "323456789012345678"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := cfg.InternalTools["message"]
+			if read == nil {
+				t.Fatal("turn did not register the message tool")
+			}
+			window := read(context.Background(), tools.Invocation{Arguments: map[string]any{"action": "read"}})
+			if window.IsError || !strings.Contains(window.Content[0].Text, "trusted hello") ||
+				strings.Contains(window.Content[0].Text, outsideMessage.Text) != tc.wantOutside {
+				t.Fatalf("unexpected history window: %+v", window)
+			}
+			single := read(context.Background(), tools.Invocation{Arguments: map[string]any{"action": "read", "messageId": outsideMessage.ID}})
+			if single.IsError == tc.wantOutside || strings.Contains(single.Content[0].Text, outsideMessage.Text) != tc.wantOutside {
+				t.Fatalf("unexpected single history result: %+v", single)
+			}
+		})
 	}
 }
 
