@@ -43,12 +43,8 @@ jobs:
       - name: check
         if: runner.os == 'Linux'
         run: go tool dev check
-      - name: check-macos
-        if: runner.os == 'macOS'
-        # Keep macOS hosted-runner time down; race tests run on Linux.
-        run: go tool dev check --skip-race
-      - name: check-windows
-        if: runner.os == 'Windows'
+      - name: check-without-race
+        if: runner.os != 'Linux'
         run: go tool dev check --skip-race
       - name: wrapper-smoke
         shell: bash

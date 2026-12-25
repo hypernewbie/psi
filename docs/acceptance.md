@@ -136,8 +136,7 @@ go test -tags acceptance ./internal/app \
 
 These gates are wall-clock budgets. They do not run on every push: routine CI
 (`.github/workflows/ci.yml`) covers correctness, and `stress.yml` runs the
-tagged profiles and the macOS race suite on a weekly schedule or on manual
-dispatch.
+tagged profiles on a weekly schedule or on manual dispatch.
 
 Run repeated application regressions and the same regressions against the root executable:
 

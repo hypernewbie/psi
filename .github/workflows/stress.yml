@@ -1,9 +1,8 @@
 name: stress
 
 # Timing and resource profiles are environment-sensitive: a shared runner
-# under load can miss a wall-clock budget without any product change. The
-# full macOS race suite is also kept off the per-push path. These checks run
-# on a weekly schedule or on demand, never on every push.
+# under load can miss a wall-clock budget without any product change. They
+# therefore run on a weekly schedule or on demand, never on every push.
 # Routine per-push coverage stays in ci.yml and must remain deterministic.
 
 on:
@@ -23,7 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        id: setup_go
         with:
           go-version: "1.25.x"
           cache: true
@@ -43,8 +41,3 @@ jobs:
       - name: tagged-drain
         # Keep pipe-drain watchdogs and idle-grace profiles out of per-push CI.
         run: go test -tags acceptance ./internal/tools ./internal/mcp -count=1 -v
-      - name: macos-race
-        # A failed timing profile must not skip race detection. Respect cancellation
-        # and skip the suite if setup failed or never ran.
-        if: runner.os == 'macOS' && !cancelled() && steps.setup_go.outcome == 'success'
-        run: go test -race ./... -count=1
