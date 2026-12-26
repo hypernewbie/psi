@@ -1,6 +1,8 @@
 name: release
 
 on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
     inputs:
       tag:
@@ -11,12 +13,16 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   draft:
-    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -27,19 +33,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # On a tag push, github.sha identifies the tag, not the default branch.
+          ref: ${{ github.event_name == 'push' && format('refs/heads/{0}', github.event.repository.default_branch) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check out tagged source
         id: source
         env:
-          TAG: ${{ inputs.tag }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
-            printf 'release: run this workflow from the default branch\n' >&2
-            exit 1
-          fi
           tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
           if [[ ! "$TAG" =~ $tag_pattern ]]; then
             printf 'release: tag must match vX.Y.Z\n' >&2
@@ -51,10 +54,23 @@ jobs:
             printf 'release: expected a pushed tag pointing to a commit: %s\n' "$TAG" >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$commit" "$GITHUB_SHA"; then
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # An annotated tag has its own object ID, distinct from the commit.
+            if [[ "$GITHUB_REF" != "$ref" ||
+                  ( "$GITHUB_SHA" != "$commit" && "$GITHUB_SHA" != "$tag_oid" ) ]]; then
+              printf 'release: tag changed since push: %s\n' "$TAG" >&2
+              exit 1
+            fi
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            printf 'release: run this workflow from the default branch\n' >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" HEAD; then
             printf 'release: tagged commit is not in the default branch history\n' >&2
             exit 1
           fi
+          # Keep the default branch verifier when checking out older source.
+          cp scripts/release-proof.sh scripts/release-proof-go.sh "$RUNNER_TEMP/"
           git checkout --detach "$commit"
           printf 'tag-oid=%s\n' "$tag_oid" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -63,14 +79,9 @@ jobs:
           cache: false
       - name: Prove release assets
         env:
-          TAG: ${{ inputs.tag }}
           GOPROXY: https://proxy.golang.org
         run: |
           set -euo pipefail
-          # Use the dispatch commit's verifier even when building an older tag.
-          for script in release-proof.sh release-proof-go.sh; do
-            git show "$GITHUB_SHA:scripts/$script" > "$RUNNER_TEMP/$script"
-          done
           bash "$RUNNER_TEMP/release-proof.sh" "$TAG" "$RUNNER_TEMP/proof"
           cd "$RUNNER_TEMP/proof/assets"
           # A partial manifest can still pass sha256sum -c on its own.
@@ -78,7 +89,6 @@ jobs:
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
           TAG_OID: ${{ steps.source.outputs.tag-oid }}
         run: |
           set -euo pipefail
