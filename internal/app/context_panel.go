@@ -48,6 +48,7 @@ type contextScreen struct {
 	selected       int
 	offset         int
 	followChoice   bool
+	limit          int
 
 	displayWidth    int
 	lines           []contextDisplayLine
@@ -69,7 +70,6 @@ type contextView struct {
 	breakdown agent.ContextBreakdownResult
 	stack     []*contextScreen
 	current   *contextScreen
-	limit     int
 }
 
 func newContextView(breakdown agent.ContextBreakdownResult) *contextView {
@@ -622,12 +622,11 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 	if v == nil || v.current == nil {
 		return nil
 	}
+	screen := v.current
 	if budget <= 0 {
-		v.limit = 0
+		screen.limit = 0
 		return nil
 	}
-	screen := v.current
-	screen.ensureLines(width)
 	out := make([]string, 0, budget)
 	remaining := budget
 	// The title must not displace the only row that can be paged or opened.
@@ -647,9 +646,8 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 	if bodyBudget < 0 {
 		bodyBudget = 0
 	}
-	v.limit = bodyBudget
+	selectedRowIndex := screen.layout(width, bodyBudget)
 	if bodyBudget > 0 && len(screen.lines) > 0 {
-		selectedRowIndex := screen.layout(bodyBudget)
 		end := min(len(screen.lines), screen.offset+bodyBudget)
 		for i := screen.offset; i < end; i++ {
 			line := screen.lines[i]
@@ -681,8 +679,14 @@ func (v *contextView) view(width, budget int, noColor bool, palette *theme.Theme
 
 // layout keeps the selected logical row's arrow line in view. When paging,
 // the physical viewport takes precedence and focus is limited to choices
-// whose first line is visible, if any.
-func (s *contextScreen) layout(limit int) int {
+// whose first line is visible, if any. Each screen remembers its previous
+// viewport so a resize preserves visible focus, even while a child is open.
+func (s *contextScreen) layout(width, limit int) int {
+	width = max(1, width)
+	resized := width != s.displayWidth || limit != s.limit
+	keepChoice := s.followChoice || (resized && s.selectionVisible())
+	s.ensureLines(width)
+	s.limit = limit
 	if limit <= 0 || len(s.lines) == 0 {
 		return -1
 	}
@@ -692,7 +696,7 @@ func (s *contextScreen) layout(limit int) int {
 		return -1
 	}
 	s.selected = min(max(s.selected, 0), len(s.selectableLines)-1)
-	if s.followChoice {
+	if keepChoice {
 		start := s.selectableLines[s.selected]
 		last := s.rowLastLine[s.selectableRows[s.selected]]
 		if last < start {
@@ -714,6 +718,14 @@ func (s *contextScreen) layout(limit int) int {
 	return s.selectableRows[s.selected]
 }
 
+func (s *contextScreen) selectionVisible() bool {
+	if s.selected < 0 || s.selected >= len(s.selectableLines) {
+		return false
+	}
+	line := s.selectableLines[s.selected]
+	return line >= s.offset && line < s.offset+s.limit
+}
+
 // moveSelection moves the cursor over selectable logical rows in the current screen.
 func (v *contextView) moveSelection(delta int) {
 	if v == nil || v.current == nil || delta == 0 || len(v.current.selectableRows) == 0 {
@@ -727,8 +739,7 @@ func (v *contextView) moveSelection(delta int) {
 		screen.followChoice = true
 		return
 	}
-	rowLine := screen.selectableLines[screen.selected]
-	if screen.followChoice || (rowLine >= screen.offset && rowLine < screen.offset+v.limit) {
+	if screen.followChoice || screen.selectionVisible() {
 		screen.selected = min(max(screen.selected+delta, 0), len(screen.selectableLines)-1)
 	}
 	screen.followChoice = true
@@ -736,13 +747,16 @@ func (v *contextView) moveSelection(delta int) {
 
 // page scrolls one physical viewport in the given direction.
 func (v *contextView) page(direction int) {
-	if v == nil || v.current == nil || direction == 0 || v.limit <= 0 || len(v.current.lines) == 0 {
+	if v == nil || v.current == nil || direction == 0 {
 		return
 	}
 	screen := v.current
+	if screen.limit <= 0 || len(screen.lines) == 0 {
+		return
+	}
 	screen.followChoice = false
-	maxOff := max(0, len(screen.lines)-v.limit)
-	screen.offset = min(max(screen.offset+direction*v.limit, 0), maxOff)
+	maxOff := max(0, len(screen.lines)-screen.limit)
+	screen.offset = min(max(screen.offset+direction*screen.limit, 0), maxOff)
 }
 
 // open descends into the selected row's child screen. Root back and leaf open
@@ -766,11 +780,7 @@ func (v *contextView) open() bool {
 		v.current = child()
 		return true
 	}
-	if v.limit <= 0 || len(screen.selectableLines) == 0 {
-		return false
-	}
-	line := screen.selectableLines[screen.selected]
-	if line < screen.offset || line >= screen.offset+v.limit {
+	if !screen.selectionVisible() {
 		return false
 	}
 	row := screen.selectableRows[screen.selected]

@@ -100,6 +100,25 @@ func TestContextPanelBinary(t *testing.T) {
 	q.waitScreenMatch("last context page", func(screen string) bool {
 		return strings.Contains(screen, "Accounting details") && !strings.Contains(screen, "Headline 29")
 	})
+	q.write("\x1b[B")
+	q.waitScreen("→ Accounting details")
+	// Paging again at the end leaves this choice visible without following it.
+	q.write("\x1b[6~\r")
+	q.waitScreen("Context › Accounting")
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 10, Cols: 28}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(28, 10)
+	q.waitScreenMatch("accounting at narrow width", func(screen string) bool {
+		return strings.Contains(screen, "Context › Accounting") && strings.Contains(screen, "\nusable provider usage)")
+	})
+	q.write("\x1b[D")
+	q.waitScreen("→ Accounting details")
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 20, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(80, 20)
+	q.waitScreen("Composition total 29")
 	q.write("\x1b[5~")
 	q.waitScreenMatch("first context page", rootScreen)
 	q.write("\x1b")

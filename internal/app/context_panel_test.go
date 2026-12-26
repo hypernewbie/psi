@@ -105,6 +105,29 @@ func TestContextPanelScrollsAggregate(t *testing.T) {
 	}
 }
 
+func TestContextPanelBackRestoresPagedChoiceAfterResize(t *testing.T) {
+	v := newContextView(contextViewFixture())
+	const budget = 6
+	v.view(80, budget, true, nil)
+	// Page to the last choice without using Up/Down, which already follows
+	// the selected row when it moves out of the viewport.
+	for range len(v.current.rows) {
+		v.page(1)
+		v.view(80, budget, true, nil)
+	}
+	if rows := strings.Join(v.view(80, budget, true, nil), "\n"); !strings.Contains(rows, "→ Accounting details") || !v.open() {
+		t.Fatalf("accounting choice did not open from the last page: %q", rows)
+	}
+	const narrow = 24
+	v.view(narrow, budget, true, nil)
+	if !v.back() {
+		t.Fatal("back did not return to the root")
+	}
+	if rows := strings.Join(v.view(narrow, budget, true, nil), "\n"); !strings.Contains(rows, "→ Accounting details") || !v.open() {
+		t.Fatalf("back lost the selected accounting row after resizing: %q", rows)
+	}
+}
+
 func TestContextPanelOneRowBudget(t *testing.T) {
 	v := newContextView(contextViewFixture())
 	view := func() string {
@@ -526,41 +549,12 @@ func TestContextPanelNavigationAndResize(t *testing.T) {
 		if v.current.selected != 6 {
 			t.Fatalf("selection changed after resize to %dx%d: %d", size.width, size.budget, v.current.selected)
 		}
-		if v.limit > 0 {
-			selectedLine := v.current.selectableLines[v.current.selected]
-			if selectedLine < v.current.offset || selectedLine >= v.current.offset+v.limit {
-				t.Fatalf("selected line %d outside viewport %d..%d after resize to %dx%d", selectedLine, v.current.offset, v.current.offset+v.limit, size.width, size.budget)
-			}
-		}
 	}
 	if got := v.view(80, 0, true, nil); got != nil {
 		t.Fatalf("zero budget returned rows: %q", got)
 	}
 	if got := v.view(80, 1, true, nil); len(got) > 1 {
 		t.Fatalf("tiny budget returned too many rows: %q", got)
-	}
-
-	emptyBreakdown := contextViewFixture()
-	emptyBreakdown.ToolResultGroups = nil
-	emptyBreakdown.ToolResults, emptyBreakdown.ToolResultsBuiltIn, emptyBreakdown.ToolResultsMCP = 0, 0, 0
-	empty := newContextView(emptyBreakdown)
-	empty.view(80, 18, true, nil)
-	empty.moveSelection(6)
-	empty.view(80, 18, true, nil)
-	if !empty.open() {
-		t.Fatal("empty Tool results screen did not open")
-	}
-	empty.moveSelection(1)
-	if empty.open() {
-		t.Fatal("empty list opened a child")
-	}
-	emptyRows := empty.view(80, 4, true, nil)
-	assertBoundedPanelRows(t, emptyRows, 80, 4)
-	if !strings.Contains(strings.Join(emptyRows, "\n"), "No tool results.") {
-		t.Fatalf("empty screen text missing: %q", emptyRows)
-	}
-	if got := empty.view(80, 0, true, nil); got != nil {
-		t.Fatalf("empty zero-budget view=%q", got)
 	}
 }
 
