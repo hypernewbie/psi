@@ -141,7 +141,7 @@ func TestMCPNamedToggle(t *testing.T) {
 		assertRefused(arg)
 	}
 	for _, reservedName := range []string{"status", "add", "remove", "enable", "disable", "reconnect"} {
-		for _, action := range []string{"enable", "disable"} {
+		for _, action := range []string{"enable", "disable", "login", "logout"} {
 			assertRefused(action + " " + reservedName)
 		}
 	}
@@ -155,7 +155,7 @@ func TestMCPNamedToggle(t *testing.T) {
 	assertRefused("disable off")
 
 	r.mcpEditPending = true
-	for _, arg := range []string{"disable -dash", "enable -dash"} {
+	for _, arg := range []string{"disable -dash", "enable -dash", "login -dash", "logout -dash"} {
 		output := runTolerant(arg)
 		if !strings.Contains(output, mcpPendingEditNotice) {
 			t.Fatalf("%q output = %q, want pending edit notice", arg, output)

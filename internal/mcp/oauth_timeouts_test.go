@@ -73,7 +73,7 @@ func TestOAuthLogoutStopsWaitingForReplacement(t *testing.T) {
 		if !errors.Is(loginCtx.Err(), context.Canceled) || time.Since(start) != oauthCleanupTimeout {
 			t.Fatal("logout did not cancel sign-in and bound its wait during replacement")
 		}
-		interaction := func(context.Context, string, <-chan OAuthResult) (*OAuthResult, error) {
+		interaction := func(context.Context, string, <-chan OAuthResult, func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
 			t.Error("a second sign-in reached consent before the first worker stopped")
 			return nil, context.Canceled
 		}

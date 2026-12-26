@@ -50,6 +50,7 @@ Commands (bounded inline completion and searchable editor pickers; no fullscreen
 - `/resume` — search workspace sessions; same-session selection is a no-op
 - `/reload` — reload themes, display settings, prompt inputs, skills, queue modes, and the local model catalog without changing the selected model; re-read MCP configuration in the background
 - `/mcp [status|add|remove|enable|disable|reconnect]` — open the server list and project toggle panel, print text status with `/mcp status`, or manage servers with the named forms
+- `/mcp login <name>` and `/mcp logout <name>` — manage OAuth grants for user HTTP servers
 - `/quit` — release the terminal first, then settle and exit
 - `/ac`, `/autocompact`, `/loop`, and `/loop-stop` — embedded adaptive-compaction and loop extensions
 - `/fast [on|off|status]` — toggle OpenAI Fast mode for the session (psi's own command): OpenAI Responses and Codex requests ask for the fast tier, about twice the token price; it applies at the next request, also during a run, and the model name reads `gpt-6.3-astra fast` while the active GPT model takes it

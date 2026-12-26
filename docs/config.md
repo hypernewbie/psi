@@ -273,3 +273,8 @@ definitions themselves live in `mcp.json`, not in `settings.json`; see
 their own `env` setting, not psi's general environment. The Windows stdio
 launcher also adds `SYSTEMROOT` when the configured `env` omits it. The
 separate `!command` environment is described in [MCP servers](mcp.md).
+
+Set `oauth` on a user HTTP server entry in `mcp.json`. A project entry cannot
+set it. Do not put OAuth tokens in `mcp.json`, `auth.json`, or `settings.json`.
+Psi keeps MCP grants in the private plaintext store `<agentDir>/mcp-auth.json`.
+See [MCP servers](mcp.md) for the available OAuth fields.

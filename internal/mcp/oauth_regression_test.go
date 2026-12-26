@@ -28,7 +28,7 @@ func TestOAuthLoginRedactsInterpolationFailure(t *testing.T) {
 	if err := manager.PrepareLogin("demo"); err != nil {
 		t.Fatal(err)
 	}
-	err := manager.Login(t.Context(), "demo", func(context.Context, string, <-chan OAuthResult) (*OAuthResult, error) {
+	err := manager.Login(t.Context(), "demo", func(context.Context, string, <-chan OAuthResult, func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
 		t.Error("invalid header reached consent")
 		return nil, context.Canceled
 	})

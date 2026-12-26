@@ -48,7 +48,7 @@ var commandSpecs = []CommandSpec{
 	{Name: "dequeue", Description: "Restore queued messages to the editor"},
 	{Name: "resume", Description: "Resume another session"},
 	{Name: "reload", Description: "Reload themes, display settings, prompt inputs, skills, queue modes, the local model catalog, and MCP configuration"},
-	{Name: "mcp", Description: "Show status or manage MCP servers", ArgumentHint: "[status|add|remove|enable|disable|reconnect]"},
+	{Name: "mcp", Description: "Show status or manage MCP servers", ArgumentHint: "[status|add|remove|enable|disable|reconnect|login|logout]"},
 	{Name: "quit", Description: "Quit " + AppName},
 	// Embedded extensions requested for psi: adaptive compaction and the loop.
 	{Name: "ac", Description: "adaptive automatic compaction controls"},

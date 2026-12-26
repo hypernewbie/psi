@@ -34,7 +34,7 @@ func TestMCPCommandStatusIsSnapshotOnly(t *testing.T) {
 	if _, err := r.handleMCPCommand("reconnect", &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "usage: /mcp [status|add|remove|enable|disable|reconnect]") {
+	if !strings.Contains(out.String(), "usage: /mcp [status|add|remove|enable|disable|reconnect|login|logout]") {
 		t.Fatalf("argument status = %q", out.String())
 	}
 	out.Reset()

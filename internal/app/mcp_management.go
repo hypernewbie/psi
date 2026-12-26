@@ -246,25 +246,66 @@ func ensureMCPManagementParent(scope, cwd, agentDir string) error {
 	return mcp.EnsureConfigDirectory(dir)
 }
 
-func (r *runtime) runMCPPanel(arg string, out io.Writer) (bool, error) {
-	if r.options.NoMCP {
-		fmt.Fprintln(out, "mcp: disabled by --no-mcp")
-		return false, nil
-	}
-	parts := strings.Fields(arg)
-	if len(parts) == 0 {
-		return false, nil
-	}
-	if len(parts) != 1 || (parts[0] != "add" && parts[0] != "remove") {
+func (r *runtime) runMCPPanel(parts []string, out io.Writer) (bool, error) {
+	named := parts[0] == "login" || parts[0] == "logout"
+	if (named && len(parts) != 2) || (!named && len(parts) != 1) {
 		fmt.Fprintln(out, mcpSlashUsage)
 		return false, nil
 	}
-	if r.lifecycle == nil || r.lifecycle.console == nil {
-		return false, fmt.Errorf("MCP management requires the interactive terminal")
+	if named && mcpReservedTargetName(parts[1]) {
+		fmt.Fprintln(out, "MCP server name is reserved for an /mcp subcommand.")
+		return false, nil
 	}
 	if r.mcpEditPending {
 		fmt.Fprintln(out, mcpPendingEditNotice)
 		return false, nil
+	}
+	if parts[0] == "login" {
+		if !r.state.CanSubmit() {
+			fmt.Fprintln(out, "Finish the current run before signing in to MCP.")
+			return false, nil
+		}
+		if r.lifecycle == nil || r.lifecycle.console == nil {
+			return false, fmt.Errorf("MCP OAuth login requires the interactive terminal")
+		}
+		manager := r.mcpManager()
+		if manager == nil {
+			return false, fmt.Errorf("MCP is not available in this session")
+		}
+		err := runMCPOAuthLogin(manager, parts[1], r.lifecycle, out)
+		// The callback can win even before the queued PasteStart is read.
+		r.suppressPaste = true
+		switch {
+		case errors.Is(err, errTerminalShutdown):
+			return true, nil
+		case errors.Is(err, context.Canceled):
+			fmt.Fprintln(out, "MCP sign-in cancelled.")
+		case errors.Is(err, context.DeadlineExceeded):
+			fmt.Fprintln(out, "MCP sign-in timed out.")
+		case err != nil:
+			fmt.Fprintln(out, terminal.Sanitize(err.Error()))
+		}
+		r.draw(r.lifecycle.console)
+		return false, nil
+	}
+	if parts[0] == "logout" {
+		manager := r.mcpManager()
+		if manager == nil {
+			return false, fmt.Errorf("MCP is not available in this session")
+		}
+		status, err := manager.Logout(context.Background(), parts[1])
+		if err != nil {
+			fmt.Fprintln(out, terminal.Sanitize(err.Error()))
+		} else {
+			printMCPLogoutStatus(out, parts[1], status)
+		}
+		if r.lifecycle != nil && r.lifecycle.console != nil {
+			r.draw(r.lifecycle.console)
+		}
+		return false, nil
+	}
+	if r.lifecycle == nil || r.lifecycle.console == nil {
+		return false, fmt.Errorf("MCP management requires the interactive terminal")
 	}
 	var err error
 	if parts[0] == "add" {
@@ -355,6 +396,16 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 		server.Transport = mcp.TransportHTTP
 		server.URL = string(url) // MCP config stores URL strings; never echo this value.
 		secretmem.Wipe(url)
+		if scope == "user" {
+			authPicker := &terminal.ChoicePicker{Title: "MCP authentication", Options: []terminal.ChoiceOption{{Label: "None"}, {Label: "OAuth (browser sign-in)"}}}
+			selected, cancelled, err := r.chooseMCPOption(authPicker)
+			if err != nil || cancelled {
+				return err
+			}
+			if selected == 1 {
+				server.OAuth = &mcp.OAuthConfig{}
+			}
+		}
 	}
 	return r.startMCPManagementEdit(scope, server.Name, server, false)
 }

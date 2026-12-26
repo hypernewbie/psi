@@ -76,7 +76,9 @@ data. psi does not write an MCP log; only a bounded in-memory stderr tail is
 kept. Header and environment values are not shown by `/mcp` or `psi mcp list`.
 
 Diagnostic views do not show OAuth URLs, tokens, or scopes. Only an explicit
-`psi mcp login` starts consent. The callback listener binds to loopback.
+`psi mcp login` or `/mcp login` starts consent. The callback listener binds
+to loopback. Psi masks the redirect paste field and discards it when sign-in
+ends.
 Discovery, registration, and exchange use a separate HTTP client without
 configured MCP headers or bearer tokens. OAuth does not use environment
 proxies. Public endpoints require HTTPS and public addresses. Psi checks the
