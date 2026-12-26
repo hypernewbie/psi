@@ -115,6 +115,11 @@ func TestContextPanelBackRestoresPagedChoiceAfterResize(t *testing.T) {
 		v.page(1)
 		v.view(80, budget, true, nil)
 	}
+	// The last page has two choices. Select accounting, then page again so
+	// the last visible selection is kept by paging, not selection-following.
+	v.moveSelection(1)
+	v.view(80, budget, true, nil)
+	v.page(1)
 	if rows := strings.Join(v.view(80, budget, true, nil), "\n"); !strings.Contains(rows, "→ Accounting details") || !v.open() {
 		t.Fatalf("accounting choice did not open from the last page: %q", rows)
 	}
@@ -613,7 +618,7 @@ func TestContextPanelSanitizesDynamicLabels(t *testing.T) {
 	}
 }
 
-func TestContextPanelDetailsKeepIDsOutOfRoot(t *testing.T) {
+func TestContextPanelDetailsAndHiddenRoot(t *testing.T) {
 	breakdown := contextViewFixture()
 	breakdown.Headline = 100
 	breakdown.HasUsage = true
@@ -637,9 +642,32 @@ func TestContextPanelDetailsKeepIDsOutOfRoot(t *testing.T) {
 		{Name: "read", Tokens: 21, Results: 2, Errors: 1, Repairs: 1},
 		{Name: "mcp__docs__fetch", MCP: true, Tokens: 8, Results: 1},
 	}
+	breakdown.Edits = []agent.ContextEditRecord{
+		{EditID: "edit-replaced-1", TargetID: "user-replaced", OriginalTokens: 11, CurrentTokens: 14},
+		{EditID: "edit-replaced-2", TargetID: "user-replaced", Latest: true, Replaced: true, OriginalTokens: 11, CurrentTokens: 14},
+		{EditID: "edit-omitted", TargetID: "user-omitted", Latest: true, Omitted: true, OriginalTokens: 12},
+		{EditID: "edit-ignored", TargetID: "user-ignored", Latest: true, Ignored: true, OriginalTokens: 11, CurrentTokens: 11},
+		{EditID: "edit-compacted", TargetID: "hidden-compacted", Latest: true, TargetUnavailable: true},
+	}
+	breakdown.EditRecords, breakdown.EditTargets = 5, 4
+	breakdown.OmittedByEdit, breakdown.OmittedByEditTokens = 1, 12
+	breakdown.ReplacedByEdit, breakdown.ReplacedOriginalTokens, breakdown.ReplacedCurrentTokens = 1, 11, 14
+	breakdown.IgnoredEdits = 1
+	breakdown.HiddenEntries = []agent.ContextHiddenEntry{
+		{EntryID: "hidden-inactive", Reason: agent.ContextHiddenInactive, Kind: "inactive branch"},
+		{EntryID: "hidden-compacted", Reason: agent.ContextHiddenCompacted, Kind: "compacted context"},
+		{EntryID: "hidden-old-compaction", Reason: agent.ContextHiddenCompacted, Kind: "older compaction"},
+		{EntryID: "hidden-omitted", Reason: agent.ContextHiddenOmittedByEdit, Kind: "user"},
+		{EntryID: "hidden-shell", Reason: agent.ContextHiddenExcludedShell, Kind: "shell command"},
+		{EntryID: "hidden-dropped", Reason: agent.ContextHiddenDroppedAssistant, Kind: "assistant"},
+		{EntryID: "hidden-superseded", Reason: agent.ContextHiddenState, Kind: "superseded declaration"},
+		{EntryID: "hidden-state", Reason: agent.ContextHiddenState, Kind: "usage"},
+		{EntryID: "hidden-edit", Reason: agent.ContextHiddenState, Kind: "edit record"},
+	}
+	breakdown.HiddenCounts = agent.ContextHiddenCounts{Total: 9, Inactive: 1, Compacted: 2, OmittedByEdit: 1, ExcludedShell: 1, DroppedAssistant: 1, StateOther: 3}
 	breakdown.Entries = []agent.ContextEntryCost{
 		{EntryID: "anchor-entry", Type: "assistant", Category: agent.ContextCategoryToolArguments, Tokens: 21, Anchor: true},
-		{EntryID: "user-replaced", Type: "user", Category: agent.ContextCategoryUserMessages, Tokens: 14},
+		{EntryID: "user-replaced", Type: "user", Category: agent.ContextCategoryUserMessages, Tokens: 14, Edited: true},
 		{EntryID: "compaction-entry", Type: "compaction", Category: agent.ContextCategoryCompactionSummary, Tokens: 5, Checkpoint: true},
 		{EntryID: "compaction-entry", Type: "compaction", Category: agent.ContextCategorySystemPrompt, Tokens: 4, Checkpoint: true},
 		{EntryID: "decl-entry", Type: "declaration", Category: agent.ContextCategorySystemPrompt, Tokens: 10},
@@ -652,12 +680,17 @@ func TestContextPanelDetailsKeepIDsOutOfRoot(t *testing.T) {
 	rootScreen := v.current
 
 	root := strings.Join(v.view(80, 30, true, nil), "\n")
-	for _, forbidden := range []string{"anchor-entry", "user-replaced", "compaction-entry", "decl-entry", "result-entry"} {
+	for _, forbidden := range []string{"anchor-entry", "user-replaced", "compaction-entry", "decl-entry", "result-entry", "hidden-inactive", "hidden-state", "edit-replaced-1", "edit-omitted", "user-omitted"} {
 		if strings.Contains(root, forbidden) {
 			t.Fatalf("root exposed an ID %q: %q", forbidden, root)
 		}
 	}
 	for _, want := range []string{
+		"Hidden / not sent  9 entries",
+		"inactive 1 · compacted 2 · omitted by edit 1",
+		"excluded !! 1 · dropped assistant 1 · state/other 3",
+		"Edits: 1 omitted · 1 replaced · 5 records on 4 targets",
+		"omitted 12 tokens · replaced 11 → 14 tokens · 1 ignored",
 		"Compaction: 96 before · summary 5 tokens",
 		"Repairs: 1 synthetic results",
 	} {
@@ -683,14 +716,65 @@ func TestContextPanelDetailsKeepIDsOutOfRoot(t *testing.T) {
 		selectRow(rootScreen, prefix)
 	}
 
-	// Category entry rows and entry detail flags.
+	// Hidden / not sent -> reason -> IDs.
+	selectRootRow("Hidden / not sent")
+	if !v.open() {
+		t.Fatal("hidden reasons screen did not open")
+	}
+	reasons := v.current
+	assertBoundedPanelRows(t, v.view(80, 20, true, nil), 80, 20)
+	selectRow(reasons, "inactive")
+	if !v.open() {
+		t.Fatal("inactive IDs screen did not open")
+	}
+	inactive := strings.Join(v.view(80, 20, true, nil), "\n")
+	if !strings.Contains(inactive, "hidden-inactive  inactive branch") {
+		t.Fatalf("inactive IDs screen: %q", inactive)
+	}
+	v.back()
+	selectRow(reasons, "state/other")
+	if !v.open() {
+		t.Fatal("state/other IDs screen did not open")
+	}
+	state := strings.Join(v.view(80, 20, true, nil), "\n")
+	for _, want := range []string{"hidden-superseded  superseded declaration", "hidden-state  usage", "hidden-edit  edit record"} {
+		if !strings.Contains(state, want) {
+			t.Fatalf("state IDs screen missing %q: %q", want, state)
+		}
+	}
+	v.back()
+	v.back()
+
+	// Edit records screen shows edit and target IDs only in detail.
+	selectRootRow("Edits:")
+	if !v.open() {
+		t.Fatal("edits screen did not open")
+	}
+	edits := strings.Join(v.view(80, 20, true, nil), "\n")
+	if strings.Contains(edits, "0 → 0 tokens") {
+		t.Fatalf("unavailable target should not show a zero-token comparison: %q", edits)
+	}
+	for _, want := range []string{
+		"edit-replaced-1 → target user-replaced · superseded · 11 → 14 tokens",
+		"edit-replaced-2 → target user-replaced · replaced · 11 → 14 tokens",
+		"edit-omitted → target user-omitted · omitted · 12 → 0 tokens",
+		"edit-ignored → target user-ignored · ignored · 11 → 11 tokens",
+		"Target unavailable · edit-compacted → hidden-compacted · latest",
+	} {
+		if !strings.Contains(edits, want) {
+			t.Fatalf("edits screen missing %q: %q", want, edits)
+		}
+	}
+	v.back()
+
+	// Category entry rows and entry detail flags/edit IDs.
 	selectRootRow("User messages")
 	if !v.open() {
 		t.Fatal("user messages screen did not open")
 	}
 	userRows := v.current
 	category := strings.Join(v.view(80, 20, true, nil), "\n")
-	if !strings.Contains(category, "user-replaced  user  14 tokens") || !strings.Contains(category, "user-ignored  user  11 tokens") {
+	if !strings.Contains(category, "user-replaced  user  14 tokens · edited") || !strings.Contains(category, "user-ignored  user  11 tokens") {
 		t.Fatalf("user category screen: %q", category)
 	}
 	selectRow(userRows, "user-replaced")
@@ -699,7 +783,9 @@ func TestContextPanelDetailsKeepIDsOutOfRoot(t *testing.T) {
 	}
 	detail := strings.Join(v.view(80, 20, true, nil), "\n")
 	for _, want := range []string{
-		"Entry ID: user-replaced", "Type: user", "Flags: none",
+		"Entry ID: user-replaced", "Type: user", "Flags: edited",
+		"Edit edit-replaced-1 → target user-replaced · superseded · 11 → 14 tokens",
+		"Edit edit-replaced-2 → target user-replaced · replaced · 11 → 14 tokens",
 	} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("entry detail missing %q: %q", want, detail)

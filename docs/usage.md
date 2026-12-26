@@ -58,12 +58,13 @@ nonzero shares show as `<0.1%` instead of `0.0%`.
 
 The root screen shows the headline used/window total, percentages, free space,
 the accounting basis, the estimated composition with shares, the native
-auto-compaction reserve and threshold, compaction totals, and the repair count.
-The tool basis shows whether definitions come from recorded declarations or
-current configuration. An invalid or missing schema omits the tool definition
-cost and marks the estimate incomplete. Close and reopen the panel to refresh
-the snapshot. The command takes no argument; `/context all` is ordinary prompt
-text. If the active path cannot be read, psi shows a local notice.
+auto-compaction reserve and threshold, edit and compaction aggregates, the
+repair count, and hidden or not-sent counts. The tool basis shows whether
+definitions come from recorded declarations or current configuration. An
+invalid or missing schema omits the tool definition cost and marks the estimate
+incomplete. Close and reopen the panel to refresh the snapshot. The command
+takes no argument; `/context all` is ordinary prompt text. If the active path
+cannot be read, psi shows a local notice.
 
 - The headline matches the footer and compaction number for the same inputs.
   It uses the newest usable provider-reported usage plus an estimated tail, or
@@ -116,7 +117,19 @@ Drill screens show the detail for the selected row:
   without opening.
 - Tool results: tool-name groups with result, error, repair, and token counts,
   then entries. Message categories open their entries with the full entry ID,
-  type/tool, cost, and checkpoint, error, repair, or anchor flags.
+  type/tool, cost, and edited, checkpoint, error, repair, or anchor flags.
+- Edits: every projected edit record and target ID, its outcome, and original to
+  current standalone token sizes without synthetic repairs. If the target is
+  outside the projection, the panel still counts it as a target but shows
+  `Target unavailable` and its latest/superseded status without a token
+  comparison. A valid replacement counts even if it keeps
+  the same content. Ignored edits do not count as replacements. Only the
+  latest edit per target applies.
+- Hidden / not sent: reasons then IDs. Each excluded entry is assigned once to
+  inactive, compacted (including older summaries), omitted by edit, excluded
+  `!!`, dropped assistant, or state/other. State/other distinguishes
+  superseded declarations and MCP attribution-only updates. Hidden sizes
+  never add to live totals.
 - Accounting details shows the provider usage anchor entry ID when anchored.
   The root shows the latest compaction `TokensBefore`, summary estimate, and
   repair count; the Compaction summary entry detail shows the full compaction

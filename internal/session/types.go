@@ -250,6 +250,12 @@ type SystemMessage struct {
 	Raw json.RawMessage `json:"-"`
 }
 
+// HasDeclarationFields distinguishes a recorded declaration from legacy
+// prompt text. Explicit empty objects and lists still select recorded tools.
+func (s *SystemMessage) HasDeclarationFields() bool {
+	return s.Sections != nil || s.ToolsAdded != nil || s.ToolsRemoved != nil
+}
+
 // IsMCPAttributionUpdate reports whether this record changes only local
 // attribution, without adding anything to the model context.
 func (s *SystemMessage) IsMCPAttributionUpdate() bool {

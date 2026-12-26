@@ -80,7 +80,7 @@ sections in alphabetical order. Their values are retained.
 
 Run `/context` to inspect the current composition: system prompt sections,
 recorded tool definitions split into built-in/other and MCP, message and image
-categories, compaction summary, and the native
+categories, compaction summary, edit and hidden aggregates, and the native
 auto-compaction threshold. See
 [Use psi in the terminal](usage.md#inspect-context-composition).
 

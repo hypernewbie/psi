@@ -88,6 +88,9 @@ func contextLabel(value string) string {
 
 func contextEntryFlags(entry agent.ContextEntryCost) string {
 	var flags []string
+	if entry.Edited {
+		flags = append(flags, "edited")
+	}
 	if entry.Checkpoint {
 		flags = append(flags, "checkpoint")
 	}
@@ -218,7 +221,32 @@ func (v *contextView) buildRoot() *contextScreen {
 	}
 	root.add(contextPanelRow{text: compaction, token: terminal.TokenMuted})
 
+	edits := "Edits: none"
+	if b.EditRecords > 0 {
+		edits = fmt.Sprintf("Edits: %d omitted · %d replaced · %d records on %d targets",
+			b.OmittedByEdit, b.ReplacedByEdit, b.EditRecords, b.EditTargets)
+	}
+	editRow := contextPanelRow{text: edits, token: terminal.TokenMuted}
+	if b.EditRecords > 0 {
+		editRow.child = v.buildEditsScreen
+	}
+	root.add(editRow)
+	if b.EditRecords > 0 {
+		sizes := fmt.Sprintf("  omitted %d tokens · replaced %d → %d tokens", b.OmittedByEditTokens, b.ReplacedOriginalTokens, b.ReplacedCurrentTokens)
+		if b.IgnoredEdits > 0 {
+			sizes += fmt.Sprintf(" · %d ignored", b.IgnoredEdits)
+		}
+		root.add(contextPanelRow{text: sizes, token: terminal.TokenMuted})
+	}
+
 	root.add(contextPanelRow{text: fmt.Sprintf("Repairs: %d synthetic results", b.RepairCount), token: terminal.TokenMuted})
+
+	hiddenRow := contextPanelRow{text: fmt.Sprintf("Hidden / not sent  %d entries", b.HiddenCounts.Total), token: terminal.TokenText, child: v.buildHiddenScreen}
+	root.add(hiddenRow)
+	root.add(contextPanelRow{text: fmt.Sprintf("  inactive %d · compacted %d · omitted by edit %d",
+		b.HiddenCounts.Inactive, b.HiddenCounts.Compacted, b.HiddenCounts.OmittedByEdit), token: terminal.TokenMuted})
+	root.add(contextPanelRow{text: fmt.Sprintf("  excluded !! %d · dropped assistant %d · state/other %d",
+		b.HiddenCounts.ExcludedShell, b.HiddenCounts.DroppedAssistant, b.HiddenCounts.StateOther), token: terminal.TokenMuted})
 
 	root.add(contextPanelRow{text: "Accounting details", token: terminal.TokenText, child: v.buildAccountingScreen})
 	return root
@@ -453,7 +481,87 @@ func (v *contextView) buildEntryDetailScreen(entry agent.ContextEntryCost) *cont
 	if entry.Checkpoint && entry.EntryID != "" {
 		screen.add(contextPanelRow{text: "Checkpoint entry: " + contextLabel(entry.EntryID), token: terminal.TokenMuted})
 	}
+	if entry.EntryID != "" {
+		for _, record := range v.breakdown.Edits {
+			if record.TargetID != entry.EntryID {
+				continue
+			}
+			screen.add(contextPanelRow{text: fmt.Sprintf("Edit %s → target %s · %s · %d → %d tokens",
+				contextLabel(record.EditID), contextLabel(record.TargetID), contextEditOutcome(record), record.OriginalTokens, record.CurrentTokens), token: terminal.TokenMuted})
+		}
+	}
 	return screen
+}
+
+func (v *contextView) buildHiddenScreen() *contextScreen {
+	screen := &contextScreen{path: []string{"Context", "Hidden / not sent"}}
+	for _, reason := range agent.ContextHiddenReasonOrder {
+		count := v.breakdown.HiddenCounts.Count(reason)
+		screen.add(contextPanelRow{
+			text: fmt.Sprintf("%s  %d entries", reason, count), token: terminal.TokenText,
+			child: func() *contextScreen { return v.buildHiddenReasonScreen(reason) },
+		})
+	}
+	return screen
+}
+
+func (v *contextView) buildHiddenReasonScreen(reason agent.ContextHiddenReason) *contextScreen {
+	screen := &contextScreen{path: []string{"Context", "Hidden / not sent", string(reason)}}
+	var entries []agent.ContextHiddenEntry
+	for _, entry := range v.breakdown.HiddenEntries {
+		if entry.Reason == reason {
+			entries = append(entries, entry)
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].EntryID < entries[j].EntryID })
+	for _, entry := range entries {
+		screen.add(contextPanelRow{
+			text:  fmt.Sprintf("%s  %s", contextLabel(entry.EntryID), contextLabel(entry.Kind)),
+			token: terminal.TokenText,
+		})
+	}
+	if len(entries) == 0 {
+		screen.add(contextPanelRow{text: "No entries.", token: terminal.TokenMuted})
+	}
+	return screen
+}
+
+func (v *contextView) buildEditsScreen() *contextScreen {
+	screen := &contextScreen{path: []string{"Context", "Edits"}}
+	for _, record := range v.breakdown.Edits {
+		outcome := contextEditOutcome(record)
+		if record.TargetUnavailable {
+			screen.add(contextPanelRow{
+				text:  fmt.Sprintf("Target unavailable · %s → %s · %s", contextLabel(record.EditID), contextLabel(record.TargetID), outcome),
+				token: terminal.TokenMuted,
+			})
+			continue
+		}
+		screen.add(contextPanelRow{
+			text: fmt.Sprintf("%s → target %s · %s · %d → %d tokens",
+				contextLabel(record.EditID), contextLabel(record.TargetID), outcome, record.OriginalTokens, record.CurrentTokens),
+			token: terminal.TokenText,
+		})
+	}
+	if len(screen.rows) == 0 {
+		screen.add(contextPanelRow{text: "No edit records.", token: terminal.TokenMuted})
+	}
+	return screen
+}
+
+func contextEditOutcome(record agent.ContextEditRecord) string {
+	switch {
+	case !record.Latest:
+		return "superseded"
+	case record.Omitted:
+		return "omitted"
+	case record.Replaced:
+		return "replaced"
+	case record.Ignored:
+		return "ignored"
+	default:
+		return "latest"
+	}
 }
 
 func (v *contextView) buildAccountingScreen() *contextScreen {
