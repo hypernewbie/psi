@@ -198,12 +198,12 @@ type Client struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 
-	mu      sync.Mutex
-	snap    Snapshot
-	rev     uint64
-	dirty   bool
-	running bool
-	runID   uint64
+	mu                    sync.Mutex
+	snap                  Snapshot
+	rev                   uint64
+	dirty                 bool
+	running               bool
+	runID                 uint64
 	jrn                   journal
 	pending               []edge
 	fastDowngradeSeq      uint64
