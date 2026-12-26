@@ -4,6 +4,22 @@ Push a new `vX.Y.Z` tag to start the `release` workflow. It builds the tagged
 source and attaches the verified files to a **draft** GitHub Release.
 A maintainer reviews and publishes the draft. The workflow never publishes it.
 
+## Who can start a draft
+
+The workflow checks `.github/RELEASE_OWNERS` at the tip of the default branch
+fetched for this run. The person who pushed the tag or started the manual run
+must be on the list. For a rerun, the original actor and the person requesting
+the rerun must both be on the current list. The tag cannot supply its own list.
+
+Use one GitHub username per line, without `@`, spaces, comments, or blank lines.
+Names are case-insensitive. Keep the file non-executable. A missing, empty,
+or invalid file stops the job before the build.
+
+This check applies only to this workflow. GitHub uses the workflow from the
+tagged commit on a push. Protect version tags and the default branch against
+unauthorized changes. Limit repository write access to people you trust to
+manage releases directly through GitHub.
+
 ## Prepare a release
 
 1. Merge the release commit into `main`. Make sure that `version` in `main.go`
@@ -28,12 +44,13 @@ without this trigger, use the manual procedure below.
 
 ## What the workflow checks
 
-The job first checks out the default branch. For a manual run it uses the
-default branch commit selected at dispatch. It verifies that the tag points
-to a commit in that history. On a push it also checks the tag against the
-push event. It keeps the proof scripts from the default branch, then checks
-out the tagged source and selects the Go toolchain from that source's `go.mod`.
-The scripts check the source version and verify the packages.
+After the owner check, the job verifies that the tagged commit belongs to
+the default branch history. It reads the proof scripts from the same commit
+that it used for the history check: the fetched branch tip for a push, or the
+commit selected at dispatch for a manual run. On a push, the job also checks
+the tag against the push event. It then checks out the tagged source and
+selects the Go toolchain from that source's `go.mod`. The scripts check the
+source version and verify the packages.
 
 The job has `contents: write`, but only its final step gets `GH_TOKEN`.
 That step checks `SHA256SUMS` against the digest recorded by the proof step,
@@ -50,7 +67,7 @@ An upload failure can leave a partial draft. A maintainer must resolve it
 first. The workflow does not overwrite or delete an existing release.
 
 If no run is active and no draft or release exists, use the GitHub CLI as a
-repository maintainer:
+listed release owner:
 
 ```sh
 bash scripts/select-release.sh
