@@ -232,6 +232,7 @@ func TestSettingsErrorsDoNotEchoPrivateValues(t *testing.T) {
 	for name, body := range map[string]string{
 		"unknown secret source": `{ channels: { discord: { token: { source: "` + privateValue + `", id: "` + privateValue + `" } } } }`,
 		"unknown group policy":  `{ channels: { discord: { groupPolicy: "` + privateValue + `" } } }`,
+		"unknown visibility":    `{ channels: { discord: { contextVisibility: "` + privateValue + `" } } }`,
 		"unknown reply mode":    `{ messages: { visibleReplies: "` + privateValue + `" } }`,
 		"unknown tool profile":  `{ agents: { entries: { "` + privateValue + `": { tools: { profile: "` + privateValue + `" } } } } }`,
 		"unknown reset mode":    `{ session: { reset: { mode: "` + privateValue + `" } } }`,
@@ -313,6 +314,13 @@ func TestMainScopeRequiresTheOwnerPeer(t *testing.T) {
 	}
 	if _, err := decodeSettings([]byte(base+`commands: { ownerAllowFrom: ["123456789012345678"] } }`), func(string) (string, bool) { return "token", true }); err != nil {
 		t.Fatalf("owner main scope rejected: %v", err)
+	}
+	disabled := `{
+  channels: { discord: { dmPolicy: "allowlist", allowFrom: ["123456789012345678"], dm: { enabled: false } } },
+  session: { dmScope: "main" },
+}`
+	if _, err := decodeSettings([]byte(disabled), func(string) (string, bool) { return "token", true }); err != nil {
+		t.Fatalf("main scope with disabled direct messages rejected: %v", err)
 	}
 }
 
@@ -435,10 +443,51 @@ func TestRouteToolsCanOnlyNarrowTheAgentPolicy(t *testing.T) {
 	}
 }
 
-func TestOwnerWildcardIsRejected(t *testing.T) {
-	_, err := decodeSettings([]byte(`{ channels: { discord: {} }, commands: { ownerAllowFrom: ["*"] } }`), func(string) (string, bool) { return "", false })
-	if err == nil {
-		t.Fatal("owner wildcard accepted")
+func TestOwnerAllowFromRequiresExplicitIDs(t *testing.T) {
+	lookup := func(string) (string, bool) { return "token", true }
+	for name, owners := range map[string]string{
+		"wildcard": `["*"]`,
+		"empty":    `[""]`,
+		"blank":    `["  "]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{ channels: { discord: {} }, commands: { ownerAllowFrom: ` + owners + ` } }`
+			if _, err := decodeSettings([]byte(body), lookup); err == nil {
+				t.Fatal("invalid owner entry accepted")
+			}
+		})
+	}
+}
+
+func TestDiscordDMPolicyWildcardValidation(t *testing.T) {
+	lookup := func(string) (string, bool) { return "token", true }
+	for name, body := range map[string]string{
+		"wildcard under default pairing":  `{ channels: { discord: { allowFrom: ["*"] } } }`,
+		"wildcard under allowlist":        `{ channels: { discord: { dmPolicy: "allowlist", allowFrom: ["*"] } } }`,
+		"open without wildcard":           `{ channels: { discord: { dmPolicy: "open" } } }`,
+		"group enabled without allowFrom": `{ channels: { discord: { dm: { groupEnabled: true } } } }`,
+		"empty allowFrom entry":           `{ channels: { discord: { dmPolicy: "allowlist", allowFrom: [""] } } }`,
+		"blank allowFrom entry":           `{ channels: { discord: { allowFrom: ["  "], dm: { groupEnabled: true } } } }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := decodeSettings([]byte(body), lookup); err == nil {
+				t.Fatal("invalid policy accepted")
+			}
+		})
+	}
+	for name, body := range map[string]string{
+		"open with wildcard":         `{ channels: { discord: { dmPolicy: "open", allowFrom: ["*"] } } }`,
+		"trusted group DM":           `{ channels: { discord: { dmPolicy: "disabled", allowFrom: ["123456789012345678"], dm: { groupEnabled: true } } } }`,
+		"disabled personal DMs":      `{ channels: { discord: { dm: { enabled: false } } } }`,
+		"visibility all":             `{ channels: { discord: { contextVisibility: "all" } } }`,
+		"visibility allowlist":       `{ channels: { discord: { contextVisibility: "allowlist" } } }`,
+		"visibility allowlist_quote": `{ channels: { discord: { contextVisibility: "allowlist_quote" } } }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := decodeSettings([]byte(body), lookup); err != nil {
+				t.Fatalf("valid policy rejected: %v", err)
+			}
+		})
 	}
 }
 

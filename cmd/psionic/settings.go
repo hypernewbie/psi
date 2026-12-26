@@ -164,30 +164,31 @@ type channelsSettings struct {
 }
 
 type discordSettings struct {
-	Enabled        *bool                       `json:"enabled"`
-	Token          *secretRef                  `json:"token"`
-	DMPolicy       string                      `json:"dmPolicy"`
-	AllowFrom      stringList                  `json:"allowFrom"`
-	DM             *dmSettings                 `json:"dm"`
-	GroupPolicy    string                      `json:"groupPolicy"`
-	Guilds         map[string]*guildSettings   `json:"guilds"`
-	HistoryLimit   *int                        `json:"historyLimit"`
-	DMHistoryLimit *int                        `json:"dmHistoryLimit"`
-	TextChunkLimit *int                        `json:"textChunkLimit"`
-	MaxLines       *int                        `json:"maxLinesPerMessage"`
-	ReplyToMode    string                      `json:"replyToMode"`
-	SuppressEmbeds *bool                       `json:"suppressEmbeds"`
-	Accounts       map[string]*discordSettings `json:"accounts"`
-	DefaultAccount string                      `json:"defaultAccount"`
-	InboundWorker  *inboundWorker              `json:"inboundWorker"`
+	Enabled           *bool                       `json:"enabled"`
+	Token             *secretRef                  `json:"token"`
+	DMPolicy          string                      `json:"dmPolicy"`
+	AllowFrom         stringList                  `json:"allowFrom"`
+	DM                *dmSettings                 `json:"dm"`
+	ContextVisibility string                      `json:"contextVisibility"`
+	GroupPolicy       string                      `json:"groupPolicy"`
+	Guilds            map[string]*guildSettings   `json:"guilds"`
+	HistoryLimit      *int                        `json:"historyLimit"`
+	DMHistoryLimit    *int                        `json:"dmHistoryLimit"`
+	TextChunkLimit    *int                        `json:"textChunkLimit"`
+	MaxLines          *int                        `json:"maxLinesPerMessage"`
+	ReplyToMode       string                      `json:"replyToMode"`
+	SuppressEmbeds    *bool                       `json:"suppressEmbeds"`
+	Accounts          map[string]*discordSettings `json:"accounts"`
+	DefaultAccount    string                      `json:"defaultAccount"`
+	InboundWorker     *inboundWorker              `json:"inboundWorker"`
 }
 
 type inboundWorker struct {
 	RunTimeoutMs *int64 `json:"runTimeoutMs"`
 }
 
-// dmSettings is the direct-message subgroup. Only the group-DM switches are
-// projected; group DMs are disabled unless groupEnabled is set.
+// dmSettings separates 1:1 personal DMs from shared group DMs. Enabled is
+// the 1:1 DM switch; groupEnabled and groupChannels gate group DMs.
 type dmSettings struct {
 	Enabled       *bool      `json:"enabled"`
 	GroupEnabled  *bool      `json:"groupEnabled"`
@@ -615,6 +616,12 @@ func (s *fileSettings) validate(lookupEnv func(string) (string, bool)) error {
 	if discord.DMPolicy != "" && discord.DMPolicy != "allowlist" && discord.DMPolicy != "open" && discord.DMPolicy != "disabled" && discord.DMPolicy != dmPolicyPairing {
 		return fmt.Errorf("settings: channels.discord.dmPolicy is not supported; use allowlist, pairing, open, or disabled")
 	}
+	if containsID(discord.AllowFrom, "*") && discord.DMPolicy != "open" {
+		return fmt.Errorf("settings: channels.discord.allowFrom wildcard requires dmPolicy open")
+	}
+	if hasEmptyID(discord.AllowFrom) {
+		return fmt.Errorf("settings: channels.discord.allowFrom must not contain an empty ID")
+	}
 	switch discord.DMPolicy {
 	case "open":
 		if !containsID(discord.AllowFrom, "*") {
@@ -624,6 +631,14 @@ func (s *fileSettings) validate(lookupEnv func(string) (string, bool)) error {
 		if len(discord.AllowFrom) == 0 {
 			return fmt.Errorf("settings: dmPolicy allowlist requires at least one sender ID")
 		}
+	}
+	if discord.DM != nil && discord.DM.GroupEnabled != nil && *discord.DM.GroupEnabled && len(discord.AllowFrom) == 0 {
+		return fmt.Errorf("settings: channels.discord.dm.groupEnabled requires at least one trusted allowFrom entry")
+	}
+	switch discord.ContextVisibility {
+	case "", contextVisibilityAll, contextVisibilityAllowlist, contextVisibilityAllowlistQuote:
+	default:
+		return fmt.Errorf("settings: channels.discord.contextVisibility is not supported")
 	}
 	if discord.Token != nil {
 		if err := s.validateSecretTokenReference(lookupEnv); err != nil {
@@ -679,7 +694,7 @@ func (s *fileSettings) validate(lookupEnv func(string) (string, bool)) error {
 			}
 		}
 	}
-	if s.Commands != nil && containsID(s.Commands.OwnerAllowFrom, "*") {
+	if s.Commands != nil && (containsID(s.Commands.OwnerAllowFrom, "*") || hasEmptyID(s.Commands.OwnerAllowFrom)) {
 		return fmt.Errorf("settings: commands.ownerAllowFrom must name explicit owners")
 	}
 	if s.Session != nil {
@@ -688,7 +703,8 @@ func (s *fileSettings) validate(lookupEnv func(string) (string, bool)) error {
 		default:
 			return fmt.Errorf("settings: session.dmScope is not supported")
 		}
-		if s.Session.DMScope == "main" && discord.DMPolicy != "disabled" {
+		dmEnabled := discord.DM == nil || discord.DM.Enabled == nil || *discord.DM.Enabled
+		if s.Session.DMScope == "main" && dmEnabled && discord.DMPolicy != "disabled" {
 			if len(discord.AllowFrom) != 1 || normalizeUserID(discord.AllowFrom[0]) == "*" {
 				return fmt.Errorf("settings: session.dmScope main needs exactly one direct-message peer")
 			}

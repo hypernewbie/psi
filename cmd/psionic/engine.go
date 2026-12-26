@@ -31,10 +31,12 @@ const (
 )
 
 type historyMessage struct {
-	ID       string
-	Author   string
-	AuthorID string
-	Text     string
+	ID        string
+	Author    string
+	AuthorID  string
+	IsBot     bool
+	IsWebhook bool
+	Text      string
 }
 
 // inboundAttachment is one bounded attachment reference from an admitted
@@ -520,7 +522,11 @@ func (c *conversation) buildTurnConfig(msg inboundMessage) (agent.Config, *activ
 	if !effectiveTools.allows("skill") {
 		availableSkills = nil
 	}
-	toolsForTurn, err := buildTools(c.rt.agent.Workspace, includeMemory, replyMode == "message_tool", effectiveTools, availableSkills, active, c.rt.transport, execConfigFor(c.rt.settings, includeMemory))
+	var io conversationIO
+	if c.rt.transport != nil {
+		io = routeConversationIO{rt: c.rt, msg: msg, next: c.rt.transport}
+	}
+	toolsForTurn, err := buildTools(c.rt.agent.Workspace, includeMemory, replyMode == "message_tool", effectiveTools, availableSkills, active, io, execConfigFor(c.rt.settings, includeMemory))
 	if err != nil {
 		return agent.Config{}, nil, err
 	}
@@ -580,13 +586,7 @@ func (c *conversation) handle(turn sourceTurn) {
 		}
 	}
 	turn.history = c.rt.turnHistory(c.ctx, turn)
-	if msg.ReferenceID != "" && msg.ReferenceID != msg.MessageID {
-		if reader, ok := c.rt.transport.(referenceReader); ok {
-			if referenced, err := reader.message(c.ctx, msg.ChannelID, msg.ReferenceID); err == nil {
-				turn.reference = &referenced
-			}
-		}
-	}
+	turn.reference = c.rt.turnReference(c.ctx, msg)
 	cfg, active, err := c.buildTurnConfig(msg)
 	if err != nil {
 		c.rt.logger.Printf("conversation %s: unavailable (%T)", shortKey(c.key), err)

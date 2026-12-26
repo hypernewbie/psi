@@ -76,8 +76,8 @@ access.
 | --- | --- |
 | Agent | `agents.defaults` and one `agents.entries` profile: workspace, identity, and `tools` filters. |
 | Model | Psi's `settings.json` selects the model; Psi's catalogue and credentials configure its provider. Model settings in the input file are ignored. |
-| Discord | `channels.discord`: token, DM policy, allow lists, group policy, guild and channel entries, sender and role lists, mention overrides, history limit, text chunk limit, line limit, reply mode, embed suppression, inbound run timeout. |
-| Discord group DMs | `channels.discord.dm.groupEnabled` and `channels.discord.dm.groupChannels`, both opt-in. |
+| Discord | `channels.discord`: token, `dmPolicy`, `allowFrom`, `dm.enabled`, group policy, `contextVisibility`, guild and channel entries, sender and role lists, mention overrides, history limit, text chunk limit, line limit, reply mode, embed suppression, inbound run timeout. |
+| Discord group DMs | `channels.discord.dm.groupEnabled` and `channels.discord.dm.groupChannels`, both opt-in; `allowFrom` is the shared trusted-user list. |
 | Replies | `messages.visibleReplies` and `messages.groupChat.visibleReplies`, including the older boolean form. |
 | Sessions | `session.dmScope`, `session.reset`, `session.resetByType`, and `session.resetByChannel` for Discord. |
 | Commands | `commands.ownerAllowFrom` for owner-only controls. |
@@ -108,16 +108,23 @@ settings file and uses a database only when exactly one private SQLite file
 contains the secret-store table. Reads are read-only. Missing, ambiguous, or
 unavailable databases and missing values block startup.
 
-`channels.discord.dmPolicy: "pairing"` keeps static `allowFrom` entries
-working, but Psionic does not implement the pairing workflow. Unknown senders
-stay denied. An `open` policy requires `allowFrom: ["*"]`, matching the
-existing schema.
-When `commands.ownerAllowFrom` is absent, the first entry in
-`channels.discord.allowFrom` becomes the sole owner, so an existing
-allowlist keeps working without a second list to maintain. A wildcard entry
-never bootstraps an owner. An explicit `commands.ownerAllowFrom` always wins.
+`channels.discord.dmPolicy` applies to 1:1 direct messages. `pairing` keeps
+static `allowFrom` entries working, but Psionic does not implement the pairing
+workflow; unknown senders stay denied. `allowlist` requires at least one
+`allowFrom` entry. `open` requires a `"*"` entry in `allowFrom`. `disabled`
+denies 1:1 direct messages. A wildcard `allowFrom: ["*"]` is accepted only with
+`dmPolicy: "open"`; startup rejects it under any other policy. An empty ID
+entry in `allowFrom` or `commands.ownerAllowFrom` is rejected.
+`channels.discord.dm.enabled: false` disables 1:1 direct messages without
+affecting group direct messages. Group direct messages have their own
+`dm.groupEnabled` and `dm.groupChannels` switches and share `allowFrom` as the
+trusted-user list.
+`commands.ownerAllowFrom` is the only owner source. `allowFrom` never
+bootstraps an owner. Without `commands.ownerAllowFrom`, owner commands,
+private memory, and the exec tool are unavailable; `--check` reports this.
 Multiple Discord accounts and `$include` are not supported. A
-`session.dmScope` of `"main"` is accepted only when the single allowed
+`session.dmScope` of `"main"` is accepted only when 1:1 direct messages are
+disabled (`dmPolicy: "disabled"` or `dm.enabled: false`), or the single allowed
 direct-message peer is also listed in `commands.ownerAllowFrom`; otherwise
 Psionic requires peer isolation.
 `discordConfig` names a file whose `channels.discord` block supplies the
@@ -139,7 +146,8 @@ invite must include the `applications.commands` scope for native commands.
 
 - One bot. Direct messages, guild text channels, and existing threads. Edits
   are not processed. Group direct messages are off by default and handled as
-  shared rooms when `channels.discord.dm.groupEnabled` is true.
+  shared rooms when `channels.discord.dm.groupEnabled` is true; `dm.enabled`
+  and `dmPolicy` apply only to 1:1 direct messages.
 - While a turn runs, the bot shows Discord's typing indicator in that channel.
   The indicator is renewed every four seconds, stops when the reply is
   delivered, and gives up after three failed requests or fifteen minutes.
@@ -160,29 +168,45 @@ invite must include the `applications.commands` scope for native commands.
   limits leave room; otherwise the original fence text is kept. Link and role
   pings are suppressed.
 - History is read on demand in 100-message pages, up to the configured limit
-  (capped at 250 messages).
+  (capped at 250 messages). By default (`contextVisibility: "allowlist"`),
+  turn history and referenced-message context include only authors allowed by
+  the route's sender policy. `allowlist_quote` also keeps an explicitly quoted
+  message; `all` keeps the existing raw history (turn history still omits the
+  bot's own echo). If an author needs a role to qualify, Psionic checks
+  current guild membership with Discord. If that lookup fails, Psionic omits
+  the author's messages. If the history read fails, the turn continues without
+  that history.
 - `message(action="read")` reads only the current conversation, with either a
-  bounded recent window or one checked message ID.
+  bounded recent window or one checked message ID, and applies the same
+  history filter (`allowlist_quote` reads with the allowlist rule; `all` keeps
+  the existing unfiltered read).
 - `message(action="send")` is available only when `visibleReplies` is
   `message_tool`; the final assistant text stays private in that mode.
 - Commands: `/new`, `/reset`, `/stop`, `/status`, `/model`, `/compact`. They
   are registered as global Discord application commands at startup and also
   accepted as ordinary messages. They require an owner ID from
-  `commands.ownerAllowFrom`, or the bootstrapped owner when that list is
-  absent. Set `commands.native` to `false` to skip registration.
+  `commands.ownerAllowFrom`; without an explicit owner they are unavailable.
+  Set `commands.native` to `false` to skip registration. If Psionic cannot
+  verify the destination, it ignores the event rather than applying a fallback
+  rule. Policy-denied messages and interactions receive no reply. An admitted
+  non-owner slash command receives only the fixed ephemeral reply `Not authorized.`
 
 ## Group direct messages
 
 Group direct messages are disabled unless `channels.discord.dm.groupEnabled`
-is `true`. `channels.discord.dm.groupChannels` optionally limits them to
-listed channel IDs; an empty list allows every group direct message.
+is `true`, and enabling them requires at least one `allowFrom` entry.
+`channels.discord.dm.groupChannels` optionally limits them to listed channel
+IDs; an empty list allows every enabled group direct message. `dmPolicy` and
+`dm.enabled` do not control group direct messages.
 
 Each group direct message is a shared room: it gets its own conversation,
 queue, and transcript, separate from the private conversations of its
-participants, and it never loads `USER.md` or `MEMORY.md`. Every sender in the
-room still passes the ordinary direct-message policy, so enabling group
-direct messages does not admit anyone who could not write to the bot directly.
-Mention gating does not apply inside a group direct message.
+participants, and it never loads `USER.md` or `MEMORY.md`. Psionic refreshes
+the group channel's recipients when it checks admission. The sender and every
+recipient other than the connected bot must appear in the shared
+`channels.discord.allowFrom` trusted-user list (or match the wildcard when
+`dmPolicy` is `open`). If the recipient list is empty or unavailable, Psionic
+ignores the event. Mention gating does not apply inside a group direct message.
 
 ## Commands
 
@@ -222,8 +246,12 @@ the route permits `skill`. The tool loads one skill's instructions on demand.
 Skill instructions do not grant permissions.
 
 Quoted history, message text, and attachment contents are untrusted data in
-the prompt. The prompt says so, and the attachment delimiter keeps a file's
-content separate from the conversation.
+the prompt. Turn history and referenced-message context follow
+`channels.discord.contextVisibility`; `allowlist_quote` keeps an explicitly
+quoted message even when its author is not allowed. The prompt states the
+untrusted-data rule and that omitted messages may exist outside the visible
+context. The attachment delimiter keeps a file's content separate from the
+conversation.
 
 ## Tools
 
@@ -313,10 +341,15 @@ from a shared directory.
 ## Security
 
 The security boundary is who can talk to the bot, not the model's tool list.
-Only allowlisted people reach an agent run. Owner-only controls and private
-memory require an owner, from `commands.ownerAllowFrom` or the bootstrapped
-first allowlist entry. Do not publish a bot token in a workspace file or a
-settings example. Token settings and JSON-backed sources
+Only people admitted by the route policy reach an agent run. At group DM
+admission, every recipient other than the connected bot must match the
+shared `channels.discord.allowFrom` list. Owner-only controls, private memory, and
+the exec tool require an owner from `commands.ownerAllowFrom`; `allowFrom`
+never grants ownership. History and quoted context follow
+`channels.discord.contextVisibility`. By default, unauthorized authors do not
+enter prompts; `allowlist_quote` also keeps an explicitly quoted message.
+Do not publish a bot token in a workspace file or a settings example. Token
+settings and JSON-backed sources
 pass through immutable Go strings; decoders, the runtime, Discord's SDK, and the
 HTTP stack can create copies that cannot be reliably wiped. Exec-provider
 arguments and environment values also pass into a child process and OS-owned

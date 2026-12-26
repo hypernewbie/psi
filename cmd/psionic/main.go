@@ -88,8 +88,11 @@ func parseFlags(args []string, stdout, stderr io.Writer) (options, bool, error) 
 		fmt.Fprintln(stderr, "Discord token sources: literal, environment, private file, exec, or store.")
 		fmt.Fprintln(stderr, "DISCORD_BOT_TOKEN is used only when channels.discord.token is absent.")
 		fmt.Fprintln(stderr, "Store uses --secret-store-db, PSIONIC_SECRET_STORE_DB, or a unique private sibling database.")
-		fmt.Fprintln(stderr, "Owner commands: /new, /reset, /stop, /status, /model, /compact.")
-		fmt.Fprintln(stderr, "Group direct messages are off unless channels.discord.dm.groupEnabled is true.")
+		fmt.Fprintln(stderr, "Owner commands: /new, /reset, /stop, /status, /model, /compact; they require commands.ownerAllowFrom.")
+		fmt.Fprintln(stderr, "Personal direct messages are off when channels.discord.dm.enabled is false; dmPolicy and allowFrom apply to 1:1 DMs.")
+		fmt.Fprintln(stderr, "Group direct messages are off unless channels.discord.dm.groupEnabled is true. All recipients except this bot must match allowFrom.")
+		fmt.Fprintln(stderr, "Context visibility defaults to allowlist; channels.discord.contextVisibility selects all, allowlist, or allowlist_quote.")
+		fmt.Fprintln(stderr, "Unverified destinations are ignored. Roles that Discord cannot verify do not grant history access.")
 		fmt.Fprintln(stderr, "The exec tool is off unless tools.exec.enabled is true and it runs only in owner direct messages.")
 		fmt.Fprintln(stderr, "Attachments are downloaded to memory from Discord's CDN only, with per-kind size caps.")
 		flags.PrintDefaults()
@@ -350,19 +353,19 @@ func printCheck(w io.Writer, l *loaded) error {
 	policy := newAccessPolicy(l.settings)
 	fmt.Fprintf(w, "discord: dm=%s group=%s guilds=%d\n", policy.dmPolicy, policy.groupPolicy, len(discord.Guilds))
 	fmt.Fprintf(w, "replies: %s\n", l.visibleReplies())
+	fmt.Fprintf(w, "context visibility: %s\n", policy.contextVisibility)
 	if len(policy.ownerAllowFrom) == 0 {
 		fmt.Fprintln(w, "private memory: unavailable (no owner is configured)")
 	} else {
 		fmt.Fprintln(w, "private memory: owner direct messages only")
 	}
-	if policy.dmPolicy == dmPolicyPairing {
+	if !policy.dmEnabled {
+		fmt.Fprintln(w, "direct messages: disabled")
+	} else if policy.dmPolicy == dmPolicyPairing {
 		fmt.Fprintln(w, "direct messages: static allowlist only (pairing workflow is not supported)")
 	}
-	switch {
-	case len(policy.ownerAllowFrom) == 0:
+	if len(policy.ownerAllowFrom) == 0 {
 		fmt.Fprintln(w, "owner commands: unavailable (no owner is configured)")
-	case policy.ownerBootstrapped:
-		fmt.Fprintln(w, "owner commands: first direct-message allowlist entry (no owner is configured)")
 	}
 	if l.agent.Tools.Profile != "" || len(l.agent.Tools.Allow) > 0 || len(l.agent.Tools.AlsoAllow) > 0 {
 		fmt.Fprintln(w, "tool filters: profile, allow, alsoAllow, and deny applied")
@@ -370,16 +373,19 @@ func printCheck(w io.Writer, l *loaded) error {
 	if len(l.agent.Tools.Deny) > 0 {
 		fmt.Fprintf(w, "denied tools: %d configured\n", len(l.agent.Tools.Deny))
 	}
-	if discord != nil && discord.DM != nil && discord.DM.GroupEnabled != nil && *discord.DM.GroupEnabled {
-		fmt.Fprintln(w, "group direct messages: enabled (each sender still needs the direct-message policy)")
+	if policy.dmGroupEnabled {
+		fmt.Fprintln(w, "group direct messages: enabled (all current members must be allowed by the shared allowFrom list)")
 	} else {
 		fmt.Fprintln(w, "group direct messages: disabled")
 	}
-	if l.settings.Tools != nil && l.settings.Tools.Exec != nil && l.settings.Tools.Exec.enabled() {
+	switch {
+	case l.settings.Tools == nil || l.settings.Tools.Exec == nil || !l.settings.Tools.Exec.enabled():
+		fmt.Fprintln(w, "exec tool: disabled")
+	case len(policy.ownerAllowFrom) == 0:
+		fmt.Fprintln(w, "exec tool: unavailable (no owner is configured)")
+	default:
 		limits := resolveExecLimits(l.settings.Tools.Exec)
 		fmt.Fprintf(w, "exec tool: owner direct messages only, timeout %s, output cap %d bytes\n", limits.timeout, limits.maxOutput)
-	} else {
-		fmt.Fprintln(w, "exec tool: disabled")
 	}
 	fmt.Fprintln(w, "attachments: memory only, Discord CDN only")
 	presence := &presenceSettings{}

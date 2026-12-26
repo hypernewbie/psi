@@ -58,6 +58,47 @@ func TestMessageToolReadAndSend(t *testing.T) {
 	}
 }
 
+func TestMessageToolReadAppliesRouteContextVisibility(t *testing.T) {
+	const trusted, outsider = "123456789012345678", "888888888888888888"
+	workspace := writeWorkspace(t, map[string]string{"AGENTS.md": "rules"})
+	outsideMessage := historyMessage{ID: "2", Author: "Stranger", AuthorID: outsider, Text: "outsider text"}
+	tr := &recordingTransport{reference: &outsideMessage, history: []historyMessage{
+		{ID: "1", Author: "Aster", AuthorID: trusted, Text: "trusted hello"}, outsideMessage,
+	}}
+	for _, tc := range []struct {
+		visibility  string
+		wantOutside bool
+	}{
+		{visibility: contextVisibilityAllowlist},
+		{visibility: contextVisibilityAllowlistQuote},
+		{visibility: contextVisibilityAll, wantOutside: true},
+	} {
+		t.Run(tc.visibility, func(t *testing.T) {
+			rt := testRuntime(t, workspace, nil, tr, &fakeFactory{}, trusted)
+			rt.settings.Channels.Discord.ContextVisibility = tc.visibility
+			rt.policy = newAccessPolicy(rt.settings)
+			chat := &conversation{rt: rt, clients: &providerSet{model: testModelMeta()}}
+			cfg, _, err := chat.buildTurnConfig(inboundMessage{IsDM: true, AuthorID: trusted, ChannelID: "323456789012345678"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := cfg.InternalTools["message"]
+			if read == nil {
+				t.Fatal("turn did not register the message tool")
+			}
+			window := read(context.Background(), tools.Invocation{Arguments: map[string]any{"action": "read"}})
+			if window.IsError || !strings.Contains(window.Content[0].Text, "trusted hello") ||
+				strings.Contains(window.Content[0].Text, outsideMessage.Text) != tc.wantOutside {
+				t.Fatalf("unexpected history window: %+v", window)
+			}
+			single := read(context.Background(), tools.Invocation{Arguments: map[string]any{"action": "read", "messageId": outsideMessage.ID}})
+			if single.IsError == tc.wantOutside || strings.Contains(single.Content[0].Text, outsideMessage.Text) != tc.wantOutside {
+				t.Fatalf("unexpected single history result: %+v", single)
+			}
+		})
+	}
+}
+
 func TestMessageToolSendDisabledInAutomaticMode(t *testing.T) {
 	dir := writeWorkspace(t, nil)
 	turn := &activeTurn{channelID: "423456789012345678"}
