@@ -20,24 +20,23 @@ import (
 )
 
 type oauthRefreshFixture struct {
-	t              *testing.T
-	server         *httptest.Server
-	resource       string
-	origin         string
-	profile        string
-	configPath     string
-	authPath       string
-	registrations  atomic.Int32
-	authorizations atomic.Int32
-	exchanges      atomic.Int32
-	refreshes      atomic.Int32
-	revocations    atomic.Int32
-	validAccess    atomic.Value
-	invalidGrant   atomic.Bool
-	refreshAccess  atomic.Int32
-	refreshStatus  atomic.Int32
-	shortExpiry    atomic.Bool
-	revokeStatus   atomic.Int32
+	t                  *testing.T
+	server             *httptest.Server
+	resource           string
+	origin             string
+	profile            string
+	configPath         string
+	authPath           string
+	registrations      atomic.Int32
+	authorizations     atomic.Int32
+	exchanges          atomic.Int32
+	refreshes          atomic.Int32
+	revocations        atomic.Int32
+	validAccess        atomic.Value
+	invalidGrantStatus atomic.Int32
+	refreshAccess      atomic.Int32
+	shortExpiry        atomic.Bool
+	revokeStatus       atomic.Int32
 }
 
 func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
@@ -94,13 +93,9 @@ func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
 		}
 		if r.Form.Get("grant_type") == "refresh_token" {
 			f.refreshes.Add(1)
-			if status := int(f.refreshStatus.Load()); status != 0 {
-				http.Error(w, "refresh failure", status)
-				return
-			}
-			if f.invalidGrant.Load() {
+			if status := int(f.invalidGrantStatus.Load()); status != 0 {
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadRequest)
+				w.WriteHeader(status)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
 				return
 			}
@@ -279,7 +274,7 @@ func TestOAuthRelistRejectsStaleGrant(t *testing.T) {
 
 func TestOAuthInvalidGrantRequiresLogin(t *testing.T) {
 	f := newOAuthRefreshFixture(t)
-	f.invalidGrant.Store(true)
+	f.invalidGrantStatus.Store(http.StatusBadRequest)
 	f.saveGrant(true)
 	manager := f.manager()
 	manager.Start()
@@ -364,28 +359,48 @@ func TestOAuthLogoutSkipsClientSecretCommand(t *testing.T) {
 	}
 }
 
-func TestOAuthRevocationPrefersBasicWhenBothMethodsAdvertised(t *testing.T) {
-	var requests atomic.Int32
-	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		id, secret, ok := r.BasicAuth()
-		if !ok || id != "fixture-client" || secret != "fixture-secret" {
-			t.Error("expected HTTP Basic client authentication")
-		}
-		if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("token") != "refresh-1" ||
-			r.PostForm.Has("client_id") || r.PostForm.Has("client_secret") {
-			t.Error("expected a revocation POST without form credentials")
-		}
-	}))
-	defer endpoint.Close()
-	grant := oauthGrant{
-		ClientID: "fixture-client", ClientSecret: "fixture-secret", RevocationURL: endpoint.URL,
-		RevocationAuthMethods: []string{"client_secret_post", "client_secret_basic"},
-		Token:                 oauthTokenRecord{RefreshToken: "refresh-1"},
-	}
-	status := revokeOAuthGrant(t.Context(), grant, Server{URL: endpoint.URL}, Options{Input: defaultOAuthTestInput()})
-	if status != LogoutRevocationAccepted || requests.Load() != 1 {
-		t.Fatalf("revocation = %s, requests = %d; want accepted, 1", status, requests.Load())
+func TestOAuthRevocationClientAuthentication(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		methods []string
+		basic   bool
+	}{
+		{name: "metadata omitted", basic: true},
+		{name: "both methods advertised", methods: []string{"client_secret_post", "client_secret_basic"}, basic: true},
+		{name: "only form advertised", methods: []string{"client_secret_post"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("token") != "refresh-1" {
+					t.Error("expected a revocation POST with the refresh token")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				id, secret, ok := r.BasicAuth()
+				if tc.basic {
+					if !ok || id != "fixture-client" || secret != "fixture-secret" || r.PostForm.Has("client_id") || r.PostForm.Has("client_secret") {
+						t.Error("expected client credentials only in the Basic header")
+						w.WriteHeader(http.StatusUnauthorized)
+					}
+				} else if r.Header.Get("Authorization") != "" || r.PostForm.Get("client_id") != "fixture-client" || r.PostForm.Get("client_secret") != "fixture-secret" {
+					t.Error("expected client credentials only in the form")
+					w.WriteHeader(http.StatusUnauthorized)
+				}
+			}))
+			t.Cleanup(endpoint.Close)
+			grant := oauthGrant{
+				ClientID: "fixture-client", ClientSecret: "fixture-secret", RevocationURL: endpoint.URL,
+				RevocationAuthMethods: tc.methods,
+				AuthStyle:             oauth2.AuthStyleInParams, // The token endpoint uses a different policy.
+				Token:                 oauthTokenRecord{RefreshToken: "refresh-1"},
+			}
+			status := revokeOAuthGrant(t.Context(), grant, Server{URL: endpoint.URL}, Options{Input: defaultOAuthTestInput()})
+			if status != LogoutRevocationAccepted || requests.Load() != 1 {
+				t.Fatalf("revocation = %s, requests = %d; want accepted, 1", status, requests.Load())
+			}
+		})
 	}
 }
 
@@ -606,7 +621,9 @@ func TestOAuthRefreshServerFailureKeepsGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.refreshStatus.Store(http.StatusServiceUnavailable)
+	// A transient upstream response is not an authoritative grant rejection,
+	// even if it contains a token endpoint error code.
+	f.invalidGrantStatus.Store(http.StatusServiceUnavailable)
 	manager := f.manager()
 	server := Server{Name: "demo", Transport: TransportHTTP, URL: f.resource, OAuth: &OAuthConfig{RedirectHost: "127.0.0.1"}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -615,7 +632,7 @@ func TestOAuthRefreshServerFailureKeepsGrant(t *testing.T) {
 	if _, err := source.token(ctx); ErrorClass(err) != "server" {
 		t.Fatalf("503 refresh returned %v, want server error", err)
 	}
-	f.refreshStatus.Store(0)
+	f.invalidGrantStatus.Store(0)
 	f.shortExpiry.Store(true)
 	if _, err := source.token(ctx); ErrorClass(err) != "oauth" {
 		t.Fatal("refresh accepted an already unusable bearer token")

@@ -158,6 +158,49 @@ func TestOAuthRefreshRequestDeadlineIncludesResponseBody(t *testing.T) {
 	})
 }
 
+func TestOAuthRevocationDoesNotWaitForResponseBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const origin = "http://127.0.0.1"
+		client, peer := net.Pipe()
+		defer client.Close()
+		finished := make(chan struct{})
+		defer close(finished)
+		go func() {
+			defer peer.Close()
+			req, err := http.ReadRequest(bufio.NewReader(peer))
+			if err != nil {
+				t.Error("fixture could not read revocation request")
+				return
+			}
+			_, err = io.Copy(io.Discard, req.Body)
+			req.Body.Close()
+			if err != nil {
+				t.Error("fixture could not drain revocation request")
+				return
+			}
+			// The status is conclusive, but the advertised body never arrives.
+			if _, err := io.WriteString(peer, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n"); err != nil {
+				t.Error("fixture could not send revocation status")
+				return
+			}
+			<-finished
+		}()
+		opts := Options{
+			Input: defaultOAuthTestInput(),
+			dial:  func(context.Context, string, string) (net.Conn, error) { return client, nil },
+		}
+		grant := oauthGrant{
+			RevocationURL: origin + "/revoke", ClientID: "fixture-client",
+			Token: oauthTokenRecord{RefreshToken: "fixture-refresh-token"},
+		}
+		started := time.Now()
+		status := revokeOAuthGrant(t.Context(), grant, Server{URL: origin + "/mcp"}, opts)
+		if status != LogoutRevocationAccepted || time.Since(started) != 0 {
+			t.Fatalf("revocation did not return on headers: status=%q, synthetic wait=%v", status, time.Since(started))
+		}
+	})
+}
+
 func TestOAuthCLIManagerShutdownStopsWaitingForWorker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		manager := NewManager(Options{})

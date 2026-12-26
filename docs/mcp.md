@@ -171,9 +171,10 @@ Sign in again if the secret changes, the grant is missing or rejected, or
 the access token expires without a refresh token. When a request needs an
 access token within about 10 seconds of expiry or already expired, Psi
 refreshes it if a refresh token is available. Psi saves the new grant before
-using it and does not refresh while idle or during session cleanup. A grant from an earlier version may lack a refresh
-token. If a new token expires before Psi saves it during sign-in, sign-in
-fails and the previous grant stays on disk.
+using it and does not refresh while idle or during session cleanup. A grant
+from an earlier version may lack a refresh token. A transient refresh
+failure does not require sign-in again. If a new token expires before Psi
+saves it during sign-in, sign-in fails and the previous grant stays on disk.
 
 Startup, health checks, and model calls do not start consent. A tool call
 or catalog refresh that receives a plain HTTP 403 reports a permission
@@ -183,12 +184,16 @@ calls.
 `psi mcp logout <name>` and `/mcp logout <name>` remove the matching local
 grant, even when the server is disabled. If the saved grant includes a
 validated revocation endpoint and Psi can supply the required client
-credentials, Psi makes one bounded revocation request. Logout does not run
-secret commands. A remote failure does not undo local removal. An accepted
-request does not prove that the remote session ended. Use provider account
-controls when revocation is unavailable. Logout cannot undo requests
-already in flight. Log out before changing or removing an OAuth entry, or
-restore the matching user entry to remove its grant later.
+credentials, Psi makes one bounded revocation request. A client with a
+secret uses HTTP Basic if the server advertises it or does not list any
+methods. Otherwise Psi sends credentials in the form only if the server
+supports that method. Psi checks the HTTP status without waiting for a
+response body. Logout does not run secret commands. A remote failure does
+not undo local removal. An accepted request does not prove that the remote
+session ended. Use provider account controls when revocation is unavailable.
+Logout cannot undo requests already in flight. Log out before changing or
+removing an OAuth entry, or restore the matching user entry to remove its
+grant later.
 
 ## Interpolate secrets
 

@@ -602,13 +602,12 @@ func revokeOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opts
 	}
 	if secret != "" {
 		methods := grant.RevocationAuthMethods
-		useParams := containsString(methods, "client_secret_post") || len(methods) == 0 && grant.AuthStyle == oauth2.AuthStyleInParams
-		useBasic := containsString(methods, "client_secret_basic") || len(methods) == 0 && grant.AuthStyle == oauth2.AuthStyleInHeader
 		switch {
-		case useBasic:
-			// Prefer Basic to keep the secret out of the form when both are supported.
+		case len(methods) == 0 || containsString(methods, "client_secret_basic"):
+			// RFC 8414 §2 defaults revocation to Basic independently of
+			// the token endpoint. Prefer Basic when both are supported.
 			request.SetBasicAuth(url.QueryEscape(grant.ClientID), url.QueryEscape(secret))
-		case useParams:
+		case containsString(methods, "client_secret_post"):
 			form.Set("client_id", grant.ClientID)
 			form.Set("client_secret", secret)
 		default:
@@ -625,8 +624,8 @@ func revokeOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opts
 	if err != nil {
 		return LogoutRevocationFailed
 	}
+	// RFC 7009 §2.2 defines the result by status alone. Do not wait for a body.
 	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	if response.StatusCode == http.StatusOK {
 		return LogoutRevocationAccepted
 	}
@@ -832,9 +831,6 @@ func classifyOAuthRefreshError(ctx context.Context, err error) error {
 	}
 	var retrieveErr *oauth2.RetrieveError
 	if errors.As(err, &retrieveErr) {
-		if retrieveErr.ErrorCode == "invalid_grant" {
-			return configErr("login-required", "MCP OAuth refresh was rejected; sign in again")
-		}
 		if retrieveErr.Response != nil {
 			switch {
 			case retrieveErr.Response.StatusCode == http.StatusTooManyRequests:
@@ -842,6 +838,10 @@ func classifyOAuthRefreshError(ctx context.Context, err error) error {
 			case retrieveErr.Response.StatusCode >= 500:
 				return configErr("server", "MCP OAuth refresh failed at the authorization server")
 			}
+		}
+		// A temporary HTTP failure does not establish that the grant is invalid.
+		if retrieveErr.ErrorCode == "invalid_grant" {
+			return configErr("login-required", "MCP OAuth refresh was rejected; sign in again")
 		}
 		return configErr("oauth", "MCP OAuth refresh was rejected")
 	}
