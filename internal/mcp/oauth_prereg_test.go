@@ -31,7 +31,6 @@ func defaultOAuthTestInput() Input {
 
 type oauthPreregFixture struct {
 	t          *testing.T
-	server     *httptest.Server
 	origin     string
 	resource   string
 	profile    string
@@ -53,18 +52,20 @@ func newOAuthPreregFixture(t *testing.T, stateless bool, authMethods ...string) 
 	f := &oauthPreregFixture{t: t}
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "oauth-prereg-fixture", Version: "1"}, nil)
 	mcpServer.AddTool(&sdk.Tool{Name: "test-tool", Description: "OAuth prereg fixture", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "preregistered"}}}, nil
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "test"}}}, nil
 	})
 	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpServer }, &sdk.StreamableHTTPOptions{Stateless: stateless})
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+	resourceMetadata := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"resource": f.resource, "authorization_servers": []string{f.origin},
 			"scopes_supported": []string{"read", "write"},
 		})
-	})
+	}
+	mux.HandleFunc("/.well-known/oauth-protected-resource", resourceMetadata)
+	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", resourceMetadata)
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -144,10 +145,11 @@ func newOAuthPreregFixture(t *testing.T, stateless bool, authMethods ...string) 
 		}
 		handler.ServeHTTP(w, r)
 	})
-	f.server = httptest.NewServer(mux)
-	t.Cleanup(f.server.Close)
-	f.origin = f.server.URL
-	f.resource = f.server.URL + "/mcp"
+	server := httptest.NewUnstartedServer(mux)
+	f.origin = "http://" + server.Listener.Addr().String()
+	f.resource = f.origin + "/mcp"
+	server.Start()
+	t.Cleanup(server.Close)
 	f.profile = t.TempDir()
 	if err := os.Chmod(f.profile, 0o700); err != nil {
 		t.Fatal(err)
@@ -225,7 +227,7 @@ func TestOAuthLoginWithoutStandaloneSSE(t *testing.T) {
 		t.Fatal("OAuth login did not publish the tool")
 	}
 	result := manager.Call(t.Context(), tool, tools.Invocation{Name: tool.Name})
-	if result.IsError || len(result.Content) != 1 || result.Content[0].Type != "text" || result.Content[0].Text != "preregistered" {
+	if result.IsError || len(result.Content) != 1 || result.Content[0].Type != "text" || result.Content[0].Text != "test" {
 		t.Fatal("published OAuth tool did not return the fixture result")
 	}
 }
