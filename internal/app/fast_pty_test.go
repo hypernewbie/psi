@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// /fast must reach the wire, not only the footer: the first request after
+// /fast must reach the wire, not only the model name: the first request after
 // the toggle carries service_tier priority, a reply the provider served at
 // the standard tier draws a warning, and /fast off removes the field again.
 func TestActualAppFastCommandReachesTheWire(t *testing.T) {
@@ -41,16 +41,18 @@ func TestActualAppFastCommandReachesTheWire(t *testing.T) {
 			responsesPTYEvent("response.output_item.done", map[string]any{"output_index": 0, "item": map[string]any{
 				"type": "message", "id": "msg_fast", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "PROVIDER_PTY_DONE"}}}})+
 				responsesPTYEvent("response.completed", map[string]any{"response": map[string]any{
-					"id": fmt.Sprintf("resp_fast_%d", turn), "model": "synthetic-model", "status": "completed", "service_tier": servedTier, "output": []any{}}}))
+					"id": fmt.Sprintf("resp_fast_%d", turn), "model": "gpt-synthetic", "status": "completed", "service_tier": servedTier, "output": []any{}}}))
 	}))
 	defer server.Close()
-	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"fast-test","defaultModel":"synthetic-model","defaultThinkingLevel":"off","compaction":{"enabled":false}}`)
-	writeAppFile(t, filepath.Join(agentDir, "models.json"), `{"providers":{"fast-test":{"api":"openai-responses","baseUrl":"`+server.URL+`/v1","models":[{"id":"synthetic-model","contextWindow":65536,"maxTokens":4096,"reasoning":false,"input":["text"]}]}}}`)
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"fast-test","defaultModel":"gpt-synthetic","defaultThinkingLevel":"off","compaction":{"enabled":false}}`)
+	writeAppFile(t, filepath.Join(agentDir, "models.json"), `{"providers":{"fast-test":{"api":"openai-responses","baseUrl":"`+server.URL+`/v1","models":[{"id":"gpt-synthetic","contextWindow":65536,"maxTokens":4096,"reasoning":false,"input":["text"]}]}}}`)
 
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
 	q.prompt()
 	q.write("/fast\r")
 	q.wait("Fast mode on:")
+	// The model name in the footer carries the suffix while Fast mode is on.
+	q.waitScreen("gpt-synthetic fast")
 	q.prompt()
 	q.write("FAST_FIRST_ASK\r")
 	// The warning and the reply settle in either order, so wait for both.
@@ -63,6 +65,9 @@ func TestActualAppFastCommandReachesTheWire(t *testing.T) {
 	q.prompt()
 	q.write("FAST_SECOND_ASK\r")
 	q.wait("PROVIDER_PTY_DONE")
+	if screen := q.screen.Text(); strings.Contains(screen, "gpt-synthetic fast") {
+		t.Fatalf("model name kept the fast suffix after /fast off:\n%s", screen)
+	}
 	q.prompt()
 	q.write("/quit\r")
 	q.finish()

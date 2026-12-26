@@ -31,9 +31,20 @@ func TestFastModeServiceTierOnTheWire(t *testing.T) {
 			t.Fatalf("%s accepted an unknown tier: %v", model.API, err)
 		}
 	}
-	for _, api := range []string{"anthropic-messages", "openai-completions", "google-generative-ai"} {
-		if SupportsServiceTier(ModelMeta{API: api}) {
-			t.Errorf("%s reported a service tier it cannot send", api)
+	for _, model := range []ModelMeta{
+		{ID: "gpt-6.3-astra", API: "anthropic-messages"},
+		{ID: "gpt-6.3-astra", API: "openai-completions"},
+		{ID: "gemini-4-argon", API: "google-generative-ai"},
+		{ID: "qwen3", API: "openai-responses"},
+		{ID: "qwen3", API: "openai-codex-responses"},
+	} {
+		if SupportsServiceTier(model) {
+			t.Errorf("%s on %s reported a service tier it cannot take", model.ID, model.API)
+		}
+	}
+	for _, model := range []ModelMeta{{ID: "gpt-6.3-astra", API: "openai-responses"}, {ID: "GPT-6.3-astra", API: "openai-codex-responses"}} {
+		if !SupportsServiceTier(model) {
+			t.Errorf("%s on %s does not take Fast mode", model.ID, model.API)
 		}
 	}
 }

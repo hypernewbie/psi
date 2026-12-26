@@ -10,8 +10,8 @@ import (
 )
 
 // /fast keeps one session-wide setting in the live configuration: a toggle
-// publishes it for the next request, a model switch keeps it, the footer
-// marker appears only for a model that takes a tier, and off clears it.
+// publishes it for the next request, a model switch keeps it, the model name
+// gains " fast" only for a GPT model that takes the tier, and off clears it.
 func TestFastCommandSetsSessionTierAndPublishesIt(t *testing.T) {
 	gpt := provider.ModelMeta{ID: "gpt-6.3-astra", Provider: "openai", API: "openai-responses", MaxTokens: 1000}
 	claude := provider.ModelMeta{ID: "claude-sonnet-4-6", Provider: "anthropic", API: "anthropic-messages", MaxTokens: 1000}
@@ -32,8 +32,19 @@ func TestFastCommandSetsSessionTierAndPublishesIt(t *testing.T) {
 	if snapshot, _ := r.live.snapshot(); snapshot.ServiceTier != provider.ServiceTierFast {
 		t.Fatalf("running loop would read tier %q", snapshot.ServiceTier)
 	}
-	if footerServiceTierLabel(gpt, r.currentServiceTier()) != "fast" || footerServiceTierLabel(claude, r.currentServiceTier()) != "" {
-		t.Fatal("footer marker must follow the active model's API")
+	if got := r.displayModelName(); got != "gpt-6.3-astra fast" {
+		t.Fatalf("GPT model name = %q, want the fast suffix", got)
+	}
+	other := *r
+	other.cfg = agent.Config{Model: claude}
+	other.ov.Model = claude.ID
+	if got := other.displayModelName(); got != "claude-sonnet-4-6" {
+		t.Fatalf("non-GPT model name = %q, want no fast suffix", got)
+	}
+	other.cfg = agent.Config{Model: provider.ModelMeta{ID: "qwen3", Provider: "local", API: "openai-responses"}}
+	other.ov.Model = "qwen3"
+	if got := other.displayModelName(); got != "qwen3" {
+		t.Fatalf("non-GPT Responses model name = %q, want no fast suffix", got)
 	}
 
 	// A model switch republishes the settings and must keep the tier.
