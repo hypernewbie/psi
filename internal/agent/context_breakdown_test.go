@@ -1220,6 +1220,30 @@ func TestContextBreakdownAggregatedLegacyContentIsLive(t *testing.T) {
 	}
 }
 
+func TestContextBreakdownImportedOmissions(t *testing.T) {
+	// Imported sessions can target declarations and checkpoints even though
+	// AppendContextEdit restricts new edits to conversational messages.
+	var path []*session.Entry
+	for _, raw := range []string{
+		`{"type":"compaction","id":"cp","summary":"previous work"}`,
+		`{"type":"message","id":"sys","message":{"role":"system","content":"instructions"}}`,
+		`{"type":"context_edit","id":"e1","targetId":"cp","replacement":null}`,
+		`{"type":"context_edit","id":"e2","targetId":"sys","replacement":null}`,
+		// An edit record itself contributes no messages to omit.
+		`{"type":"context_edit","id":"e3","targetId":"e1","replacement":null}`,
+	} {
+		entry, err := session.UnmarshalEntry([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path = append(path, entry)
+	}
+	b := ContextBreakdown(&session.ContextSnapshot{Path: path, Projection: session.BuildProjection(path)}, Config{})
+	if b.OmittedByEdit != 2 || b.HiddenCounts.OmittedByEdit != 2 || b.IgnoredEdits != 1 || b.HiddenCounts.StateOther != 3 || len(b.Entries) != 0 {
+		t.Fatalf("omitted=%d hidden=%+v live=%+v", b.OmittedByEdit, b.HiddenEntries, b.Entries)
+	}
+}
+
 func TestContextBreakdownCountsSameContentReplacement(t *testing.T) {
 	store := breakdownStore(t)
 	target := breakdownUser(t, store, "hello")

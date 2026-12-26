@@ -425,9 +425,16 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 	result.ReplacedOriginalTokens = edits.replacedOriginal
 	result.ReplacedCurrentTokens = edits.replacedCurrent
 	result.IgnoredEdits = edits.ignored
-	effectiveWriters := effectiveDeclarationWriters(origins, bySource)
-	result.HiddenEntries, result.HiddenCounts = classifyHiddenEntries(snap, proj, effectiveWriters)
 	result.Entries = state.sortedEntries()
+	// Use the actual request transform, including zero-cost messages, rather
+	// than converting every payload again to guess which entries survived.
+	live := effectiveDeclarationWriters(origins, bySource)
+	for _, entry := range result.Entries {
+		if !entry.Repair {
+			live[entry.EntryID] = true
+		}
+	}
+	result.HiddenEntries, result.HiddenCounts = classifyHiddenEntries(snap, result.CompactionID, live)
 
 	if result.Window > 0 {
 		result.HasWindow = true
@@ -818,12 +825,6 @@ func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, editTot
 	if proj == nil {
 		return records, totals
 	}
-	indexes := map[string]int{}
-	for i, entry := range proj.Entries {
-		if entry != nil {
-			indexes[entry.ID()] = i
-		}
-	}
 	latest := map[string]*session.Entry{}
 	var editEntries []*session.Entry
 	for _, entry := range proj.Entries {
@@ -835,32 +836,27 @@ func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, editTot
 	// Count distinct targets mentioned by the surviving edit records, even
 	// when compaction removed a target. Only projected targets have outcomes.
 	totals.targets = len(latest)
-	originalTokens := map[string]int{}
-	currentTokens := map[string]int{}
-	targetCost := func(target string) (int, int) {
-		if original, ok := originalTokens[target]; ok {
-			return original, currentTokens[target]
+	if totals.targets == 0 {
+		return nil, totals
+	}
+	type targetCost struct{ original, current int }
+	costs := make(map[string]targetCost, totals.targets)
+	for i, entry := range proj.Entries {
+		if entry == nil || latest[entry.ID()] == nil {
+			continue
 		}
-		idx, ok := indexes[target]
-		if !ok {
-			originalTokens[target], currentTokens[target] = 0, 0
-			return 0, 0
+		cost := targetCost{original: standaloneTokens(session.EntryToContextMessages(entry))}
+		if i < len(proj.Messages) {
+			cost.current = standaloneTokens(proj.Messages[i])
 		}
-		original := standaloneTokens(session.EntryToContextMessages(proj.Entries[idx]))
-		current := 0
-		if idx < len(proj.Messages) {
-			current = standaloneTokens(proj.Messages[idx])
-		}
-		originalTokens[target], currentTokens[target] = original, current
-		return original, current
+		costs[entry.ID()] = cost
 	}
 	for _, editEntry := range editEntries {
 		target := editEntry.ContextEdit.TargetID
-		original, current := targetCost(target)
-		_, targetProjected := indexes[target]
+		cost, targetProjected := costs[target]
 		record := ContextEditRecord{
 			EditID: editEntry.ID(), TargetID: target, TargetUnavailable: !targetProjected,
-			OriginalTokens: original, CurrentTokens: current,
+			OriginalTokens: cost.original, CurrentTokens: cost.current,
 			Latest: latest[target] == editEntry,
 		}
 		if record.Latest {
@@ -868,12 +864,12 @@ func analyzeContextEdits(proj *session.Projection) ([]ContextEditRecord, editTot
 			case session.ContextEditOmitted:
 				record.Omitted = true
 				totals.omitted++
-				totals.omittedTokens += original
+				totals.omittedTokens += cost.original
 			case session.ContextEditReplaced:
 				record.Replaced = true
 				totals.replaced++
-				totals.replacedOriginal += original
-				totals.replacedCurrent += current
+				totals.replacedOriginal += cost.original
+				totals.replacedCurrent += cost.current
 			case session.ContextEditIgnored:
 				record.Ignored = true
 				totals.ignored++
@@ -925,50 +921,32 @@ func stateEntryKind(entry *session.Entry) string {
 	}
 }
 
-func excludedShell(messages []session.AgentMessage) bool {
-	for _, message := range messages {
-		if message.Role == "bashExecution" && message.BashExecution != nil &&
-			message.BashExecution.ExcludeFromContext != nil && *message.BashExecution.ExcludeFromContext {
-			return true
-		}
-	}
-	return false
-}
-
-func droppedAssistantMessage(messages []session.AgentMessage) bool {
-	for _, message := range messages {
-		if message.Role == "assistant" && (message.Assistant == nil ||
-			message.Assistant.StopReason == "error" || message.Assistant.StopReason == "aborted") {
-			return true
-		}
-	}
-	return false
-}
-
 // classifyHiddenEntries assigns every excluded entry exactly once in reason
 // priority order: inactive, compacted, omitted by edit, excluded !!, dropped
 // assistant, then state/other. Superseded declarations are state/other with a
 // distinguishing kind label.
-func classifyHiddenEntries(snap *session.ContextSnapshot, proj *session.Projection, effectiveWriters map[string]bool) ([]ContextHiddenEntry, ContextHiddenCounts) {
-	entries := []ContextHiddenEntry{}
+func classifyHiddenEntries(snap *session.ContextSnapshot, latestCompactionID string, live map[string]bool) ([]ContextHiddenEntry, ContextHiddenCounts) {
+	var entries []ContextHiddenEntry
 	var counts ContextHiddenCounts
 	add := func(id string, reason ContextHiddenReason, kind string) {
 		entries = append(entries, ContextHiddenEntry{EntryID: id, Reason: reason, Kind: kind})
 		counts.add(reason)
 	}
-	activeSet := map[string]bool{}
-	if snap != nil {
-		for _, entry := range snap.Path {
-			if entry != nil {
-				activeSet[entry.ID()] = true
-			}
-		}
-		for _, id := range snap.EntryIDs {
-			if !activeSet[id] {
-				add(id, ContextHiddenInactive, "inactive branch")
-			}
+	if snap == nil {
+		return entries, counts
+	}
+	activeSet := make(map[string]bool, len(snap.Path))
+	for _, entry := range snap.Path {
+		if entry != nil {
+			activeSet[entry.ID()] = true
 		}
 	}
+	for _, id := range snap.EntryIDs {
+		if !activeSet[id] {
+			add(id, ContextHiddenInactive, "inactive branch")
+		}
+	}
+	proj := snap.Projection
 	if proj == nil {
 		return entries, counts
 	}
@@ -978,71 +956,34 @@ func classifyHiddenEntries(snap *session.ContextSnapshot, proj *session.Projecti
 			projectedSet[entry.ID()] = true
 		}
 	}
-	if snap != nil {
-		for _, entry := range snap.Path {
-			if entry != nil && !projectedSet[entry.ID()] {
-				add(entry.ID(), ContextHiddenCompacted, "compacted context")
-			}
+	for _, entry := range snap.Path {
+		if entry != nil && !projectedSet[entry.ID()] {
+			add(entry.ID(), ContextHiddenCompacted, "compacted context")
 		}
 	}
-	latestCompactionID := ""
 	for _, entry := range proj.Entries {
-		if entry != nil && entry.Kind == "compaction" {
-			latestCompactionID = entry.ID()
-			break
-		}
-	}
-	for i, entry := range proj.Entries {
-		if entry == nil {
+		if entry == nil || live[entry.ID()] {
 			continue
 		}
 		id := entry.ID()
-		if entry.Kind == "context_edit" {
-			add(id, ContextHiddenState, "edit record")
-			continue
-		}
-		if entry.Kind == "compaction" {
-			if id != latestCompactionID {
-				add(id, ContextHiddenCompacted, "older compaction")
-			}
-			continue
-		}
-		intrinsic := session.EntryToContextMessages(entry)
-		var projected []session.AgentMessage
-		if i < len(proj.Messages) {
-			projected = proj.Messages[i]
-		}
-		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.System != nil {
+		kind := stateEntryKind(entry)
+		switch {
+		case entry.Kind == "compaction" && id != latestCompactionID:
+			add(id, ContextHiddenCompacted, "older compaction")
+		case proj.EditOutcome(id) == session.ContextEditOmitted:
+			add(id, ContextHiddenOmittedByEdit, contextEntryType(entry.Kind, kind))
+		case entry.Message != nil && entry.Message.Message.BashExecution != nil:
+			add(id, ContextHiddenExcludedShell, "shell command")
+		case entry.Message != nil && entry.Message.Message.Role == "assistant":
+			add(id, ContextHiddenDroppedAssistant, "assistant")
+		case entry.Message != nil && entry.Message.Message.System != nil:
 			if entry.Message.Message.System.IsMCPAttributionUpdate() {
 				add(id, ContextHiddenState, "MCP attribution update")
-			} else if !effectiveWriters[id] {
+			} else {
 				add(id, ContextHiddenState, "superseded declaration")
 			}
-			continue
-		}
-		if len(intrinsic) > 0 && len(projected) == 0 {
-			if proj.EditOutcome(id) == session.ContextEditOmitted {
-				add(id, ContextHiddenOmittedByEdit, contextEntryType(entry.Kind, intrinsic[0].Role))
-			} else {
-				add(id, ContextHiddenState, contextEntryType(entry.Kind, ""))
-			}
-			continue
-		}
-		if len(projected) == 0 {
-			add(id, ContextHiddenState, stateEntryKind(entry))
-			continue
-		}
-		if excludedShell(projected) {
-			add(id, ContextHiddenExcludedShell, "shell command")
-			continue
-		}
-		if droppedAssistantMessage(projected) {
-			add(id, ContextHiddenDroppedAssistant, "assistant")
-			continue
-		}
-		if len(session.ConvertToLLM(projected)) == 0 {
-			add(id, ContextHiddenState, stateEntryKind(entry))
-			continue
+		default:
+			add(id, ContextHiddenState, kind)
 		}
 	}
 	return entries, counts

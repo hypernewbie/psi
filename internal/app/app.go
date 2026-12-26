@@ -1602,9 +1602,9 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 	if console == nil || r.store == nil {
 		return
 	}
-	projection := r.store.ProjectionIfCached()
 	branch := r.gitBranchFor(r.store.Cwd())
-	key := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%s/%t/%d/%d/%d/%q/%t/%t/%t/%q/%s/%t/%s", r.store.Header().ID, r.store.LeafID(), r.store.EntryCount(), r.ov.Provider, r.ov.Model, r.ov.Thinking, r.store.Cwd(), r.cfg.AutoCompact, r.settings.OutputPad, r.settings.EditorPaddingX, r.settings.AutocompleteMaxVisible, r.settings.MarkdownCodeBlockIndent, r.settings.HideThinkingBlock, projection != nil, r.skillExpanded, branch, r.settings.ContextUsageDisplay, r.settings.SoftWrap, r.currentServiceTier())
+	leaf, count, cached := r.store.ContextRevision()
+	key := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%s/%t/%d/%d/%d/%q/%t/%t/%t/%q/%s/%t/%s", r.store.Header().ID, leaf, count, r.ov.Provider, r.ov.Model, r.ov.Thinking, r.store.Cwd(), r.cfg.AutoCompact, r.settings.OutputPad, r.settings.EditorPaddingX, r.settings.AutocompleteMaxVisible, r.settings.MarkdownCodeBlockIndent, r.settings.HideThinkingBlock, cached, r.skillExpanded, branch, r.settings.ContextUsageDisplay, r.settings.SoftWrap, r.currentServiceTier())
 	if key != r.footerKey {
 		home := os.Getenv("HOME")
 		if home == "" {
@@ -1650,7 +1650,9 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 			// estimates only the messages after it. A cached projection alone
 			// must not switch the source to a character estimate, or the value
 			// jumps between the two whenever the cache is built or dropped.
-			usage, usageID, hasUsage := r.store.LastContextUsage()
+			// Sample after the cache key. A concurrent append must not cache
+			// an older projection under the new leaf with a newer usage anchor.
+			projection, usage, usageID, hasUsage := r.store.CachedContextUsage()
 			if hasUsage || projection != nil {
 				estimated, hasEstimate = agent.FooterContext(projection, r.cfg, usage, usageID, hasUsage), true
 			} else if r.store.EntryCount() == 0 {

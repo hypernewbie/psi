@@ -191,45 +191,25 @@ func TestContextSnapshotMissingLeafReturnsNoSnapshot(t *testing.T) {
 	}
 }
 
-func TestContextSnapshotEntryIDsIncludeInactiveBranches(t *testing.T) {
-	store, err := New(OpenOptions{Cwd: "/tmp/ws", Persist: false})
+func TestCachedContextUsageAcrossToolCompletion(t *testing.T) {
+	store, err := New(OpenOptions{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := store.AppendMessage(AgentMessage{Role: "user", User: &UserMessage{Role: "user", Content: "root"}})
-	if err != nil {
+	first := appendUsageMessage(t, store, Usage{TotalTokens: 42000}, "toolUse")
+	if _, err := store.Projection(); err != nil {
 		t.Fatal(err)
 	}
-	mainLeaf, err := store.AppendMessage(AgentMessage{Role: "user", User: &UserMessage{Role: "user", Content: "main"}})
-	if err != nil {
-		t.Fatal(err)
+	// Complete the run between the footer cache check and measurement.
+	// The new usage anchor must be in the projection used to compute its tail.
+	leaf, count, cached := store.ContextRevision()
+	last := appendUsageMessage(t, store, Usage{TotalTokens: 51000}, "stop")
+	projection, tokens, id, ok := store.CachedContextUsage()
+	if !ok || tokens != 51000 || id != last || projection == nil || len(projection.Entries) != 2 || projection.Entries[1].ID() != id {
+		t.Fatalf("final usage = %d at %q, projection = %+v", tokens, id, projection)
 	}
-	if err := store.Branch(root); err != nil {
-		t.Fatal(err)
-	}
-	sibling, err := store.AppendMessage(AgentMessage{Role: "user", User: &UserMessage{Role: "user", Content: "sibling"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Branch(mainLeaf); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := store.ContextSnapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	active := map[string]bool{}
-	for _, entry := range snapshot.Path {
-		active[entry.ID()] = true
-	}
-	all := map[string]bool{}
-	for _, id := range snapshot.EntryIDs {
-		all[id] = true
-	}
-	if !active[root] || !active[mainLeaf] || active[sibling] {
-		t.Fatalf("active=%v root=%s main=%s sibling=%s", active, root, mainLeaf, sibling)
-	}
-	if !all[root] || !all[mainLeaf] || !all[sibling] {
-		t.Fatalf("EntryIDs=%v missing inactive branch", snapshot.EntryIDs)
+	newLeaf, newCount, stillCached := store.ContextRevision()
+	if !cached || !stillCached || leaf != first || newLeaf != last || newCount != count+1 {
+		t.Fatalf("footer revision before and after completion: (%q, %d, %t) → (%q, %d, %t)", leaf, count, cached, newLeaf, newCount, stillCached)
 	}
 }

@@ -401,19 +401,24 @@ func (s *Store) ContextSnapshot() (*ContextSnapshot, error) {
 	return snapshot, nil
 }
 
+// ContextRevision identifies the session state used by the footer cache.
+// Idle redraws need neither a projection copy nor a walk of the active path.
+func (s *Store) ContextRevision() (leafID string, entryCount int, projectionCached bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.leafID, len(s.entries), s.projectionCacheValidLocked()
+}
+
 // ProjectionIfCached returns the current projection only if one is already
-// built and fresh. Startup/footer code uses this to avoid paying for decode.
+// built and fresh.
 func (s *Store) ProjectionIfCached() *Projection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.projectionCacheValidLocked() {
-		return s.projectionViewLocked()
-	}
-	return nil
+	return s.projectionViewLocked()
 }
 
 func (s *Store) projectionViewLocked() *Projection {
-	if s.projection == nil {
+	if !s.projectionCacheValidLocked() {
 		return nil
 	}
 	view := *s.projection
@@ -449,6 +454,20 @@ func (s *Store) LastContextTokens() (int, bool) {
 func (s *Store) LastContextUsage() (int, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.lastContextUsageLocked()
+}
+
+// CachedContextUsage pairs the provider anchor with the same leaf's cached
+// projection. Unlike ContextSnapshot it never builds a projection or scans
+// inactive entries, so the footer can use it during startup and streaming.
+func (s *Store) CachedContextUsage() (*Projection, int, string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tokens, id, ok := s.lastContextUsageLocked()
+	return s.projectionViewLocked(), tokens, id, ok
+}
+
+func (s *Store) lastContextUsageLocked() (int, string, bool) {
 	path, err := s.pathLocked()
 	if err != nil {
 		return 0, "", false

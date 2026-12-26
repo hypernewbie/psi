@@ -301,6 +301,11 @@ func projectEntries(ctxEntries []*Entry, state ModelState) *Projection {
 }
 
 func applyEdit(msgs []AgentMessage, edit *ContextEditEntry) ([]AgentMessage, ContextEditOutcome) {
+	// Imported edits can target state-only entries or older checkpoints.
+	// Without a contribution there is nothing to replace or omit.
+	if len(msgs) == 0 {
+		return msgs, ContextEditIgnored
+	}
 	if len(edit.Replacement) == 0 || string(edit.Replacement) == "null" {
 		return nil, ContextEditOmitted
 	}

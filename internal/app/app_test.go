@@ -1472,7 +1472,6 @@ func TestFooterContextTracksProviderUsageAcrossProjectionCacheAndCompaction(t *t
 type gatedToolProvider struct {
 	mu            sync.Mutex
 	calls         int
-	toolStarted   chan struct{}
 	releaseSecond chan struct{}
 }
 
@@ -1493,7 +1492,6 @@ func (p *gatedToolProvider) Send(ctx context.Context, _ provider.Request, _ func
 			}},
 		}, nil
 	}
-	close(p.toolStarted)
 	select {
 	case <-p.releaseSecond:
 	case <-ctx.Done():
@@ -1538,51 +1536,16 @@ func TestReplUpdatesFooterContextDuringToolLoop(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.store.Cwd(), "note.txt"), []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	prov := &gatedToolProvider{
-		toolStarted:   make(chan struct{}),
-		releaseSecond: make(chan struct{}),
-	}
+	prov := &gatedToolProvider{releaseSecond: make(chan struct{})}
 	r.prov = prov
-	input, inputWrite, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := &notifyingBuffer{notify: make(chan struct{}, 1)}
-	console := terminal.NewConsole(input, out)
-	console.SizeFunc = func() (int, int) { return 80, 24 }
-	if !console.Editor.Insert("run tool") {
-		t.Fatal("could not install draft")
-	}
-	defer func() {
-		_ = inputWrite.Close()
-		console.Close()
-		_ = input.Close()
-	}()
-
-	result := make(chan error, 1)
-	go func() { result <- r.repl(console) }()
-	for !strings.Contains(out.String(), "(anthropic) m") {
-		<-out.notify
-	}
-	if _, err := inputWrite.Write([]byte("\r")); err != nil {
-		t.Fatal(err)
-	}
-	<-prov.toolStarted
-	for !strings.Contains(out.String(), "42.0%/100k") {
-		<-out.notify
-	}
-	// The footer row is rendered from the presentation snapshot's
-	// ContextUsageLabel, so the observed string pins the mid-run value.
+	_, out, send, finish := startBumpREPL(t, r)
+	send("run tool\r")
+	// The final response cannot arrive until the mid-run usage is visible.
+	waitAppOutput(t, out, "42.0%/100k")
 	close(prov.releaseSecond)
-	for !strings.Contains(out.String(), "51.0%/100k") {
-		<-out.notify
-	}
-	if err := inputWrite.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-result; err != nil {
-		t.Fatalf("repl failed: %v", err)
-	}
+	waitAppOutput(t, out, "51.0%/100k")
+	send("/quit\r")
+	finish()
 }
 
 // startupQueueProvider gates the first run after its final follow-up poll.
