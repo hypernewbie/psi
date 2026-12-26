@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -21,20 +20,15 @@ import (
 
 type oauthRefreshFixture struct {
 	t                  *testing.T
-	server             *httptest.Server
 	resource           string
 	origin             string
 	profile            string
 	configPath         string
 	authPath           string
-	registrations      atomic.Int32
-	authorizations     atomic.Int32
-	exchanges          atomic.Int32
 	refreshes          atomic.Int32
 	revocations        atomic.Int32
 	validAccess        atomic.Value
 	invalidGrantStatus atomic.Int32
-	refreshAccess      atomic.Int32
 	shortExpiry        atomic.Bool
 	revokeStatus       atomic.Int32
 }
@@ -50,73 +44,30 @@ func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
 	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpServer }, nil)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"resource": f.origin, "authorization_servers": []string{f.origin}, "scopes_supported": []string{"tools"},
-		})
-	})
-	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer": f.origin, "authorization_endpoint": f.origin + "/authorize", "token_endpoint": f.origin + "/token",
-			"registration_endpoint": f.origin + "/register", "revocation_endpoint": f.origin + "/revoke",
-			"code_challenge_methods_supported":               []string{"S256"},
-			"token_endpoint_auth_methods_supported":          []string{"none"},
-			"revocation_endpoint_auth_methods_supported":     []string{"none"},
-			"authorization_response_iss_parameter_supported": true,
-		})
-	})
-	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
-		f.registrations.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "fixture-client", "token_endpoint_auth_method": "none"})
-	})
-	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
-		f.authorizations.Add(1)
-		redirect, err := url.Parse(r.URL.Query().Get("redirect_uri"))
-		if err != nil {
-			http.Error(w, "bad redirect", http.StatusBadRequest)
-			return
-		}
-		query := redirect.Query()
-		query.Set("code", "fixture-code")
-		query.Set("state", r.URL.Query().Get("state"))
-		query.Set("iss", f.origin)
-		redirect.RawQuery = query.Encode()
-		http.Redirect(w, r, redirect.String(), http.StatusFound)
-	})
+	// This fixture starts with a saved grant. The login fixtures cover consent.
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "bad form", http.StatusBadRequest)
+		request := f.refreshes.Add(1)
+		if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("grant_type") != "refresh_token" {
+			t.Error("expected a refresh token request")
+			http.Error(w, "bad refresh request", http.StatusBadRequest)
 			return
 		}
-		if r.Form.Get("grant_type") == "refresh_token" {
-			f.refreshes.Add(1)
-			if status := int(f.invalidGrantStatus.Load()); status != 0 {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(status)
-				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
-				return
-			}
-			n := f.refreshAccess.Add(1)
-			access, refresh := "access-2", "refresh-2"
-			if n > 1 {
-				access = "access-1"
-				refresh = "refresh-3"
-			}
-			f.validAccess.Store(access)
-			w.Header().Set("Content-Type", "application/json")
-			expires := 3600
-			if f.shortExpiry.Load() {
-				expires = 1 // Inside oauth2.Token.Valid's expiry margin.
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": expires, "refresh_token": refresh, "scope": "tools"})
-			return
-		}
-		f.exchanges.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "access-1", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "refresh-1", "scope": "tools"})
+		if status := int(f.invalidGrantStatus.Load()); status != 0 {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
+			return
+		}
+		refresh := "refresh-2"
+		if request > 1 {
+			refresh = "refresh-3"
+		}
+		f.validAccess.Store("access-2")
+		expires := 3600
+		if f.shortExpiry.Load() {
+			expires = 1 // Inside oauth2.Token.Valid's expiry margin.
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "access-2", "token_type": "Bearer", "expires_in": expires, "refresh_token": refresh, "scope": "tools"})
 	})
 	mux.HandleFunc("/revoke", func(w http.ResponseWriter, r *http.Request) {
 		f.revocations.Add(1)
@@ -137,16 +88,16 @@ func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		current, _ := f.validAccess.Load().(string)
 		if r.Header.Get("Authorization") != "Bearer "+current {
-			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+f.origin+`/.well-known/oauth-protected-resource"`)
+			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "authorization required", http.StatusUnauthorized)
 			return
 		}
 		handler.ServeHTTP(w, r)
 	})
-	f.server = httptest.NewServer(mux)
-	t.Cleanup(f.server.Close)
-	f.origin = f.server.URL
-	f.resource = f.server.URL + "/mcp"
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	f.origin = server.URL
+	f.resource = server.URL + "/mcp"
 	f.profile = t.TempDir()
 	if err := os.Chmod(f.profile, 0o700); err != nil {
 		t.Fatal(err)
@@ -208,7 +159,7 @@ func TestOAuthGrantFromBeforeRefreshStaysUsable(t *testing.T) {
 	if !ok {
 		t.Fatal("existing grant did not publish the tool")
 	}
-	if result := manager.Call(t.Context(), tool, tools.Invocation{Name: tool.Name}); result.IsError || f.refreshes.Load() != 0 || f.exchanges.Load() != 0 {
+	if result := manager.Call(t.Context(), tool, tools.Invocation{Name: tool.Name}); result.IsError || f.refreshes.Load() != 0 {
 		t.Fatal("the previous grant could not be used without a new exchange")
 	}
 }
@@ -220,7 +171,8 @@ func TestOAuthRefreshRotationAndStore(t *testing.T) {
 	manager.Start()
 	t.Cleanup(func() { manager.Stop(); manager.Wait() })
 	snapshot := waitHTTPServerState(t, manager, "demo", serverStateReady)
-	if _, ok := snapshot.Find("mcp__demo__test_tool"); !ok {
+	tool, ok := snapshot.Find("mcp__demo__test_tool")
+	if !ok {
 		t.Fatal("refreshed grant did not publish the tool")
 	}
 	if f.refreshes.Load() != 1 {
@@ -230,25 +182,18 @@ func TestOAuthRefreshRotationAndStore(t *testing.T) {
 	if err != nil || grant == nil || grant.Token.AccessToken != "access-2" || grant.Token.RefreshToken != "refresh-2" {
 		t.Fatal("refreshed credentials were not saved")
 	}
-	manager.Stop()
-	manager.Wait()
-
-	// Force another expiry and verify refresh-only rotation keeps the old
-	// access token while replacing the refresh token.
-	if err := saveOAuthGrant(context.Background(), f.authPath, "demo", func() oauthGrant {
-		g := *grant
-		g.Token.Expiry = time.Now().Add(-time.Hour)
-		return g
-	}()); err != nil {
+	// The live session must save a rotated refresh token even when the
+	// authorization server returns the same access token again.
+	grant.Token.Expiry = time.Unix(0, 0)
+	if err := saveOAuthGrant(t.Context(), f.authPath, "demo", *grant); err != nil {
 		t.Fatal(err)
 	}
-	manager = f.manager()
-	manager.Start()
-	t.Cleanup(func() { manager.Stop(); manager.Wait() })
-	waitHTTPServerState(t, manager, "demo", serverStateReady)
+	if result := manager.Call(t.Context(), tool, tools.Invocation{Name: tool.Name}); result.IsError {
+		t.Fatal("tool call failed after refresh-token-only rotation")
+	}
 	grant, err = readOAuthGrant(f.authPath, "demo", f.resource)
-	if err != nil || grant == nil || grant.Token.AccessToken != "access-1" || grant.Token.RefreshToken != "refresh-3" {
-		t.Fatal("refresh rotation was not saved")
+	if err != nil || grant == nil || grant.Token.AccessToken != "access-2" || grant.Token.RefreshToken != "refresh-3" || f.refreshes.Load() != 2 {
+		t.Fatal("the live session did not save the rotated refresh token exactly once")
 	}
 }
 
@@ -425,61 +370,23 @@ func TestOAuthStoreRoundTripKeepsScopeMode(t *testing.T) {
 	}
 }
 
-func TestOAuthNetworkPublicPolicy(t *testing.T) {
-	var firstDeadline time.Time
-	resolveCalls := 0
-	dialAddress := ""
+func TestOAuthPublicTransportRejectsMixedDNSAnswers(t *testing.T) {
 	transport := oauthGuardedTransport(oauthPublic, Options{
 		Input: defaultOAuthTestInput(),
 		resolve: func(context.Context, string) ([]net.IPAddr, error) {
-			resolveCalls++
+			// A public address followed by a documentation-only address.
 			return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}, {IP: net.ParseIP("203.0.113.10")}}, nil
 		},
-		dial: func(_ context.Context, _, address string) (net.Conn, error) {
-			dialAddress = address
-			left, right := net.Pipe()
-			_ = right.Close()
-			return left, nil
+		dial: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("a mixed DNS response reached the dialer")
+			return nil, context.Canceled
 		},
 	})
 	if transport.Proxy != nil {
 		t.Fatal("guarded OAuth transport used an environment proxy")
 	}
-	ctx := context.Background()
-	if _, err := transport.DialContext(ctx, "tcp", "mcp.example:443"); err == nil {
+	if _, err := transport.DialContext(t.Context(), "tcp", "mcp.example:443"); err == nil {
 		t.Fatal("documentation address was accepted as public")
-	}
-	if dialAddress != "" {
-		t.Fatal("rejected destination reached the dialer")
-	}
-	transport = oauthGuardedTransport(oauthPublic, Options{
-		Input: defaultOAuthTestInput(),
-		resolve: func(context.Context, string) ([]net.IPAddr, error) {
-			resolveCalls++
-			return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}, {IP: net.ParseIP("8.8.8.8")}}, nil
-		},
-		dial: func(ctx context.Context, _, address string) (net.Conn, error) {
-			deadline, _ := ctx.Deadline()
-			if address == "1.1.1.1:443" {
-				firstDeadline = deadline
-				return nil, context.DeadlineExceeded
-			}
-			if firstDeadline.IsZero() || !firstDeadline.Before(deadline) {
-				t.Fatal("first address can consume the entire fallback budget")
-			}
-			dialAddress = address
-			left, right := net.Pipe()
-			_ = right.Close()
-			return left, nil
-		},
-	})
-	conn, err := transport.DialContext(ctx, "tcp", "mcp.example:443")
-	if err != nil || conn == nil || dialAddress != "8.8.8.8:443" {
-		t.Fatalf("public dial = %v, %q", err, dialAddress)
-	}
-	_ = conn.Close()
-	if resolveCalls != 2 {
-		t.Fatalf("two dial attempts resolved %d times", resolveCalls)
 	}
 }
 

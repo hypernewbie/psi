@@ -465,8 +465,8 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if _, ok := snapshot.Find("mcp__demo__test_tool"); ok {
 		t.Fatal("startup without a grant published an OAuth tool")
 	}
-	if got := registrations.Load() + authorizations.Load() + exchanges.Load(); got != 0 {
-		t.Fatalf("startup without consent made %d OAuth requests", got)
+	if got := initializes.Load() + registrations.Load() + authorizations.Load() + exchanges.Load(); got != 0 {
+		t.Fatalf("startup without a grant made %d resource or OAuth requests", got)
 	}
 
 	interaction := func(ctx context.Context, authorizationURL string, callback <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {

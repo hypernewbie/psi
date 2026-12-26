@@ -91,10 +91,7 @@ func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oau
 		MaxEventSize: maxHTTPBody,
 	}
 	if server.OAuth != nil {
-		handler, err := newOAuthHandler(server, conn, attempt, authPath)
-		if err != nil {
-			return &errorTransport{err: err}
-		}
+		handler := newOAuthHandler(server, conn, attempt, authPath)
 		streamable.OAuthHandler = handler
 		headersTransport.savedGrant = &handler.stored
 	}

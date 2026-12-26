@@ -323,11 +323,7 @@ type oauthStore struct {
 }
 
 func (g oauthGrant) token() *oauth2.Token {
-	token := &oauth2.Token{AccessToken: g.Token.AccessToken, RefreshToken: g.Token.RefreshToken, TokenType: g.Token.TokenType, Expiry: g.Token.Expiry}
-	if g.Token.Scope != "" {
-		token = token.WithExtra(map[string]any{"scope": g.Token.Scope})
-	}
-	return token
+	return &oauth2.Token{AccessToken: g.Token.AccessToken, RefreshToken: g.Token.RefreshToken, TokenType: g.Token.TokenType, Expiry: g.Token.Expiry}
 }
 
 func privateOAuthStoreParent(path string) (absolute, parent string, info os.FileInfo, err error) {
@@ -789,8 +785,7 @@ func refreshOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opt
 	}
 	config := &oauth2.Config{
 		ClientID: grant.ClientID, ClientSecret: secret,
-		Endpoint:    oauth2.Endpoint{AuthURL: grant.AuthorizationURL, TokenURL: grant.TokenURL, AuthStyle: style},
-		RedirectURL: grant.RedirectURL, Scopes: grant.RequestedScopes,
+		Endpoint: oauth2.Endpoint{TokenURL: grant.TokenURL, AuthStyle: style},
 	}
 	token, err := config.TokenSource(requestCtx, grant.token()).Token()
 	if err != nil {
@@ -991,19 +986,11 @@ func hasBearerChallenge(values []string, requiredError string) bool {
 	return false
 }
 
-func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) (*oauthHandler, error) {
+func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) *oauthHandler {
 	handler := &oauthHandler{stored: storedOAuthTokenSource{server: server, conn: conn, authPath: authPath}}
 	if attempt == nil {
-		grant, err := readOAuthGrant(authPath, server.Name, server.URL)
-		if err != nil {
-			conn.latchClass(ErrorClass(err))
-			return nil, err
-		}
-		if grant == nil || !oauthGrantMatchesPolicy(*grant, server) {
-			conn.latchClass("login-required")
-			return nil, configErr("login-required", "MCP OAuth grant is missing for this server")
-		}
-		return handler, nil
+		// The transport checks the saved grant before sending each request.
+		return handler
 	}
 	policy := oauthPolicyForResource(server.URL)
 	opts := conn.oauthOptions()
@@ -1105,7 +1092,7 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 		config.ScopeFilter = func([]string) []string { return scopes }
 	}
 	attempt.config = config
-	return handler, nil
+	return handler
 }
 
 // During the handshake the grant is not on disk. Reject it if setup runs
