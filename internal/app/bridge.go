@@ -7,15 +7,21 @@ import (
 	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/event"
 	"github.com/hypernewbie/psi/internal/pibridge"
+	"github.com/hypernewbie/psi/internal/provider"
 )
 
 // bridgeSnapshot publishes pane identity and context telemetry. The client
 // owns the runtime id, the running state, and the snapshot revision.
 func bridgeSnapshot(r *runtime) pibridge.Snapshot {
 	snap := pibridge.Snapshot{
-		Provider: r.ov.Provider,
-		Model:    r.ov.Model,
-		Thinking: r.ov.Thinking,
+		Provider:    r.ov.Provider,
+		Model:       r.ov.Model,
+		Thinking:    r.ov.Thinking,
+		ServiceTier: r.currentServiceTier(),
+	}
+	if r.cfg.Model.ID != "" {
+		snap.ServiceTierApplies = provider.SupportsServiceTier(r.cfg.Model)
+		snap.HasServiceTierApplies = true
 	}
 	// Tokens are only ever sampled together with a positive window, so an
 	// absent window means no estimate exists: publishing a lone present zero
@@ -141,6 +147,13 @@ func (r *runtime) bridgeRunSettled(outcome pibridge.Outcome) {
 		return
 	}
 	r.bridge.RunSettled(outcome)
+}
+
+func (r *runtime) bridgeFastModeDowngraded() {
+	if r == nil || r.bridge == nil {
+		return
+	}
+	r.bridge.FastModeDowngraded()
 }
 
 // noteRecovery moves admitted structured input into the recovery batch. The

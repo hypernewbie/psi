@@ -28,8 +28,8 @@ provisioning error: the bridge runs with one capability fewer.
 
 ## Capabilities
 
-Thirteen capabilities are advertised when the handoff root opens safely;
-twelve otherwise.
+Fourteen capabilities are advertised when the handoff root opens safely;
+thirteen otherwise.
 
 - `pi.lifecycle.v1`: run start and settle edges plus a bounded 64-record
   journal that reconnects replay.
@@ -62,6 +62,11 @@ twelve otherwise.
   capability; the tool is available only while that capability is connected.
 - `pi.attachments.v3`: verified image and file references, advertised only
   with a usable handoff root.
+- `psi.fast-mode.v1`: psi-only session-local OpenAI Fast mode toggle
+  (`SetFastModeRequest`/`SetFastModeAck`), `service_tier` + `service_tier_applies`
+  in `StateSnapshot`, and `FastModeDowngraded` warnings when the provider serves
+  a Fast request at the standard tier. Accepted during an active run without a
+  session mutation or model check; takes effect on the next provider request.
 
 **Model and thinking changes.** Phi can change either setting while the pane
 is idle or a run is active. Psi records the selection before acknowledging
