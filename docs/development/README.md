@@ -2,6 +2,7 @@
 
 - [Add a slash command](../../.agents/skills/add-slash-command/SKILL.md) — change the command table, handlers, documentation, and tests.
 - [Release proof](release-proof.md) — build, package, and verify the candidate release assets locally or on a manual Ubuntu runner.
+- [Draft releases](releases.md) — select a pushed tag and prepare a draft GitHub Release.
 
 Open the skill file directly or use `/skill:add-slash-command` when project
 skills are allowed. The skill is not advertised in the model prompt. This

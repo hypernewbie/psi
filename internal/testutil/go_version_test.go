@@ -31,7 +31,7 @@ func TestGoBaselineMatchesWorkflowsAndDocs(t *testing.T) {
 		t.Fatalf("go.mod toolchain %q must match Go %s", toolchain, goLine)
 	}
 
-	for _, name := range []string{"ci.yml", "stress.yml", "release-proof.yml"} {
+	for _, name := range []string{"ci.yml", "stress.yml", "release-proof.yml", "release.yml"} {
 		data, err := os.ReadFile(filepath.Join("../../.github/workflows", name))
 		if err != nil {
 			t.Fatal(err)

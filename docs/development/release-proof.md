@@ -3,7 +3,8 @@
 The release proof builds, packages, and verifies the candidate release assets
 without publishing anything. `scripts/release-proof.sh` does the work. The
 manual `release-proof` GitHub Actions workflow calls the same script on an
-`ubuntu-latest` runner.
+`ubuntu-latest` runner. To attach verified assets to a draft GitHub Release,
+see [Draft GitHub Releases](releases.md).
 
 ## Prerequisites
 

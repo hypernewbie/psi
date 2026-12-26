@@ -14,42 +14,56 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
-	data, err := os.ReadFile("../../.github/workflows/release-proof.yml")
+type releaseWorkflowStep struct {
+	Uses string
+	With map[string]any
+	Env  map[string]string
+	Run  string
+}
+
+type releaseWorkflow struct {
+	On map[string]struct {
+		Inputs map[string]struct {
+			Required bool
+			Type     string
+		}
+	} `yaml:"on"`
+	Permissions map[string]string
+	Jobs        map[string]struct {
+		Permissions    map[string]string
+		TimeoutMinutes int `yaml:"timeout-minutes"`
+		Steps          []releaseWorkflowStep
+	}
+}
+
+func readReleaseWorkflow(t *testing.T, name string) releaseWorkflow {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("../../.github/workflows", name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var workflow struct {
-		On map[string]struct {
-			Inputs map[string]struct {
-				Required bool
-				Type     string
-			}
-		} `yaml:"on"`
-		Permissions map[string]string
-		Jobs        map[string]struct {
-			Permissions    map[string]string
-			TimeoutMinutes int `yaml:"timeout-minutes"`
-			Steps          []struct {
-				Uses string
-				With map[string]any
-				Env  map[string]string
-				Run  string
-			}
-		}
-	}
+	var workflow releaseWorkflow
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
+	return workflow
+}
 
+func requireManualTagWorkflow(t *testing.T, workflow releaseWorkflow) {
+	t.Helper()
 	dispatch, ok := workflow.On["workflow_dispatch"]
 	if !ok || len(workflow.On) != 1 {
-		t.Fatal("release proof must run only on workflow_dispatch")
+		t.Fatal("release workflow must run only on workflow_dispatch")
 	}
 	tag := dispatch.Inputs["tag"]
 	if !tag.Required || tag.Type != "string" {
-		t.Fatal("release proof must require a string tag input")
+		t.Fatal("release workflow must require a string tag input")
 	}
+}
+
+func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
+	workflow := readReleaseWorkflow(t, "release-proof.yml")
+	requireManualTagWorkflow(t, workflow)
 	if !maps.Equal(workflow.Permissions, map[string]string{"contents": "read"}) {
 		t.Fatalf("permissions = %q, want read-only contents", workflow.Permissions)
 	}
@@ -167,14 +181,16 @@ func writeReleaseProofFile(t *testing.T, path, content string, mode os.FileMode)
 	}
 }
 
-func (f releaseProofFixture) git(t *testing.T, args ...string) {
+func (f releaseProofFixture) git(t *testing.T, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = f.repo
 	cmd.Env = f.gitEnv
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("git %q: %v\n%s", args, err, out)
 	}
+	return strings.TrimSpace(string(out))
 }
 
 func (f releaseProofFixture) assertFailure(t *testing.T, tag, run, wantErr string) {

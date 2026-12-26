@@ -1,0 +1,93 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Pushed release tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out tagged source
+        id: source
+        env:
+          TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            printf 'release: run this workflow from the default branch\n' >&2
+            exit 1
+          fi
+          tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ ! "$TAG" =~ $tag_pattern ]]; then
+            printf 'release: tag must match vX.Y.Z\n' >&2
+            exit 1
+          fi
+          ref="refs/tags/$TAG"
+          if ! tag_oid=$(git rev-parse --verify "$ref") || ! commit=$(git rev-parse --verify "$ref^{commit}"); then
+            printf 'release: expected a pushed tag pointing to a commit: %s\n' "$TAG" >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" "$GITHUB_SHA"; then
+            printf 'release: tagged commit is not in the default branch history\n' >&2
+            exit 1
+          fi
+          git checkout --detach "$commit"
+          printf 'tag-oid=%s\n' "$tag_oid" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          cache: false
+      - name: Prove release assets
+        env:
+          TAG: ${{ inputs.tag }}
+          GOPROXY: https://proxy.golang.org
+        run: bash scripts/release-proof.sh "$TAG" "$RUNNER_TEMP/proof"
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_OID: ${{ steps.source.outputs.tag-oid }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/proof/assets"
+          sha256sum -c SHA256SUMS
+          assets=(SHA256SUMS)
+          while read -r _ name; do
+            assets+=("./$name")
+          done < SHA256SUMS
+
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$TAG" <<< "$tags"; then
+            printf 'release: a release or draft already exists for %s\n' "$TAG" >&2
+            exit 1
+          fi
+          current_oid=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')
+          if [ "$current_oid" != "$TAG_OID" ]; then
+            printf 'release: tag changed after the build: %s\n' "$TAG" >&2
+            exit 1
+          fi
+          gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --title "$TAG" --generate-notes
