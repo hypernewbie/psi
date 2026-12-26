@@ -48,6 +48,7 @@ type BashRunResult struct {
 // shellLeaderExit is the platform wait outcome translated into the shell's
 // raw result fields. Text preserves Go's process-state text.
 type shellLeaderExit struct {
+	InfraErr      error
 	At            time.Time
 	Text          string
 	ExitCode      *int
@@ -310,6 +311,12 @@ func runShell(
 	}
 	select {
 	case exited = <-waitDone:
+		if exited.ExitCode == nil {
+			// A failed wait does not prove the leader stopped. It could
+			// keep writing forever, so do not wait for an idle pipe.
+			killGroup()
+			break
+		}
 		// Idle grace starts at exit, not at the last pre-exit chunk.
 		capture.touch()
 		drain()
@@ -345,6 +352,8 @@ func runShell(
 		result.InfraErr = fmt.Errorf("%s: output capture failed: %w", lowerName, pumpErr)
 	} else if closeErr != nil {
 		result.InfraErr = fmt.Errorf("%s: output capture failed: %w", lowerName, closeErr)
+	} else if exited.InfraErr != nil {
+		result.InfraErr = fmt.Errorf("%s: %w", lowerName, exited.InfraErr)
 	} else if killErr != nil {
 		result.InfraErr = fmt.Errorf("%s: process termination failed: %w", lowerName, killErr)
 	} else if retireErr != nil {

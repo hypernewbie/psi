@@ -135,15 +135,19 @@ func startShellProcess(ctx context.Context, shellCfg shellutil.Config, resolvedC
 }
 
 func (p *shellProcess) wait() shellLeaderExit {
-	ex := p.proc.Wait()
-	out := shellLeaderExit{At: time.Now(), ShellExitCode: ex.ShellCode}
+	return windowsShellExit(p.proc.Wait())
+}
+
+func windowsShellExit(ex managedproc.Exit) shellLeaderExit {
+	if !ex.Exited {
+		return shellLeaderExit{InfraErr: ex.Err}
+	}
+	code := ex.Code
+	out := shellLeaderExit{At: time.Now(), ShellExitCode: ex.ShellCode, ExitCode: &code}
 	if ex.Err != nil {
 		out.Text = ex.Err.Error()
-		code := ex.Code
-		out.ExitCode = &code
-	} else {
-		code := ex.ShellCode
-		out.ExitCode = &code
+	} else if ex.ProcessCloseErr != nil {
+		out.InfraErr = fmt.Errorf("close shell process: %w", ex.ProcessCloseErr)
 	}
 	return out
 }

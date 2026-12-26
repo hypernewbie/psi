@@ -345,7 +345,9 @@ RPC mode exposes one explicit `bash` command and `abort_bash`. `bash` accepts
 `bash_execution_update` frames with the request ID, then returns one `response`
 with `output`, optional `exitCode`, `cancelled`, `truncated`, and a retained
 `fullOutputPath` when truncated. A nonzero exit or cancellation is a normal
-outcome. RPC admits up to eight outstanding shells and allows them to overlap a
+outcome. On Windows, if psi cannot determine the shell's exit status, it
+stops the job and reports an infrastructure error instead of an exit code.
+RPC admits up to eight outstanding shells and allows them to overlap a
 model run. A shell that completes during a model run returns its execution
 result first; psi appends the entry at the model boundary and reports a deferred
 append failure as an `extension_error`. `abort_bash` cancels every active direct

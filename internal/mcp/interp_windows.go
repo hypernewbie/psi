@@ -212,16 +212,15 @@ func interpolationStartFailure(ctx context.Context) (string, error) {
 }
 
 func abortInterpolationStart(ctx context.Context, proc *managedproc.Process, pipes ...*managedproc.Pipe) (string, error) {
-	if err := proc.Signal(true); err != nil {
-		_ = proc.Terminate()
-	}
+	// Retire closes the kill-on-close job before waiting. There is no
+	// job handle left for a second termination attempt.
+	_ = proc.Retire()
 	for _, pipe := range pipes {
 		if pipe != nil {
 			_ = pipe.Close()
 		}
 	}
 	_ = proc.Wait()
-	_ = proc.Retire()
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

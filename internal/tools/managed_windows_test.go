@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/hypernewbie/psi/internal/managedproc"
 	"github.com/hypernewbie/psi/internal/shellutil"
 	"github.com/hypernewbie/psi/internal/testutil"
 	"github.com/hypernewbie/psi/internal/testutil/leakcheck"
@@ -44,7 +45,7 @@ func winManagedShellHelperMode() (string, bool) {
 		return "", false
 	}
 	switch args[0] {
-	case "stdin", "inspect", "hidden", "streams", "cancel":
+	case "stdin", "inspect", "streams", "cancel":
 		return args[0], true
 	default:
 		return "", false
@@ -87,8 +88,6 @@ func TestWinManagedShellHelper(t *testing.T) {
 			os.Exit(2)
 		}
 		writeExit(hex.EncodeToString(data) + "\nEOF\n")
-	case "hidden":
-		writeExit("hidden=" + strconv.Itoa(hidden) + "\n")
 	case "inspect":
 		args := flag.Args()
 		command := ""
@@ -131,6 +130,26 @@ func winManagedShellResolver(exe, mode string, transport shellutil.CommandTransp
 	}
 }
 
+func TestWinManagedShellWaitErrors(t *testing.T) {
+	// A failed wait has no observed status, even though the launcher's
+	// fallback code is also a valid shell exit code.
+	waitErr := windows.ERROR_INVALID_HANDLE
+	failed := windowsShellExit(managedproc.Exit{Err: waitErr, Code: 1, ShellCode: 1})
+	if failed.ExitCode != nil || !errors.Is(failed.InfraErr, waitErr) {
+		t.Errorf("failed wait reported as a command result: %+v", failed)
+	}
+	closed := windowsShellExit(managedproc.Exit{Exited: true, ProcessCloseErr: waitErr})
+	if !errors.Is(closed.InfraErr, waitErr) {
+		t.Errorf("successful command masked handle cleanup failure: %+v", closed)
+	}
+	command := windowsShellExit(managedproc.Exit{
+		Exited: true, Code: 1, ShellCode: 1, Err: errors.New("exit status 1"), ProcessCloseErr: waitErr,
+	})
+	if command.ExitCode == nil || *command.ExitCode != 1 || command.InfraErr != nil || command.Text != "exit status 1" {
+		t.Errorf("handle cleanup failure masked command failure: %+v", command)
+	}
+}
+
 func TestWinManagedShellSyntheticLaunch(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -151,17 +170,6 @@ func TestWinManagedShellSyntheticLaunch(t *testing.T) {
 		}
 		if run.Output != want {
 			t.Fatalf("stdin shell output = %q, want encoded bytes plus EOF", run.Output)
-		}
-	})
-
-	t.Run("hidden startup in child", func(t *testing.T) {
-		run := runShell(context.Background(), t.TempDir(), "bash", "psi-managed-hidden-*",
-			winManagedShellResolver(exe, "hidden", ""), nil, "ignored", 0, nil, nil)
-		if run.InfraErr != nil || run.ExitCode == nil || *run.ExitCode != 0 {
-			t.Fatalf("hidden shell run = %+v", run)
-		}
-		if run.Output != "hidden=1\n" {
-			t.Fatalf("hidden startup output = %q, want hidden=1", run.Output)
 		}
 	})
 
