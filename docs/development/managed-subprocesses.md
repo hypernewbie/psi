@@ -65,7 +65,12 @@ exemption. Do not add a second general process-launching abstraction.
   environment values, or secrets in launch errors.
 - Retire ownership on normal completion, cancellation, timeout, and every
   partial-setup failure. Keep wait and retirement separate for callers that
-  need distinct output settlement.
+  need distinct output settlement. If explicit Windows job termination fails,
+  `Terminate` closes the job before returning the error so a caller can still
+  wait for the leader.
+- Shell lookup and process creation can block, for example on an unavailable
+  filesystem. Do not detach those calls. Once they return, distinguish an
+  expired or cancelled request from a launch failure.
 
 ## Verification and review
 

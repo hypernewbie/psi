@@ -44,7 +44,9 @@ enclosing job must accept nested jobs; if it rejects the launch or a job limit
 blocks it, that command fails without an unmanaged fallback. Processes outside
 the job, including processes started by an external broker or by a Linux-side
 WSL layer, are not covered. Legacy WSL `System32`/`Sysnative` launchers take
-the command on stdin instead of `-c`.
+the command on stdin instead of `-c`. A slow filesystem, including a network
+share, can delay shell lookup or process creation. Cancellation and timeouts
+do not interrupt those calls.
 
 ## Phi integration
 

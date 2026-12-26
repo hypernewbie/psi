@@ -163,24 +163,41 @@ func runShell(
 		defer cancel()
 	}
 	result.Deadline, _ = runCtx.Deadline()
-	if err := runCtx.Err(); err != nil {
-		result.Cancelled = true
+	startInterrupted := func() bool {
+		err := runCtx.Err()
+		if err == nil {
+			return false
+		}
+		result.Cancelled = ctx.Err() != nil || errors.Is(err, context.Canceled)
+		result.TimedOut = !result.Cancelled
+		return true
+	}
+	if startInterrupted() {
 		return result
 	}
 	shellCfg, err := resolveShell()
+	if startInterrupted() {
+		return result
+	}
 	if err != nil {
 		result.InfraErr = fmt.Errorf("%s: %w", lowerName, err)
 		return result
 	}
 	if cwd != "" {
-		if _, err := os.Stat(cwd); err != nil {
+		_, err := os.Stat(cwd)
+		if startInterrupted() {
+			return result
+		}
+		if err != nil {
 			result.InfraErr = fmt.Errorf("Working directory does not exist: %s\nCannot execute %s commands.", cwd, shellName)
 			return result
 		}
 	}
 	f, err := os.CreateTemp("", tempFilePrefix) // 0600 from creation, not after the command
 	if err != nil {
-		result.InfraErr = fmt.Errorf("%s: cannot capture output: %w", lowerName, err)
+		if !startInterrupted() {
+			result.InfraErr = fmt.Errorf("%s: cannot capture output: %w", lowerName, err)
+		}
 		return result
 	}
 	keepFile := false
@@ -201,7 +218,9 @@ func runShell(
 	// exit; Pi re-arms a 100ms idle timer on every chunk instead.
 	output, childOutput, err := openShellOutput()
 	if err != nil {
-		result.InfraErr = fmt.Errorf("%s: cannot capture output: %w", lowerName, err)
+		if !startInterrupted() {
+			result.InfraErr = fmt.Errorf("%s: cannot capture output: %w", lowerName, err)
+		}
 		return result
 	}
 	result.StartedAt = time.Now()
@@ -211,16 +230,7 @@ func runShell(
 	if err != nil {
 		output.Stop()
 		cleanupErr := output.Wait()
-		switch {
-		case errors.Is(err, context.Canceled):
-			result.Cancelled = true
-		case errors.Is(err, context.DeadlineExceeded):
-			if ctx.Err() != nil {
-				result.Cancelled = true
-			} else {
-				result.TimedOut = true
-			}
-		default:
+		if !startInterrupted() {
 			result.InfraErr = fmt.Errorf("%s: %w", lowerName, err)
 			if cleanupErr != nil {
 				result.InfraErr = errors.Join(result.InfraErr, fmt.Errorf("%s: output capture failed: %w", lowerName, cleanupErr))

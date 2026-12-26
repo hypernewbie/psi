@@ -1271,6 +1271,9 @@ func runInterpolationCommandWith(parent context.Context, command string, opts in
 		opts.newDrainTimer = newInterpolationDrainTimer
 	}
 	shellCfg, err := opts.resolveShell()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", configErr("command", "cannot start interpolation command")
 	}

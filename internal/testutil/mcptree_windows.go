@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -184,81 +183,53 @@ func handleMCPTreeControl(conn net.Conn, encoder *json.Encoder, event MCPTreeEve
 // queryMCPTreeJob reports the calling process's immediate job without
 // duplicating the job handle (NULL selects the current process's job).
 func queryMCPTreeJob() MCPTreeJob {
-	return queryMCPTreeJobHandle(0)
-}
-
-// queryMCPTreeJobHandle reports the job for jobHandle (zero selects the
-// calling process's job). The process list is retried with the reported
-// assigned count because QueryInformationJobObject returns ERROR_MORE_DATA
-// when the fixed initial buffer is too small.
-func queryMCPTreeJobHandle(jobHandle windows.Handle) MCPTreeJob {
 	var job MCPTreeJob
 	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	var pinner runtime.Pinner
 	pinner.Pin(&limits)
-	var returned uint32
+	defer pinner.Unpin()
 	err := windows.QueryInformationJobObject(
-		jobHandle,
+		0,
 		windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&limits)),
 		uint32(unsafe.Sizeof(limits)),
-		&returned,
+		nil,
 	)
-	runtime.KeepAlive(&limits)
-	pinner.Unpin()
 	if err != nil {
 		job.Error = fmt.Sprintf("query immediate job limits: %v", err)
 		return job
 	}
 	job.Flags = limits.BasicLimitInformation.LimitFlags
 
-	const (
-		initialSlots = 16
-		maxSlots     = 1 << 16
+	// JOBOBJECT_BASIC_PROCESS_ID_LIST has two DWORD counts followed by
+	// pointer-sized PIDs. The fixture owns at most leader, child and
+	// grandchild. An oversized report is a fixture failure, not a reason
+	// to allocate a bigger buffer and retry.
+	var list struct {
+		assigned, listed uint32
+		pids             [3]uintptr
+	}
+	pinner.Pin(&list)
+	err = windows.QueryInformationJobObject(
+		0,
+		windows.JobObjectBasicProcessIdList,
+		uintptr(unsafe.Pointer(&list)),
+		uint32(unsafe.Sizeof(list)),
+		nil,
 	)
-	slots := initialSlots
-	for {
-		headerSize := uintptr(2 * unsafe.Sizeof(uint32(0)))
-		entrySize := unsafe.Sizeof(uintptr(0))
-		buf := make([]byte, headerSize+uintptr(slots)*entrySize)
-		var listReturned uint32
-		err := windows.QueryInformationJobObject(
-			jobHandle,
-			windows.JobObjectBasicProcessIdList,
-			uintptr(unsafe.Pointer(&buf[0])),
-			uint32(len(buf)),
-			&listReturned,
-		)
-		runtime.KeepAlive(buf)
-		assigned := *(*uint32)(unsafe.Pointer(&buf[0]))
-		listed := *(*uint32)(unsafe.Pointer(&buf[unsafe.Sizeof(uint32(0))]))
-		job.Assigned = assigned
-		job.Listed = listed
-		if err != nil && !errors.Is(err, windows.ERROR_MORE_DATA) {
-			job.Error = fmt.Sprintf("query immediate job processes: %v", err)
-			return job
-		}
-		if err != nil || assigned > uint32(slots) || listed > uint32(slots) {
-			required := assigned
-			if required <= uint32(slots) {
-				required = uint32(slots) * 2
-			}
-			if required > maxSlots {
-				job.Incomplete = true
-				job.Error = "immediate job process list exceeds 65536 entries"
-				return job
-			}
-			slots = int(required)
-			continue
-		}
-		job.PIDs = make([]uint32, 0, listed)
-		for i := uint32(0); i < listed; i++ {
-			pid := *(*uintptr)(unsafe.Pointer(&buf[headerSize+uintptr(i)*entrySize]))
-			job.PIDs = append(job.PIDs, uint32(pid))
-		}
-		job.Incomplete = job.Listed != job.Assigned || uint32(len(job.PIDs)) != job.Listed
+	if err != nil {
+		job.Error = fmt.Sprintf("query immediate job processes: %v", err)
 		return job
 	}
+	job.Assigned = list.assigned
+	job.Listed = list.listed
+	job.Incomplete = list.listed != list.assigned || list.listed > uint32(len(list.pids))
+	if !job.Incomplete {
+		for _, pid := range list.pids[:list.listed] {
+			job.PIDs = append(job.PIDs, uint32(pid))
+		}
+	}
+	return job
 }
 
 func startMCPTreeChild(exe, testName, run, control, role string) error {

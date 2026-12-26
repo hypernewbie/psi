@@ -96,6 +96,10 @@ func TestWinManagedJobHandleRejected(t *testing.T) {
 }
 
 func TestWinManagedStartRejectsInvalidStreams(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	valid, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -113,11 +117,11 @@ func TestWinManagedStartRejectsInvalidStreams(t *testing.T) {
 		name string
 		spec Spec
 	}{
-		{"nil stdout", Spec{Path: os.Args[0], Stderr: valid}},
-		{"nil stderr", Spec{Path: os.Args[0], Stdout: valid}},
-		{"writer stdout", Spec{Path: os.Args[0], Stdout: bytes.NewBuffer(nil), Stderr: valid}},
-		{"typed nil stderr", Spec{Path: os.Args[0], Stdout: valid, Stderr: typedNil}},
-		{"closed stdin", Spec{Path: os.Args[0], Stdin: closed, Stdout: valid, Stderr: valid}},
+		{"nil stdout", Spec{Path: exe, Stderr: valid}},
+		{"nil stderr", Spec{Path: exe, Stdout: valid}},
+		{"writer stdout", Spec{Path: exe, Stdout: bytes.NewBuffer(nil), Stderr: valid}},
+		{"typed nil stderr", Spec{Path: exe, Stdout: valid, Stderr: typedNil}},
+		{"closed stdin", Spec{Path: exe, Stdin: closed, Stdout: valid, Stderr: valid}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,6 +133,59 @@ func TestWinManagedStartRejectsInvalidStreams(t *testing.T) {
 				t.Fatalf("Start error = %v; want ErrLaunch", err)
 			}
 		})
+	}
+}
+
+func TestWinManagedTerminateFailureStopsJobBeforeWait(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	proc, err := Start(context.Background(), Spec{
+		Path:   exe,
+		Args:   []string{"-test.run=^TestWinManagedLateStartHelperProcess$"},
+		Stdout: devNull,
+		Stderr: devNull,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = proc.Retire()
+		_ = proc.Wait()
+	}()
+
+	// Keep only a handle without JOB_OBJECT_TERMINATE. Explicit termination
+	// will fail, but closing the last handle still stops the live process.
+	var restricted windows.Handle
+	current := windows.CurrentProcess()
+	if err := windows.DuplicateHandle(current, proc.job, current, &restricted, windows.READ_CONTROL, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.CloseHandle(proc.job); err != nil {
+		_ = windows.CloseHandle(restricted)
+		t.Fatal(err)
+	}
+	proc.job = restricted
+	if event, err := windows.WaitForSingleObject(proc.process, 0); err != nil || event != uint32(windows.WAIT_TIMEOUT) {
+		t.Fatalf("leader was not live before termination: event=%#x err=%v", event, err)
+	}
+
+	if err := proc.Terminate(); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("Terminate = %v; want ERROR_ACCESS_DENIED", err)
+	}
+	// The caller waits for the leader before it calls Retire. Do not let
+	// test cleanup retire the job until we have checked that wait.
+	if event, err := windows.WaitForSingleObject(proc.process, uint32(10*time.Second/time.Millisecond)); err != nil || event != windows.WAIT_OBJECT_0 {
+		t.Fatalf("leader did not exit without caller retirement: event=%#x err=%v", event, err)
+	}
+	if exit := proc.Wait(); !exit.Exited || exit.Code == 3 {
+		t.Fatalf("leader was not stopped by the job: %+v", exit)
 	}
 }
 

@@ -559,7 +559,6 @@ type Process struct {
 	job          windows.Handle
 	terminated   bool
 	terminateErr error
-	retired      bool
 	retireErr    error
 }
 
@@ -579,8 +578,9 @@ func (p *Process) Signal(force bool) error {
 }
 
 // Terminate stops every remaining job member with the explicit shell
-// termination status 1. It is idempotent and does not close the job handle;
-// Retire must still run.
+// termination status 1. It is idempotent. On failure it closes the job to
+// stop members through kill-on-close before the caller waits. Callers must
+// still call Retire.
 func (p *Process) Terminate() error {
 	if p == nil {
 		return nil
@@ -590,33 +590,34 @@ func (p *Process) Terminate() error {
 	if p.terminated {
 		return p.terminateErr
 	}
-	if p.retired || p.job == 0 {
+	if p.job == 0 {
 		return nil
 	}
 	p.terminated = true
 	if err := windows.TerminateJobObject(p.job, 1); err != nil {
-		p.terminateErr = fmt.Errorf("terminate job: %w", err)
+		// The caller may wait before calling Retire. Use kill-on-close
+		// now so a failed explicit termination cannot strand that wait.
+		p.terminateErr = errors.Join(fmt.Errorf("terminate job: %w", err), p.retireLocked())
 	}
 	return p.terminateErr
 }
 
 // Retire closes the psi-owned job handle. It is idempotent, reports the
-// stored close error on later calls, and still closes the handle after a
-// failed Terminate.
+// stored close error on later calls.
 func (p *Process) Retire() error {
 	if p == nil {
 		return nil
 	}
 	p.jobMu.Lock()
 	defer p.jobMu.Unlock()
-	if !p.retired {
-		p.retired = true
-		if p.job != 0 {
-			if err := windows.CloseHandle(p.job); err != nil {
-				p.retireErr = err
-			}
-			p.job = 0
-		}
+	return p.retireLocked()
+}
+
+// retireLocked closes the job exactly once with jobMu held.
+func (p *Process) retireLocked() error {
+	if p.job != 0 {
+		p.retireErr = windows.CloseHandle(p.job)
+		p.job = 0
 	}
 	return p.retireErr
 }
