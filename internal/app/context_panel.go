@@ -146,13 +146,14 @@ func contextCategoryShare(tokens, total int) string {
 }
 
 // contextCategoryHasRecords keeps zero-token categories out of the root unless
-// they hold inspectable records: unavailable tool-schema costs or image-only
-// tool results. Categories with neither costs nor records are noise.
+// they hold inspectable records.
 func contextCategoryHasRecords(b agent.ContextBreakdownResult, item agent.ContextCategoryCost) bool {
 	if item.Tokens > 0 {
 		return true
 	}
 	switch item.Category {
+	case agent.ContextCategorySystemPrompt:
+		return len(b.PromptSections) > 0
 	case agent.ContextCategoryToolDefinitions:
 		return len(b.Tools) > 0
 	case agent.ContextCategoryToolResults:

@@ -51,10 +51,10 @@ contain. The headline matches the footer and compaction estimate. Category
 counts are local estimates, not exact tokenization. When the columns fit, the
 root screen shows a table of token counts and shares of the composition total.
 On narrow terminals, the panel puts the values below each category name. It
-omits zero-token categories unless they still hold useful records, such as
-incomplete tool-schema costs or image-only tool results; those rows show
-`0.0%` when the composition total is nonzero. Tiny nonzero shares show as
-`<0.1%` instead of `0.0%`.
+omits zero-token categories unless they still hold useful records, such as a
+short recorded prompt, incomplete tool-schema costs, or image-only tool
+results. Those rows show `0.0%` when the composition total is nonzero. Tiny
+nonzero shares show as `<0.1%` instead of `0.0%`.
 
 The root screen shows the headline used/window total, percentages, free space,
 the accounting basis, the estimated composition with shares, the native

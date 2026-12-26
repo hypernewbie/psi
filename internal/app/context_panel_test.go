@@ -264,10 +264,6 @@ func TestContextPanelUsefulZeroTokenCategories(t *testing.T) {
 	if !v.open() {
 		t.Fatal("zero-cost tool did not open")
 	}
-	toolDetail := strings.Join(v.view(80, 30, true, nil), "\n")
-	if !strings.Contains(toolDetail, "Declaration entry: not recorded") || strings.Contains(toolDetail, "current configuration baseline") {
-		t.Fatalf("recorded tool without pairing reported the baseline: %q", toolDetail)
-	}
 	v.back()
 	v.back()
 	v.back()
@@ -298,25 +294,26 @@ func TestContextPanelUsefulZeroTokenCategories(t *testing.T) {
 
 func TestContextPanelProvenanceLabels(t *testing.T) {
 	breakdown := contextViewFixture()
-	breakdown.CompositionTotal = 20
+	breakdown.CompositionTotal = 10
 	breakdown.Categories = []agent.ContextCategoryCost{
-		{Category: agent.ContextCategorySystemPrompt, Tokens: 10},
+		{Category: agent.ContextCategorySystemPrompt, Tokens: 0},
 		{Category: agent.ContextCategoryToolDefinitions, Tokens: 10},
 	}
-	breakdown.PromptSections = []agent.ContextPromptSection{{Name: "rules", Tokens: 10}}
+	breakdown.PromptSections = []agent.ContextPromptSection{{Name: "rules", Tokens: 0}}
 	breakdown.ToolSource = agent.ContextToolSourceRecorded
 	breakdown.Tools = []agent.ContextToolCost{{Name: "read", Tokens: 10}}
 	breakdown.ToolDefinitions = 10
 	breakdown.ToolDefinitionsBuiltIn = 10
 	breakdown.ToolDefinitionsMCP = 0
 	v := newContextView(breakdown)
-	v.view(80, 20, true, nil)
-	v.open()
-	section := strings.Join(v.view(80, 20, true, nil), "\n")
-	if !strings.Contains(section, "rules  10 tokens") {
-		t.Fatalf("section row missing: %q", section)
+	root := strings.Join(strings.Fields(strings.Join(v.view(80, 20, true, nil), " ")), " ")
+	if !strings.Contains(root, "→ System prompt 0 0.0%") || !v.open() {
+		t.Fatalf("zero-token prompt is not reachable: %q", root)
 	}
-	v.open()
+	section := strings.Join(v.view(80, 20, true, nil), "\n")
+	if !strings.Contains(section, "rules  0 tokens") || !v.open() {
+		t.Fatalf("zero-token section is not reachable: %q", section)
+	}
 	sectionDetail := strings.Join(v.view(80, 20, true, nil), "\n")
 	if !strings.Contains(sectionDetail, "Writer entry: not recorded") {
 		t.Fatalf("recorded section without pairing lacked provenance: %q", sectionDetail)
@@ -329,7 +326,7 @@ func TestContextPanelProvenanceLabels(t *testing.T) {
 		t.Fatal("could not reach recorded tool detail")
 	}
 	toolDetail := strings.Join(v.view(80, 20, true, nil), "\n")
-	if !strings.Contains(toolDetail, "Declaration entry: not recorded") {
+	if !strings.Contains(toolDetail, "Declaration entry: not recorded") || strings.Contains(toolDetail, "current configuration baseline") {
 		t.Fatalf("recorded tool without pairing lacked provenance: %q", toolDetail)
 	}
 

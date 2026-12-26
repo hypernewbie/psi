@@ -146,10 +146,12 @@ func TestContextPanelBinaryMissingSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.AppendMessage(session.AgentMessage{Role: "system", System: &session.SystemMessage{
-		Role: "system", Content: "abcdef",
+	// The recorded base has a writer but floors to zero tokens.
+	writerID, err := store.AppendMessage(session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "ab",
 		ToolsAdded: []session.Tool{{Name: "read"}},
-	}}); err != nil {
+	}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: "abcd"}}); err != nil {
@@ -160,10 +162,24 @@ func TestContextPanelBinaryMissingSchema(t *testing.T) {
 		"--deny-project", "--no-mcp", "--no-skills", "--no-context-files", "--session", store.File())
 	q.prompt()
 	q.write("/context\r")
-	q.waitScreenMatch("incomplete composition excludes missing schema", func(screen string) bool {
-		return strings.Contains(screen, "estimate incomplete") && strings.Contains(screen, "Headline 13") &&
-			strings.Contains(screen, "Category          Tokens  Share") &&
-			strings.Contains(screen, "Tool definitions       0   0.0%")
+	q.waitScreenMatch("zero-token prompt and missing schema costs", func(screen string) bool {
+		text := strings.Join(strings.Fields(screen), " ")
+		return strings.Contains(text, "estimate incomplete") && strings.Contains(text, "Headline 11") &&
+			strings.Contains(text, "→ System prompt 0 0.0%") &&
+			strings.Contains(text, "Tool definitions 0 0.0%")
+	})
+	q.write("\r")
+	q.waitScreen("→ base  0 tokens")
+	q.write("\r")
+	q.waitScreen("Writer entry: " + writerID)
+	q.write("\x1b[D")
+	q.waitScreenMatch("back to zero-token prompt parts", func(screen string) bool {
+		return strings.Contains(screen, "Context › System prompt") && strings.Contains(screen, "→ base  0 tokens") &&
+			!strings.Contains(screen, "Writer entry:")
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("back to zero-token categories", func(screen string) bool {
+		return strings.Contains(screen, "→ System prompt") && strings.Contains(screen, "Composition total 11")
 	})
 	q.write("\x1b[B")
 	q.waitScreenMatch("incomplete tool category selected", func(screen string) bool {
@@ -202,10 +218,10 @@ func TestContextPanelBinaryMissingSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.screen.Resize(28, 40)
-	q.waitScreen("11 tokens · 84.6%")
+	q.waitScreen("11 tokens · 100.0%")
 	q.write("\x1b")
 	q.waitScreenMatch("panel closed", func(screen string) bool {
-		return !strings.Contains(screen, "11 tokens · 84.6%") && !strings.Contains(screen, "estimate incomplete")
+		return !strings.Contains(screen, "11 tokens · 100.0%") && !strings.Contains(screen, "estimate incomplete")
 	})
 	q.write("/quit\r")
 	q.finish()
