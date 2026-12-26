@@ -118,6 +118,12 @@ output encoding. It also sets `POWERSHELL_TELEMETRY_OPTOUT=1` for each command u
 the environment already sets that variable, disabling PowerShell 7's startup telemetry.
 `shellPath` and `shellCommandPrefix` do not apply to `powershell`.
 
+On Windows, every shell launch (Bash, PowerShell, and interactive `!command`)
+creates its own kill-on-close Job Object. Cancellation, timeout, output
+settlement, or psi exiting stops the remaining job members. An enclosing job
+must accept nested jobs; a rejected launch fails without an unmanaged fallback.
+Processes outside the job are not covered. See [Limitations](limitations.md).
+
 The `bash` and `powershell` tools and the interactive `!command` path inherit the
 whole environment, including provider keys. A command that dumps the environment
 writes secrets into the session or terminal.

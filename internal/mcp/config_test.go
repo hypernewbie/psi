@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/hypernewbie/psi/internal/shellutil"
 )
 
 func writeTestFile(t *testing.T, dir, name, content string) string {
@@ -316,6 +318,20 @@ func TestConfigRequiresUsableHTTPEndpointAuthority(t *testing.T) {
 	}
 	if names := cfg.SortedNames(); !reflect.DeepEqual(names, []string{"valid_ipv6"}) {
 		t.Fatalf("server names = %v, want only valid_ipv6", names)
+	}
+}
+
+func TestInterpolationCancellationDuringFailedResolution(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	output, err := runInterpolationCommandWith(ctx, "unused", interpolationOptions{
+		resolveShell: func() (shellutil.Config, error) {
+			cancel()
+			return shellutil.Config{}, os.ErrNotExist
+		},
+	})
+	if output != "" || !errors.Is(err, context.Canceled) || ErrorClass(err) != "cancelled" {
+		t.Fatalf("cancelled interpolation = %q, %v (class %q)", output, err, ErrorClass(err))
 	}
 }
 

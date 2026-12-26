@@ -103,16 +103,6 @@ func Win32Base(path string) string {
 	return trimmed
 }
 
-// TaskkillPath returns the trusted System32 taskkill.exe path so process-tree
-// cleanup on Windows does not depend on PATH.
-func TaskkillPath() string {
-	root := os.Getenv("SystemRoot")
-	if root == "" {
-		root = `C:\Windows`
-	}
-	return win32Join(root, "System32", "taskkill.exe")
-}
-
 // PathExists reports whether path exists on the host filesystem, accepting
 // runnable Windows Store execution aliases on Windows.
 func PathExists(path string) bool {

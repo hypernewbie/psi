@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +16,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/hypernewbie/psi/internal/managedproc"
 )
 
 const (
@@ -43,17 +44,20 @@ func (t *stdioTransport) Connect(ctx context.Context) (sdk.Connection, error) {
 	for i, arg := range t.server.Args {
 		args[i] = expandHome(arg)
 	}
-	cmd := exec.Command(command, args...)
 	// Do not pass psi's ambient environment to an MCP server. The Windows
-	// stdio launcher adds SYSTEMROOT when the configured environment omits
+	// managed launcher adds SYSTEMROOT when the configured environment omits
 	// it; that variable identifies the Windows installation directory.
-	cmd.Env = mergeEnvironment([]string{}, t.server.Env)
+	spec := managedproc.Spec{
+		Path: command,
+		Args: args,
+		Env:  mergeEnvironment([]string{}, t.server.Env),
+	}
 	if t.server.Cwd != "" {
 		cwd := expandHome(t.server.Cwd)
 		if !filepath.IsAbs(cwd) {
 			cwd = filepath.Join(t.baseCwd, cwd)
 		}
-		cmd.Dir = cwd
+		spec.Dir = cwd
 	}
 	// Own the pipes instead of using Cmd's pipe helpers: Wait closes their
 	// readers on exit and can discard final frames the SDK has not read yet.
@@ -75,8 +79,8 @@ func (t *stdioTransport) Connect(ctx context.Context) (sdk.Connection, error) {
 		return nil, err
 	}
 	defer stderrWriter.Close()
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinReader, stdoutWriter, stderrWriter
-	proc, err := startStdioProcess(ctx, cmd)
+	spec.Stdin, spec.Stdout, spec.Stderr = stdinReader, stdoutWriter, stderrWriter
+	proc, err := startStdioProcess(ctx, spec)
 	if err != nil {
 		// No goroutine owns these pipes yet; close them directly.
 		_ = stdin.Close()

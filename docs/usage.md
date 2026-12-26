@@ -317,7 +317,9 @@ logical lines, capped at 20 wrapped rows. `Ctrl+O` expands the retained tail
 (up to the last 50 KiB and 2000 lines). `!!` dims the header and body and uses a
 plain `!!` cue when color is off. The command row and output stay visible
 locally. Esc/Ctrl+C, quit, EOF, suspend, and terminal failure cancel and join the
-owned process before psi returns.
+owned process tree before psi returns. On Windows, each launch owns a
+kill-on-close Job Object; quitting psi also stops remaining job members.
+Processes outside the job are not covered. See [Limitations](limitations.md).
 
 A running shell may overlap one ordinary model run. A completed result waits
 for the model boundary before psi appends it, so a tool exchange never contains
@@ -343,7 +345,9 @@ RPC mode exposes one explicit `bash` command and `abort_bash`. `bash` accepts
 `bash_execution_update` frames with the request ID, then returns one `response`
 with `output`, optional `exitCode`, `cancelled`, `truncated`, and a retained
 `fullOutputPath` when truncated. A nonzero exit or cancellation is a normal
-outcome. RPC admits up to eight outstanding shells and allows them to overlap a
+outcome. On Windows, if psi cannot determine the shell's exit status, it
+stops the job and reports an infrastructure error instead of an exit code.
+RPC admits up to eight outstanding shells and allows them to overlap a
 model run. A shell that completes during a model run returns its execution
 result first; psi appends the entry at the model boundary and reports a deferred
 append failure as an `extension_error`. `abort_bash` cancels every active direct

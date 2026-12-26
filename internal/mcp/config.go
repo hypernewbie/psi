@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1218,67 +1217,77 @@ func resolveValue(ctx context.Context, value string, fromProject, allowProjectCo
 	return out, nil
 }
 
+// interpolationDrainTimer is the per-run one-shot pipe drain timer. Tests
+// replace the factory to drive expiry through explicit events.
+type interpolationDrainTimer struct {
+	C    <-chan time.Time
+	stop func()
+}
+
+func (t interpolationDrainTimer) stopTimer() {
+	if t.stop != nil {
+		t.stop()
+	}
+}
+
+type interpolationOptions struct {
+	resolveShell  func() (shellutil.Config, error)
+	newDrainTimer func(time.Duration) interpolationDrainTimer
+}
+
+func resolveInterpolationShell() (shellutil.Config, error) {
+	return shellutil.GetShellConfig(strings.TrimSpace(os.Getenv("PSI_SHELL")))
+}
+
+func newInterpolationDrainTimer(delay time.Duration) interpolationDrainTimer {
+	timer := time.NewTimer(delay)
+	return interpolationDrainTimer{C: timer.C, stop: func() { timer.Stop() }}
+}
+
+func defaultInterpolationOptions() interpolationOptions {
+	return interpolationOptions{
+		resolveShell:  resolveInterpolationShell,
+		newDrainTimer: newInterpolationDrainTimer,
+	}
+}
+
 func runInterpolationCommand(parent context.Context, command string) (string, error) {
+	return runInterpolationCommandWith(parent, command, defaultInterpolationOptions())
+}
+
+// runInterpolationCommandWith owns the shared interpolation policy: the
+// bounded context, shell selection, and fixed diagnostics. The platform
+// runner owns process creation and stream settlement.
+func runInterpolationCommandWith(parent context.Context, command string, opts interpolationOptions) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, commandTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	shellCfg, err := shellutil.GetShellConfig(strings.TrimSpace(os.Getenv("PSI_SHELL")))
+	if opts.resolveShell == nil {
+		opts.resolveShell = resolveInterpolationShell
+	}
+	if opts.newDrainTimer == nil {
+		opts.newDrainTimer = newInterpolationDrainTimer
+	}
+	shellCfg, err := opts.resolveShell()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", configErr("command", "cannot start interpolation command")
 	}
-	var cmd *exec.Cmd
+	return runInterpolationProcess(ctx, shellCfg, command, opts)
+}
+
+func interpolationCommandArgs(shellCfg shellutil.Config, command string) (args []string, stdinCommand bool) {
 	if shellCfg.CommandTransport == shellutil.TransportStdin {
-		cmd = exec.CommandContext(ctx, shellCfg.Shell, shellCfg.Args...)
-		cmd.Stdin = strings.NewReader(command)
-	} else {
-		args := make([]string, len(shellCfg.Args)+1)
-		copy(args, shellCfg.Args)
-		args[len(shellCfg.Args)] = command
-		cmd = exec.CommandContext(ctx, shellCfg.Shell, args...)
+		return append([]string(nil), shellCfg.Args...), true
 	}
-	// Start checks the context. This function owns cancellation after start
-	// so it can terminate the whole process group on Unix.
-	cmd.Cancel = nil
-	// A descendant outside the owned process group can keep output pipes open.
-	cmd.WaitDelay = commandDrainDelay
-	cmd.Env = os.Environ()
-	stdout := &limitedBuffer{limit: maxCommandOutput}
-	stderr := &ringBuffer{limit: maxCommandStderr}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	prepareCommand(cmd)
-	shellutil.HideWindow(cmd)
-	if err := cmd.Start(); err != nil {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		return "", configErr("command", "cannot start interpolation command")
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var waitErr error
-	select {
-	case waitErr = <-done:
-	case <-ctx.Done():
-		terminateCommand(cmd)
-		<-done
-		return "", ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
-		return "", configErr("command", "interpolation command output pipes stayed open")
-	}
-	if waitErr != nil {
-		return "", configErr("command", "interpolation command failed")
-	}
-	if stdout.overflow {
-		return "", errLimit("interpolation command output")
-	}
-	return strings.TrimRight(stdout.String(), "\r\n"), nil
+	args = make([]string, len(shellCfg.Args)+1)
+	copy(args, shellCfg.Args)
+	args[len(shellCfg.Args)] = command
+	return args, false
 }
 
 // limitedBuffer retains at most limit bytes and records overflow.

@@ -67,7 +67,7 @@ If documentation or prompt changes are unnecessary, explain why in the change su
 
 ## Development procedures
 
-Contributor procedures that are not `psi --docs` topics are indexed in [docs/development/README.md](docs/development/README.md).
+Contributor procedures that are not `psi --docs` topics are indexed in [dev/README.md](dev/README.md).
 
 ## CLI flags
 

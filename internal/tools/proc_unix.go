@@ -3,46 +3,131 @@
 package tools
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
-	"runtime"
-	"syscall"
+	"strings"
+	"time"
+
+	"github.com/hypernewbie/psi/internal/managedproc"
+	"github.com/hypernewbie/psi/internal/shellutil"
 )
 
-type processGroup struct{}
-
-// Shell commands run in their own process group so cancellation and
-// timeouts reach descendants, not just the leader.
-func setNewProcessGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+// pipeShellOutput owns the read end of the Unix shell output pipe. The
+// background pump copies bytes into the capture; Stop closes the read end to
+// unblock it, and Wait joins the pump before the endpoint is released.
+type pipeShellOutput struct {
+	file    *os.File
+	done    chan struct{}
+	started bool
+	stopped bool
+	waitErr error
 }
 
-func attachProcessGroup(*exec.Cmd) *processGroup { return nil }
-
-func closeProcessGroup(*processGroup) {}
-
-func shellExitCode(state *os.ProcessState) int {
-	if state == nil {
-		return 1
+func openShellOutput() (shellOutput, *os.File, error) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
 	}
-	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		return 128 + int(status.Signal())
-	}
-	return state.ExitCode()
+	return &pipeShellOutput{file: pr, done: make(chan struct{})}, pw, nil
 }
 
-func killProcessGroup(cmd *exec.Cmd, _ *processGroup) {
-	if cmd == nil || cmd.Process == nil {
-		return
+func (o *pipeShellOutput) StartPump(dst io.Writer) error {
+	if o.started {
+		return errors.New("shell output pump already started")
 	}
-	pid := cmd.Process.Pid
-	if runtime.GOOS == "darwin" {
-		// macOS signals group members individually after releasing the group lock;
-		// stopping the group first reduces the chance of `a; b` starting `b` during
-		// cancellation (Pi #11252).
-		_ = syscall.Kill(-pid, syscall.SIGSTOP)
+	o.started = true
+	if o.stopped {
+		close(o.done)
+		return nil
 	}
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+	go func() {
+		defer close(o.done)
+		buf := make([]byte, 32*1024)
+		for {
+			n, rerr := o.file.Read(buf)
+			if n > 0 {
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					o.waitErr = werr
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	return nil
+}
+
+func (o *pipeShellOutput) Stop() {
+	o.stopped = true
+	_ = o.file.Close()
+}
+
+func (o *pipeShellOutput) Done() <-chan struct{} { return o.done }
+
+func (o *pipeShellOutput) Wait() error {
+	if !o.started {
+		return nil
 	}
+	<-o.done
+	return o.waitErr
+}
+
+type shellProcess struct {
+	proc *managedproc.Process
+}
+
+func startShellProcess(ctx context.Context, shellCfg shellutil.Config, resolvedCmd, cwd string, env []string, stdout *os.File) (*shellProcess, error) {
+	args := make([]string, len(shellCfg.Args)+1)
+	copy(args, shellCfg.Args)
+	args[len(shellCfg.Args)] = resolvedCmd
+	var stdin io.Reader
+	if shellCfg.CommandTransport == shellutil.TransportStdin {
+		args = shellCfg.Args
+		stdin = strings.NewReader(resolvedCmd)
+	}
+	proc, err := managedproc.Start(ctx, managedproc.Spec{
+		Path:       shellCfg.Shell,
+		Args:       args,
+		Dir:        cwd,
+		Env:        env,
+		Stdin:      stdin,
+		Stdout:     stdout,
+		Stderr:     stdout,
+		HideWindow: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &shellProcess{proc: proc}, nil
+}
+
+func (p *shellProcess) wait() shellLeaderExit {
+	ex := p.proc.Wait()
+	out := shellLeaderExit{At: time.Now(), ShellExitCode: ex.ShellCode}
+	if ex.Err != nil {
+		out.Text = ex.Err.Error()
+		code := 1
+		var exitErr *exec.ExitError
+		if errors.As(ex.Err, &exitErr) {
+			code = exitErr.ExitCode()
+		}
+		out.ExitCode = &code
+	} else if ex.ProcessState != nil {
+		code := ex.Code
+		out.ExitCode = &code
+	}
+	return out
+}
+
+func (p *shellProcess) kill() error {
+	return p.proc.Terminate()
+}
+
+func (p *shellProcess) retire() error {
+	return p.proc.Retire()
 }

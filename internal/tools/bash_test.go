@@ -12,8 +12,23 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hypernewbie/psi/internal/shellutil"
 	"github.com/hypernewbie/psi/internal/testutil/leakcheck"
 )
+
+func TestShellCancellationDuringFailedResolution(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resolve := func() (shellutil.Config, error) {
+		// A filesystem lookup may finish with an error after cancellation.
+		cancel()
+		return shellutil.Config{}, os.ErrNotExist
+	}
+	result := runShell(ctx, "", "bash", "psi-bash-*", resolve, nil, "unused", 0, nil, nil)
+	if !result.Cancelled || result.TimedOut || result.InfraErr != nil || !result.StartedAt.IsZero() {
+		t.Fatalf("cancelled before launch: got %+v", result)
+	}
+}
 
 func TestBashTimeoutReportsShellExitBeforeDeadline(t *testing.T) {
 	started := time.Unix(100, 0)
