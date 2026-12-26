@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 )
@@ -64,6 +65,105 @@ func categorySum(b ContextBreakdownResult) int {
 		total += item.Tokens
 	}
 	return total
+}
+
+func TestContextBreakdownKeepsSavedMCPServerUntilNextRequest(t *testing.T) {
+	cwd := t.TempDir()
+	store, err := session.New(session.OpenOptions{Cwd: cwd, SessionDir: t.TempDir(), Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstUser := breakdownUser(t, store, "Use the lookup tool.")
+	const name = "mcp__doc_tools__lookup"
+	catalog := mcp.Snapshot{Tools: []mcp.Tool{{Name: name, Server: "doc-tools", Schema: map[string]any{"type": "object"}}}}
+	cfg := Config{Model: provider.ModelMeta{API: "openai-responses"}, Tools: catalog.Definitions()}
+	if err := (&Loop{store: store}).syncConfiguration(breakdownSnapshot(t, store).Projection, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func() *session.Store {
+		t.Helper()
+		loaded, err := session.OpenFile(store.File(), cwd, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loaded
+	}
+	reopened := reopen()
+	// A replacement catalog can publish the same sanitized tool name for a
+	// different server. Until syncConfiguration runs, saved attribution wins.
+	catalog.Tools[0].Server = "doc_tools"
+	cfg.Tools = catalog.Definitions()
+	before := breakdownSnapshot(t, reopened)
+	oldCost := ContextBreakdown(before, cfg)
+	if len(oldCost.Tools) != 1 || oldCost.Tools[0].MCPServer != "doc-tools" || oldCost.Tools[0].EntryID == "" {
+		t.Fatalf("reopened declaration lost its original server or writer: %+v", oldCost.Tools)
+	}
+	if err := (&Loop{store: reopened}).syncConfiguration(before.Projection, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reopened = reopen()
+	after := breakdownSnapshot(t, reopened)
+	newCost := ContextBreakdown(after, cfg)
+	if len(newCost.Tools) != 1 || newCost.Tools[0].MCPServer != "doc_tools" {
+		t.Fatalf("the next request did not record the replacement server: %+v", newCost.Tools)
+	}
+	plainTool := cfg.Tools[0]
+	plainTool.MCPServer = ""
+	plainCost := EstimatedContext(nil, Config{Tools: []provider.ToolDef{plainTool}})
+	if oldCost.ToolDefinitions != plainCost || newCost.ToolDefinitions != plainCost || oldCost.CompositionTotal != newCost.CompositionTotal {
+		t.Fatalf("server name changed the estimates: tools before=%d after=%d without server=%d, composition before=%d after=%d", oldCost.ToolDefinitions, newCost.ToolDefinitions, plainCost, oldCost.CompositionTotal, newCost.CompositionTotal)
+	}
+	requestJSON := func(snapshot *session.ContextSnapshot) string {
+		t.Helper()
+		req, err := (&Loop{}).buildRequest(session.ConvertToLLM(snapshot.Projection.Flat), snapshot.Projection, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(payload)
+	}
+	if old, new := requestJSON(before), requestJSON(after); old != new {
+		t.Fatalf("server-only change altered the Responses request:\nbefore: %s\nafter: %s", old, new)
+	}
+	if newCost.Tools[0].EntryID != oldCost.Tools[0].EntryID {
+		t.Fatalf("server-only change replaced the tool declaration writer: %+v", newCost.Tools)
+	}
+	checkpoint := session.ReplaySystem(after.Projection.Flat).Checkpoint
+	checkpointID, err := reopened.AppendCompaction("Lookup summary", firstUser, 100, checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpointCost := ContextBreakdown(breakdownSnapshot(t, reopen()), cfg)
+	if len(checkpointCost.Tools) != 1 || checkpointCost.Tools[0].MCPServer != "doc_tools" ||
+		checkpointCost.Tools[0].EntryID != checkpointID || !checkpointCost.Tools[0].Checkpoint {
+		t.Fatalf("reopened checkpoint lost the server attribution: %+v", checkpointCost.Tools)
+	}
+}
+
+func TestCompactionCutIgnoresMCPServerName(t *testing.T) {
+	store := breakdownStore(t)
+	breakdownUser(t, store, "Keep this earlier turn.")
+	const name = "mcp__docs__lookup"
+	params := json.RawMessage(`{"type":"object"}`)
+	cfg := Config{Tools: []provider.ToolDef{{Name: name, Schema: map[string]any{"type": "object"}, MCPServer: "documentation-server"}}}
+	if err := (&Loop{store: store}).syncConfiguration(breakdownSnapshot(t, store).Projection, cfg); err != nil {
+		t.Fatal(err)
+	}
+	breakdownUser(t, store, "Next") // one token in the retained-history estimate
+	proj := breakdownSnapshot(t, store).Projection
+	// Retain the latest user and the model-facing declaration, plus one token
+	// of the first user. Counting attribution instead would drop that turn.
+	keep := (piJSONChars([]session.Tool{{Name: name, Parameters: params}})+3)/4 + 2
+	prepared, err := PrepareCompaction(proj.Entries, proj, keep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Disposition != CompactionWithinBudget {
+		t.Fatalf("server name shifted the retained-history cut: %+v", prepared)
+	}
 }
 
 func TestContextBreakdownMessageParts(t *testing.T) {

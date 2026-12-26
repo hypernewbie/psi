@@ -161,7 +161,7 @@ func (s *Snapshot) Definitions() []provider.ToolDef {
 	}
 	defs := make([]provider.ToolDef, 0, len(s.Tools))
 	for _, tool := range s.Tools {
-		defs = append(defs, provider.ToolDef{Name: tool.Name, Description: tool.Description, Schema: tool.ToolDefSchema()})
+		defs = append(defs, provider.ToolDef{Name: tool.Name, Description: tool.Description, Schema: tool.ToolDefSchema(), MCPServer: tool.Server})
 	}
 	return defs
 }

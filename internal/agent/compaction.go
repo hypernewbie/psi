@@ -42,7 +42,8 @@ func (e Estimator) Estimate(proj *session.Projection, systemLen, toolCount int) 
 type encodedTool struct {
 	Name        string
 	Description string
-	Schema      any // json.RawMessage for recorded tools, map[string]any for baseline tools
+	Schema      any    // json.RawMessage for recorded tools, map[string]any for baseline tools
+	MCPServer   string `json:"-"` // provenance does not contribute to the estimate
 }
 
 // toolDefinitionEstimate is the shared tool-definition cost and attribution.
@@ -117,17 +118,17 @@ func systemEstablishesRecordedTools(message *session.SystemMessage) bool {
 	return message.Sections != nil || message.ToolsAdded != nil || message.ToolsRemoved != nil
 }
 
-func estimateToolDefinitions(recorded bool, tools []session.Tool, fallback []provider.ToolDef, writers map[string]contextOrigin, withDetails bool) toolDefinitionEstimate {
+func estimateToolDefinitions(recorded bool, replayed session.EffectiveSystem, fallback []provider.ToolDef, writers map[string]contextOrigin, withDetails bool) toolDefinitionEstimate {
 	var definitions []encodedTool
 	if recorded {
-		definitions = make([]encodedTool, 0, len(tools))
-		for _, tool := range tools {
-			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Parameters})
+		definitions = make([]encodedTool, 0, len(replayed.Tools))
+		for _, tool := range replayed.Tools {
+			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Parameters, MCPServer: replayed.Checkpoint.MCPToolServers[tool.Name]})
 		}
 	} else if fallback != nil {
 		definitions = make([]encodedTool, 0, len(fallback))
 		for _, tool := range fallback {
-			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema})
+			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema, MCPServer: tool.MCPServer})
 		}
 	}
 
@@ -161,7 +162,7 @@ func estimateToolDefinitions(recorded bool, tools []session.Tool, fallback []pro
 		if withDetails {
 			writer := writers[tool.Name]
 			costs = append(costs, toolEncodingCost{
-				item:  ContextToolCost{Name: tool.Name, MCP: isMCPToolName(tool.Name), EntryID: writer.entryID, Checkpoint: writer.checkpoint},
+				item:  ContextToolCost{Name: tool.Name, MCP: isMCPToolName(tool.Name), MCPServer: tool.MCPServer, EntryID: writer.entryID, Checkpoint: writer.checkpoint},
 				bytes: size,
 			})
 		}
@@ -238,7 +239,7 @@ func EstimatedContext(proj *session.Projection, cfg Config) int {
 		flat = proj.Flat
 	}
 	replayed := session.ReplaySystem(flat)
-	tools := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed.Tools, cfg.Tools, nil, false)
+	tools := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed, cfg.Tools, nil, false)
 	return promptTokens(replayed, cfg) + tools.tokens + transformedMessageTokens(flat)
 }
 
@@ -548,7 +549,7 @@ func PrepareCompaction(path []*session.Entry, proj *session.Projection, keepRece
 	}
 	for cut > start {
 		previous := cut - 1
-		if proj.Entries[previous].Kind == "compaction" || len(proj.Messages[previous]) > 0 {
+		if proj.Entries[previous].Kind == "compaction" || hasCompactionContext(proj.Messages[previous]) {
 			break
 		}
 		cut--
@@ -598,40 +599,43 @@ func recoveryOmissionSuffix(proj *session.Projection, cut, end int, exceededBudg
 	if !exceededBudget || cut+1 >= end {
 		return false
 	}
-	suffix := make([]int, 0, end-cut-1)
 	omittedIDs := map[string]bool{}
+	hasOmittedAssistant := false
 	for i := cut + 1; i < end; i++ {
 		entry := proj.Entries[i]
-		intrinsicallyVisible := entry.Kind != "context_edit" && len(session.EntryToContextMessages(entry)) > 0
-		omitted := intrinsicallyVisible && len(proj.Messages[i]) == 0
-		if omitted {
-			omittedIDs[entry.ID()] = true
+		if entry.Kind == "compaction" {
+			return false
 		}
-		suffix = append(suffix, i)
-	}
-	hasExternalReplacement := false
-	hasOmittedAssistant := false
-	for _, i := range suffix {
-		entry := proj.Entries[i]
-		if entry.Kind == "context_edit" && entry.ContextEdit != nil && len(entry.ContextEdit.Replacement) > 0 && string(entry.ContextEdit.Replacement) != "null" && !omittedIDs[entry.ContextEdit.TargetID] {
-			hasExternalReplacement = true
+		if entry.Kind == "context_edit" || !hasCompactionContext(session.EntryToContextMessages(entry)) {
+			continue
 		}
-		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.Assistant != nil && len(proj.Messages[i]) == 0 {
+		if hasCompactionContext(proj.Messages[i]) {
+			return false
+		}
+		omittedIDs[entry.ID()] = true
+		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.Assistant != nil {
 			hasOmittedAssistant = true
 		}
 	}
-	if hasExternalReplacement || !hasOmittedAssistant {
+	if !hasOmittedAssistant {
 		return false
 	}
-	for _, i := range suffix {
-		entry := proj.Entries[i]
-		intrinsicallyVisible := entry.Kind != "context_edit" && len(session.EntryToContextMessages(entry)) > 0
-		omitted := intrinsicallyVisible && len(proj.Messages[i]) == 0
-		if entry.Kind == "compaction" || intrinsicallyVisible && !omitted {
+	for _, entry := range proj.Entries[cut+1 : end] {
+		edit := entry.ContextEdit
+		if entry.Kind == "context_edit" && edit != nil && len(edit.Replacement) > 0 && string(edit.Replacement) != "null" && !omittedIDs[edit.TargetID] {
 			return false
 		}
 	}
 	return true
+}
+
+func hasCompactionContext(messages []session.AgentMessage) bool {
+	for _, message := range messages {
+		if !message.System.IsMCPAttributionUpdate() {
+			return true
+		}
+	}
+	return false
 }
 
 func flattenProjectionMessages(groups [][]session.AgentMessage) []session.AgentMessage {

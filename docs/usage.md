@@ -105,9 +105,15 @@ Drill screens show the detail for the selected row:
   and the writer declaration ID in the section detail. When several legacy
   declarations contribute to the base, each has its own numbered row. A
   recorded projection without entry pairing marks its writer as not recorded.
-- Tool definitions: built-in/other and MCP groups, then tools; tool detail shows
-  the declaration ID and checkpoint provenance when recorded. Empty groups
-  show their zero total without opening.
+- Tool definitions: built-in/other tools and MCP servers. Each MCP server
+  shows a tool count and estimated token subtotal. Open a server to see its
+  tools. Each tool shows its own estimate and its declaration entry and
+  checkpoint provenance when recorded. Psi saves MCP server names as local
+  session metadata. Older tools without attribution appear under
+  **Server not recorded**. Reloading by itself does not change the saved
+  view. The next request that uses the new catalog can update attribution
+  without redeclaring an unchanged tool. Empty groups show their zero total
+  without opening.
 - Tool results: tool-name groups with result, error, repair, and token counts,
   then entries. Message categories open their entries with the full entry ID,
   type/tool, cost, and checkpoint, error, repair, or anchor flags.
@@ -118,8 +124,8 @@ Drill screens show the detail for the selected row:
   message bodies, arguments, schemas, thinking, signatures, images, and result
   details stay out.
 
-`/context` is a snapshot taken when opened. It sends no provider request, writes
-no session entry, and makes no steering, cancellation, or settings change. It
+`/context` is a snapshot taken when opened. It sends no provider or MCP request,
+writes no session entry, and makes no steering, cancellation, or settings change. It
 works during an active run and a running shell without cancelling them, like
 `/session` and `/hotkeys`; login, settings, and picker owners still take input
 precedence. Suspending, releasing the terminal, or exiting retires the panel. A

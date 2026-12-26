@@ -261,40 +261,28 @@ func (v *contextView) buildSectionsScreen() *contextScreen {
 
 func (v *contextView) buildToolGroupsScreen() *contextScreen {
 	b := v.breakdown
-	builtIn := &contextScreen{path: []string{"Context", "Tool definitions", "built-in / other"}}
-	mcp := &contextScreen{path: []string{"Context", "Tool definitions", "MCP"}}
+	var builtIn []agent.ContextToolCost
+	byServer := make(map[string][]agent.ContextToolCost)
 	for _, tool := range b.Tools {
-		text := fmt.Sprintf("%s  %d tokens", contextLabel(tool.Name), tool.Tokens)
-		pathGroup := "built-in / other"
 		if tool.MCP {
-			pathGroup = "MCP"
-		}
-		detail := &contextScreen{path: []string{"Context", "Tool definitions", pathGroup, contextLabel(tool.Name)}}
-		detail.add(contextPanelRow{text: "Tool: " + contextLabel(tool.Name), token: terminal.TokenText})
-		detail.add(contextPanelRow{text: "Group: " + pathGroup, token: terminal.TokenMuted})
-		switch {
-		case tool.EntryID != "":
-			detail.add(contextPanelRow{text: "Declaration entry: " + contextLabel(tool.EntryID), token: terminal.TokenText})
-		case b.ToolSource == agent.ContextToolSourceBaseline:
-			detail.add(contextPanelRow{text: "Source: current configuration baseline", token: terminal.TokenMuted})
-		default:
-			detail.add(contextPanelRow{text: "Declaration entry: not recorded", token: terminal.TokenMuted})
-		}
-		if tool.Checkpoint {
-			detail.add(contextPanelRow{text: "Writer: compaction checkpoint", token: terminal.TokenMuted})
-		}
-		detail.add(contextPanelRow{text: fmt.Sprintf("Tokens: %d", tool.Tokens), token: terminal.TokenText})
-		row := contextPanelRow{text: text, token: terminal.TokenText, child: detailScreen(detail)}
-		if tool.MCP {
-			mcp.add(row)
+			byServer[tool.MCPServer] = append(byServer[tool.MCPServer], tool)
 		} else {
-			builtIn.add(row)
+			builtIn = append(builtIn, tool)
 		}
 	}
 	screen := &contextScreen{path: []string{"Context", "Tool definitions"}}
+	var openBuiltIn, openMCP func() *contextScreen
+	if len(builtIn) > 0 {
+		openBuiltIn = func() *contextScreen {
+			return v.buildToolsScreen([]string{"Context", "Tool definitions", "built-in / other"}, builtIn)
+		}
+	}
+	if len(byServer) > 0 {
+		openMCP = func() *contextScreen { return v.buildToolServersScreen(byServer) }
+	}
 	// Empty groups are not selectable choices; their token totals still show.
-	screen.add(contextToolGroupRow("built-in / other", b.ToolDefinitionsBuiltIn, builtIn))
-	screen.add(contextToolGroupRow("MCP", b.ToolDefinitionsMCP, mcp))
+	screen.add(contextToolGroupRow("built-in / other", b.ToolDefinitionsBuiltIn, openBuiltIn))
+	screen.add(contextToolGroupRow("MCP", b.ToolDefinitionsMCP, openMCP))
 	if b.ToolDefinitionOverhead > 0 {
 		screen.add(contextPanelRow{text: fmt.Sprintf("encoding overhead  %d tokens", b.ToolDefinitionOverhead), token: terminal.TokenMuted})
 	}
@@ -304,17 +292,88 @@ func (v *contextView) buildToolGroupsScreen() *contextScreen {
 	return screen
 }
 
-// contextToolGroupRow opens a tool group only when it has tools to list.
-func contextToolGroupRow(label string, tokens int, group *contextScreen) contextPanelRow {
-	row := contextPanelRow{text: fmt.Sprintf("%s  %d tokens", label, tokens), token: terminal.TokenMuted}
-	if len(group.rows) > 0 {
-		row.token = terminal.TokenText
-		row.child = detailScreen(group)
+func (v *contextView) buildToolServersScreen(byServer map[string][]agent.ContextToolCost) *contextScreen {
+	screen := &contextScreen{path: []string{"Context", "Tool definitions", "MCP"}}
+	servers := make([]string, 0, len(byServer))
+	for server := range byServer {
+		if server != "" {
+			servers = append(servers, server)
+		}
 	}
-	return row
+	sort.Strings(servers)
+	if len(byServer[""]) > 0 {
+		servers = append(servers, "") // list older declarations after named servers
+	}
+	for _, server := range servers {
+		tools := byServer[server]
+		tokens := 0
+		for _, tool := range tools {
+			tokens += tool.Tokens
+		}
+		label := contextMCPServerLabel(server)
+		screen.add(contextPanelRow{
+			text: fmt.Sprintf("%s  %d tokens · tools: %d", label, tokens, len(tools)), token: terminal.TokenText,
+			child: func() *contextScreen {
+				return v.buildToolsScreen([]string{"Context", "Tool definitions", "MCP", label}, tools)
+			},
+		})
+	}
+	return screen
 }
 
-// detailScreen wraps the small section and tool screens built with their list.
+func contextMCPServerLabel(server string) string {
+	if server == "" {
+		return "Server not recorded"
+	}
+	return "Server: " + contextLabel(server)
+}
+
+func (v *contextView) buildToolsScreen(path []string, tools []agent.ContextToolCost) *contextScreen {
+	screen := &contextScreen{path: path}
+	for _, tool := range tools {
+		name := contextLabel(tool.Name)
+		screen.add(contextPanelRow{
+			text: fmt.Sprintf("%s  %d tokens", name, tool.Tokens), token: terminal.TokenText,
+			child: func() *contextScreen {
+				return v.buildToolDetailScreen(append(append([]string(nil), path...), name), tool)
+			},
+		})
+	}
+	return screen
+}
+
+func (v *contextView) buildToolDetailScreen(path []string, tool agent.ContextToolCost) *contextScreen {
+	detail := &contextScreen{path: path}
+	detail.add(contextPanelRow{text: "Tool: " + contextLabel(tool.Name), token: terminal.TokenText})
+	if tool.MCP {
+		detail.add(contextPanelRow{text: contextMCPServerLabel(tool.MCPServer), token: terminal.TokenMuted})
+	} else {
+		detail.add(contextPanelRow{text: "Group: built-in / other", token: terminal.TokenMuted})
+	}
+	switch {
+	case tool.EntryID != "":
+		detail.add(contextPanelRow{text: "Declaration entry: " + contextLabel(tool.EntryID), token: terminal.TokenText})
+	case v.breakdown.ToolSource == agent.ContextToolSourceBaseline:
+		detail.add(contextPanelRow{text: "Source: current configuration baseline", token: terminal.TokenMuted})
+	default:
+		detail.add(contextPanelRow{text: "Declaration entry: not recorded", token: terminal.TokenMuted})
+	}
+	if tool.Checkpoint {
+		detail.add(contextPanelRow{text: "Writer: compaction checkpoint", token: terminal.TokenMuted})
+	}
+	detail.add(contextPanelRow{text: fmt.Sprintf("Tokens: %d", tool.Tokens), token: terminal.TokenText})
+	return detail
+}
+
+func contextToolGroupRow(label string, tokens int, open func() *contextScreen) contextPanelRow {
+	token := terminal.TokenMuted
+	if open != nil {
+		token = terminal.TokenText
+	}
+	return contextPanelRow{text: fmt.Sprintf("%s  %d tokens", label, tokens), token: token, child: open}
+}
+
+// detailScreen wraps a section detail built with its list.
 func detailScreen(screen *contextScreen) func() *contextScreen {
 	return func() *contextScreen { return screen }
 }

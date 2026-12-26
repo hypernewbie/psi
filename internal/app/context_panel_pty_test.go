@@ -168,7 +168,12 @@ func TestContextPanelBinaryMissingSchema(t *testing.T) {
 	// The recorded base has a writer but floors to zero tokens.
 	writerID, err := store.AppendMessage(session.AgentMessage{Role: "system", System: &session.SystemMessage{
 		Role: "system", Content: "ab",
-		ToolsAdded: []session.Tool{{Name: "read"}},
+		ToolsAdded: []session.Tool{
+			{Name: "read"},
+			{Name: "mcp__docs_archive__lookup", Parameters: json.RawMessage(`{}`)},
+			{Name: "mcp__legacy__lookup", Parameters: json.RawMessage(`{}`)},
+		},
+		MCPToolServers: map[string]string{"mcp__docs_archive__lookup": "docs-archive"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +226,21 @@ func TestContextPanelBinaryMissingSchema(t *testing.T) {
 		return strings.Contains(screen, "Context › Tool definitions") &&
 			!strings.Contains(screen, "Context › Tool definitions ›")
 	})
-	q.write("\x1b[D")
+	q.write("\x1b[B")
+	q.waitScreen("→ MCP  0 tokens")
+	q.write("\r")
+	q.waitScreenMatch("saved MCP server groups without a running catalog", func(screen string) bool {
+		return strings.Contains(screen, "→ Server: docs-archive  0 tokens · tools: 1") &&
+			strings.Contains(screen, "Server not recorded  0 tokens · tools: 1")
+	})
+	q.write("\r")
+	q.waitScreen("→ mcp__docs_archive__lookup  0 tokens")
+	q.write("\r")
+	q.waitScreenMatch("persisted MCP tool declaration detail", func(screen string) bool {
+		return strings.Contains(screen, "Tool: mcp__docs_archive__lookup") &&
+			strings.Contains(screen, "Declaration entry: "+writerID)
+	})
+	q.write("\x1b[D\x1b[D\x1b[D\x1b[D")
 	q.waitScreenMatch("back to incomplete root", func(screen string) bool {
 		return strings.Contains(screen, "Context · ") && strings.Contains(screen, "estimate incomplete") &&
 			!strings.Contains(screen, "Context ›")

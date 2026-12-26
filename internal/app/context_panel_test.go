@@ -409,7 +409,10 @@ func contextViewFixture() agent.ContextBreakdownResult {
 		},
 		Tools: []agent.ContextToolCost{
 			{Name: "read", Tokens: 10},
-			{Name: "mcp__docs__search", Tokens: 20, MCP: true},
+			{Name: "mcp__docs__search", Tokens: 12, MCP: true, MCPServer: "docs"},
+			{Name: "mcp__media__lookup", Tokens: 4, MCP: true, MCPServer: "media"},
+			{Name: "mcp__docs__fetch", Tokens: 3, MCP: true, MCPServer: "docs"},
+			{Name: "mcp__legacy__read", Tokens: 1, MCP: true},
 		},
 		ToolDefinitions: 30, ToolDefinitionsBuiltIn: 10, ToolDefinitionsMCP: 20,
 		ToolSource:  agent.ContextToolSourceRecorded,
@@ -492,29 +495,37 @@ func TestContextPanelNavigationAndResize(t *testing.T) {
 		t.Fatalf("tool groups screen: %q", groups)
 	}
 	v.moveSelection(1)
-	if !strings.Contains(strings.Join(v.view(80, 18, true, nil), "\n"), "→ MCP") {
-		t.Fatal("MCP group was not selected")
-	}
 	if !v.open() {
 		t.Fatal("MCP group did not open")
 	}
+	servers := strings.Join(v.view(80, 18, true, nil), "\n")
+	if !strings.Contains(servers, "→ Server: docs  15 tokens · tools: 2") ||
+		!strings.Contains(servers, "Server: media  4 tokens · tools: 1") ||
+		!strings.Contains(servers, "Server not recorded  1 tokens · tools: 1") || !v.open() {
+		t.Fatalf("MCP server subtotals or selection missing: %q", servers)
+	}
 	tools := strings.Join(v.view(80, 18, true, nil), "\n")
-	if !strings.Contains(tools, "Context › Tool definitions › MCP") || !strings.Contains(tools, "→ mcp__docs__search  20 tokens") {
-		t.Fatalf("tool group screen: %q", tools)
+	if !strings.Contains(tools, "Context › Tool definitions › MCP › Server: docs") ||
+		!strings.Contains(tools, "→ mcp__docs__search  12 tokens") || !strings.Contains(tools, "mcp__docs__fetch  3 tokens") ||
+		strings.Contains(tools, "mcp__media__lookup") || strings.Contains(tools, "mcp__legacy__read") {
+		t.Fatalf("server tool list has incorrect attribution: %q", tools)
 	}
 	if !v.open() {
 		t.Fatal("tool detail did not open")
 	}
 	toolDetail := strings.Join(v.view(80, 18, true, nil), "\n")
-	if !strings.Contains(toolDetail, "Context › Tool definitions › MCP › mcp__docs__search") ||
-		!strings.Contains(toolDetail, "Tool: mcp__docs__search") || !strings.Contains(toolDetail, "Tokens: 20") {
+	if !strings.Contains(toolDetail, "Context › Tool definitions › MCP › Server: docs › mcp__docs__search") ||
+		!strings.Contains(toolDetail, "Tool: mcp__docs__search") || !strings.Contains(toolDetail, "Tokens: 12") {
 		t.Fatalf("tool detail screen: %q", toolDetail)
 	}
 	if v.open() {
 		t.Fatal("tool detail leaf open did nothing, want false")
 	}
-	if !v.back() || !strings.Contains(strings.Join(v.view(80, 18, true, nil), "\n"), "Context › Tool definitions › MCP") {
-		t.Fatal("back from tool detail failed")
+	if !v.back() || !strings.Contains(strings.Join(v.view(80, 18, true, nil), "\n"), "→ mcp__docs__search") {
+		t.Fatal("tool selection was not restored")
+	}
+	if !v.back() || !strings.Contains(strings.Join(v.view(80, 18, true, nil), "\n"), "→ Server: docs") {
+		t.Fatal("server selection was not restored")
 	}
 	if !v.back() || !strings.Contains(strings.Join(v.view(80, 18, true, nil), "\n"), "→ MCP") {
 		t.Fatal("group selection was not restored")
@@ -561,7 +572,7 @@ func TestContextPanelNavigationAndResize(t *testing.T) {
 func TestContextPanelSanitizesDynamicLabels(t *testing.T) {
 	breakdown := contextViewFixture()
 	breakdown.PromptSections = []agent.ContextPromptSection{{Name: "sec\x1b[31mret\nline", Tokens: 10}}
-	breakdown.Tools = []agent.ContextToolCost{{Name: "\x1b[2Jbad\ntool", Tokens: 10, MCP: true}}
+	breakdown.Tools = []agent.ContextToolCost{{Name: "\x1b[2Jbad\ntool", Tokens: 10, MCP: true, MCPServer: "docs\x1b[2J\nserver"}}
 	breakdown.ToolResultGroups = []agent.ContextToolResultGroup{{Name: "read\r\nnext", Tokens: 10, Results: 1}}
 	v := newContextView(breakdown)
 
@@ -577,11 +588,17 @@ func TestContextPanelSanitizesDynamicLabels(t *testing.T) {
 	v.open() // Tool definitions
 	v.moveSelection(1)
 	v.open() // MCP
+	servers := v.view(80, 20, true, nil)
+	assertBoundedPanelRows(t, servers, 80, 20)
+	if !strings.Contains(strings.Join(servers, "\n"), "Server: docs server") || !v.open() {
+		t.Fatalf("server label was not sanitized or selectable: %q", servers)
+	}
 	toolRows := v.view(80, 20, true, nil)
 	assertBoundedPanelRows(t, toolRows, 80, 20)
 	if !strings.Contains(strings.Join(toolRows, "\n"), "bad tool") {
 		t.Fatalf("tool label was not sanitized: %q", toolRows)
 	}
+	v.back()
 	v.back()
 	v.back()
 	for i := 0; i < 5; i++ {

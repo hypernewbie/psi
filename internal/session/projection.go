@@ -689,6 +689,7 @@ func replaySystem(msgs []AgentMessage, origins *SystemReplayOrigins) EffectiveSy
 	var content []string
 	sections := map[string]*string{}
 	tools := map[string]Tool{}
+	var mcpToolServers map[string]string
 	var timestamp int64
 	for source, m := range msgs {
 		if m.Role != "system" || m.System == nil {
@@ -729,6 +730,7 @@ func replaySystem(msgs []AgentMessage, origins *SystemReplayOrigins) EffectiveSy
 		for _, r := range s.ToolsRemoved {
 			if r.Name != nil {
 				delete(tools, *r.Name)
+				delete(mcpToolServers, *r.Name)
 				if origins != nil {
 					delete(origins.ToolWriters, *r.Name)
 				}
@@ -736,9 +738,24 @@ func replaySystem(msgs []AgentMessage, origins *SystemReplayOrigins) EffectiveSy
 		}
 		for _, t := range s.ToolsAdded {
 			tools[t.Name] = t
+			// A redeclaration without provenance must not inherit a server.
+			delete(mcpToolServers, t.Name)
 			if origins != nil {
 				origins.ToolWriters[t.Name] = source
 			}
+		}
+		for name, server := range s.MCPToolServers {
+			if _, declared := tools[name]; !declared {
+				continue
+			}
+			if server == "" {
+				delete(mcpToolServers, name)
+				continue
+			}
+			if mcpToolServers == nil {
+				mcpToolServers = make(map[string]string)
+			}
+			mcpToolServers[name] = server
 		}
 	}
 	base := strings.Join(content, "\n\n")
@@ -760,6 +777,6 @@ func replaySystem(msgs []AgentMessage, origins *SystemReplayOrigins) EffectiveSy
 	for _, n := range names {
 		out = append(out, tools[n])
 	}
-	checkpoint := &SystemMessage{Role: "system", Content: base, Sections: sections, ToolsAdded: out, Timestamp: timestamp}
+	checkpoint := &SystemMessage{Role: "system", Content: base, Sections: sections, ToolsAdded: out, Timestamp: timestamp, MCPToolServers: mcpToolServers}
 	return EffectiveSystem{Content: strings.Join(parts, "\n\n"), Tools: out, Checkpoint: checkpoint}
 }

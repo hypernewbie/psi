@@ -46,11 +46,13 @@ type ContextCategoryCost struct {
 }
 
 // ContextToolCost is one tool definition's allocated estimate. MCP tools are
-// those whose name starts with mcp__; server names are never guessed. EntryID
-// is the last declaration entry ID when the tool set is recorded.
+// those whose name starts with mcp__. MCPServer is recorded local attribution
+// or comes from the configuration baseline, never a guess from the tool name. EntryID is the
+// last declaration entry ID when the tool set is recorded.
 type ContextToolCost struct {
 	Name       string
 	MCP        bool
+	MCPServer  string
 	Tokens     int
 	EntryID    string
 	Checkpoint bool
@@ -223,7 +225,7 @@ func ContextBreakdown(snap *session.ContextSnapshot, cfg Config) ContextBreakdow
 	for name, source := range origins.ToolWriters {
 		toolWriters[name] = bySource[source]
 	}
-	tools := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed.Tools, cfg.Tools, toolWriters, true)
+	tools := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed, cfg.Tools, toolWriters, true)
 	result.Incomplete = tools.incomplete
 	if snap != nil {
 		result.TailTokens, result.HasUsage = contextUsageTail(proj, snap.UsageEntryID, snap.HasUsage)
