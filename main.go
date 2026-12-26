@@ -9,7 +9,7 @@ import (
 	"github.com/hypernewbie/psi/internal/terminal"
 )
 
-var version = "0.6.0"
+var version = "0.6.1"
 
 func main() {
 	if err := app.Run(os.Args[1:], version); err != nil {
