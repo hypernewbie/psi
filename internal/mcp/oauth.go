@@ -766,6 +766,9 @@ func refreshOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opt
 	policy := oauthPolicyForResource(server.URL)
 	client, transport := oauthBackendClient(policy, opts)
 	defer client.CloseIdleConnections()
+	// oauth2.TokenSource has no option for the resource indicator required
+	// on MCP token requests. Use the same resource as the code exchange.
+	transport.refreshResource = grant.Resource
 	transport.allowPost(grant.TokenURL)
 	// oauth2 turns body read errors into plain text. Own the request deadline
 	// here so we can tell a timed-out body from an invalid token response.
@@ -827,10 +830,12 @@ func classifyOAuthRefreshError(ctx context.Context, err error) error {
 	var retrieveErr *oauth2.RetrieveError
 	if errors.As(err, &retrieveErr) {
 		if retrieveErr.Response != nil {
-			switch {
-			case retrieveErr.Response.StatusCode == http.StatusTooManyRequests:
+			switch observedClass(retrieveErr.Response.StatusCode, "") {
+			case "timeout":
+				return configErr("timeout", "MCP OAuth refresh timed out")
+			case "rate-limit":
 				return configErr("rate-limit", "MCP OAuth refresh was rate limited")
-			case retrieveErr.Response.StatusCode >= 500:
+			case "server":
 				return configErr("server", "MCP OAuth refresh failed at the authorization server")
 			}
 		}
@@ -1299,13 +1304,14 @@ type oauthMetadataResponse struct {
 }
 
 type oauthBackendTransport struct {
-	base           http.RoundTripper
-	mu             sync.Mutex
-	cache          map[string]oauthMetadataResponse
-	postURL        string
-	publicClientID string
-	metadataFrozen bool
-	policy         oauthNetworkPolicy
+	base            http.RoundTripper
+	mu              sync.Mutex
+	cache           map[string]oauthMetadataResponse
+	postURL         string
+	publicClientID  string
+	refreshResource string
+	metadataFrozen  bool
+	policy          oauthNetworkPolicy
 }
 
 func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -1345,22 +1351,13 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 			closeRequestBody()
 			return nil, errors.New("OAuth request destination was not validated")
 		}
-		// For a preregistered public client the SDK can select Basic with
-		// an empty password, even when the server advertises only "none".
-		// Send the ID in the form on the first and only exchange (RFC 6749
-		// §4.1.3). Stream the SDK body without copying the code or verifier.
-		if t.publicClientID != "" && request.Header.Get("Authorization") != "" {
-			prefix := "client_id=" + url.QueryEscape(t.publicClientID) + "&"
-			request = request.Clone(request.Context())
+		if t.refreshResource != "" {
+			request = prependOAuthFormField(request, "resource", t.refreshResource)
+		} else if t.publicClientID != "" && request.Header.Get("Authorization") != "" {
+			// The SDK can select Basic with an empty password for a public
+			// client. Send its ID in the form instead (RFC 6749 §4.1.3).
+			request = prependOAuthFormField(request, "client_id", t.publicClientID)
 			request.Header.Del("Authorization")
-			request.Body = struct {
-				io.Reader
-				io.Closer
-			}{io.MultiReader(strings.NewReader(prefix), request.Body), request.Body}
-			if request.ContentLength > 0 {
-				request.ContentLength += int64(len(prefix))
-			}
-			request.GetBody = nil
 		}
 	}
 	response, err := t.base.RoundTrip(request)
@@ -1397,6 +1394,22 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 	response.Body = io.NopCloser(bytes.NewReader(body))
 	response.ContentLength = int64(len(body))
 	return response, nil
+}
+
+// Stream the original form without copying credentials or the verifier.
+// The transport owns the body and must still close it after sending the clone.
+func prependOAuthFormField(request *http.Request, name, value string) *http.Request {
+	prefix := name + "=" + url.QueryEscape(value) + "&"
+	clone := request.Clone(request.Context())
+	clone.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(strings.NewReader(prefix), request.Body), request.Body}
+	if clone.ContentLength > 0 {
+		clone.ContentLength += int64(len(prefix))
+	}
+	clone.GetBody = nil
+	return clone
 }
 
 // Compare metadata URLs in the form used by http.NewRequest. For example,

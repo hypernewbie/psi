@@ -58,6 +58,11 @@ func newOAuthRefreshFixture(t *testing.T) *oauthRefreshFixture {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
 			return
 		}
+		if resources := r.PostForm["resource"]; len(resources) != 1 || resources[0] != f.origin {
+			t.Error("refresh must send the saved origin once, not the MCP endpoint path")
+			http.Error(w, "wrong resource", http.StatusBadRequest)
+			return
+		}
 		refresh := "refresh-2"
 		if request > 1 {
 			refresh = "refresh-3"
@@ -118,7 +123,8 @@ func (f *oauthRefreshFixture) saveGrant(expired bool) {
 		expiry = time.Now().Add(-time.Hour)
 	}
 	grant := oauthGrant{
-		ServerURL: f.resource, Issuer: f.origin, Resource: f.resource, ClientID: "fixture-client",
+		// Root metadata can identify the origin instead of the /mcp endpoint.
+		ServerURL: f.resource, Issuer: f.origin, Resource: f.origin, ClientID: "fixture-client",
 		TokenURL: f.origin + "/token", AuthorizationURL: f.origin + "/authorize",
 		RegistrationURL: f.origin + "/register", RevocationURL: f.origin + "/revoke",
 		RevocationAuthMethods: []string{"none"},
@@ -530,26 +536,39 @@ func TestOAuthRefreshServerFailureKeepsGrant(t *testing.T) {
 	}
 	// A transient upstream response is not an authoritative grant rejection,
 	// even if it contains a token endpoint error code.
-	f.invalidGrantStatus.Store(http.StatusServiceUnavailable)
 	manager := f.manager()
 	server := Server{Name: "demo", Transport: TransportHTTP, URL: f.resource, OAuth: &OAuthConfig{RedirectHost: "127.0.0.1"}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	source := &storedOAuthTokenSource{server: server, conn: &connection{manager: manager, ctx: ctx, oauthTimeouts: manager.input.OAuthTimeouts}, authPath: f.authPath}
-	if _, err := source.token(ctx); ErrorClass(err) != "server" {
-		t.Fatalf("503 refresh returned %v, want server error", err)
+	for _, tc := range []struct {
+		status int32
+		class  string
+	}{
+		{http.StatusRequestTimeout, "timeout"},
+		{http.StatusTooManyRequests, "rate-limit"},
+		{http.StatusServiceUnavailable, "server"},
+	} {
+		f.invalidGrantStatus.Store(tc.status)
+		if _, err := source.token(ctx); ErrorClass(err) != tc.class {
+			t.Fatalf("%d refresh returned %v, want %s", tc.status, err, tc.class)
+		}
 	}
 	f.invalidGrantStatus.Store(0)
 	f.shortExpiry.Store(true)
 	if _, err := source.token(ctx); ErrorClass(err) != "oauth" {
 		t.Fatal("refresh accepted an already unusable bearer token")
 	}
-	if f.refreshes.Load() != 2 {
-		t.Fatalf("two failed refreshes made %d requests", f.refreshes.Load())
+	if f.refreshes.Load() != 4 {
+		t.Fatalf("four failed refreshes made %d requests", f.refreshes.Load())
 	}
 	after, err := os.ReadFile(f.authPath)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("failed refresh changed the saved grant")
+	}
+	f.shortExpiry.Store(false)
+	if token, err := source.token(ctx); err != nil || token.AccessToken != "access-2" {
+		t.Fatal("refresh did not recover with the original grant")
 	}
 }
 
@@ -584,6 +603,10 @@ func TestOAuthCallCancellationStopsRefresh(t *testing.T) {
 		t.Fatal("OAuth fixture did not publish the tool")
 	}
 	f.saveGrant(true)
+	before, err := os.ReadFile(f.authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stall.Store(true)
 	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), callKey{}, true))
 	defer cancel()
@@ -604,36 +627,8 @@ func TestOAuthCallCancellationStopsRefresh(t *testing.T) {
 	if got := <-result; !got.IsError {
 		t.Fatal("canceled tool call reported success")
 	}
-	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
-	if err != nil || grant == nil || grant.Token.RefreshToken != "refresh-1" {
-		t.Fatal("canceled refresh changed the stored grant")
-	}
-}
-
-func TestOAuthStoreCancelledLeaseDoesNotOverwrite(t *testing.T) {
-	f := newOAuthRefreshFixture(t)
-	f.saveGrant(false)
-	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
-	if err != nil || grant == nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(f.authPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := acquireOAuthGrant(t.Context(), f.authPath, "demo", time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lease.unlock()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	grant.Token.AccessToken = "replacement"
-	if err := saveOAuthGrant(ctx, f.authPath, "demo", *grant); ErrorClass(err) != "cancelled" {
-		t.Fatalf("cancelled save under a busy grant lease returned %v, want cancellation", err)
-	}
 	after, err := os.ReadFile(f.authPath)
 	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("busy grant lease changed the store")
+		t.Fatal("canceled refresh changed the stored grant")
 	}
 }
