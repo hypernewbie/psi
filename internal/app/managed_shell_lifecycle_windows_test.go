@@ -35,14 +35,7 @@ func TestWinManagedShellLifecycle(t *testing.T) {
 		testutil.RunMCPTreeHelperWithCommands(t, winManagedShellLifecycleTest, winManagedShellLifecycleLeader)
 		return
 	}
-	binary := rpcTestBinary()
-	if binary == "" {
-		t.Skip("managed shell lifecycle proof requires -psi-test-binary")
-	}
-	binary, err := filepath.Abs(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binary := winManagedShellRPCBinary(t)
 	t.Run("normal completion", func(t *testing.T) {
 		runWinManagedShellNormal(t, binary)
 	})
@@ -67,7 +60,20 @@ func winManagedShellLifecycleLeader(_ net.Conn, _ testutil.MCPTreeEvent, command
 	return nil
 }
 
-func newWinManagedShellLaunch(t *testing.T) (*testutil.MCPTreeFixture, string, []string) {
+func winManagedShellRPCBinary(t *testing.T) string {
+	t.Helper()
+	binary := rpcTestBinary()
+	if binary == "" {
+		t.Skip("managed shell proof requires -psi-test-binary")
+	}
+	path, err := filepath.Abs(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func startWinManagedShellTree(t *testing.T, binary, testName string, extraEnv ...string) (*testutil.MCPTreeFixture, *winShellRPC) {
 	t.Helper()
 	home := t.TempDir()
 	work := t.TempDir()
@@ -78,18 +84,30 @@ func newWinManagedShellLaunch(t *testing.T) (*testutil.MCPTreeFixture, string, [
 			t.Fatal(err)
 		}
 	}
-	fixture := testutil.NewMCPTreeFixture(t, winManagedShellLifecycleTest)
+	fixture := testutil.NewMCPTreeFixture(t, testName)
 	fixture.StartControl()
 	env := appTestEnv(home, agentDir)
 	env = append(env, "PSI_SHELL="+fixture.Executable())
 	for name, value := range fixture.Env("leader") {
 		env = append(env, name+"="+value)
 	}
-	env = append(env,
-		testutil.MCPTreeHelperTestEnv+"="+winManagedShellLifecycleTest,
-		testutil.MCPTreeNullChildStdioEnv+"=1",
-	)
-	return fixture, work, env
+	env = append(env, testutil.MCPTreeHelperTestEnv+"="+testName)
+	env = append(env, extraEnv...)
+	rpc := startWinShellRPC(t, binary, work, env)
+	rpc.send(map[string]any{"id": "tree", "type": "bash", "command": fixture.RunID()})
+
+	fixture.AcceptReady()
+	if got := fixture.ParentPID("leader"); got != rpc.psiPID {
+		t.Fatalf("leader parent PID = %d; want Psi PID %d", got, rpc.psiPID)
+	}
+	fixture.OpenHandles()
+	roles := []string{"leader", "child", "grandchild", "control"}
+	fixture.RequireLive(roles...)
+	for _, role := range roles {
+		fixture.Ping(role)
+	}
+	assertWinManagedShellJob(t, fixture, rpc.psiPID)
+	return fixture, rpc
 }
 
 func assertWinManagedShellJob(t *testing.T, fixture *testutil.MCPTreeFixture, psiPID uint32) {
@@ -126,21 +144,8 @@ func assertWinManagedShellJob(t *testing.T, fixture *testutil.MCPTreeFixture, ps
 
 func runWinManagedShellNormal(t *testing.T, binary string) {
 	t.Helper()
-	fixture, work, env := newWinManagedShellLaunch(t)
-	rpc := startWinShellRPC(t, binary, work, env)
-	rpc.send(map[string]any{"id": "tree", "type": "bash", "command": fixture.RunID()})
-
-	fixture.AcceptReady()
-	if got := fixture.ParentPID("leader"); got != rpc.psiPID {
-		t.Fatalf("leader parent PID = %d; want Psi PID %d", got, rpc.psiPID)
-	}
-	fixture.OpenHandles()
-	roles := []string{"leader", "child", "grandchild", "control"}
-	fixture.RequireLive(roles...)
-	for _, role := range roles {
-		fixture.Ping(role)
-	}
-	assertWinManagedShellJob(t, fixture, rpc.psiPID)
+	// Let the leader's exit close the output pipe even with descendants alive.
+	fixture, rpc := startWinManagedShellTree(t, binary, winManagedShellLifecycleTest, testutil.MCPTreeNullChildStdioEnv+"=1")
 	if event, err := windows.WaitForSingleObject(rpc.handle, 0); err != nil || event != uint32(windows.WAIT_TIMEOUT) {
 		t.Fatalf("Psi before release wait = %#x, %v; want WAIT_TIMEOUT", event, err)
 	}
@@ -190,21 +195,7 @@ func runWinManagedShellNormal(t *testing.T, binary string) {
 
 func runWinManagedShellAbort(t *testing.T, binary string) {
 	t.Helper()
-	fixture, work, env := newWinManagedShellLaunch(t)
-	rpc := startWinShellRPC(t, binary, work, env)
-	rpc.send(map[string]any{"id": "tree", "type": "bash", "command": fixture.RunID()})
-
-	fixture.AcceptReady()
-	if got := fixture.ParentPID("leader"); got != rpc.psiPID {
-		t.Fatalf("leader parent PID = %d; want Psi PID %d", got, rpc.psiPID)
-	}
-	fixture.OpenHandles()
-	roles := []string{"leader", "child", "grandchild", "control"}
-	fixture.RequireLive(roles...)
-	for _, role := range roles {
-		fixture.Ping(role)
-	}
-	assertWinManagedShellJob(t, fixture, rpc.psiPID)
+	fixture, rpc := startWinManagedShellTree(t, binary, winManagedShellLifecycleTest, testutil.MCPTreeNullChildStdioEnv+"=1")
 
 	rpc.send(map[string]any{"id": "abort", "type": "abort_bash"})
 	rpc.frames.wait(t, "abort acknowledgement and cancelled bash result", func(frames []map[string]any) bool {
@@ -355,7 +346,6 @@ func (l *winShellStderrLog) String() string {
 
 type winShellRPC struct {
 	t         *testing.T
-	cmd       *exec.Cmd
 	psiPID    uint32
 	handle    windows.Handle
 	stdin     *os.File
@@ -417,7 +407,6 @@ func startWinShellRPC(t *testing.T, binary, work string, env []string) *winShell
 
 	p := &winShellRPC{
 		t:         t,
-		cmd:       cmd,
 		psiPID:    uint32(cmd.Process.Pid),
 		stdin:     stdinWriter,
 		stdout:    stdoutReader,
@@ -499,6 +488,10 @@ func (p *winShellRPC) closeStdinAndWait() error {
 			return fmt.Errorf("close RPC stdin: %w", err)
 		}
 	}
+	return p.waitExit()
+}
+
+func (p *winShellRPC) waitExit() error {
 	select {
 	case err := <-p.waitDone:
 		p.reaped = true
@@ -507,7 +500,7 @@ func (p *winShellRPC) closeStdinAndWait() error {
 		}
 		return nil
 	case <-time.After(winManagedShellWait):
-		return fmt.Errorf("Psi RPC did not exit after stdin close; stderr: %s", p.stderrLog.String())
+		return fmt.Errorf("Psi RPC did not exit; stderr: %s", p.stderrLog.String())
 	}
 }
 
