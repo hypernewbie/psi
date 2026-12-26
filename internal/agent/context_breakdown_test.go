@@ -1111,6 +1111,30 @@ func replacementJSON(content string) json.RawMessage {
 	return data
 }
 
+func TestContextBreakdownEmptyDeclarationAndLocalUpdate(t *testing.T) {
+	store := breakdownStore(t)
+	cfg := Config{Tools: []provider.ToolDef{{Name: "read", Schema: map[string]any{}}}}
+	// An explicit empty sections object selects the recorded tool set even
+	// though there are no named section or tool writers to credit.
+	breakdownSystem(t, store, map[string]*string{}, nil, nil)
+	b := ContextBreakdown(breakdownSnapshot(t, store), cfg)
+	if b.ToolSource != ContextToolSourceRecorded || len(b.Tools) != 0 || len(b.HiddenEntries) != 0 {
+		t.Errorf("empty declaration: source=%s tools=%+v hidden=%+v", b.ToolSource, b.Tools, b.HiddenEntries)
+	}
+
+	// Imported attribution records can contain explicit empty lists. They
+	// remain local and must not supersede the recorded declaration.
+	update := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "", ToolsAdded: []session.Tool{},
+		MCPToolServers: map[string]string{"mcp__docs__lookup": ""},
+	}})
+	after := ContextBreakdown(breakdownSnapshot(t, store), cfg)
+	want := ContextHiddenEntry{EntryID: update, Reason: ContextHiddenState, Kind: "MCP attribution update"}
+	if len(after.HiddenEntries) != 1 || after.HiddenEntries[0] != want || after.CompositionTotal != b.CompositionTotal {
+		t.Fatalf("local update: hidden=%+v, tokens=%d, want only %+v and %d tokens", after.HiddenEntries, after.CompositionTotal, want, b.CompositionTotal)
+	}
+}
+
 func TestContextBreakdownDeclarationRemovalIsEffective(t *testing.T) {
 	store := breakdownStore(t)
 	rules := "abcdef"

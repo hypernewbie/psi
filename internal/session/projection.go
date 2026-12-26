@@ -674,8 +674,8 @@ type SystemBasePart struct {
 }
 
 // SystemReplayOrigins pairs the replayed parts with input indices. The writer
-// maps include final removals. LastToolDeclaration is -1 when no message has
-// an explicit tool list or tool removal list.
+// maps include final removals. LastToolDeclaration tracks the latest recorded
+// declaration, excluding local attribution updates, or -1 if there is none.
 type SystemReplayOrigins struct {
 	BaseParts           []SystemBasePart
 	SectionWriters      map[string]int
@@ -738,7 +738,7 @@ func replaySystem(msgs []AgentMessage, origins *SystemReplayOrigins) EffectiveSy
 				sections[name] = value
 			}
 		}
-		if origins != nil && (s.ToolsAdded != nil || s.ToolsRemoved != nil) {
+		if origins != nil && s.HasDeclarationFields() && !s.IsMCPAttributionUpdate() {
 			origins.LastToolDeclaration = source
 		}
 		// Pi removes first, then adds, so a changed declaration can use both.

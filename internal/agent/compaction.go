@@ -98,7 +98,7 @@ func projectionHasRecordedTools(proj *session.Projection) bool {
 				if message.Role != "system" || message.System == nil {
 					continue
 				}
-				if checkpoint || systemEstablishesRecordedTools(message.System) {
+				if checkpoint || message.System.HasDeclarationFields() {
 					return true
 				}
 			}
@@ -107,15 +107,11 @@ func projectionHasRecordedTools(proj *session.Projection) bool {
 	}
 	// Flat-only projections carry no entry pairing; inspect message markers.
 	for _, message := range proj.Flat {
-		if message.Role == "system" && message.System != nil && systemEstablishesRecordedTools(message.System) {
+		if message.Role == "system" && message.System != nil && message.System.HasDeclarationFields() {
 			return true
 		}
 	}
 	return false
-}
-
-func systemEstablishesRecordedTools(message *session.SystemMessage) bool {
-	return message.Sections != nil || message.ToolsAdded != nil || message.ToolsRemoved != nil
 }
 
 func estimateToolDefinitions(recorded bool, replayed session.EffectiveSystem, fallback []provider.ToolDef, writers map[string]contextOrigin, withDetails bool) toolDefinitionEstimate {
