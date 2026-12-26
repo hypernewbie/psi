@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,11 +68,20 @@ func newOAuthAcceptanceFixture(t *testing.T) *oauthAcceptanceFixture {
 			"token_endpoint": f.server.URL + "/token", "registration_endpoint": f.server.URL + "/register",
 			"revocation_endpoint":                            f.server.URL + "/revoke",
 			"code_challenge_methods_supported":               []string{"S256"},
+			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 			"token_endpoint_auth_methods_supported":          []string{"none"},
 			"authorization_response_iss_parameter_supported": true,
 		})
 	})
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
+		var registration struct {
+			GrantTypes []string `json:"grant_types"`
+		}
+		if json.NewDecoder(r.Body).Decode(&registration) != nil || !slices.Contains(registration.GrantTypes, "refresh_token") {
+			t.Error("registration did not request the advertised refresh grant type")
+			http.Error(w, "missing refresh grant type", http.StatusBadRequest)
+			return
+		}
 		f.registrations.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "acceptance-client", "token_endpoint_auth_method": "none"})
@@ -238,6 +248,17 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	pending.waitScreen("MCP sign-in cancelled.")
 	pending.finish()
 
+	// Keep discovery stalled and verify the explicit CLI reads user settings.
+	settingsPath := filepath.Join(agentDir, "settings.json")
+	settings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, settingsPath, `{"timeouts":{"mcpOAuth":{"consent":1}}}`)
+	timedOut := start("mcp", "login", "demo")
+	timedOut.wait("MCP sign-in timed out")
+	timedOut.finishExitCode(1)
+	writeAppFile(t, settingsPath, string(settings))
 	fixture.stallDiscovery.Store(false)
 
 	loginCLI := func() {
@@ -311,13 +332,13 @@ func TestMCPOAuthAcceptance(t *testing.T) {
 	q.waitScreen("Signed in to MCP server demo.")
 	managementTurnExpect(t, q, provider.requests, true, "MCP_OAUTH|hello")
 
-	// Interactive logout removes only the local grant.
+	// Interactive logout removes the local grant and attempts revocation.
 	q.write("/mcp logout demo\r")
 	q.waitScreen("Removed MCP OAuth grant for demo.")
 	q.write("/quit\r")
 	q.finish()
-	if fixture.revocations.Load() != 0 {
-		t.Fatal("local logout contacted the authorization server")
+	if fixture.revocations.Load() == 0 {
+		t.Fatal("interactive logout did not request revocation")
 	}
 
 	q = start(appArgs...)

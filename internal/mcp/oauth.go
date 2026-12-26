@@ -30,13 +30,8 @@ import (
 )
 
 const (
-	oauthStoreVersion     = 1
-	maxOAuthStoreSize     = 1 << 20
-	oauthRequestTimeout   = 15 * time.Second
-	oauthDialTimeout      = 5 * time.Second
-	oauthStoreLockTimeout = 5 * time.Second
-	oauthCleanupTimeout   = 5 * time.Second
-	oauthCallbackShutdown = time.Second
+	oauthStoreVersion = 1
+	maxOAuthStoreSize = 1 << 20
 )
 
 // OAuthResult is the neutral callback result exposed to the app. It keeps the
@@ -68,9 +63,10 @@ type oauthLoginAttempt struct {
 	callbackURL   string
 	callback      chan OAuthResult
 	backend       *http.Client
-	delegate      *sdkauth.AuthorizationCodeHandler // Set before the transport starts using the attempt.
+	config        *sdkauth.AuthorizationCodeHandlerConfig // Consumed by the one authorized setup request.
 
 	mu               sync.Mutex
+	tokenSource      oauth2.TokenSource
 	expectedState    string
 	callbackReceived bool
 	discovery        oauthDiscovery
@@ -113,7 +109,6 @@ func newOAuthLoginAttempt(manager *Manager, server Server, epoch uint64, authPat
 	if err != nil {
 		return nil, configErr("oauth", "cannot start the OAuth callback listener")
 	}
-
 	port := listener.Addr().(*net.TCPAddr).Port
 	var extraListener net.Listener
 	if redirectHost == "localhost" {
@@ -173,7 +168,7 @@ func (a *oauthLoginAttempt) replace(ctx context.Context, temporary, target strin
 	return replace(temporary, target)
 }
 
-func (a *oauthLoginAttempt) close() {
+func (a *oauthLoginAttempt) close(grace time.Duration) {
 	if a == nil {
 		return
 	}
@@ -184,7 +179,7 @@ func (a *oauthLoginAttempt) close() {
 		}
 	}
 	if a.httpServer != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), oauthCallbackShutdown)
+		ctx, cancel := context.WithTimeout(context.Background(), grace)
 		err := a.httpServer.Shutdown(ctx)
 		cancel()
 		if err != nil {
@@ -282,15 +277,18 @@ func (a *oauthLoginAttempt) callbackHost() string {
 }
 
 type oauthDiscovery struct {
-	issuer, resource, authorizationEndpoint, tokenEndpoint, registrationEndpoint string
-	issuerRequired                                                               bool
+	issuer, resource, authorizationEndpoint, tokenEndpoint, registrationEndpoint, revocationEndpoint string
+	revocationAuthMethods                                                                            []string
+	refreshSupported                                                                                 bool
+	issuerRequired                                                                                   bool
 }
 
 type oauthTokenRecord struct {
-	AccessToken string    `json:"access_token"`
-	TokenType   string    `json:"token_type,omitempty"`
-	Expiry      time.Time `json:"expiry,omitempty"`
-	Scope       string    `json:"scope,omitempty"`
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token,omitempty"`
+	TokenType    string    `json:"token_type,omitempty"`
+	Expiry       time.Time `json:"expiry,omitempty"`
+	Scope        string    `json:"scope,omitempty"`
 }
 
 type oauthGrant struct {
@@ -302,16 +300,21 @@ type oauthGrant struct {
 	ConfiguredSecretHash string `json:"configured_secret_hash,omitempty"`
 	ConfiguredPort       int    `json:"configured_port,omitempty"`
 	ConfiguredIssuer     string `json:"configured_issuer,omitempty"`
+	ClientSecret         string `json:"client_secret,omitempty"`
 	TokenURL             string `json:"token_url"`
 	AuthorizationURL     string `json:"authorization_url,omitempty"`
 	RegistrationURL      string `json:"registration_url,omitempty"`
+	RevocationURL        string `json:"revocation_url,omitempty"`
 	// Accept these fields from earlier development builds, but do not write them.
-	TokenAuthMethods []string         `json:"token_auth_methods,omitempty"`
-	GrantedScopes    []string         `json:"granted_scopes,omitempty"`
-	RedirectURL      string           `json:"redirect_url"`
-	RequestedScopes  []string         `json:"requested_scopes"`
-	ScopesConfigured bool             `json:"scopes_configured,omitempty"`
-	Token            oauthTokenRecord `json:"token"`
+	TokenAuthMethods []string `json:"token_auth_methods,omitempty"`
+	GrantedScopes    []string `json:"granted_scopes,omitempty"`
+
+	RevocationAuthMethods []string         `json:"revocation_auth_methods,omitempty"`
+	AuthStyle             oauth2.AuthStyle `json:"auth_style"`
+	RedirectURL           string           `json:"redirect_url"`
+	RequestedScopes       []string         `json:"requested_scopes"`
+	ScopesConfigured      bool             `json:"scopes_configured,omitempty"`
+	Token                 oauthTokenRecord `json:"token"`
 }
 
 type oauthStore struct {
@@ -320,7 +323,7 @@ type oauthStore struct {
 }
 
 func (g oauthGrant) token() *oauth2.Token {
-	return &oauth2.Token{AccessToken: g.Token.AccessToken, TokenType: g.Token.TokenType, Expiry: g.Token.Expiry}
+	return &oauth2.Token{AccessToken: g.Token.AccessToken, RefreshToken: g.Token.RefreshToken, TokenType: g.Token.TokenType, Expiry: g.Token.Expiry}
 }
 
 func privateOAuthStoreParent(path string) (absolute, parent string, info os.FileInfo, err error) {
@@ -399,6 +402,7 @@ func validOAuthGrantRecord(grant oauthGrant, serverURL string) bool {
 		!validOAuthEndpoint(grant.Issuer, policy) || !validOAuthEndpoint(grant.AuthorizationURL, policy) ||
 		!validOAuthEndpoint(grant.TokenURL, policy) ||
 		(grant.RegistrationURL != "" && !validOAuthEndpoint(grant.RegistrationURL, policy)) ||
+		(grant.RevocationURL != "" && !validOAuthEndpoint(grant.RevocationURL, policy)) ||
 		!validLoopbackCallback(grant.RedirectURL) || grant.Token.AccessToken == "" || !strings.EqualFold(grant.Token.TokenType, "Bearer") {
 		return false
 	}
@@ -554,6 +558,76 @@ func deleteOAuthGrant(ctx context.Context, path, name string, server Server, loc
 	return removed, nil
 }
 
+const (
+	LogoutRevocationNotNeeded     = "not-needed"
+	LogoutRevocationUnavailable   = "unavailable"
+	LogoutRevocationAccepted      = "accepted"
+	LogoutRevocationFailed        = "failed"
+	LogoutRevocationNoCredentials = "credentials-unavailable"
+)
+
+func revokeOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opts Options) string {
+	if grant.RevocationURL == "" {
+		return LogoutRevocationUnavailable
+	}
+	token := grant.Token.RefreshToken
+	hint := "refresh_token"
+	if token == "" {
+		token = grant.Token.AccessToken
+		hint = "access_token"
+	}
+	form := url.Values{"token": {token}, "token_type_hint": {hint}}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, grant.RevocationURL, nil)
+	if err != nil {
+		return LogoutRevocationFailed
+	}
+	client, transport := oauthBackendClient(oauthPolicyForResource(server.URL), opts)
+	defer client.CloseIdleConnections()
+	transport.allowPost(grant.RevocationURL)
+	secret := grant.ClientSecret
+	if grant.Preregistered && grant.ConfiguredSecretHash != "" {
+		// Logout must not start a command, even for a user-defined server.
+		if isCommand(server.OAuth.ClientSecret) {
+			return LogoutRevocationNoCredentials
+		}
+		resolved, err := resolveValue(ctx, server.OAuth.ClientSecret, false, false)
+		if err != nil || configuredSecretHash(resolved) != grant.ConfiguredSecretHash {
+			return LogoutRevocationNoCredentials
+		}
+		secret = resolved
+	}
+	if secret != "" {
+		methods := grant.RevocationAuthMethods
+		switch {
+		case len(methods) == 0 || containsString(methods, "client_secret_basic"):
+			// RFC 8414 §2 defaults revocation to Basic independently of
+			// the token endpoint. Prefer Basic when both are supported.
+			request.SetBasicAuth(url.QueryEscape(grant.ClientID), url.QueryEscape(secret))
+		case containsString(methods, "client_secret_post"):
+			form.Set("client_id", grant.ClientID)
+			form.Set("client_secret", secret)
+		default:
+			return LogoutRevocationFailed
+		}
+	} else {
+		form.Set("client_id", grant.ClientID)
+	}
+	encoded := form.Encode()
+	request.Body = io.NopCloser(strings.NewReader(encoded))
+	request.ContentLength = int64(len(encoded))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := client.Do(request)
+	if err != nil {
+		return LogoutRevocationFailed
+	}
+	// RFC 7009 §2.2 defines the result by status alone. Do not wait for a body.
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusOK {
+		return LogoutRevocationAccepted
+	}
+	return LogoutRevocationFailed
+}
+
 func decodeOAuthStore(data []byte) (oauthStore, error) {
 	invalid := func() (oauthStore, error) {
 		return oauthStore{}, configErr("store", "MCP OAuth store is invalid")
@@ -606,27 +680,78 @@ func canonicalOAuthRecordFields(record *jsonValue) bool {
 	return true
 }
 
-// storedOAuthTokenSource reads the saved grant for each request so that a
-// running process notices logout in another process.
+// storedOAuthTokenSource reads the saved grant for each request, so it
+// notices logout in another process. A token near expiry is refreshed under
+// the per-server grant lease and saved before use.
 type storedOAuthTokenSource struct {
 	server   Server
 	conn     *connection
 	authPath string
 }
 
-func (s *storedOAuthTokenSource) Token() (*oauth2.Token, error) {
+func (s *storedOAuthTokenSource) token(ctx context.Context) (*oauth2.Token, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	token, _, err := s.tokenOrExpiredGrant()
+	if err != nil || token != nil {
+		return token, err
+	}
+	return s.refresh(ctx)
+}
+
+// Return a usable token or the expired grant that can be refreshed.
+func (s *storedOAuthTokenSource) tokenOrExpiredGrant() (*oauth2.Token, *oauthGrant, error) {
 	grant, err := readOAuthGrant(s.authPath, s.server.Name, s.server.URL)
+	if err != nil {
+		return nil, nil, err
+	}
+	if grant == nil || !oauthGrantMatchesPolicy(*grant, s.server) {
+		return nil, nil, s.loginRequired("MCP OAuth grant is missing for this server")
+	}
+	token := grant.token()
+	if token.Valid() {
+		return token, nil, nil
+	}
+	if token.RefreshToken == "" {
+		return nil, nil, s.loginRequired("MCP OAuth grant expired and cannot be refreshed")
+	}
+	return nil, grant, nil
+}
+
+// Another process may have rotated or removed the grant after the first
+// read. Only the record read under the lease may authorize a refresh.
+func (s *storedOAuthTokenSource) refresh(ctx context.Context) (*oauth2.Token, error) {
+	if s.conn == nil || s.conn.ctx.Err() != nil {
+		return nil, context.Canceled
+	}
+	opts := s.conn.oauthOptions()
+	timeouts := opts.OAuthTimeouts
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Refresh)
+	defer cancel()
+	lease, err := acquireOAuthGrant(ctx, s.authPath, s.server.Name, timeouts.StoreLock)
 	if err != nil {
 		return nil, err
 	}
-	if grant == nil || !oauthGrantMatchesPolicy(*grant, s.server) {
-		return nil, s.loginRequired("MCP OAuth grant is missing for this server")
+	defer lease.unlock()
+	if !lease.valid() {
+		return nil, configErr("lock", "MCP OAuth grant lock changed")
 	}
-	token := grant.token()
-	if !token.Valid() {
-		return nil, s.loginRequired("MCP OAuth grant expired; sign in again")
+	token, grant, err := s.tokenOrExpiredGrant()
+	if err != nil || token != nil {
+		return token, err
 	}
-	return token, nil
+	refreshed, err := refreshOAuthGrant(ctx, *grant, s.server, opts)
+	if err != nil {
+		if ErrorClass(err) == "login-required" {
+			return nil, s.loginRequired("MCP OAuth refresh was rejected; sign in again")
+		}
+		return nil, err
+	}
+	if err := saveOAuthGrantLocked(ctx, lease, s.server.Name, refreshed, nil); err != nil {
+		return nil, configErr("store", "MCP OAuth refresh could not be saved; a new login may be required")
+	}
+	return refreshed.token(), nil
 }
 
 func (s *storedOAuthTokenSource) loginRequired(message string) error {
@@ -637,18 +762,105 @@ func (s *storedOAuthTokenSource) loginRequired(message string) error {
 	return configErr("login-required", "%s", message)
 }
 
-// oauthHandler keeps only the stored-grant path after setup. The SDK retains
-// this handler for the session, so keep the delegate and its pending token on
-// the short-lived attempt instead.
+func refreshOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opts Options) (oauthGrant, error) {
+	policy := oauthPolicyForResource(server.URL)
+	client, transport := oauthBackendClient(policy, opts)
+	defer client.CloseIdleConnections()
+	// oauth2.TokenSource has no option for the resource indicator required
+	// on MCP token requests. Use the same resource as the code exchange.
+	transport.refreshResource = grant.Resource
+	transport.allowPost(grant.TokenURL)
+	// oauth2 turns body read errors into plain text. Own the request deadline
+	// here so we can tell a timed-out body from an invalid token response.
+	requestCtx, cancel := context.WithTimeout(ctx, client.Timeout)
+	defer cancel()
+	client.Timeout = 0
+	requestCtx = context.WithValue(requestCtx, oauth2.HTTPClient, client)
+	secret := grant.ClientSecret
+	if grant.Preregistered {
+		secret = server.OAuth.ClientSecret
+	}
+	style := grant.AuthStyle
+	if secret == "" {
+		// Public clients send only a client ID in the form. In particular,
+		// the SDK can report auto-detect even when login used form auth.
+		style = oauth2.AuthStyleInParams
+	}
+	config := &oauth2.Config{
+		ClientID: grant.ClientID, ClientSecret: secret,
+		Endpoint: oauth2.Endpoint{TokenURL: grant.TokenURL, AuthStyle: style},
+	}
+	token, err := config.TokenSource(requestCtx, grant.token()).Token()
+	if err != nil {
+		return oauthGrant{}, classifyOAuthRefreshError(requestCtx, err)
+	}
+	if !token.Valid() {
+		return oauthGrant{}, configErr("oauth", "MCP OAuth refresh returned no usable bearer token")
+	}
+	updated := grant
+	updated.Token.AccessToken = token.AccessToken
+	if token.RefreshToken != "" {
+		updated.Token.RefreshToken = token.RefreshToken
+	}
+	if token.TokenType != "" {
+		updated.Token.TokenType = token.TokenType
+	}
+	updated.Token.Expiry = token.Expiry
+	if value, ok := token.Extra("scope").(string); ok && value != "" {
+		updated.Token.Scope = value
+	}
+	if !strings.EqualFold(updated.Token.TokenType, "Bearer") {
+		return oauthGrant{}, configErr("oauth", "MCP OAuth refresh returned an unsupported token type")
+	}
+	return updated, nil
+}
+
+func classifyOAuthRefreshError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	var networkErr net.Error
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &networkErr) && networkErr.Timeout()) {
+		return configErr("timeout", "MCP OAuth refresh timed out")
+	}
+	var retrieveErr *oauth2.RetrieveError
+	if errors.As(err, &retrieveErr) {
+		if retrieveErr.Response != nil {
+			switch observedClass(retrieveErr.Response.StatusCode, "") {
+			case "timeout":
+				return configErr("timeout", "MCP OAuth refresh timed out")
+			case "rate-limit":
+				return configErr("rate-limit", "MCP OAuth refresh was rate limited")
+			case "server":
+				return configErr("server", "MCP OAuth refresh failed at the authorization server")
+			}
+		}
+		// A temporary HTTP failure does not establish that the grant is invalid.
+		if retrieveErr.ErrorCode == "invalid_grant" {
+			return configErr("login-required", "MCP OAuth refresh was rejected; sign in again")
+		}
+		return configErr("oauth", "MCP OAuth refresh was rejected")
+	}
+	return configErr("oauth", "MCP OAuth refresh failed")
+}
+
+// oauthHandler supplies the pending grant during explicit setup. Established
+// requests use the saved grant in the HTTP transport instead.
 type oauthHandler struct {
 	stored storedOAuthTokenSource
 }
 
-func (h *oauthHandler) TokenSource(ctx context.Context) (oauth2.TokenSource, error) {
+func (h *oauthHandler) TokenSource(context.Context) (oauth2.TokenSource, error) {
 	if attempt := h.stored.conn.setupOAuthAttempt(); attempt != nil {
-		return attempt.delegate.TokenSource(ctx)
+		attempt.mu.Lock()
+		defer attempt.mu.Unlock()
+		return attempt.tokenSource, nil
 	}
-	return &h.stored, nil
+	return nil, nil
 }
 
 func (h *oauthHandler) Authorize(ctx context.Context, request *http.Request, response *http.Response) error {
@@ -695,7 +907,22 @@ func (h *oauthHandler) Authorize(ctx context.Context, request *http.Request, res
 	attempt.mu.Lock()
 	attempt.discovery = *discovery
 	attempt.mu.Unlock()
-	if err := attempt.delegate.Authorize(ctx, request, response); err != nil {
+	config := attempt.config
+	if config.DynamicClientRegistrationConfig != nil {
+		// Request the optional grant only if the server advertises it.
+		// A server can reject a registration with unsupported grant types.
+		if discovery.refreshSupported {
+			registration := config.DynamicClientRegistrationConfig.Metadata
+			registration.GrantTypes = append(registration.GrantTypes, "refresh_token")
+		} else {
+			config.RequestRefreshToken = false
+		}
+	}
+	delegate, err := sdkauth.NewAuthorizationCodeHandler(config)
+	if err != nil {
+		return deny("oauth")
+	}
+	if err := delegate.Authorize(ctx, request, response); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -705,6 +932,13 @@ func (h *oauthHandler) Authorize(ctx context.Context, request *http.Request, res
 		// SDK errors can contain token endpoint bodies or callback parameters.
 		return deny("oauth")
 	}
+	source, err := delegate.TokenSource(ctx)
+	if err != nil || source == nil {
+		return deny("oauth")
+	}
+	attempt.mu.Lock()
+	attempt.tokenSource = source
+	attempt.mu.Unlock()
 	return nil
 }
 
@@ -757,33 +991,26 @@ func hasBearerChallenge(values []string, requiredError string) bool {
 	return false
 }
 
-func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) (sdkauth.OAuthHandler, error) {
+func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) *oauthHandler {
 	handler := &oauthHandler{stored: storedOAuthTokenSource{server: server, conn: conn, authPath: authPath}}
 	if attempt == nil {
-		grant, err := readOAuthGrant(authPath, server.Name, server.URL)
-		if err != nil {
-			conn.latchClass(ErrorClass(err))
-			return nil, err
-		}
-		if grant == nil || !oauthGrantMatchesPolicy(*grant, server) {
-			conn.latchClass("login-required")
-			return nil, configErr("login-required", "MCP OAuth grant is missing for this server")
-		}
-		return handler, nil
+		// The transport checks the saved grant before sending each request.
+		return handler
 	}
 	policy := oauthPolicyForResource(server.URL)
-	opts := conn.manager.opts
+	opts := conn.oauthOptions()
 	client, backend := oauthBackendClient(policy, opts)
 	attempt.backend = client
 	config := &sdkauth.AuthorizationCodeHandlerConfig{
-		RedirectURL: attempt.callbackURL,
-		Client:      client,
+		RedirectURL:         attempt.callbackURL,
+		RequestRefreshToken: server.OAuth == nil || server.OAuth.Scopes == nil,
+		Client:              client,
 		AuthorizationCodeFetcher: func(ctx context.Context, args *sdkauth.AuthorizationArgs) (*sdkauth.AuthorizationResult, error) {
 			parsed, err := url.Parse(args.URL)
 			if err != nil || !validOAuthEndpoint(args.URL, policy) || !sameOAuthAuthorizationEndpoint(args.URL, attempt.discovery.authorizationEndpoint) || len(args.URL) > 16<<10 {
 				return nil, configErr("oauth", "authorization endpoint is not permitted")
 			}
-			addressCtx, cancel := context.WithTimeout(ctx, oauthDialTimeout)
+			addressCtx, cancel := context.WithTimeout(ctx, opts.OAuthTimeouts.Dial)
 			_, err = checkedOAuthAddresses(addressCtx, parsed.Hostname(), policy, opts)
 			cancel()
 			if err != nil {
@@ -826,24 +1053,32 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 				return nil, configErr("oauth", "OAuth server returned no usable bearer grant")
 			}
 			scope, _ := token.Extra("scope").(string)
-			requested := oauthConfig.Scopes
+			requested := append([]string(nil), oauthConfig.Scopes...)
 			if server.OAuth.Scopes != nil {
 				// The SDK builds a set; its iteration order is not user policy.
 				requested = slices.Clone(server.OAuth.Scopes)
 			}
+			secret := oauthConfig.ClientSecret
+			if server.OAuth.ClientID != "" {
+				secret = ""
+			}
 			attempt.pending = &oauthGrant{
 				ServerURL: server.URL, Issuer: attempt.discovery.issuer, Resource: attempt.discovery.resource,
-				ClientID: oauthConfig.ClientID, TokenURL: oauthConfig.Endpoint.TokenURL,
+				ClientID: oauthConfig.ClientID, ClientSecret: secret,
 				Preregistered: server.OAuth.ClientID != "", ConfiguredPort: server.OAuth.RedirectPort,
 				ConfiguredIssuer: server.OAuth.Issuer, ConfiguredSecretHash: configuredSecretHash(server.OAuth.ClientSecret),
-				AuthorizationURL: attempt.discovery.authorizationEndpoint, RegistrationURL: attempt.discovery.registrationEndpoint,
-				RedirectURL: oauthConfig.RedirectURL, RequestedScopes: requested, ScopesConfigured: server.OAuth.Scopes != nil,
-				Token: oauthTokenRecord{AccessToken: token.AccessToken, TokenType: token.TokenType, Expiry: token.Expiry, Scope: scope},
+				TokenURL: oauthConfig.Endpoint.TokenURL, AuthorizationURL: attempt.discovery.authorizationEndpoint,
+				RegistrationURL: attempt.discovery.registrationEndpoint, RevocationURL: attempt.discovery.revocationEndpoint,
+				RevocationAuthMethods: append([]string(nil), attempt.discovery.revocationAuthMethods...),
+				AuthStyle:             oauthConfig.Endpoint.AuthStyle,
+				RedirectURL:           oauthConfig.RedirectURL, RequestedScopes: requested,
+				ScopesConfigured: server.OAuth != nil && server.OAuth.Scopes != nil,
+				Token:            oauthTokenRecord{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.TokenType, Expiry: token.Expiry, Scope: scope},
 			}
 			return &loginTokenSource{pending: token, stored: handler.stored}, nil
 		},
 	}
-	if server.OAuth.ClientID != "" {
+	if server.OAuth != nil && server.OAuth.ClientID != "" {
 		preregistered := &oauthex.ClientCredentials{ClientID: server.OAuth.ClientID, Issuer: oauthIssuerPin(server)}
 		if server.OAuth.ClientSecret != "" {
 			preregistered.ClientSecretAuth = &oauthex.ClientSecretAuth{ClientSecret: server.OAuth.ClientSecret}
@@ -857,20 +1092,16 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 			GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}, ClientName: "psi",
 		}}
 	}
-	if server.OAuth.Scopes != nil {
-		scopes := slices.Clone(server.OAuth.Scopes)
+	if server.OAuth != nil && server.OAuth.Scopes != nil {
+		scopes := append([]string{}, server.OAuth.Scopes...)
 		config.ScopeFilter = func([]string) []string { return scopes }
 	}
-	delegate, err := sdkauth.NewAuthorizationCodeHandler(config)
-	if err != nil {
-		return nil, configErr("oauth", "cannot initialize OAuth authorization")
-	}
-	attempt.delegate = delegate
-	return handler, nil
+	attempt.config = config
+	return handler
 }
 
-// During the handshake the grant is not on disk. After the commit, every
-// request must observe logout just like a restarted connection.
+// During the handshake the grant is not on disk. Reject it if setup runs
+// past expiry. After the attempt is disarmed the HTTP transport owns auth.
 type loginTokenSource struct {
 	pending *oauth2.Token
 	stored  storedOAuthTokenSource
@@ -883,7 +1114,7 @@ func (s *loginTokenSource) Token() (*oauth2.Token, error) {
 		}
 		return s.pending, nil
 	}
-	return s.stored.Token()
+	return nil, nil
 }
 
 func configuredSecretHash(secret string) string {
@@ -998,6 +1229,9 @@ func validateOAuthDiscovery(ctx context.Context, server Server, challenges []str
 	if metadata.RegistrationEndpoint != "" && !validOAuthEndpoint(metadata.RegistrationEndpoint, policy) {
 		return nil, errors.New("registration endpoint is not permitted")
 	}
+	if metadata.RevocationEndpoint != "" && !validOAuthEndpoint(metadata.RevocationEndpoint, policy) {
+		return nil, errors.New("revocation endpoint is not permitted")
+	}
 	if cache != nil {
 		if requiresRegistration {
 			cache.allowPost(metadata.RegistrationEndpoint)
@@ -1007,7 +1241,10 @@ func validateOAuthDiscovery(ctx context.Context, server Server, challenges []str
 	return &oauthDiscovery{
 		issuer: issuer, resource: selected.Resource, authorizationEndpoint: metadata.AuthorizationEndpoint,
 		tokenEndpoint: metadata.TokenEndpoint, registrationEndpoint: metadata.RegistrationEndpoint,
-		issuerRequired: metadata.AuthorizationResponseIssParameterSupported,
+		revocationEndpoint:    metadata.RevocationEndpoint,
+		revocationAuthMethods: append([]string(nil), metadata.RevocationEndpointAuthMethodsSupported...),
+		refreshSupported:      containsString(metadata.GrantTypesSupported, "refresh_token"),
+		issuerRequired:        metadata.AuthorizationResponseIssParameterSupported,
 	}, nil
 }
 
@@ -1067,13 +1304,14 @@ type oauthMetadataResponse struct {
 }
 
 type oauthBackendTransport struct {
-	base           http.RoundTripper
-	mu             sync.Mutex
-	cache          map[string]oauthMetadataResponse
-	postURL        string
-	publicClientID string
-	metadataFrozen bool
-	policy         oauthNetworkPolicy
+	base            http.RoundTripper
+	mu              sync.Mutex
+	cache           map[string]oauthMetadataResponse
+	postURL         string
+	publicClientID  string
+	refreshResource string
+	metadataFrozen  bool
+	policy          oauthNetworkPolicy
 }
 
 func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -1113,22 +1351,13 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 			closeRequestBody()
 			return nil, errors.New("OAuth request destination was not validated")
 		}
-		// For a preregistered public client the SDK can select Basic with
-		// an empty password, even when the server advertises only "none".
-		// Send the ID in the form on the first and only exchange (RFC 6749
-		// §4.1.3). Stream the SDK body without copying the code or verifier.
-		if t.publicClientID != "" && request.Header.Get("Authorization") != "" {
-			prefix := "client_id=" + url.QueryEscape(t.publicClientID) + "&"
-			request = request.Clone(request.Context())
+		if t.refreshResource != "" {
+			request = prependOAuthFormField(request, "resource", t.refreshResource)
+		} else if t.publicClientID != "" && request.Header.Get("Authorization") != "" {
+			// The SDK can select Basic with an empty password for a public
+			// client. Send its ID in the form instead (RFC 6749 §4.1.3).
+			request = prependOAuthFormField(request, "client_id", t.publicClientID)
 			request.Header.Del("Authorization")
-			request.Body = struct {
-				io.Reader
-				io.Closer
-			}{io.MultiReader(strings.NewReader(prefix), request.Body), request.Body}
-			if request.ContentLength > 0 {
-				request.ContentLength += int64(len(prefix))
-			}
-			request.GetBody = nil
 		}
 	}
 	response, err := t.base.RoundTrip(request)
@@ -1165,6 +1394,22 @@ func (t *oauthBackendTransport) RoundTrip(request *http.Request) (*http.Response
 	response.Body = io.NopCloser(bytes.NewReader(body))
 	response.ContentLength = int64(len(body))
 	return response, nil
+}
+
+// Stream the original form without copying credentials or the verifier.
+// The transport owns the body and must still close it after sending the clone.
+func prependOAuthFormField(request *http.Request, name, value string) *http.Request {
+	prefix := name + "=" + url.QueryEscape(value) + "&"
+	clone := request.Clone(request.Context())
+	clone.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(strings.NewReader(prefix), request.Body), request.Body}
+	if clone.ContentLength > 0 {
+		clone.ContentLength += int64(len(prefix))
+	}
+	clone.GetBody = nil
+	return clone
 }
 
 // Compare metadata URLs in the form used by http.NewRequest. For example,
@@ -1238,7 +1483,7 @@ func validOAuthEndpoint(raw string, policy oauthNetworkPolicy) bool {
 
 func oauthGuardedTransport(policy oauthNetworkPolicy, opts Options) *http.Transport {
 	transport := baseHTTPTransport(opts.roots)
-	dialBudget := oauthDialTimeout
+	dialBudget := opts.OAuthTimeouts.Dial
 	dial := opts.dial
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext // The attempt context owns the deadline.
@@ -1279,7 +1524,7 @@ func oauthBackendClient(policy oauthNetworkPolicy, opts Options) (*http.Client, 
 	transport := &oauthBackendTransport{base: oauthGuardedTransport(policy, opts), policy: policy}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   oauthRequestTimeout,
+		Timeout:   opts.OAuthTimeouts.Request,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("OAuth redirects are not supported")
 		},

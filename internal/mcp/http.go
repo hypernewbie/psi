@@ -52,6 +52,12 @@ func baseHTTPTransport(roots *x509.CertPool) *http.Transport {
 	}
 }
 
+func (c *connection) oauthOptions() Options {
+	opts := c.manager.opts
+	opts.OAuthTimeouts = c.oauthTimeouts
+	return opts
+}
+
 func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) sdk.Transport {
 	if _, err := validateEndpoint(server.URL); err != nil {
 		return &errorTransport{err: err}
@@ -60,7 +66,7 @@ func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oau
 	if server.OAuth != nil {
 		// OAuth traffic must not use an environment proxy: the proxy would
 		// resolve the destination remotely and defeat the address checks.
-		base = oauthGuardedTransport(oauthPolicyForResource(server.URL), m.opts)
+		base = oauthGuardedTransport(oauthPolicyForResource(server.URL), conn.oauthOptions())
 	} else {
 		base = baseHTTPTransport(m.opts.roots)
 		base.Proxy = http.ProxyFromEnvironment
@@ -71,8 +77,9 @@ func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oau
 	for name, value := range server.Headers {
 		headers[name] = value
 	}
+	headersTransport := &headerRoundTripper{base: base, headers: headers, conn: conn, oauth: server.OAuth != nil}
 	client := &http.Client{
-		Transport: &headerRoundTripper{base: base, headers: headers, conn: conn, oauth: server.OAuth != nil},
+		Transport: headersTransport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("MCP HTTP redirects are not supported")
 		},
@@ -84,11 +91,9 @@ func (m *Manager) newHTTPTransport(server Server, conn *connection, attempt *oau
 		MaxEventSize: maxHTTPBody,
 	}
 	if server.OAuth != nil {
-		handler, err := newOAuthHandler(server, conn, attempt, authPath)
-		if err != nil {
-			return &errorTransport{err: err}
-		}
+		handler := newOAuthHandler(server, conn, attempt, authPath)
 		streamable.OAuthHandler = handler
+		headersTransport.savedGrant = &handler.stored
 	}
 	return streamable
 }
@@ -210,10 +215,11 @@ func (o *requestObservation) snapshot() (string, int) {
 }
 
 type headerRoundTripper struct {
-	base    http.RoundTripper
-	headers map[string]string
-	conn    *connection
-	oauth   bool
+	base       http.RoundTripper
+	headers    map[string]string
+	conn       *connection
+	oauth      bool
+	savedGrant *storedOAuthTokenSource
 }
 
 func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -240,6 +246,17 @@ func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	// deadline. Retiring the connection cancels normal I/O, not that request.
 	if req.Method == http.MethodDelete && clone.Header.Get("Mcp-Session-Id") != "" {
 		if _, bounded := clone.Context().Deadline(); bounded {
+			if t.savedGrant != nil && t.conn.setupOAuthAttempt() == nil {
+				// Cleanup may use a current token, but must not start a refresh.
+				token, _, err := t.savedGrant.tokenOrExpiredGrant()
+				if err != nil {
+					return nil, err
+				}
+				if token == nil {
+					return nil, configErr("login-required", "MCP OAuth grant cannot authorize session cleanup")
+				}
+				token.SetAuthHeader(clone)
+			}
 			return t.base.RoundTrip(clone)
 		}
 	}
@@ -257,6 +274,26 @@ func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	if req.Method == http.MethodGet {
 		// Discovery waits for the GET outcome, not just the HTTP headers.
 		defer t.conn.markListenerChecked()
+	}
+	if t.savedGrant != nil && t.conn.setupOAuthAttempt() == nil {
+		// The SDK's token source runs under a session mutex and has no request
+		// context. Refresh here so a stalled endpoint honors this caller's budget.
+		token, err := t.savedGrant.token(ctx)
+		if err != nil {
+			stopConn()
+			cancel()
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			class := ErrorClass(err)
+			if baseObs == nil {
+				t.conn.latchClass(class)
+			} else if claimObs != nil {
+				claimObs.latch(class)
+			}
+			return nil, err
+		}
+		token.SetAuthHeader(clone)
 	}
 	resp, err := t.base.RoundTrip(clone)
 	if err != nil {

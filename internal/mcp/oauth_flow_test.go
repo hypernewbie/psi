@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hypernewbie/psi/internal/tools"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -36,7 +37,14 @@ func TestOAuthConfigIsUserHTTPOnly(t *testing.T) {
 		{"stdio", `"command":"fixture","oauth":{}`, false},
 		{"secret without ID", `"url":"https://example.test/mcp","oauth":{"clientSecret":"fixture"}`, false},
 		{"issuer with query", `"url":"https://example.test/mcp","oauth":{"issuer":"https://example.test?tenant=x"}`, false},
+		{"insecure issuer", `"url":"https://example.test/mcp","oauth":{"issuer":"http://auth.example"}`, false},
+		{"duplicate client ID", `"url":"https://example.test/mcp","oauth":{"clientId":"first","clientId":"second"}`, false},
+		{"IPv6 redirect host", `"url":"https://example.test/mcp","oauth":{"redirectHost":"[::1]"}`, false},
+		{"quote in scope", `"url":"https://example.test/mcp","oauth":{"scopes":["bad\"scope"]}`, false},
+		{"backslash in scope", `"url":"https://example.test/mcp","oauth":{"scopes":["bad\\scope"]}`, false},
+		{"duplicate scope", `"url":"https://example.test/mcp","oauth":{"scopes":["read","read"]}`, false},
 		{"non-loopback redirect", `"url":"https://example.test/mcp","oauth":{"redirectHost":"0.0.0.0"}`, false},
+		{"negative redirect port", `"url":"https://example.test/mcp","oauth":{"redirectPort":-1}`, false},
 		{"port overflow", `"url":"https://example.test/mcp","oauth":{"redirectPort":65536}`, false},
 		{"combined scopes", `"url":"https://example.test/mcp","oauth":{"scopes":["read write"]}`, false},
 		{"authorization header", `"url":"http://127.0.0.1:1234/mcp","oauth":{},"headers":{"aUtHoRiZaTiOn":"Bearer fixture"}`, false},
@@ -122,7 +130,7 @@ func TestOAuthProjectEntryCannotSupplyOrInheritOAuth(t *testing.T) {
 }
 
 func saveOAuthGrant(ctx context.Context, path, name string, grant oauthGrant) error {
-	lease, err := acquireOAuthGrant(ctx, path, name, oauthStoreLockTimeout)
+	lease, err := acquireOAuthGrant(ctx, path, name, time.Second)
 	if err != nil {
 		return err
 	}
@@ -239,6 +247,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	var expectedChallenge, expectedRedirect string
 	type registrationRequest struct {
 		RedirectURIs []string `json:"redirect_uris"`
+		GrantTypes   []string `json:"grant_types"`
 	}
 
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "oauth-fixture", Version: "1"}, nil)
@@ -277,7 +286,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": endpointBase + "/token",
 			"registration_endpoint": endpointBase + "/register", "code_challenge_methods_supported": []string{"S256"},
-			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
+			"grant_types_supported":                          []string{"authorization_code"},
 			"response_types_supported":                       []string{"code"},
 			"authorization_response_iss_parameter_supported": true,
 			"token_endpoint_auth_methods_supported":          []string{"none"},
@@ -287,6 +296,11 @@ func TestOAuthDCRFlow(t *testing.T) {
 		var registration registrationRequest
 		if err := json.NewDecoder(r.Body).Decode(&registration); err != nil || len(registration.RedirectURIs) != 1 {
 			http.Error(w, "invalid registration", http.StatusBadRequest)
+			return
+		}
+		if len(registration.GrantTypes) != 1 || registration.GrantTypes[0] != "authorization_code" {
+			t.Error("registration must not request grant types the server does not support")
+			http.Error(w, "unsupported grant type", http.StatusBadRequest)
 			return
 		}
 		redirect := registration.RedirectURIs[0]
@@ -342,7 +356,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fixture-access-token", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "fixture-refresh-token", "scope": "tools"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fixture-access-token", "token_type": "Bearer", "expires_in": 3600, "scope": "tools"})
 	})
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -451,8 +465,8 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if _, ok := snapshot.Find("mcp__demo__test_tool"); ok {
 		t.Fatal("startup without a grant published an OAuth tool")
 	}
-	if got := registrations.Load() + authorizations.Load() + exchanges.Load(); got != 0 {
-		t.Fatalf("startup without consent made %d OAuth requests", got)
+	if got := initializes.Load() + registrations.Load() + authorizations.Load() + exchanges.Load(); got != 0 {
+		t.Fatalf("startup without a grant made %d resource or OAuth requests", got)
 	}
 
 	interaction := func(ctx context.Context, authorizationURL string, callback <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
@@ -499,6 +513,22 @@ func TestOAuthDCRFlow(t *testing.T) {
 	if info, err := os.Stat(authPath); err != nil || checkOAuthStoreTarget(authPath, info) != nil {
 		t.Fatalf("saved grant access = %v, %v", info, err)
 	}
+	// Changing a dial budget reconnects only the OAuth target. The new
+	// connection must use the existing grant without starting consent.
+	reloaded := input
+	reloaded.OAuthTimeouts.Dial = 7 * time.Second
+	manager.Reload(reloaded)
+	snapshot = awaitMCPTestSnapshot(t, manager, func(current *Snapshot) bool {
+		next, found := current.Find(tool.Name)
+		return found && next.Epoch != tool.Epoch
+	})
+	if sibling, ok := snapshot.Find(siblingTool.Name); !ok || sibling.Epoch != siblingTool.Epoch {
+		t.Fatal("OAuth timeout reload disturbed the sibling")
+	}
+	if registrations.Load() != 1 || authorizations.Load() != 1 || exchanges.Load() != 1 {
+		t.Fatal("OAuth timeout reload started a new grant")
+	}
+
 	// A same-name, same-URL plain entry must not inherit the OAuth session.
 	plainConfig := bytes.Replace(configData, []byte(`"oauth":{},`), nil, 1)
 	if bytes.Equal(plainConfig, configData) {

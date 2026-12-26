@@ -283,8 +283,10 @@ its project preference best-effort. Project edits do not grant trust. See
 Use `--oauth` with a user HTTP add to enable dynamic client registration.
 Run `psi mcp login <name>` or `/mcp login <name>` in a terminal to sign in.
 Run `psi mcp logout <name>` or `/mcp logout <name>` to remove the local
-grant. Logout needs neither a browser nor a ready connection. It does not
-revoke remote access.
+grant. Logout needs neither a browser nor a ready connection. If the grant
+has a validated revocation endpoint, psi attempts remote revocation after
+local removal. Set common deadlines with `timeouts.mcpOAuth` in user
+`settings.json`.
 
 ## Prompts and process
 
