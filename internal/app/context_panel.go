@@ -503,6 +503,13 @@ func (s *contextScreen) ensureLines(width int) {
 	headerAdded := false
 	for i := range s.rows {
 		row := s.rows[i]
+		if row.category != nil && columns.fits && !headerAdded {
+			lines = append(lines,
+				contextDisplayLine{text: "  " + columns.header, token: terminal.TokenMuted, row: -1},
+				contextDisplayLine{text: "  " + strings.Repeat("─", terminal.CellWidth(columns.header)), token: terminal.TokenMuted, row: -1},
+			)
+			headerAdded = true
+		}
 		start := len(lines)
 		gutter := 0
 		if row.child != nil {
@@ -510,13 +517,6 @@ func (s *contextScreen) ensureLines(width int) {
 		}
 		switch {
 		case row.category != nil && columns.fits:
-			if !headerAdded {
-				lines = append(lines,
-					contextDisplayLine{text: "  " + columns.header, token: terminal.TokenMuted, row: -1},
-					contextDisplayLine{text: "  " + strings.Repeat("─", terminal.CellWidth(columns.header)), token: terminal.TokenMuted, row: -1},
-				)
-				headerAdded = true
-			}
 			lines = append(lines, contextDisplayLine{text: columns.format(row.category), token: row.token, bold: row.bold, row: i, first: true})
 		case row.category != nil:
 			first := true
@@ -684,11 +684,17 @@ func (s *contextScreen) layout(limit int) int {
 
 // moveSelection moves the cursor over selectable logical rows in the current screen.
 func (v *contextView) moveSelection(delta int) {
-	if v == nil || v.current == nil || delta == 0 || len(v.current.selectableLines) == 0 {
+	if v == nil || v.current == nil || delta == 0 || len(v.current.selectableRows) == 0 {
 		return
 	}
 	screen := v.current
-	screen.selected = min(max(screen.selected, 0), len(screen.selectableLines)-1)
+	screen.selected = min(max(screen.selected, 0), len(screen.selectableRows)-1)
+	if len(screen.selectableLines) == 0 {
+		// A newly opened child screen may receive a key before its first draw.
+		screen.selected = min(max(screen.selected+delta, 0), len(screen.selectableRows)-1)
+		screen.followChoice = true
+		return
+	}
 	rowLine := screen.selectableLines[screen.selected]
 	if screen.followChoice || (rowLine >= screen.offset && rowLine < screen.offset+v.limit) {
 		screen.selected = min(max(screen.selected+delta, 0), len(screen.selectableLines)-1)
@@ -710,14 +716,27 @@ func (v *contextView) page(direction int) {
 // open descends into the selected row's child screen. Root back and leaf open
 // do nothing, and an off-screen or invisible choice cannot open.
 func (v *contextView) open() bool {
-	if v == nil || v.current == nil || v.limit <= 0 {
+	if v == nil || v.current == nil {
 		return false
 	}
 	screen := v.current
-	if len(screen.selectableLines) == 0 {
+	if len(screen.selectableRows) == 0 {
 		return false
 	}
-	screen.selected = min(max(screen.selected, 0), len(screen.selectableLines)-1)
+	screen.selected = min(max(screen.selected, 0), len(screen.selectableRows)-1)
+	if len(screen.lines) == 0 {
+		// A newly opened child screen may receive a key before its first draw.
+		child := screen.rows[screen.selectableRows[screen.selected]].child
+		if child == nil {
+			return false
+		}
+		v.stack = append(v.stack, screen)
+		v.current = child()
+		return true
+	}
+	if v.limit <= 0 || len(screen.selectableLines) == 0 {
+		return false
+	}
 	line := screen.selectableLines[screen.selected]
 	if line < screen.offset || line >= screen.offset+v.limit {
 		return false

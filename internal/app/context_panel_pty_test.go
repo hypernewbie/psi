@@ -42,11 +42,11 @@ func TestContextPanelBinary(t *testing.T) {
 		"--deny-project", "--no-mcp", "--no-skills", "--no-context-files", "--session", store.File())
 	q.prompt()
 	// The default review PTY is tall enough to show the entire root.
-	// Use a shorter viewport so the binary proof exercises paging.
-	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 24, Cols: 80}); err != nil {
+	// Use a shorter viewport so the root exceeds one page and exercises paging.
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 20, Cols: 80}); err != nil {
 		t.Fatal(err)
 	}
-	q.screen.Resize(80, 24)
+	q.screen.Resize(80, 20)
 	q.write("/context\r")
 	promptRow := regexp.MustCompile(`System prompt\s+2(\s|$)`)
 	toolRow := regexp.MustCompile(`Tool definitions\s+16(\s|$)`)

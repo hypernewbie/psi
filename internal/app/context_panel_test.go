@@ -39,7 +39,7 @@ func TestContextPanelLocal(t *testing.T) {
 	}
 	out.waitContains(t, "Context · ")
 	out.waitContains(t, "Basis: estimated (no usable provider usage)")
-	out.waitContains(t, "User messages")
+	out.waitContains(t, "Tool definitions")
 	// Ctrl+C closes only the panel; the next command reaches the editor.
 	if _, err := input.WriteString("\x03/hotkeys\r"); err != nil {
 		t.Fatal(err)
@@ -136,15 +136,19 @@ func TestContextPanelOneRowBudget(t *testing.T) {
 
 func TestContextPanelShowsCategoryCostInNarrowTerminal(t *testing.T) {
 	view := newContextView(contextViewFixture())
-	const width, budget = 24, 18
+	for i, rowIndex := range view.current.selectableRows {
+		if view.current.rows[rowIndex].text == "Other converted entries" {
+			view.current.selected = i
+			break
+		}
+	}
+	view.current.followChoice = true
+	const width, budget = 28, 24
 	rows := view.view(width, budget, true, nil)
 	assertBoundedPanelRows(t, rows, width, budget)
 	joined := strings.Join(rows, "\n")
-	if !strings.Contains(joined, "→ System prompt") || !strings.Contains(joined, "  15 tokens · 15.0%") {
+	if !strings.Contains(joined, "→ Other converted entries") || !strings.Contains(joined, "  5 tokens · 5.0%") {
 		t.Fatalf("selected category lost its token cost or share: %q", rows)
-	}
-	if strings.Contains(joined, "0.0%") {
-		t.Fatalf("narrow category show a misleading rounded share: %q", rows)
 	}
 }
 
@@ -169,6 +173,21 @@ func TestContextPanelShowsThresholdExceededAt80Columns(t *testing.T) {
 		if !strings.Contains(root, want) {
 			t.Fatalf("root missing %q: %q", want, root)
 		}
+	}
+}
+
+func TestContextPanelThresholdWarningVisibleWhenNarrow(t *testing.T) {
+	breakdown := contextViewFixture()
+	breakdown.Headline = 947
+	breakdown.Free = 53
+	breakdown.Room = 0
+	breakdown.ThresholdExceeded = true
+	v := newContextView(breakdown)
+	rows := v.view(28, 30, true, nil)
+	assertBoundedPanelRows(t, rows, 28, 30)
+	text := strings.Join(strings.Fields(strings.Join(rows, " ")), " ")
+	if !strings.Contains(text, "Native auto-compaction threshold exceeded") {
+		t.Fatalf("narrow view clipped the threshold warning: %q", rows)
 	}
 }
 

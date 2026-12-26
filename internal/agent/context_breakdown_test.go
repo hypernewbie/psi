@@ -250,57 +250,65 @@ func TestContextBreakdownAnchorsUsageWithRepairsAndRealResults(t *testing.T) {
 		}}
 	}
 
-	t.Run("missing result", func(t *testing.T) {
+	t.Run("missing, real, then failed partial response", func(t *testing.T) {
 		store := breakdownStore(t)
 		breakdownUser(t, store, "hi")
-		breakdownUsageAssistant(t, store, 100, call("read"))
-		snapshot := breakdownSnapshot(t, store)
-		if !snapshot.HasUsage || snapshot.UsageTokens != 100 {
-			t.Fatalf("snapshot usage=%d/%v", snapshot.UsageTokens, snapshot.HasUsage)
+		anchor := breakdownUsageAssistant(t, store, 100, call("read"))
+		checkAnchor := func(snapshot *session.ContextSnapshot, tail, headline int) ContextBreakdownResult {
+			t.Helper()
+			if !snapshot.HasUsage || snapshot.UsageTokens != 100 || snapshot.UsageEntryID != anchor {
+				t.Fatalf("snapshot usage=%d/%q/%v, want 100/%q/true", snapshot.UsageTokens, snapshot.UsageEntryID, snapshot.HasUsage, anchor)
+			}
+			b := ContextBreakdown(snapshot, cfg)
+			if !b.HasUsage || b.UsageTokens != 100 || b.AnchorEntryID != anchor || b.TailTokens != tail || b.Headline != headline {
+				t.Fatalf("basis=%+v, want usage 100/%q tail %d headline %d", b, anchor, tail, headline)
+			}
+			footer := FooterContext(snapshot.Projection, cfg, snapshot.UsageTokens, snapshot.UsageEntryID, snapshot.HasUsage)
+			if b.Headline != footer {
+				t.Fatalf("headline=%d footer=%d", b.Headline, footer)
+			}
+			if categorySum(b) != EstimatedContext(snapshot.Projection, cfg) {
+				t.Fatalf("category sum=%d estimate=%d", categorySum(b), EstimatedContext(snapshot.Projection, cfg))
+			}
+			return b
 		}
-		b := ContextBreakdown(snapshot, cfg)
-		if !b.HasUsage || b.UsageTokens != 100 || b.TailTokens != 9 || b.Headline != 109 {
-			t.Fatalf("basis=%+v", b)
+
+		missing := checkAnchor(breakdownSnapshot(t, store), 9, 109)
+		if missing.CategoryTokens(ContextCategoryToolResults) != 9 {
+			t.Fatalf("tool results=%d", missing.CategoryTokens(ContextCategoryToolResults))
 		}
-		if b.Headline != ProjectedContextTokens(snapshot.Projection, cfg, snapshot.UsageTokens, snapshot.UsageEntryID, snapshot.HasUsage) {
-			t.Fatalf("headline=%d footer=%d", b.Headline, ProjectedContextTokens(snapshot.Projection, cfg, snapshot.UsageTokens, snapshot.UsageEntryID, snapshot.HasUsage))
+		if len(missing.ToolResultGroups) != 1 {
+			t.Fatalf("groups=%+v", missing.ToolResultGroups)
 		}
-		if b.CategoryTokens(ContextCategoryToolResults) != 9 {
-			t.Fatalf("tool results=%d", b.CategoryTokens(ContextCategoryToolResults))
-		}
-		if len(b.ToolResultGroups) != 1 {
-			t.Fatalf("groups=%+v", b.ToolResultGroups)
-		}
-		group := b.ToolResultGroups[0]
+		group := missing.ToolResultGroups[0]
 		if group.Name != "read" || group.Results != 1 || group.Errors != 1 || group.Repairs != 1 || group.Tokens != 9 {
 			t.Fatalf("repair group=%+v", group)
 		}
-		if !b.ThresholdExceeded || b.Threshold != 105 || b.Room != 0 {
-			t.Fatalf("compaction threshold=%d room=%d exceeded=%v", b.Threshold, b.Room, b.ThresholdExceeded)
-		}
-		if categorySum(b) != EstimatedContext(snapshot.Projection, cfg) {
-			t.Fatalf("category sum=%d estimate=%d", categorySum(b), EstimatedContext(snapshot.Projection, cfg))
+		if !missing.ThresholdExceeded || missing.Threshold != 105 || missing.Room != 0 {
+			t.Fatalf("compaction threshold=%d room=%d exceeded=%v", missing.Threshold, missing.Room, missing.ThresholdExceeded)
 		}
 		if !ShouldCompact(109, 120, 15, true) || ShouldCompact(100, 120, 15, true) || ShouldCompact(105, 120, 15, true) {
 			t.Fatal("ShouldCompact boundary at 100/105/109 changed")
 		}
-	})
 
-	t.Run("four byte real result", func(t *testing.T) {
-		store := breakdownStore(t)
-		breakdownUser(t, store, "hi")
-		breakdownUsageAssistant(t, store, 100, call("read"))
 		breakdownAppend(t, store, resultText("abcd"))
-		snapshot := breakdownSnapshot(t, store)
-		b := ContextBreakdown(snapshot, cfg)
-		if !b.HasUsage || b.UsageTokens != 100 || b.TailTokens != 6 || b.Headline != 106 {
-			t.Fatalf("basis=%+v", b)
+		real := checkAnchor(breakdownSnapshot(t, store), 6, 106)
+		if real.CategoryTokens(ContextCategoryToolResults) != 6 {
+			t.Fatalf("tool results=%d", real.CategoryTokens(ContextCategoryToolResults))
 		}
-		if b.CategoryTokens(ContextCategoryToolResults) != 6 {
-			t.Fatalf("tool results=%d", b.CategoryTokens(ContextCategoryToolResults))
+		if len(real.ToolResultGroups) != 1 || real.ToolResultGroups[0].Repairs != 0 || real.ToolResultGroups[0].Errors != 0 || real.ToolResultGroups[0].Tokens != 6 {
+			t.Fatalf("groups=%+v", real.ToolResultGroups)
 		}
-		if len(b.ToolResultGroups) != 1 || b.ToolResultGroups[0].Repairs != 0 || b.ToolResultGroups[0].Errors != 0 || b.ToolResultGroups[0].Tokens != 6 {
-			t.Fatalf("groups=%+v", b.ToolResultGroups)
+
+		// A connection failure can leave partial output and usage on disk, but
+		// the failed assistant is neither replayed nor used as a usage anchor.
+		breakdownAppend(t, store, session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+			Role: "assistant", StopReason: "error", Usage: session.Usage{TotalTokens: 200},
+			Content: []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "partial"}}},
+		}})
+		failed := checkAnchor(breakdownSnapshot(t, store), 6, 106)
+		if failed.CategoryTokens(ContextCategoryAssistantText) != 0 {
+			t.Fatalf("failed partial assistant text=%d, want 0", failed.CategoryTokens(ContextCategoryAssistantText))
 		}
 	})
 
