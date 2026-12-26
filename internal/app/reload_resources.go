@@ -42,6 +42,7 @@ func (r *runtime) reloadResources() error {
 	r.settings.SteeringMode = loaded.Settings.SteeringMode
 	r.settings.FollowUpMode = loaded.Settings.FollowUpMode
 	r.settings.MCPAllowProjectCommands = loaded.Settings.MCPAllowProjectCommands
+	r.settings.MCPOAuthTimeouts = loaded.Settings.MCPOAuthTimeouts
 	r.cfg.System = prompt
 	r.cfg.Sections = sections
 	r.syncBridge()

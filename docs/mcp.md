@@ -114,8 +114,10 @@ OAuth fields:
   defaults the pin to the resource origin. For an issuer with a different
   origin or a path, set its exact URL without a query or fragment. Psi
   checks the pin before it requests metadata from the issuer.
-- Omit `scopes` to use discovery. Set `scopes: []` to request no scope, or
-  provide the exact list to request.
+- Omit `scopes` to use discovery and request `offline_access` when advertised.
+  Dynamic registration requests refresh support only if the server advertises
+  the `refresh_token` grant type. An explicit scope list suppresses automatic
+  additions. Set `scopes: []` to request no scope.
 - `redirectHost` is `127.0.0.1` (default) or `localhost`. `redirectPort`
   defaults to `0`, which selects an available port. A fixed port that is
   busy fails before the browser opens. The listener binds only to loopback.
@@ -131,30 +133,67 @@ a paste, psi discards the rest of that paste.
 If the authorization server returns a valid denial, sign-in ends without a
 new grant. Psi accepts only one result for each sign-in attempt.
 
-Esc or Ctrl+C requests cancellation. The sign-in deadline is five minutes.
-Psi then waits up to five seconds for the worker to settle. Standalone
-teardown has a separate five-second wait. An unconfirmed result does not
-mean the grant was saved or rolled back. Cancellation cannot interrupt a
+Esc or Ctrl+C requests cancellation. An unconfirmed result does not mean
+the grant was saved or rolled back. Cancellation cannot interrupt a
 filesystem operation already in progress.
+
+### MCP OAuth timeouts
+
+Set `timeouts.mcpOAuth` in user `<agentDir>/settings.json`, for example
+`{"timeouts":{"mcpOAuth":{"consent":120}}}`. These settings apply to all
+OAuth servers in the app and standalone CLI. Project settings cannot
+override them. Do not put them in `mcp.json`.
+
+| Field | Default (seconds) | Limit |
+| --- | ---: | --- |
+| `consent` | 300 | Explicit sign-in before cancellation |
+| `refresh` | 20 | Token refresh, including lease and save |
+| `request` | 15 | Each OAuth backend HTTP request, including the body |
+| `dial` | 5 | Resolution and dial attempts, or a browser endpoint address check |
+| `storeLock` | 5 | Each grant or store lease acquisition |
+| `cleanup` | 5 | Each wait for a sign-in worker or standalone manager teardown |
+| `callbackShutdown` | 1 | Grace period before the callback server is forced closed |
+
+Omitted fields keep their defaults. Values must be positive finite seconds.
+Fractions are allowed if the duration fits and is at least one nanosecond.
+Unknown fields and invalid values fail user settings loading. A shorter
+caller deadline still applies. Ordinary MCP setup and tool timeouts remain
+separate. Use `/reload` to apply changes without starting consent. Standalone
+login can wait once for worker settlement and once for manager teardown.
+
+### Saved grants
 
 The grant file is `<agentDir>/mcp-auth.json`, separate from provider
 `auth.json`. It is plaintext with private access controls. Grants are
 bound to the server name, resource URL, client identity, and OAuth settings.
-Psi stores a hash of the configured client secret, not the secret itself.
-Sign in again if the secret changes or the grant is missing, expired, or
-rejected. If the new grant has expired when Psi checks it
-before replacement, sign-in fails and the previous grant stays on disk.
+Psi stores a hash of a configured client secret, not the secret itself.
+Sign in again if the secret changes, the grant is missing or rejected, or
+the access token expires without a refresh token. When a request needs an
+access token within about 10 seconds of expiry or already expired, Psi
+refreshes it if a refresh token is available. Psi saves the new grant before
+using it and does not refresh while idle or during session cleanup. A grant
+from an earlier version may lack a refresh token. A transient refresh
+failure does not require sign-in again. If a new token expires before Psi
+saves it during sign-in, sign-in fails and the previous grant stays on disk.
+
 Startup, health checks, and model calls do not start consent. A tool call
 or catalog refresh that receives a plain HTTP 403 reports a permission
-denial, not a request to sign in again. Psi does not refresh the grant or
-replay a rejected tool call.
+denial, not a request to sign in again. Psi does not replay rejected tool
+calls.
 
 `psi mcp logout <name>` and `/mcp logout <name>` remove the matching local
-grant, even when the server is disabled.
-Logout does not contact the authorization server or revoke remote access. Use
-the provider's account controls to revoke remote access. Logout cannot undo
-requests already in flight. Log out before changing or removing an OAuth
-entry, or restore the matching user entry to remove its grant later.
+grant, even when the server is disabled. If the saved grant includes a
+validated revocation endpoint and Psi can supply the required client
+credentials, Psi makes one bounded revocation request. A client with a
+secret uses HTTP Basic if the server advertises it or does not list any
+methods. Otherwise Psi sends credentials in the form only if the server
+supports that method. Psi checks the HTTP status without waiting for a
+response body. Logout does not run secret commands. A remote failure does
+not undo local removal. An accepted request does not prove that the remote
+session ended. Use provider account controls when revocation is unavailable.
+Logout cannot undo requests already in flight. Log out before changing or
+removing an OAuth entry, or restore the matching user entry to remove its
+grant later.
 
 ## Interpolate secrets
 

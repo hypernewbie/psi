@@ -124,6 +124,7 @@ type Settings struct {
 	// MCPAllowProjectCommands permits whole-value !command interpolation in a
 	// trusted project's .pi/mcp.json. It is user-only.
 	MCPAllowProjectCommands bool
+	MCPOAuthTimeouts        MCPOAuthTimeouts
 	// Diagnostics for skipped unsupported resources.
 	Warnings []string
 }
@@ -160,6 +161,7 @@ func defaultSettings() Settings {
 		RetryMaxAgentDelayMs:    60000,
 		HTTPIdleTimeoutMs:       300000,
 		DefaultProjectTrust:     "ask",
+		MCPOAuthTimeouts:        (MCPOAuthTimeouts{}).WithDefaults(),
 	}
 }
 
@@ -637,6 +639,9 @@ func applyRaw(data map[string]any, out *Settings, sources map[string]string, src
 			out.Warnings = append(out.Warnings, "mcp.allowProjectCommands is user-only and was ignored")
 			set("mcp.allowProjectCommands", "ignored")
 		}
+	}
+	if err := applyMCPOAuthTimeouts(data, out, sources, src, strings.HasPrefix(src, "user:")); err != nil {
+		return err
 	}
 	if raw.Retry != nil {
 		if raw.Retry.MaxRetries != nil {

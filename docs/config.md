@@ -278,3 +278,7 @@ Set `oauth` on a user HTTP server entry in `mcp.json`. A project entry cannot
 set it. Do not put OAuth tokens in `mcp.json`, `auth.json`, or `settings.json`.
 Psi keeps MCP grants in the private plaintext store `<agentDir>/mcp-auth.json`.
 See [MCP servers](mcp.md) for the available OAuth fields.
+
+Set `timeouts.mcpOAuth` in user `<agentDir>/settings.json` to change the
+[MCP OAuth deadlines](mcp.md#mcp-oauth-timeouts). Project settings cannot
+override the policy.

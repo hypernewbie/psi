@@ -88,7 +88,7 @@ func runMCPListCLIContext(ctx context.Context, cwd, agentDir, version string, ou
 	if err != nil {
 		return err
 	}
-	input := newMCPInput(cwd, agentDir, trust, settings.Settings.MCPAllowProjectCommands)
+	input := newMCPInput(cwd, agentDir, trust, settings.Settings)
 	if ctx.Err() != nil {
 		return interrupted()
 	}

@@ -66,7 +66,7 @@ func TestOAuthExpiredHandshakePreservesStoredGrant(t *testing.T) {
 	if token, err := source.Token(); err == nil || token != nil {
 		t.Error("handshake returned an expired bearer token")
 	}
-	lease, err := acquireOAuthGrant(ctx, path, server.Name, oauthStoreLockTimeout)
+	lease, err := acquireOAuthGrant(ctx, path, server.Name, defaultOAuthTestInput().OAuthTimeouts.StoreLock)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -272,7 +272,7 @@ func (r *runtime) runMCPPanel(parts []string, out io.Writer) (bool, error) {
 		if manager == nil {
 			return false, fmt.Errorf("MCP is not available in this session")
 		}
-		err := runMCPOAuthLogin(manager, parts[1], r.lifecycle, out)
+		err := runMCPOAuthLogin(manager, parts[1], r.lifecycle, out, r.settings.MCPOAuthTimeouts)
 		// The callback can win even before the queued PasteStart is read.
 		r.suppressPaste = true
 		switch {
