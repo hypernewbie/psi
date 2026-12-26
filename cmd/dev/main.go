@@ -148,9 +148,11 @@ func printUsage(writer io.Writer) {
 
 func printCheckUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "Usage: go tool dev check [--no-js-only] [--skip-race]")
-	fmt.Fprintln(writer, "Run from the checkout root. Check the Git file gate, protobuf bindings, gofmt, vet, tests, race tests, and build.")
+	fmt.Fprintln(writer, "Run from the checkout root. Check the Git file gate, gofmt, vet, tests, race tests, and build.")
 	fmt.Fprintln(writer, "Requires Go 1.25 or later and Git on PATH.")
 	fmt.Fprintln(writer, "On Linux and Windows, the default race tests require cgo and a compatible C compiler.")
+	fmt.Fprintln(writer, "After the Git file gate, check compares the protobuf stamp without running protoc.")
+	fmt.Fprintln(writer, "Use go tool dev gen --verify to compare the actual compiler output.")
 	fmt.Fprintln(writer, "  --no-js-only  Run only the Git file gate.")
 	fmt.Fprintln(writer, "  --skip-race   Run the other checks without race tests (used by macOS and Windows CI).")
 }
