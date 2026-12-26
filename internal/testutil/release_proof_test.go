@@ -228,6 +228,7 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 		{"mismatched version", "does not match main.go version"},
 		{"group-writable parent", "must not be group- or other-writable"},
 		{"parent symlink into checkout", "must be outside the checkout"},
+		{"subdirectory of checkout", "run from the Git root"},
 		{"dirty tracked file", "checkout must be clean"},
 		{"untracked source hidden by status config", "checkout must be clean"},
 		{"untracked source hidden by ignore rules", "checkout must be clean"},
@@ -251,6 +252,11 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.parent = link
+			case "subdirectory of checkout":
+				f.repo = filepath.Join(f.repo, "nested")
+				if err := os.Mkdir(f.repo, 0o700); err != nil {
+					t.Fatal(err)
+				}
 			case "dirty tracked file":
 				writeReleaseProofFile(t, filepath.Join(f.repo, "main.go"), "package main\n", 0o644)
 			case "untracked source hidden by status config":
@@ -296,6 +302,22 @@ func TestReleaseProofDoesNotReuseRunDirectory(t *testing.T) {
 	}
 }
 
+func TestReleaseProofRejectsNewlineInResolvedRunPath(t *testing.T) {
+	f := newReleaseProofFixture(t)
+	parent := f.parent + "\n"
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.parent, "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Fatal(err)
+	}
+	f.assertFailure(t, releaseProofTag, filepath.Join(link, "run"), "resolved run directory path must not contain a newline")
+	assertDirectoryEntries(t, f.parent, "link")
+	assertDirectoryEntries(t, parent)
+	assertDirectoryEntries(t, f.logDir)
+}
+
 func TestReleaseProofStopsWhenToolchainUnavailable(t *testing.T) {
 	f := newReleaseProofFixture(t)
 	run := filepath.Join(f.parent, "run")
@@ -316,6 +338,14 @@ func TestReleaseProofIsolatesGoEnvAndStopsAfterEitherWorkerFails(t *testing.T) {
 	} {
 		t.Run(tc.failTarget, func(t *testing.T) {
 			f := newReleaseProofFixture(t)
+			// A proxy URL may carry credentials. It must reach Go through
+			// the environment, never as an environment helper argument.
+			writeReleaseProofFile(t, filepath.Join(f.fakeBin, "env"), `#!/bin/sh
+for arg do
+  case "$arg" in HTTPS_PROXY=*) : > "${0%/*}/../go-log/proxy-in-argv" ;; esac
+done
+exec /usr/bin/env "$@"
+`, 0o700)
 			run := filepath.Join(f.parent, "run")
 			failureMarker := "fail-" + strings.ReplaceAll(tc.failTarget, "/", "-")
 			writeReleaseProofFile(t, filepath.Join(f.fakeBin, failureMarker), "", 0o600)

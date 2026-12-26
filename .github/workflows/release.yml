@@ -46,7 +46,8 @@ jobs:
             exit 1
           fi
           ref="refs/tags/$TAG"
-          if ! tag_oid=$(git rev-parse --verify "$ref") || ! commit=$(git rev-parse --verify "$ref^{commit}"); then
+          if ! tag_oid=$(git show-ref --verify --hash "$ref") ||
+             ! commit=$(git rev-parse --verify "$tag_oid^{commit}"); then
             printf 'release: expected a pushed tag pointing to a commit: %s\n' "$TAG" >&2
             exit 1
           fi

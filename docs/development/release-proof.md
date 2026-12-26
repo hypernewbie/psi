@@ -29,13 +29,14 @@ settings from the caller:
 - HTTP proxy and certificate settings: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`
   (also their lowercase forms), `SSL_CERT_FILE`, and `SSL_CERT_DIR`.
 
-`GOWORK=off` and `GOENV=off` disable Go's workspace and saved environment
-files. The selected toolchain supplies CPU and experiment defaults. With
-`GOTOOLCHAIN=auto`, an older host Go can select or download the toolchain
-in `go.mod` before builds start. A newer host toolchain can also build the
-proof; use the declared toolchain to match the runner. For an offline run,
-make the selected toolchain and required modules available locally first,
-then set `GOPROXY=off`. A shallow clone is sufficient.
+Proxy settings reach Go through its environment, not through command-line
+arguments. `GOWORK=off` and `GOENV=off` disable Go's workspace and saved
+environment files. The selected toolchain supplies CPU and experiment
+defaults. With `GOTOOLCHAIN=auto`, an older host Go can select or download the
+toolchain in `go.mod` before builds start. A newer host toolchain can also
+build the proof; use the declared toolchain to match the runner. For an
+offline run, make the selected toolchain and required modules available
+locally first, then set `GOPROXY=off`. A shallow clone is sufficient.
 
 ## Run the proof
 
@@ -43,7 +44,8 @@ Choose a strict `vX.Y.Z` tag whose version matches `var version` in `main.go`
 and an absolute run directory under an existing parent owned by the current
 user with no group or other write permission. Mode `0755` is allowed; a group-
 or other-writable parent such as `/tmp` (mode `1777`) is rejected. The parent
-must be outside the checkout, and the run directory must not exist.
+must be outside the checkout, and the run directory must not exist. After
+symlinks are resolved, the path must not contain a newline.
 
 ```sh
 bash scripts/release-proof.sh v0.5.4 /path/to/run-parent/run

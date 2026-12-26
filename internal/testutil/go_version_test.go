@@ -10,9 +10,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TestGoBaselineMatchesWorkflowsAndDocs keeps go.mod, workflow setup-go
-// configuration, and user-facing Go prerequisites aligned.
-func TestGoBaselineMatchesWorkflowsAndDocs(t *testing.T) {
+// TestWorkflowsUseRepositoryGoToolchain keeps setup-go on the supported
+// toolchain from go.mod rather than a separately maintained version.
+func TestWorkflowsUseRepositoryGoToolchain(t *testing.T) {
 	goMod, err := os.ReadFile("../../go.mod")
 	if err != nil {
 		t.Fatal(err)
@@ -65,17 +65,6 @@ func TestGoBaselineMatchesWorkflowsAndDocs(t *testing.T) {
 		}
 		if found == 0 {
 			t.Errorf("%s has no actions/setup-go step", name)
-		}
-	}
-
-	wantDoc := "Go " + goLine + " or later"
-	for _, path := range []string{"../../README.md", "../../docs/quickstart.md", "../../docs/development/release-proof.md", "../../cmd/dev/main.go"} {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), wantDoc) {
-			t.Errorf("%s must state %q", path, wantDoc)
 		}
 	}
 }

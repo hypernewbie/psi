@@ -6,23 +6,29 @@
 set -euo pipefail
 export LC_ALL=C
 
-# Keep caller build settings out of Go, while allowing local caches and proxies.
-with_go_env() {
+# Keep caller build settings out of Go without putting proxy URLs in argv.
+with_go_env() (
+  set +x
   local name
-  local -a settings=(LC_ALL=C GOTOOLCHAIN=auto GOWORK=off GOENV=off)
   for name in PATH HOME TMPDIR XDG_CACHE_HOME GOCACHE GOMODCACHE GOPROXY \
     HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR; do
     if [ -n "${!name:-}" ]; then
-      settings+=("$name=${!name}")
+      printf '%s\0' "$name=${!name}"
     fi
-  done
-  env -i "${settings[@]}" "$@"
-}
+  done | env -i LC_ALL=C GOTOOLCHAIN=auto GOWORK=off GOENV=off \
+    "$BASH" "${BASH_SOURCE[0]%/*}/release-proof-go.sh" "$@"
+)
 
 fail() {
   printf 'release-proof: %s\n' "$*" >&2
   exit 1
 }
+
+physical_directory() (
+  cd -P "$1" || exit 1
+  # The final slash protects trailing newlines from command substitution.
+  printf '%s/' "$PWD"
+)
 
 if [ "$#" -ne 2 ]; then
   printf 'usage: release-proof.sh <tag> <absolute-run-directory>\n' >&2
@@ -49,20 +55,24 @@ esac
 case "$RUN" in
   */) fail "run directory must not end with a slash: $RUN" ;;
 esac
-PARENT=$(dirname "$RUN")
+PARENT=${RUN%/*}
+PARENT=${PARENT:-/}
 if [ ! -d "$PARENT" ]; then
   fail "run directory parent must be an existing directory: $PARENT"
 fi
-PARENT_PHYS=$(cd "$PARENT" && pwd -P) || fail "cannot resolve run directory parent: $PARENT"
+PARENT_PHYS=$(physical_directory "$PARENT") || fail "cannot resolve run directory parent: $PARENT"
+PARENT_PHYS=${PARENT_PHYS%/}
 RUN="${PARENT_PHYS%/}/${RUN##*/}"
+# go version -m prints the executable path in a line-oriented header.
+case "$RUN" in
+  *$'\n'*) fail "resolved run directory path must not contain a newline" ;;
+esac
 
 # Run from the root of a Git work tree.
-ROOT=$(git rev-parse --show-toplevel) || fail "not inside a Git work tree"
-ROOT_PHYS=$(cd "$ROOT" && pwd -P) || fail "cannot resolve repository root: $ROOT"
-CWD_PHYS=$(pwd -P) || fail "cannot resolve working directory"
-if [ "$CWD_PHYS" != "$ROOT_PHYS" ]; then
-  fail "run from the Git root: $ROOT_PHYS"
-fi
+ROOT_PREFIX=$(git rev-parse --show-prefix) || fail "not inside a Git work tree"
+[ -z "$ROOT_PREFIX" ] || fail "run from the Git root"
+ROOT_PHYS=$(physical_directory .) || fail "cannot resolve repository root"
+ROOT_PHYS=${ROOT_PHYS%/}
 
 # Go skips VCS stamping when .git is a file (linked worktree or submodule).
 if [ ! -d "$ROOT_PHYS/.git" ]; then
@@ -71,7 +81,7 @@ fi
 
 # The parent must stay outside the checkout, even through symlinks.
 case "$PARENT_PHYS/" in
-  "$ROOT_PHYS/"*) fail "run directory parent must be outside the checkout: $PARENT_PHYS" ;;
+  "${ROOT_PHYS%/}/"*) fail "run directory parent must be outside the checkout: $PARENT_PHYS" ;;
 esac
 
 # The parent must belong to the current user and must not be group- or

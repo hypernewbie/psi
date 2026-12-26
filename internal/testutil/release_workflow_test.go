@@ -67,6 +67,7 @@ func TestDraftReleaseUsesOnlyAnExistingTagFromDefaultBranchHistory(t *testing.T)
 	tagOID := f.git(t, "rev-parse", "refs/tags/"+releaseProofTag)
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "--allow-empty", "-qm", "default branch tip")
 	tip := f.git(t, "rev-parse", "HEAD")
+	f.git(t, "update-ref", "refs/heads/refs/tags/v9.1.0", candidate)
 	f.git(t, "checkout", "-q", "--detach", candidate)
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "--allow-empty", "-qm", "other branch")
 	f.git(t, "tag", "v9.0.0")
@@ -75,7 +76,7 @@ func TestDraftReleaseUsesOnlyAnExistingTagFromDefaultBranchHistory(t *testing.T)
 	}{
 		{"other branch dispatch", "refs/heads/other", releaseProofTag, "run this workflow from the default branch"},
 		{"invalid tag", "refs/heads/main", "main", "tag must match vX.Y.Z"},
-		{"missing tag", "refs/heads/main", "v9.1.0", "expected a pushed tag"},
+		{"branch resembling a tag ref", "refs/heads/main", "v9.1.0", "expected a pushed tag"},
 		{"unmerged tag", "refs/heads/main", "v9.0.0", "not in the default branch history"},
 		{"annotated tag", "refs/heads/main", releaseProofTag, ""},
 	} {
@@ -121,6 +122,7 @@ func TestDraftReleaseUploadsOnlyVerifiedFilesToAnUnusedTag(t *testing.T) {
 	}{
 		{"corrupt asset", "corrupt", "", "original", "FAILED"},
 		{"existing draft", "verified", releaseProofTag, "original", "already exists"},
+		{"incomplete release list", "verified", "unavailable", "original", "could not fetch next page"},
 		{"moved tag", "verified", "", "moved", "tag changed"},
 		{"new draft", "verified", "v0.1.0", "original", ""},
 	} {
@@ -137,7 +139,14 @@ func TestDraftReleaseUploadsOnlyVerifiedFilesToAnUnusedTag(t *testing.T) {
 			writeReleaseProofFile(t, filepath.Join(root, "gh"), `#!/bin/sh
 set -eu
 case "$1 $2" in
-  'api --paginate') printf '%s\n' "$EXISTING_TAG" ;;
+  'api --paginate')
+    if [ "$EXISTING_TAG" = unavailable ]; then
+      printf '%s\n' v0.1.0
+      printf '%s\n' 'could not fetch next page' >&2
+      exit 1
+    fi
+    printf '%s\n' "$EXISTING_TAG"
+    ;;
   "api repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG") printf '%s\n' "$REMOTE_TAG_OID" ;;
   'release create') printf '%s\n' "$@" > "$RUNNER_TEMP/create-args" ;;
   *) exit 1 ;;
