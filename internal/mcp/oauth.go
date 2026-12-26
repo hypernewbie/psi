@@ -63,9 +63,10 @@ type oauthLoginAttempt struct {
 	callbackURL   string
 	callback      chan OAuthResult
 	backend       *http.Client
-	delegate      *sdkauth.AuthorizationCodeHandler // Set before the transport starts using the attempt.
+	config        *sdkauth.AuthorizationCodeHandlerConfig // Consumed by the one authorized setup request.
 
 	mu               sync.Mutex
+	tokenSource      oauth2.TokenSource
 	expectedState    string
 	callbackReceived bool
 	discovery        oauthDiscovery
@@ -278,6 +279,7 @@ func (a *oauthLoginAttempt) callbackHost() string {
 type oauthDiscovery struct {
 	issuer, resource, authorizationEndpoint, tokenEndpoint, registrationEndpoint, revocationEndpoint string
 	revocationAuthMethods                                                                            []string
+	refreshSupported                                                                                 bool
 	issuerRequired                                                                                   bool
 }
 
@@ -692,12 +694,15 @@ type storedOAuthTokenSource struct {
 	authPath string
 }
 
-func (s *storedOAuthTokenSource) Token() (*oauth2.Token, error) {
+func (s *storedOAuthTokenSource) token(ctx context.Context) (*oauth2.Token, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	token, _, err := s.tokenOrExpiredGrant()
 	if err != nil || token != nil {
 		return token, err
 	}
-	return s.refresh()
+	return s.refresh(ctx)
 }
 
 // Return a usable token or the expired grant that can be refreshed.
@@ -721,13 +726,13 @@ func (s *storedOAuthTokenSource) tokenOrExpiredGrant() (*oauth2.Token, *oauthGra
 
 // Another process may have rotated or removed the grant after the first
 // read. Only the record read under the lease may authorize a refresh.
-func (s *storedOAuthTokenSource) refresh() (*oauth2.Token, error) {
+func (s *storedOAuthTokenSource) refresh(ctx context.Context) (*oauth2.Token, error) {
 	if s.conn == nil || s.conn.ctx.Err() != nil {
 		return nil, context.Canceled
 	}
 	opts := s.conn.oauthOptions()
 	timeouts := opts.OAuthTimeouts
-	ctx, cancel := context.WithTimeout(s.conn.ctx, timeouts.Refresh)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Refresh)
 	defer cancel()
 	lease, err := acquireOAuthGrant(ctx, s.authPath, s.server.Name, timeouts.StoreLock)
 	if err != nil {
@@ -777,9 +782,15 @@ func refreshOAuthGrant(ctx context.Context, grant oauthGrant, server Server, opt
 	if grant.Preregistered {
 		secret = server.OAuth.ClientSecret
 	}
+	style := grant.AuthStyle
+	if secret == "" {
+		// Public clients send only a client ID in the form. In particular,
+		// the SDK can report auto-detect even when login used form auth.
+		style = oauth2.AuthStyleInParams
+	}
 	config := &oauth2.Config{
 		ClientID: grant.ClientID, ClientSecret: secret,
-		Endpoint:    oauth2.Endpoint{AuthURL: grant.AuthorizationURL, TokenURL: grant.TokenURL, AuthStyle: grant.AuthStyle},
+		Endpoint:    oauth2.Endpoint{AuthURL: grant.AuthorizationURL, TokenURL: grant.TokenURL, AuthStyle: style},
 		RedirectURL: grant.RedirectURL, Scopes: grant.RequestedScopes,
 	}
 	token, err := config.TokenSource(requestCtx, grant.token()).Token()
@@ -837,18 +848,19 @@ func classifyOAuthRefreshError(ctx context.Context, err error) error {
 	return configErr("oauth", "MCP OAuth refresh failed")
 }
 
-// oauthHandler keeps only the stored-grant path after setup. The SDK retains
-// this handler for the session, so keep the delegate and its pending token on
-// the short-lived attempt instead.
+// oauthHandler supplies the pending grant during explicit setup. Established
+// requests use the saved grant in the HTTP transport instead.
 type oauthHandler struct {
 	stored storedOAuthTokenSource
 }
 
-func (h *oauthHandler) TokenSource(ctx context.Context) (oauth2.TokenSource, error) {
+func (h *oauthHandler) TokenSource(context.Context) (oauth2.TokenSource, error) {
 	if attempt := h.stored.conn.setupOAuthAttempt(); attempt != nil {
-		return attempt.delegate.TokenSource(ctx)
+		attempt.mu.Lock()
+		defer attempt.mu.Unlock()
+		return attempt.tokenSource, nil
 	}
-	return &h.stored, nil
+	return nil, nil
 }
 
 func (h *oauthHandler) Authorize(ctx context.Context, request *http.Request, response *http.Response) error {
@@ -895,7 +907,22 @@ func (h *oauthHandler) Authorize(ctx context.Context, request *http.Request, res
 	attempt.mu.Lock()
 	attempt.discovery = *discovery
 	attempt.mu.Unlock()
-	if err := attempt.delegate.Authorize(ctx, request, response); err != nil {
+	config := attempt.config
+	if config.DynamicClientRegistrationConfig != nil {
+		// Request the optional grant only if the server advertises it.
+		// A server can reject a registration with unsupported grant types.
+		if discovery.refreshSupported {
+			registration := config.DynamicClientRegistrationConfig.Metadata
+			registration.GrantTypes = append(registration.GrantTypes, "refresh_token")
+		} else {
+			config.RequestRefreshToken = false
+		}
+	}
+	delegate, err := sdkauth.NewAuthorizationCodeHandler(config)
+	if err != nil {
+		return deny("oauth")
+	}
+	if err := delegate.Authorize(ctx, request, response); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -905,6 +932,13 @@ func (h *oauthHandler) Authorize(ctx context.Context, request *http.Request, res
 		// SDK errors can contain token endpoint bodies or callback parameters.
 		return deny("oauth")
 	}
+	source, err := delegate.TokenSource(ctx)
+	if err != nil || source == nil {
+		return deny("oauth")
+	}
+	attempt.mu.Lock()
+	attempt.tokenSource = source
+	attempt.mu.Unlock()
 	return nil
 }
 
@@ -957,7 +991,7 @@ func hasBearerChallenge(values []string, requiredError string) bool {
 	return false
 }
 
-func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) (sdkauth.OAuthHandler, error) {
+func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt, authPath string) (*oauthHandler, error) {
 	handler := &oauthHandler{stored: storedOAuthTokenSource{server: server, conn: conn, authPath: authPath}}
 	if attempt == nil {
 		grant, err := readOAuthGrant(authPath, server.Name, server.URL)
@@ -1063,23 +1097,19 @@ func newOAuthHandler(server Server, conn *connection, attempt *oauthLoginAttempt
 	} else {
 		config.DynamicClientRegistrationConfig = &sdkauth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
 			RedirectURIs: []string{attempt.callbackURL}, TokenEndpointAuthMethod: "none",
-			GrantTypes: []string{"authorization_code", "refresh_token"}, ResponseTypes: []string{"code"}, ClientName: "psi",
+			GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}, ClientName: "psi",
 		}}
 	}
 	if server.OAuth != nil && server.OAuth.Scopes != nil {
 		scopes := append([]string{}, server.OAuth.Scopes...)
 		config.ScopeFilter = func([]string) []string { return scopes }
 	}
-	delegate, err := sdkauth.NewAuthorizationCodeHandler(config)
-	if err != nil {
-		return nil, configErr("oauth", "cannot initialize OAuth authorization")
-	}
-	attempt.delegate = delegate
+	attempt.config = config
 	return handler, nil
 }
 
-// During the handshake the grant is not on disk. After the commit, every
-// request must observe logout and refresh just like a restarted connection.
+// During the handshake the grant is not on disk. Reject it if setup runs
+// past expiry. After the attempt is disarmed the HTTP transport owns auth.
 type loginTokenSource struct {
 	pending *oauth2.Token
 	stored  storedOAuthTokenSource
@@ -1092,7 +1122,7 @@ func (s *loginTokenSource) Token() (*oauth2.Token, error) {
 		}
 		return s.pending, nil
 	}
-	return s.stored.Token()
+	return nil, nil
 }
 
 func configuredSecretHash(secret string) string {
@@ -1221,6 +1251,7 @@ func validateOAuthDiscovery(ctx context.Context, server Server, challenges []str
 		tokenEndpoint: metadata.TokenEndpoint, registrationEndpoint: metadata.RegistrationEndpoint,
 		revocationEndpoint:    metadata.RevocationEndpoint,
 		revocationAuthMethods: append([]string(nil), metadata.RevocationEndpointAuthMethodsSupported...),
+		refreshSupported:      containsString(metadata.GrantTypesSupported, "refresh_token"),
 		issuerRequired:        metadata.AuthorizationResponseIssParameterSupported,
 	}, nil
 }

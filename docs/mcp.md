@@ -115,8 +115,9 @@ OAuth fields:
   origin or a path, set its exact URL without a query or fragment. Psi
   checks the pin before it requests metadata from the issuer.
 - Omit `scopes` to use discovery and request `offline_access` when advertised.
-  An explicit list suppresses this addition. Set `scopes: []` to request no
-  scope.
+  Dynamic registration requests refresh support only if the server advertises
+  the `refresh_token` grant type. An explicit scope list suppresses automatic
+  additions. Set `scopes: []` to request no scope.
 - `redirectHost` is `127.0.0.1` (default) or `localhost`. `redirectPort`
   defaults to `0`, which selects an available port. A fixed port that is
   busy fails before the browser opens. The listener binds only to loopback.
@@ -168,9 +169,9 @@ bound to the server name, resource URL, client identity, and OAuth settings.
 Psi stores a hash of a configured client secret, not the secret itself.
 Sign in again if the secret changes, the grant is missing or rejected, or
 the access token expires without a refresh token. When a request needs an
-access token, Psi refreshes it about 10 seconds before expiry if a refresh
-token is available. Psi saves the new grant before using it and does not
-refresh while idle. A grant from an earlier version may lack a refresh
+access token within about 10 seconds of expiry or already expired, Psi
+refreshes it if a refresh token is available. Psi saves the new grant before
+using it and does not refresh while idle or during session cleanup. A grant from an earlier version may lack a refresh
 token. If a new token expires before Psi saves it during sign-in, sign-in
 fails and the previous grant stays on disk.
 

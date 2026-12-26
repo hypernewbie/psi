@@ -98,7 +98,22 @@ func newOAuthPreregFixture(t *testing.T, stateless bool, authMethods ...string) 
 		http.Redirect(w, r, redirect.String(), http.StatusFound)
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil || r.PostForm.Get("code") != "fixture-code" || r.PostForm.Get("code_verifier") == "" {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		if r.PostForm.Get("grant_type") == "refresh_token" {
+			if r.PostForm.Get("refresh_token") != "fixture-refresh" || r.Header.Get("Authorization") != "" ||
+				!slices.Equal(r.PostForm["client_id"], []string{"fixture-client"}) || r.PostForm.Has("client_secret") {
+				t.Error("public refresh must send its ID once in the form without authentication")
+				http.Error(w, "bad refresh", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "prereg-access", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "rotated-refresh"})
+			return
+		}
+		if r.PostForm.Get("code") != "fixture-code" || r.PostForm.Get("code_verifier") == "" {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
 		}
@@ -113,7 +128,7 @@ func newOAuthPreregFixture(t *testing.T, stateless bool, authMethods ...string) 
 		}
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "prereg-access", "token_type": "Bearer", "expires_in": 3600, "scope": "read write"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "prereg-access", "token_type": "Bearer", "expires_in": 3600, "scope": "read write", "refresh_token": "fixture-refresh"})
 	})
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer prereg-access" {
@@ -218,7 +233,25 @@ func TestOAuthPreregisteredTokenAuthentication(t *testing.T) {
 			} else {
 				f.writeConfig("")
 			}
-			f.login(t)
+			manager := f.login(t)
+			if method == "none" {
+				grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+				if err != nil || grant == nil || grant.Token.RefreshToken == "" {
+					t.Fatal("login did not save a refresh token")
+				}
+				grant.Token.Expiry = time.Unix(1, 0)
+				if err := saveOAuthGrant(t.Context(), f.authPath, "demo", *grant); err != nil {
+					t.Fatal(err)
+				}
+				tool, ok := manager.Snapshot().Find("mcp__demo__test_tool")
+				if !ok || manager.Call(t.Context(), tool, tools.Invocation{Name: tool.Name}).IsError {
+					t.Fatal("public client could not use the tool after expiry")
+				}
+				grant, err = readOAuthGrant(f.authPath, "demo", f.resource)
+				if err != nil || grant == nil || grant.Token.RefreshToken != "rotated-refresh" {
+					t.Fatal("public client did not save the rotated grant")
+				}
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if f.tokenForm.Has("client_secret") {

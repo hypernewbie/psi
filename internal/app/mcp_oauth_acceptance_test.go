@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,11 +68,20 @@ func newOAuthAcceptanceFixture(t *testing.T) *oauthAcceptanceFixture {
 			"token_endpoint": f.server.URL + "/token", "registration_endpoint": f.server.URL + "/register",
 			"revocation_endpoint":                            f.server.URL + "/revoke",
 			"code_challenge_methods_supported":               []string{"S256"},
+			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 			"token_endpoint_auth_methods_supported":          []string{"none"},
 			"authorization_response_iss_parameter_supported": true,
 		})
 	})
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
+		var registration struct {
+			GrantTypes []string `json:"grant_types"`
+		}
+		if json.NewDecoder(r.Body).Decode(&registration) != nil || !slices.Contains(registration.GrantTypes, "refresh_token") {
+			t.Error("registration did not request the advertised refresh grant type")
+			http.Error(w, "missing refresh grant type", http.StatusBadRequest)
+			return
+		}
 		f.registrations.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "acceptance-client", "token_endpoint_auth_method": "none"})

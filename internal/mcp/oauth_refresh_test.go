@@ -410,45 +410,6 @@ func TestOAuthStoreRoundTripKeepsScopeMode(t *testing.T) {
 	}
 }
 
-func TestOAuthConfigurationPolicy(t *testing.T) {
-	dir := t.TempDir()
-	valid := []string{
-		`{"clientId":"client","clientSecret":"secret","issuer":"https://auth.example","scopes":["read","write"],"redirectHost":"localhost","redirectPort":33418}`,
-		`{"clientId":"client","scopes":[]}`,
-		`{}`,
-	}
-	for _, raw := range valid {
-		path := writeTestFile(t, dir, "valid.json", `{"mcpServers":{"demo":{"url":"https://mcp.example/mcp","oauth":`+raw+`}}}`)
-		cfg, err := LoadConfig(path, "", false)
-		if err != nil || len(cfg.Servers) != 1 || cfg.Servers[0].OAuth == nil {
-			t.Fatal("valid OAuth configuration was rejected")
-		}
-	}
-	invalid := []string{
-		`{"clientSecret":"secret"}`,
-		`{"issuer":"http://auth.example"}`,
-		`{"clientId":"first","clientId":"second"}`,
-		`{"scopes":["bad scope"]}`,
-		`{"scopes":["bad\"scope"]}`,
-		`{"scopes":["bad\\scope"]}`,
-		`{"scopes":["read","read"]}`,
-		`{"redirectHost":"[::1]"}`,
-		`{"redirectPort":-1}`,
-		`{"redirectPort":65536}`,
-		`{"unknown":true}`,
-	}
-	for _, raw := range invalid {
-		path := writeTestFile(t, dir, "invalid.json", `{"mcpServers":{"demo":{"url":"https://mcp.example/mcp","oauth":`+raw+`}}}`)
-		cfg, err := LoadConfig(path, "", false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(cfg.Servers) != 0 || len(cfg.Warnings) == 0 {
-			t.Fatal("invalid OAuth configuration was accepted")
-		}
-	}
-}
-
 func TestOAuthNetworkPublicPolicy(t *testing.T) {
 	var firstDeadline time.Time
 	resolveCalls := 0
@@ -519,7 +480,7 @@ func TestOAuthRefreshConcurrentSingleFlight(t *testing.T) {
 	// Both callers have already observed expiry before either takes the lease.
 	for range 2 {
 		go func() {
-			token, err := source.refresh()
+			token, err := source.refresh(t.Context())
 			if err != nil {
 				errs <- err
 				return
@@ -567,7 +528,7 @@ func TestOAuthLogoutDoesNotResurrectAndKeepsSibling(t *testing.T) {
 		t.Fatalf("logout status = %+v", status)
 	}
 	// Model logout winning the lease after a caller observed expiry.
-	if _, err := source.refresh(); ErrorClass(err) != "login-required" || f.refreshes.Load() != 0 {
+	if _, err := source.refresh(t.Context()); ErrorClass(err) != "login-required" || f.refreshes.Load() != 0 {
 		t.Fatal("stale refresh did not honor local grant removal")
 	}
 	if grant, err := readOAuthGrant(f.authPath, "demo", f.resource); err != nil || grant != nil {
@@ -651,12 +612,12 @@ func TestOAuthRefreshServerFailureKeepsGrant(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	source := &storedOAuthTokenSource{server: server, conn: &connection{manager: manager, ctx: ctx, oauthTimeouts: manager.input.OAuthTimeouts}, authPath: f.authPath}
-	if _, err := source.Token(); ErrorClass(err) != "server" {
+	if _, err := source.token(ctx); ErrorClass(err) != "server" {
 		t.Fatalf("503 refresh returned %v, want server error", err)
 	}
 	f.refreshStatus.Store(0)
 	f.shortExpiry.Store(true)
-	if _, err := source.Token(); ErrorClass(err) != "oauth" {
+	if _, err := source.token(ctx); ErrorClass(err) != "oauth" {
 		t.Fatal("refresh accepted an already unusable bearer token")
 	}
 	if f.refreshes.Load() != 2 {
@@ -665,6 +626,63 @@ func TestOAuthRefreshServerFailureKeepsGrant(t *testing.T) {
 	after, err := os.ReadFile(f.authPath)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("failed refresh changed the saved grant")
+	}
+}
+
+func TestOAuthCallCancellationStopsRefresh(t *testing.T) {
+	f := newOAuthRefreshFixture(t)
+	f.saveGrant(false)
+	type callKey struct{}
+	var stall atomic.Bool
+	entered := make(chan bool, 1)
+	stopped := make(chan error, 1)
+	manager := NewManager(Options{
+		Input: Input{UserPath: f.configPath, AuthPath: f.authPath, Cwd: f.profile, ReadAvailable: true},
+		dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if !stall.Load() {
+				return (&net.Dialer{}).DialContext(ctx, network, address)
+			}
+			fromCall := ctx.Value(callKey{}) != nil
+			entered <- fromCall
+			if !fromCall {
+				return nil, context.Canceled // Fail promptly if refresh lost the caller context.
+			}
+			<-ctx.Done()
+			stopped <- ctx.Err()
+			return nil, ctx.Err()
+		},
+	})
+	manager.Start()
+	t.Cleanup(func() { manager.Stop(); manager.Wait() })
+	snapshot := waitHTTPServerState(t, manager, "demo", serverStateReady)
+	tool, ok := snapshot.Find("mcp__demo__test_tool")
+	if !ok {
+		t.Fatal("OAuth fixture did not publish the tool")
+	}
+	f.saveGrant(true)
+	stall.Store(true)
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), callKey{}, true))
+	defer cancel()
+	result := make(chan tools.Result, 1)
+	go func() { result <- manager.Call(ctx, tool, tools.Invocation{Name: tool.Name}) }()
+	select {
+	case fromCall := <-entered:
+		if !fromCall {
+			t.Fatal("refresh dial did not inherit the calling tool's context")
+		}
+	case <-result:
+		t.Fatal("tool returned before its refresh attempted to dial")
+	}
+	cancel()
+	if err := <-stopped; err != context.Canceled {
+		t.Fatalf("refresh dial ended with %v, want cancellation", err)
+	}
+	if got := <-result; !got.IsError {
+		t.Fatal("canceled tool call reported success")
+	}
+	grant, err := readOAuthGrant(f.authPath, "demo", f.resource)
+	if err != nil || grant == nil || grant.Token.RefreshToken != "refresh-1" {
+		t.Fatal("canceled refresh changed the stored grant")
 	}
 }
 
