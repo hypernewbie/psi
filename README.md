@@ -6,7 +6,7 @@ Go coding agent with an inline terminal. Four file/shell tools: `read`, `write`,
 
 ## Install
 
-Go 1.25 or later is required. Go installation requires psi v0.5.0 or later:
+Go 1.27 or later is required. Go installation requires psi v0.5.0 or later:
 
 ```sh
 go install github.com/hypernewbie/psi@latest
@@ -35,7 +35,7 @@ In the examples below, use `psi` instead of `./psi` when you run an installed bi
 
 ## Developer commands
 
-Run these checkout-local commands from the repository root with Go 1.25 or later.
+Run these checkout-local commands from the repository root with Go 1.27 or later.
 `check` requires Git on `PATH`. It uses Git to list tracked and non-ignored
 untracked files for the JavaScript and TypeScript gate. It uses `gofmt` from
 the Go toolchain.

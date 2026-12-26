@@ -1,6 +1,8 @@
 module github.com/hypernewbie/psi
 
-go 1.25.0
+go 1.27.0
+
+toolchain go1.27.5
 
 tool github.com/hypernewbie/psi/cmd/dev
 
