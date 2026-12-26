@@ -1,0 +1,38 @@
+name: release-proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Candidate release tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          cache: false
+      - name: release-proof
+        env:
+          TAG: ${{ inputs.tag }}
+          GOPROXY: https://proxy.golang.org
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            printf 'release-proof: HEAD %s does not match GITHUB_SHA %s\n' "$head" "$GITHUB_SHA" >&2
+            exit 1
+          fi
+          uname -sm
+          bash scripts/release-proof.sh "$TAG" "$RUNNER_TEMP/proof"

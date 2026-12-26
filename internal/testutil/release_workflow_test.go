@@ -1,0 +1,251 @@
+package testutil
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func draftReleaseSteps(t *testing.T) []releaseWorkflowStep {
+	t.Helper()
+	workflow := readReleaseWorkflow(t, "release.yml")
+	requireManualTagWorkflow(t, workflow)
+	draft, ok := workflow.Jobs["draft"]
+	if !ok || len(workflow.Jobs) != 1 || len(workflow.Permissions) != 0 ||
+		!maps.Equal(draft.Permissions, map[string]string{"contents": "write"}) {
+		t.Fatal("only the manual draft job should have release write permissions")
+	}
+	// No Actions artifact may expose the assets before the draft is published.
+	if len(draft.Steps) != 5 {
+		t.Fatal("expected only checkout, tag selection, setup-go, proof, and draft steps")
+	}
+	checkout, source, setup, proof, publish := draft.Steps[0], draft.Steps[1], draft.Steps[2], draft.Steps[3], draft.Steps[4]
+	assertPinnedAction(t, checkout.Uses, "actions/checkout")
+	assertPinnedAction(t, setup.Uses, "actions/setup-go")
+	if checkout.With["fetch-depth"] != 0 {
+		t.Fatal("tag lookup and ancestry checks require full history")
+	}
+	if checkout.With["persist-credentials"] != false || setup.With["cache"] != false {
+		t.Fatal("draft builds must not persist checkout credentials or cache modules")
+	}
+	for _, step := range []releaseWorkflowStep{source, proof, publish} {
+		if step.Uses != "" || strings.Contains(step.Run, "${{") || step.Env["TAG"] != "${{ inputs.tag }}" {
+			t.Fatal("shell steps must receive the tag through the environment")
+		}
+	}
+	for _, step := range draft.Steps[:4] {
+		if _, hasToken := step.Env["GH_TOKEN"]; hasToken {
+			t.Fatal("only the draft step should receive GH_TOKEN")
+		}
+	}
+	if publish.Env["GH_TOKEN"] != "${{ github.token }}" {
+		t.Fatal("only the upload step should receive the release token")
+	}
+	return draft.Steps
+}
+
+func runDraftShellStep(t *testing.T, code, dir string, env []string) (string, error) {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "step.sh")
+	writeReleaseProofFile(t, script, code, 0o600)
+	cmd := exec.Command("bash", script)
+	cmd.Dir, cmd.Env = dir, env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestDraftReleaseUsesOnlyAnExistingTagFromDefaultBranchHistory(t *testing.T) {
+	steps := draftReleaseSteps(t)
+	f := newReleaseProofFixture(t)
+	candidate := f.git(t, "rev-parse", "HEAD")
+	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "tag", "-a", releaseProofTag, "-m", "candidate")
+	tagOID := f.git(t, "rev-parse", "refs/tags/"+releaseProofTag)
+	// Only the dispatch commit has the proof scripts. Checking out the tag
+	// must change the source being built, not the verifier that approves it.
+	scripts := filepath.Join(f.repo, "scripts")
+	if err := os.Mkdir(scripts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeReleaseProofFile(t, filepath.Join(scripts, "release-proof.sh"), `set -eu
+[ "$1" = "$TAG" ]
+mkdir -p "$2/assets"
+bash "${0%/*}/release-proof-go.sh" > "$2/assets/SHA256SUMS"
+`, 0o600)
+	writeReleaseProofFile(t, filepath.Join(scripts, "release-proof-go.sh"), "git rev-parse HEAD\n", 0o600)
+	f.git(t, "add", "scripts")
+	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qm", "default branch tip")
+	tip := f.git(t, "rev-parse", "HEAD")
+	f.git(t, "update-ref", "refs/heads/refs/tags/v9.1.0", candidate)
+	f.git(t, "checkout", "-q", "--detach", candidate)
+	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "--allow-empty", "-qm", "other branch")
+	f.git(t, "tag", "v9.0.0")
+	for _, tc := range []struct {
+		name, ref, tag, wantError string
+	}{
+		{"other branch dispatch", "refs/heads/other", releaseProofTag, "run this workflow from the default branch"},
+		{"invalid tag", "refs/heads/main", "main", "tag must match vX.Y.Z"},
+		{"branch resembling a tag ref", "refs/heads/main", "v9.1.0", "expected a pushed tag"},
+		{"unmerged tag", "refs/heads/main", "v9.0.0", "not in the default branch history"},
+		{"annotated tag", "refs/heads/main", releaseProofTag, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.git(t, "checkout", "-q", "--detach", tip)
+			root := t.TempDir()
+			outputFile := filepath.Join(root, "output")
+			env := append(slices.Clone(f.gitEnv), "DEFAULT_BRANCH=main", "GITHUB_SHA="+tip, "RUNNER_TEMP="+root,
+				"TAG="+tc.tag, "GITHUB_REF="+tc.ref, "GITHUB_OUTPUT="+outputFile)
+			out, err := runDraftShellStep(t, steps[1].Run, f.repo, env)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(out, tc.wantError) {
+					t.Fatalf("want failure %q, got %v\n%s", tc.wantError, err, out)
+				}
+				if head := f.git(t, "rev-parse", "HEAD"); head != tip {
+					t.Fatalf("rejected tag changed HEAD to %s", head)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("source selection failed: %v\n%s", err, out)
+			}
+			if head := f.git(t, "rev-parse", "HEAD"); head != candidate {
+				t.Fatalf("HEAD = %s, want tagged commit %s", head, candidate)
+			}
+			if got, err := os.ReadFile(outputFile); err != nil || string(got) != "tag-oid="+tagOID+"\n" {
+				t.Fatalf("tag identity output = %q, %v", got, err)
+			}
+			shaTool, err := exec.LookPath("sha256sum")
+			if err != nil {
+				t.Skip("draft release requires sha256sum")
+			}
+			env = append(env, "PATH="+filepath.Dir(shaTool)+":/usr/bin:/bin")
+			if out, err := runDraftShellStep(t, steps[3].Run, f.repo, env); err != nil {
+				t.Fatalf("proof failed: %v\n%s", err, out)
+			}
+			// The fixture verifier writes HEAD into the manifest. Its digest
+			// must bind the upload to the tagged source, not the branch tip.
+			want := fmt.Sprintf("%x  SHA256SUMS\n", sha256.Sum256([]byte(candidate+"\n")))
+			if got, err := os.ReadFile(filepath.Join(root, "proof", "manifest.sha256")); err != nil || string(got) != want {
+				t.Fatalf("manifest digest = %q, want %q: %v", got, want, err)
+			}
+		})
+	}
+}
+
+func TestDraftReleaseUploadsOnlyVerifiedFilesToAnUnusedTag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the draft shell step targets Ubuntu")
+	}
+	shaTool, err := exec.LookPath("sha256sum")
+	if err != nil {
+		t.Skip("draft release requires sha256sum")
+	}
+	steps := draftReleaseSteps(t)
+	for _, tc := range []struct {
+		name, data, existing, remoteOID, wantError string
+	}{
+		{"corrupt asset", "corrupt", "", "original", "FAILED"},
+		{"truncated manifest", "verified", "", "original", "FAILED"},
+		{"existing draft", "verified", releaseProofTag, "original", "already exists"},
+		{"incomplete release list", "verified", "unavailable", "original", "could not fetch next page"},
+		{"moved tag", "verified", "", "moved", "tag changed"},
+		{"new draft", "verified", "v0.1.0", "original", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			assets := filepath.Join(root, "proof", "assets")
+			if err := os.MkdirAll(assets, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeReleaseProofFile(t, filepath.Join(assets, "psi-test"), tc.data, 0o600)
+			writeReleaseProofFile(t, filepath.Join(assets, "not-in-manifest"), "unverified", 0o600)
+			manifest := fmt.Sprintf("%x  psi-test\n", sha256.Sum256([]byte("verified")))
+			writeReleaseProofFile(t, filepath.Join(assets, "SHA256SUMS"), manifest, 0o600)
+			verifiedManifest := manifest
+			if tc.name == "truncated manifest" {
+				// The remaining line still passes sha256sum -c by itself.
+				verifiedManifest += fmt.Sprintf("%x  omitted\n", sha256.Sum256(nil))
+			}
+			proofSum := fmt.Sprintf("%x  SHA256SUMS\n", sha256.Sum256([]byte(verifiedManifest)))
+			writeReleaseProofFile(t, filepath.Join(root, "proof", "manifest.sha256"), proofSum, 0o600)
+			writeReleaseProofFile(t, filepath.Join(root, "gh"), `#!/bin/sh
+set -eu
+case "$1 $2" in
+  'api --paginate')
+    if [ "$EXISTING_TAG" = unavailable ]; then
+      printf '%s\n' v0.1.0
+      printf '%s\n' 'could not fetch next page' >&2
+      exit 1
+    fi
+    printf '%s\n' "$EXISTING_TAG"
+    ;;
+  "api repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG") printf '%s\n' "$REMOTE_TAG_OID" ;;
+  'release create') printf '%s\n' "$@" > "$RUNNER_TEMP/create-args" ;;
+  *) exit 1 ;;
+esac
+`, 0o700)
+			env := append(ChildEnv(root, nil), "PATH="+root+":"+filepath.Dir(shaTool)+":/usr/bin:/bin",
+				"RUNNER_TEMP="+root, "GITHUB_REPOSITORY=example/project", "TAG="+releaseProofTag,
+				"TAG_OID=original", "EXISTING_TAG="+tc.existing, "REMOTE_TAG_OID="+tc.remoteOID, "LC_ALL=C")
+			out, err := runDraftShellStep(t, steps[4].Run, root, env)
+			created, readErr := os.ReadFile(filepath.Join(root, "create-args"))
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(out, tc.wantError) || !os.IsNotExist(readErr) {
+					t.Fatalf("want failure %q without draft creation, got %v, create log error %v\n%s", tc.wantError, err, readErr, out)
+				}
+				return
+			}
+			if err != nil || readErr != nil {
+				t.Fatalf("draft creation failed: %v, %v\n%s", err, readErr, out)
+			}
+			want := []string{"release", "create", releaseProofTag, "SHA256SUMS", "./psi-test", "--repo", "example/project", "--verify-tag", "--draft", "--title", releaseProofTag, "--generate-notes"}
+			if got := strings.Split(strings.TrimSpace(string(created)), "\n"); !slices.Equal(got, want) {
+				t.Fatalf("draft command = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestSelectReleaseDispatchesOnlyTheChosenVersionTag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the release picker targets Unix hosts")
+	}
+	script, err := filepath.Abs("../../scripts/select-release.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeReleaseProofFile(t, filepath.Join(root, "gh"), `#!/bin/sh
+set -eu
+case "$1" in
+  api) printf '%s\n' v9.2.0-rc1 v9.1.0 v9.0.0 ;;
+  workflow) printf '%s\n' "$*" ;;
+  *) exit 1 ;;
+esac
+`, 0o700)
+	for _, tc := range []struct {
+		input, wantDispatch string
+	}{
+		{"3\n", ""},
+		{"2\n", "workflow run release.yml --repo github.com/hypernewbie/psi --raw-field tag=v9.0.0"},
+	} {
+		cmd := exec.Command("bash", script)
+		cmd.Env = append(ChildEnv(root, nil), "PATH="+root+":/usr/bin:/bin")
+		cmd.Stdin = strings.NewReader(tc.input)
+		var menu strings.Builder
+		cmd.Stderr = &menu
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) != tc.wantDispatch {
+			t.Fatalf("selection %q dispatched %q with error %v\n%s", tc.input, out, err, menu.String())
+		}
+		if strings.Contains(menu.String(), "v9.2.0-rc1") || !strings.Contains(menu.String(), "v9.0.0") {
+			t.Fatalf("unexpected tag menu:\n%s", menu.String())
+		}
+	}
+}
