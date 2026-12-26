@@ -26,13 +26,20 @@ workflow does not use release write permissions and does not create a draft.
    Homebrew formula.
 
 The workflow checks that the selected tag exists and points to a commit in
-the default branch history. It checks out that commit and runs the same
-package proof, which checks the source version. The single job has
-`contents: write`, but only its final step gets `GH_TOKEN`. That step rechecks
-the asset checksums and tag identity, refuses an existing draft or release,
-and creates a draft with only the verified files and `SHA256SUMS`.
+the default branch history. It builds the tagged source with the Go toolchain
+from that source's `go.mod`. The proof scripts come from the default branch
+commit selected at dispatch, not from the tag. They check the source version
+and verify the packages.
+
+The job has `contents: write`, but only its final step gets `GH_TOKEN`.
+That step checks `SHA256SUMS` against the digest recorded by the proof step,
+then checks the assets and tag identity. It refuses an existing draft or
+release and attaches only the verified files and `SHA256SUMS` to a new draft.
 
 ## If a run fails
+
+If the picker loses its connection during dispatch, check **Actions** for a
+run before you try again. A failed response does not mean the request failed.
 
 If the build or verification fails, the workflow does not create a draft. If
 an upload fails after draft creation, a partial draft may remain. Check

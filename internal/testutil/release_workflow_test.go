@@ -29,8 +29,11 @@ func draftReleaseSteps(t *testing.T) []releaseWorkflowStep {
 	checkout, source, setup, proof, publish := draft.Steps[0], draft.Steps[1], draft.Steps[2], draft.Steps[3], draft.Steps[4]
 	assertPinnedAction(t, checkout.Uses, "actions/checkout")
 	assertPinnedAction(t, setup.Uses, "actions/setup-go")
-	if checkout.With["persist-credentials"] != false {
-		t.Fatal("checkout must not persist the release token")
+	if checkout.With["fetch-depth"] != 0 {
+		t.Fatal("tag lookup and ancestry checks require full history")
+	}
+	if checkout.With["persist-credentials"] != false || setup.With["cache"] != false {
+		t.Fatal("draft builds must not persist checkout credentials or cache modules")
 	}
 	for _, step := range []releaseWorkflowStep{source, proof, publish} {
 		if step.Uses != "" || strings.Contains(step.Run, "${{") || step.Env["TAG"] != "${{ inputs.tag }}" {
@@ -42,9 +45,8 @@ func draftReleaseSteps(t *testing.T) []releaseWorkflowStep {
 			t.Fatal("only the draft step should receive GH_TOKEN")
 		}
 	}
-	if publish.Env["GH_TOKEN"] != "${{ github.token }}" ||
-		!strings.Contains(proof.Run, `bash scripts/release-proof.sh "$TAG" `) {
-		t.Fatal("the draft job must run the release proof before passing its token to the upload step")
+	if publish.Env["GH_TOKEN"] != "${{ github.token }}" {
+		t.Fatal("only the upload step should receive the release token")
 	}
 	return draft.Steps
 }
@@ -65,7 +67,20 @@ func TestDraftReleaseUsesOnlyAnExistingTagFromDefaultBranchHistory(t *testing.T)
 	candidate := f.git(t, "rev-parse", "HEAD")
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "tag", "-a", releaseProofTag, "-m", "candidate")
 	tagOID := f.git(t, "rev-parse", "refs/tags/"+releaseProofTag)
-	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "--allow-empty", "-qm", "default branch tip")
+	// Only the dispatch commit has the proof scripts. Checking out the tag
+	// must change the source being built, not the verifier that approves it.
+	scripts := filepath.Join(f.repo, "scripts")
+	if err := os.Mkdir(scripts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeReleaseProofFile(t, filepath.Join(scripts, "release-proof.sh"), `set -eu
+[ "$1" = "$TAG" ]
+mkdir -p "$2/assets"
+bash "${0%/*}/release-proof-go.sh" > "$2/assets/SHA256SUMS"
+`, 0o600)
+	writeReleaseProofFile(t, filepath.Join(scripts, "release-proof-go.sh"), "git rev-parse HEAD\n", 0o600)
+	f.git(t, "add", "scripts")
+	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qm", "default branch tip")
 	tip := f.git(t, "rev-parse", "HEAD")
 	f.git(t, "update-ref", "refs/heads/refs/tags/v9.1.0", candidate)
 	f.git(t, "checkout", "-q", "--detach", candidate)
@@ -82,8 +97,9 @@ func TestDraftReleaseUsesOnlyAnExistingTagFromDefaultBranchHistory(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f.git(t, "checkout", "-q", "--detach", tip)
-			outputFile := filepath.Join(t.TempDir(), "output")
-			env := append(slices.Clone(f.gitEnv), "DEFAULT_BRANCH=main", "GITHUB_SHA="+tip,
+			root := t.TempDir()
+			outputFile := filepath.Join(root, "output")
+			env := append(slices.Clone(f.gitEnv), "DEFAULT_BRANCH=main", "GITHUB_SHA="+tip, "RUNNER_TEMP="+root,
 				"TAG="+tc.tag, "GITHUB_REF="+tc.ref, "GITHUB_OUTPUT="+outputFile)
 			out, err := runDraftShellStep(t, steps[1].Run, f.repo, env)
 			if tc.wantError != "" {
@@ -104,6 +120,20 @@ func TestDraftReleaseUsesOnlyAnExistingTagFromDefaultBranchHistory(t *testing.T)
 			if got, err := os.ReadFile(outputFile); err != nil || string(got) != "tag-oid="+tagOID+"\n" {
 				t.Fatalf("tag identity output = %q, %v", got, err)
 			}
+			shaTool, err := exec.LookPath("sha256sum")
+			if err != nil {
+				t.Skip("draft release requires sha256sum")
+			}
+			env = append(env, "PATH="+filepath.Dir(shaTool)+":/usr/bin:/bin")
+			if out, err := runDraftShellStep(t, steps[3].Run, f.repo, env); err != nil {
+				t.Fatalf("proof failed: %v\n%s", err, out)
+			}
+			// The fixture verifier writes HEAD into the manifest. Its digest
+			// must bind the upload to the tagged source, not the branch tip.
+			want := fmt.Sprintf("%x  SHA256SUMS\n", sha256.Sum256([]byte(candidate+"\n")))
+			if got, err := os.ReadFile(filepath.Join(root, "proof", "manifest.sha256")); err != nil || string(got) != want {
+				t.Fatalf("manifest digest = %q, want %q: %v", got, want, err)
+			}
 		})
 	}
 }
@@ -121,6 +151,7 @@ func TestDraftReleaseUploadsOnlyVerifiedFilesToAnUnusedTag(t *testing.T) {
 		name, data, existing, remoteOID, wantError string
 	}{
 		{"corrupt asset", "corrupt", "", "original", "FAILED"},
+		{"truncated manifest", "verified", "", "original", "FAILED"},
 		{"existing draft", "verified", releaseProofTag, "original", "already exists"},
 		{"incomplete release list", "verified", "unavailable", "original", "could not fetch next page"},
 		{"moved tag", "verified", "", "moved", "tag changed"},
@@ -136,6 +167,13 @@ func TestDraftReleaseUploadsOnlyVerifiedFilesToAnUnusedTag(t *testing.T) {
 			writeReleaseProofFile(t, filepath.Join(assets, "not-in-manifest"), "unverified", 0o600)
 			manifest := fmt.Sprintf("%x  psi-test\n", sha256.Sum256([]byte("verified")))
 			writeReleaseProofFile(t, filepath.Join(assets, "SHA256SUMS"), manifest, 0o600)
+			verifiedManifest := manifest
+			if tc.name == "truncated manifest" {
+				// The remaining line still passes sha256sum -c by itself.
+				verifiedManifest += fmt.Sprintf("%x  omitted\n", sha256.Sum256(nil))
+			}
+			proofSum := fmt.Sprintf("%x  SHA256SUMS\n", sha256.Sum256([]byte(verifiedManifest)))
+			writeReleaseProofFile(t, filepath.Join(root, "proof", "manifest.sha256"), proofSum, 0o600)
 			writeReleaseProofFile(t, filepath.Join(root, "gh"), `#!/bin/sh
 set -eu
 case "$1 $2" in

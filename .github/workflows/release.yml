@@ -65,7 +65,16 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           GOPROXY: https://proxy.golang.org
-        run: bash scripts/release-proof.sh "$TAG" "$RUNNER_TEMP/proof"
+        run: |
+          set -euo pipefail
+          # Use the dispatch commit's verifier even when building an older tag.
+          for script in release-proof.sh release-proof-go.sh; do
+            git show "$GITHUB_SHA:scripts/$script" > "$RUNNER_TEMP/$script"
+          done
+          bash "$RUNNER_TEMP/release-proof.sh" "$TAG" "$RUNNER_TEMP/proof"
+          cd "$RUNNER_TEMP/proof/assets"
+          # A partial manifest can still pass sha256sum -c on its own.
+          sha256sum SHA256SUMS > ../manifest.sha256
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,6 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/proof/assets"
+          sha256sum -c ../manifest.sha256
           sha256sum -c SHA256SUMS
           assets=(SHA256SUMS)
           while read -r _ name; do
