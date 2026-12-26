@@ -345,9 +345,6 @@ type PresentationSnapshot struct {
 	ProviderCount      int
 	Model              string
 	Thinking           string
-	// ServiceTier is the Fast mode marker ("fast"); empty hides it. The host
-	// sets it only while the active model takes a service tier.
-	ServiceTier string
 	// Quota is an optional suffix placed in the unused gap between the
 	// context stats and the model side. An empty value omits it. QuotaToken
 	// selects its color; empty means TokenMuted. QuotaDeadline hides a stale
@@ -578,9 +575,6 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 	modelSide := SanitizeStatusRow(snapshot.Model)
 	if snapshot.Thinking != "" {
 		modelSide += " • " + SanitizeStatusRow(snapshot.Thinking)
-	}
-	if snapshot.ServiceTier != "" {
-		modelSide += " • " + SanitizeStatusRow(snapshot.ServiceTier)
 	}
 	right := modelSide
 	if snapshot.ProviderCount > 1 && snapshot.Provider != "" && snapshot.Model != "" {

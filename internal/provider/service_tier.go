@@ -14,12 +14,15 @@ const ServiceTierFast = "fast"
 // serviceTierWireValue is the service_tier psi sends for ServiceTierFast.
 const serviceTierWireValue = "priority"
 
-// SupportsServiceTier reports whether the model's API takes a service tier:
-// OpenAI's Responses API and the Codex backend. The Completions adapter
-// serves many OpenAI-compatible hosts, so it never sends one, and the other
-// adapters ignore Request.ServiceTier.
+// SupportsServiceTier reports whether Fast mode applies to a model: a GPT
+// model on OpenAI's Responses API or the Codex backend. OpenAI offers the
+// tier on its GPT models only, so another model on those APIs, and every
+// model on another API, leaves Request.ServiceTier unsent.
 func SupportsServiceTier(model ModelMeta) bool {
-	return model.API == "openai-responses" || model.API == "openai-codex-responses"
+	if model.API != "openai-responses" && model.API != "openai-codex-responses" {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(model.ID), "gpt-")
 }
 
 // validateServiceTier accepts an empty tier or Fast mode.

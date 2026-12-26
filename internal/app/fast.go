@@ -42,14 +42,16 @@ func (r *runtime) setServiceTier(tier string) {
 	r.publishLive()
 }
 
-// footerServiceTierLabel is the footer marker for Fast mode. It appears only
-// while the active model takes a service tier, so the marker means the next
-// request carries it.
-func footerServiceTierLabel(model provider.ModelMeta, tier string) string {
-	if tier == "" || !provider.SupportsServiceTier(model) {
-		return ""
+// displayModelName is the active model as the user reads it: the model ID,
+// followed by " fast" while Fast mode is enabled for a model that takes the
+// tier. Only GPT models on OpenAI Responses and Codex do, so the suffix never
+// appears on another model, and its presence means the next request carries
+// the tier.
+func (r *runtime) displayModelName() string {
+	if r.currentServiceTier() == "" || !provider.SupportsServiceTier(r.cfg.Model) {
+		return r.ov.Model
 	}
-	return "fast"
+	return r.ov.Model + " fast"
 }
 
 // handleFastCommand toggles OpenAI Fast mode for the session. The setting
@@ -72,7 +74,7 @@ func (r *runtime) handleFastCommand(args string, out io.Writer) {
 		if provider.SupportsServiceTier(r.cfg.Model) {
 			report("Fast mode on: requests to " + model + ", compaction summaries included, ask for the fast tier. Tokens cost about twice the standard rate.")
 		} else {
-			report("Fast mode on. It applies to OpenAI Responses and Codex models only; " + model + " does not take a service tier.")
+			report("Fast mode on. It applies to GPT models on OpenAI Responses and Codex only; " + model + " does not take a service tier.")
 		}
 	case "off":
 		r.setServiceTier("")
@@ -82,7 +84,7 @@ func (r *runtime) handleFastCommand(args string, out io.Writer) {
 		if r.currentServiceTier() != "" {
 			state = "on"
 		}
-		applies := model + " does not take a service tier; only OpenAI Responses and Codex models do"
+		applies := model + " does not take a service tier; only GPT models on OpenAI Responses and Codex do"
 		if provider.SupportsServiceTier(r.cfg.Model) {
 			applies = "applies to " + model
 		}

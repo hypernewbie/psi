@@ -1601,7 +1601,7 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 	}
 	projection := r.store.ProjectionIfCached()
 	branch := r.gitBranchFor(r.store.Cwd())
-	key := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%s/%t/%d/%d/%d/%q/%t/%t/%t/%q/%s/%t/%s", r.store.Header().ID, r.store.LeafID(), r.store.EntryCount(), r.ov.Provider, r.ov.Model, r.ov.Thinking, r.store.Cwd(), r.cfg.AutoCompact, r.settings.OutputPad, r.settings.EditorPaddingX, r.settings.AutocompleteMaxVisible, r.settings.MarkdownCodeBlockIndent, r.settings.HideThinkingBlock, projection != nil, r.skillExpanded, branch, r.settings.ContextUsageDisplay, r.settings.SoftWrap, footerServiceTierLabel(r.cfg.Model, r.currentServiceTier()))
+	key := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%s/%t/%d/%d/%d/%q/%t/%t/%t/%q/%s/%t/%s", r.store.Header().ID, r.store.LeafID(), r.store.EntryCount(), r.ov.Provider, r.ov.Model, r.ov.Thinking, r.store.Cwd(), r.cfg.AutoCompact, r.settings.OutputPad, r.settings.EditorPaddingX, r.settings.AutocompleteMaxVisible, r.settings.MarkdownCodeBlockIndent, r.settings.HideThinkingBlock, projection != nil, r.skillExpanded, branch, r.settings.ContextUsageDisplay, r.settings.SoftWrap, r.currentServiceTier())
 	if key != r.footerKey {
 		home := os.Getenv("HOME")
 		if home == "" {
@@ -1615,9 +1615,8 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 		snapshot := terminal.PresentationSnapshot{
 			Display:          display,
 			WorkingDirectory: r.store.Cwd(), HomeDirectory: home, SessionName: sessionName, GitBranch: branch,
-			Provider: r.ov.Provider, ProviderCount: footerProviderCount(r.models), Model: r.ov.Model,
-			Thinking: footerThinkingLabel(r.cfg.Model, r.ov.Thinking), ServiceTier: footerServiceTierLabel(r.cfg.Model, r.currentServiceTier()),
-			AutoCompact: r.cfg.AutoCompact, Theme: r.theme,
+			Provider: r.ov.Provider, ProviderCount: footerProviderCount(r.models), Model: r.displayModelName(),
+			Thinking: footerThinkingLabel(r.cfg.Model, r.ov.Thinking), AutoCompact: r.cfg.AutoCompact, Theme: r.theme,
 			NoColor: noColorEnvironment(),
 		}
 		if accounting, err := r.store.Accounting(); err == nil {
@@ -5329,7 +5328,7 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) == "" {
 		// The interactive loop opens the searchable picker for an empty
 		// argument, so this fallback never prints another result page.
-		print(fmt.Sprintf("current %s/%s thinking %s (use /model with a provider/model name)", r.ov.Provider, r.ov.Model, provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking)))
+		print(fmt.Sprintf("current %s/%s thinking %s (use /model with a provider/model name)", r.ov.Provider, r.displayModelName(), provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking)))
 		return false, nil
 	}
 	next := r.ov
@@ -5365,7 +5364,7 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 		r.ac.ResetGrowth()
 	}
 	// Pi names the selected model as a status message.
-	printStatusText(out, "Model: "+candidate.ov.Model)
+	printStatusText(out, "Model: "+candidate.displayModelName())
 	return false, nil
 }
 

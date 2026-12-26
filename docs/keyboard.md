@@ -52,7 +52,7 @@ Commands (bounded inline completion and searchable editor pickers; no fullscreen
 - `/mcp [status|add|remove|enable|disable|reconnect]` — open the server list and project toggle panel, print text status with `/mcp status`, or manage servers with the named forms
 - `/quit` — release the terminal first, then settle and exit
 - `/ac`, `/autocompact`, `/loop`, and `/loop-stop` — embedded adaptive-compaction and loop extensions
-- `/fast [on|off|status]` — toggle OpenAI Fast mode for the session (psi's own command): OpenAI Responses and Codex requests ask for the fast tier, about twice the token price; it applies at the next request, also during a run, and the footer shows `fast` while the active model takes it
+- `/fast [on|off|status]` — toggle OpenAI Fast mode for the session (psi's own command): OpenAI Responses and Codex requests ask for the fast tier, about twice the token price; it applies at the next request, also during a run, and the model name reads `gpt-6.3-astra fast` while the active GPT model takes it
 - `/skill:name [args]` — invoke a skill with reproducible input (`psi.input`). The transcript shows `[skill] name (ctrl+o to expand)` with the arguments in a separate user row; `Ctrl+O` expands or collapses the body. An unknown, unreadable, or oversized skill is refused instead of sent as text
 
 `/help`, `/version`, and `/history` are not slash commands. Use `./psi --help` and `./psi --version` for CLI information. An unknown slash command is ordinary prompt text and is sent to the model, as in Pi. `/skill:` is the exception: an unknown skill is always refused, never sent as prompt text.
