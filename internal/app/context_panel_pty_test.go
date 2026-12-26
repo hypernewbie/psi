@@ -101,6 +101,8 @@ func TestContextPanelBinary(t *testing.T) {
 		return strings.Contains(screen, "Accounting details") && !strings.Contains(screen, "Headline 29")
 	})
 	q.write("\x1b[B")
+	q.waitScreen("→ Hidden / not sent  0 entries")
+	q.write("\x1b[B")
 	q.waitScreen("→ Accounting details")
 	// Paging again at the end leaves this choice visible without following it.
 	q.write("\x1b[6~\r")
@@ -118,9 +120,13 @@ func TestContextPanelBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.screen.Resize(80, 20)
-	q.waitScreen("Composition total 29")
+	q.waitScreenMatch("accounting selection after widening", func(screen string) bool {
+		return strings.Contains(screen, "→ Accounting details") && strings.Contains(screen, "Hidden / not sent  0 entries")
+	})
 	q.write("\x1b[5~")
-	q.waitScreenMatch("first context page", rootScreen)
+	q.waitScreenMatch("first context page", func(screen string) bool {
+		return rootScreen(screen) && strings.Contains(screen, "Composition total 29")
+	})
 	q.write("\x1b")
 	q.waitScreenMatch("panel closed", func(screen string) bool {
 		return !strings.Contains(screen, "Composition total") && !strings.Contains(screen, "Context ›")
@@ -260,6 +266,176 @@ func TestContextPanelBinaryMissingSchema(t *testing.T) {
 	q.write("\x1b")
 	q.waitScreenMatch("panel closed", func(screen string) bool {
 		return !strings.Contains(screen, "11 tokens · 100.0%") && !strings.Contains(screen, "estimate incomplete")
+	})
+	q.write("/quit\r")
+	q.finish()
+}
+
+// TestContextPanelBinaryAudit proves the offline audit screens against the
+// built binary: edited and hidden entries expose IDs and outcomes only in
+// detail rows, while original, replacement, and excluded payloads never reach
+// the terminal.
+func TestContextPanelBinaryAudit(t *testing.T) {
+	if *reviewBinary == "" {
+		t.Skip("set -psi-test-binary to run the binary context panel proof")
+	}
+	home, work, agentDir, sessions := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	store, err := session.New(session.OpenOptions{Cwd: work, SessionDir: sessions, AgentDir: agentDir, Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "abcdef",
+		ToolsAdded: []session.Tool{{Name: "read"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	const originalBody = "CANARY_AUDIT_ORIGINAL"
+	const replacedBody = "CANARY_AUDIT_REPLACEMENT"
+	const omittedBody = "CANARY_AUDIT_OMITTED"
+	const shellCommand = "echo CANARY_AUDIT_SHELL_COMMAND"
+	const shellOutput = "CANARY_AUDIT_SHELL_OUTPUT"
+	targetID, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: originalBody}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	helloID, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: "hello"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	omittedID, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: omittedBody}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	excluded := true
+	shellID, err := store.AppendMessage(session.AgentMessage{Role: "bashExecution", BashExecution: &session.BashExecutionMessage{
+		Role: "bashExecution", Command: shellCommand, Output: shellOutput, ExcludeFromContext: &excluded, Timestamp: 1,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editReplace, err := store.AppendContextEdit(targetID, json.RawMessage(`{"content":"`+replacedBody+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	editOmit, err := store.AppendContextEdit(omittedID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	q := startReviewPTY(t, home, work, agentDir,
+		"--deny-project", "--no-mcp", "--no-skills", "--no-context-files", "--session", store.File())
+	q.prompt()
+	// Keep the full audit root visible; the other binary proof exercises paging.
+	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 28, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	q.screen.Resize(80, 28)
+	q.write("/context\r")
+	noPayload := func(screen string) bool {
+		for _, canary := range []string{originalBody, replacedBody, omittedBody, shellCommand, shellOutput} {
+			if strings.Contains(screen, canary) {
+				return false
+			}
+		}
+		return true
+	}
+	rootScreen := func(screen string) bool {
+		return strings.Contains(screen, "Composition total 29 (estimated)") &&
+			strings.Contains(screen, "Tool basis: recorded declarations · estimate incomplete") &&
+			strings.Contains(screen, "Edits: 1 omitted · 1 replaced · 2 records on 2 targets") &&
+			strings.Contains(screen, "omitted 15 tokens · replaced 15 → 16 tokens") &&
+			strings.Contains(screen, "Hidden / not sent  4 entries") &&
+			strings.Contains(screen, "inactive 0 · compacted 0 · omitted by edit 1") &&
+			strings.Contains(screen, "excluded !! 1 · dropped assistant 0 · state/other 2") &&
+			!strings.Contains(screen, "Context ›") &&
+			!strings.Contains(screen, targetID) && !strings.Contains(screen, omittedID) && !strings.Contains(screen, shellID) &&
+			!strings.Contains(screen, editReplace) && !strings.Contains(screen, editOmit) &&
+			noPayload(screen)
+	}
+	q.waitScreenMatch("context audit root", rootScreen)
+
+	q.write("\x1b[B")
+	q.waitScreen("→ Tool definitions")
+	q.write("\x1b[B")
+	q.waitScreenMatch("user messages selected", func(screen string) bool {
+		return strings.Contains(screen, "→ User messages") && rootScreen(screen)
+	})
+	q.write("\r")
+	q.waitScreenMatch("audit user entries", func(screen string) bool {
+		return strings.Contains(screen, "Context › User messages") &&
+			strings.Contains(screen, targetID+"  user  16 tokens · edited") &&
+			strings.Contains(screen, helloID+"  user  11 tokens") &&
+			!strings.Contains(screen, omittedID) &&
+			noPayload(screen)
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("audit root after users", rootScreen)
+
+	q.write("\x1b[B")
+	q.waitScreenMatch("edits selected", func(screen string) bool {
+		return strings.Contains(screen, "→ Edits: 1 omitted · 1 replaced · 2 records on 2 targets") && rootScreen(screen)
+	})
+	q.write("\r")
+	q.waitScreenMatch("audit edits screen", func(screen string) bool {
+		return strings.Contains(screen, "Context › Edits") &&
+			strings.Contains(screen, editReplace+" → target "+targetID+" · replaced · 15 → 16 tokens") &&
+			strings.Contains(screen, editOmit+" → target "+omittedID+" · omitted · 15 → 0 tokens") &&
+			noPayload(screen)
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("audit root after edits", rootScreen)
+
+	q.write("\x1b[B")
+	q.waitScreenMatch("hidden selected", func(screen string) bool {
+		return strings.Contains(screen, "→ Hidden / not sent  4 entries") && rootScreen(screen)
+	})
+	q.write("\r")
+	hiddenReasons := func(screen string) bool {
+		return strings.Contains(screen, "Context › Hidden / not sent") &&
+			strings.Contains(screen, "inactive  0 entries") &&
+			strings.Contains(screen, "omitted by edit  1 entries") &&
+			strings.Contains(screen, "excluded !!  1 entries") &&
+			strings.Contains(screen, "state/other  2 entries") &&
+			!strings.Contains(screen, targetID) && !strings.Contains(screen, omittedID) && !strings.Contains(screen, shellID) &&
+			!strings.Contains(screen, editReplace) && !strings.Contains(screen, editOmit) &&
+			noPayload(screen)
+	}
+	q.waitScreenMatch("audit hidden reasons", hiddenReasons)
+	q.write("\x1b[B\x1b[B")
+	q.waitScreenMatch("omitted reason selected", func(screen string) bool {
+		return strings.Contains(screen, "→ omitted by edit") && hiddenReasons(screen)
+	})
+	q.write("\r")
+	q.waitScreenMatch("audit omitted detail", func(screen string) bool {
+		return strings.Contains(screen, "Context › Hidden / not sent › omitted by edit") &&
+			strings.Contains(screen, omittedID+"  user") &&
+			!strings.Contains(screen, shellID) &&
+			noPayload(screen)
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("audit hidden reasons after omitted", func(screen string) bool {
+		return strings.Contains(screen, "→ omitted by edit") && hiddenReasons(screen)
+	})
+	q.write("\x1b[B")
+	q.waitScreenMatch("excluded shell selected", func(screen string) bool {
+		return strings.Contains(screen, "→ excluded !!") && hiddenReasons(screen)
+	})
+	q.write("\r")
+	q.waitScreenMatch("audit excluded shell detail", func(screen string) bool {
+		return strings.Contains(screen, "Context › Hidden / not sent › excluded !!") &&
+			strings.Contains(screen, shellID+"  shell command") &&
+			!strings.Contains(screen, omittedID) &&
+			noPayload(screen)
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("audit hidden reasons after shell", hiddenReasons)
+	q.write("\x1b[D")
+	q.waitScreenMatch("audit root after hidden", rootScreen)
+	q.write("\x1b")
+	q.waitScreenMatch("audit panel closed", func(screen string) bool {
+		return !strings.Contains(screen, "Composition total") && !strings.Contains(screen, "Context ›") &&
+			!strings.Contains(screen, "Hidden / not sent") && noPayload(screen)
 	})
 	q.write("/quit\r")
 	q.finish()
