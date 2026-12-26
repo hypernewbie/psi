@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -250,6 +251,10 @@ func TestPrepareCompactionUsesProjectedReplacementContent(t *testing.T) {
 
 func TestPrepareCompactionAdvancesAcrossClosedOmittedAttemptSuffix(t *testing.T) {
 	store, _, _, _, _ := testSetup(t)
+	const tool = "mcp__docs__lookup"
+	breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "", ToolsAdded: []session.Tool{{Name: tool, Parameters: json.RawMessage(`{}`)}},
+	}})
 	if _, err := store.AppendMessage(userMsg("visible current request")); err != nil {
 		t.Fatal(err)
 	}
@@ -260,6 +265,10 @@ func TestPrepareCompactionAdvancesAcrossClosedOmittedAttemptSuffix(t *testing.T)
 	if _, err := store.AppendContextEdit(omittedID, []byte("null")); err != nil {
 		t.Fatal(err)
 	}
+	// A local attribution update is not a retained conversation message.
+	breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "", MCPToolServers: map[string]string{tool: "docs"},
+	}})
 	prepared := prepareFromStore(t, store, 1)
 	if prepared.Disposition != CompactionEligible || !prepared.SplitTurn || prepared.FirstKeptEntryID != omittedID {
 		t.Fatalf("omitted recovery suffix cut = %+v, expected first-kept %s", prepared, omittedID)

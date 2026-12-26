@@ -16,7 +16,10 @@ matching Pi's `estimateProjectedContextTokens`, and falls back to a text
 estimate only when no usable usage exists. Usage from before a later
 compaction or context edit is untrusted. Compaction triggers when the
 projected value exceeds `contextWindow - reserveTokens`. It is controlled by
-`compaction.enabled`, which defaults to on.
+`compaction.enabled`, which defaults to on. Use `/context` to see the current
+projected total, reserve, threshold, room, and latest compaction summary
+estimate without changing policy; see
+[Use psi in the terminal](usage.md#inspect-context-composition).
 
 If a provider reports a context-limit error and the run has not streamed any
 text yet, psi compacts once and retries. A second limit error ends the run. A

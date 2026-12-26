@@ -673,12 +673,16 @@ func userMsg(content any) session.AgentMessage {
 
 func (l *Loop) syncConfiguration(proj *session.Projection, cfg Config) error {
 	var added []session.Tool
+	servers := map[string]string{}
 	for _, def := range cfg.Tools {
 		schema, err := json.Marshal(def.Schema)
 		if err != nil {
 			return err
 		}
 		added = append(added, session.Tool{Name: def.Name, Description: def.Description, Parameters: schema})
+		if def.MCPServer != "" {
+			servers[def.Name] = def.MCPServer
+		}
 	}
 	sort.Slice(added, func(i, j int) bool { return added[i].Name < added[j].Name })
 	eff := session.ReplaySystem(proj.Flat)
@@ -696,15 +700,31 @@ func (l *Loop) syncConfiguration(proj *session.Projection, cfg Config) error {
 			sections[cfg.Sections[i].Name] = &body
 		}
 	}
+	var update *session.SystemMessage
 	if !reflect.DeepEqual(eff.Tools, added) || !reflect.DeepEqual(eff.Checkpoint.Sections, sections) {
 		var removed []session.ToolReference
 		for _, tool := range eff.Tools {
 			name := tool.Name
 			removed = append(removed, session.ToolReference{Name: &name})
 		}
-		if _, err := l.store.AppendMessage(session.AgentMessage{Role: "system", System: &session.SystemMessage{
-			Role: "system", Content: "", Sections: sections, ToolsAdded: added, ToolsRemoved: removed, Timestamp: time.Now().UnixMilli(),
-		}}); err != nil {
+		update = &session.SystemMessage{Sections: sections, ToolsAdded: added, ToolsRemoved: removed, MCPToolServers: servers}
+	} else {
+		// A route can change without changing the tool declaration. Record
+		// only the attribution so Responses does not redeclare the tools.
+		for _, tool := range added {
+			server := servers[tool.Name]
+			if server == eff.Checkpoint.MCPToolServers[tool.Name] {
+				continue
+			}
+			if update == nil {
+				update = &session.SystemMessage{MCPToolServers: make(map[string]string)}
+			}
+			update.MCPToolServers[tool.Name] = server
+		}
+	}
+	if update != nil {
+		update.Role, update.Content, update.Timestamp = "system", "", time.Now().UnixMilli()
+		if _, err := l.store.AppendMessage(session.AgentMessage{Role: "system", System: update}); err != nil {
 			return err
 		}
 	}
@@ -1293,6 +1313,10 @@ func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, c
 		switch m.Role {
 		case "system":
 			if cfg.Model.API != "openai-responses" || m.System == nil {
+				continue
+			}
+			// Attribution-only records are local, even for Responses replay.
+			if m.System.IsMCPAttributionUpdate() {
 				continue
 			}
 			blocks, err := session.UserBlocks(m.System.Content)

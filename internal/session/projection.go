@@ -655,14 +655,43 @@ type EffectiveSystem struct {
 	Checkpoint *SystemMessage
 }
 
+// SystemBasePart is one legacy content contribution and its input index.
+type SystemBasePart struct {
+	Text   string
+	Source int
+}
+
+// SystemReplayOrigins pairs live prompt parts and tool definitions with their
+// input indices.
+type SystemReplayOrigins struct {
+	BaseParts      []SystemBasePart
+	SectionWriters map[string]int
+	ToolWriters    map[string]int
+}
+
 // ReplaySystem folds system messages in order: content appends, sections
 // replace/remove by name, toolsAdded/toolsRemoved change the tool set.
 func ReplaySystem(msgs []AgentMessage) EffectiveSystem {
+	return replaySystem(msgs, nil)
+}
+
+// ReplaySystemWithOrigins runs the same fold and also records who wrote each part.
+func ReplaySystemWithOrigins(msgs []AgentMessage) (EffectiveSystem, SystemReplayOrigins) {
+	origins := SystemReplayOrigins{
+		SectionWriters: make(map[string]int),
+		ToolWriters:    make(map[string]int),
+	}
+	replayed := replaySystem(msgs, &origins)
+	return replayed, origins
+}
+
+func replaySystem(msgs []AgentMessage, origins *SystemReplayOrigins) EffectiveSystem {
 	var content []string
 	sections := map[string]*string{}
 	tools := map[string]Tool{}
+	var mcpToolServers map[string]string
 	var timestamp int64
-	for _, m := range msgs {
+	for source, m := range msgs {
 		if m.Role != "system" || m.System == nil {
 			continue
 		}
@@ -679,23 +708,54 @@ func ReplaySystem(msgs []AgentMessage) EffectiveSystem {
 			}
 			if t := strings.Join(text, "\n"); t != "" {
 				content = append(content, t)
+				if origins != nil {
+					origins.BaseParts = append(origins.BaseParts, SystemBasePart{Text: t, Source: source})
+				}
 			}
 		}
 		for name, value := range s.Sections {
 			if value == nil {
 				delete(sections, name)
+				if origins != nil {
+					delete(origins.SectionWriters, name)
+				}
 			} else {
 				sections[name] = value
+				if origins != nil {
+					origins.SectionWriters[name] = source
+				}
 			}
 		}
 		// Pi removes first, then adds, so a changed declaration can use both.
 		for _, r := range s.ToolsRemoved {
 			if r.Name != nil {
 				delete(tools, *r.Name)
+				delete(mcpToolServers, *r.Name)
+				if origins != nil {
+					delete(origins.ToolWriters, *r.Name)
+				}
 			}
 		}
 		for _, t := range s.ToolsAdded {
 			tools[t.Name] = t
+			// A redeclaration without provenance must not inherit a server.
+			delete(mcpToolServers, t.Name)
+			if origins != nil {
+				origins.ToolWriters[t.Name] = source
+			}
+		}
+		for name, server := range s.MCPToolServers {
+			if _, declared := tools[name]; !declared {
+				continue
+			}
+			if server == "" {
+				delete(mcpToolServers, name)
+				continue
+			}
+			if mcpToolServers == nil {
+				mcpToolServers = make(map[string]string)
+			}
+			mcpToolServers[name] = server
 		}
 	}
 	base := strings.Join(content, "\n\n")
@@ -717,6 +777,6 @@ func ReplaySystem(msgs []AgentMessage) EffectiveSystem {
 	for _, n := range names {
 		out = append(out, tools[n])
 	}
-	checkpoint := &SystemMessage{Role: "system", Content: base, Sections: sections, ToolsAdded: out, Timestamp: timestamp}
+	checkpoint := &SystemMessage{Role: "system", Content: base, Sections: sections, ToolsAdded: out, Timestamp: timestamp, MCPToolServers: mcpToolServers}
 	return EffectiveSystem{Content: strings.Join(parts, "\n\n"), Tools: out, Checkpoint: checkpoint}
 }
