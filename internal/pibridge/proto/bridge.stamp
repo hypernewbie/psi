@@ -1,0 +1,4 @@
+# Regenerate with: go tool dev gen
+sha256 internal/pibridge/proto/bridge.proto 3d73a53dcc4fb27d8dee1ff3d58cc0df22a898660ad72750a6b259671e7eb07b
+sha256 internal/pibridge/pb/bridge.pb.go 0135613d18c8145cf4dd8fc9c425baeaf578cfd3c384d0afce89c6c47aa891f3
+sha256 internal/pibridge/pb/bridge_grpc.pb.go 2729129e0c21bb057bb05040257e0f6a68597e81008cddca5b015b5dfd4c50a8
