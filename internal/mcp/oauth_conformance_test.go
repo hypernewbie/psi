@@ -10,9 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,10 +20,18 @@ import (
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
+var conformanceResults = flag.String("conformance-results", "", "directory for completed MCP auth scenarios")
+
 // TestConformanceClient is invoked by @modelcontextprotocol/conformance@0.1.16.
 // The runner appends the fixture URL and selects one scenario via the environment.
 func TestConformanceClient(t *testing.T) {
 	scenario := os.Getenv("MCP_CONFORMANCE_SCENARIO")
+	if scenario == "" && flag.NArg() == 0 && *conformanceResults == "" {
+		t.Skip("requires the MCP conformance runner")
+	}
+	if flag.NArg() != 1 {
+		t.Fatal("expected one conformance fixture URL")
+	}
 	switch scenario {
 	case "auth/metadata-default", "auth/metadata-var1", "auth/metadata-var2", "auth/metadata-var3",
 		"auth/basic-cimd", "auth/scope-from-www-authenticate", "auth/scope-from-scopes-supported",
@@ -34,14 +41,53 @@ func TestConformanceClient(t *testing.T) {
 	default:
 		t.Fatal("expected a scenario from the pinned conformance auth suite")
 	}
-	if flag.NArg() != 1 {
-		t.Fatal("expected one conformance fixture URL")
-	}
-	resource, err := url.Parse(flag.Arg(0))
-	if err != nil || !conformanceLoopbackURL(resource) || resource.Path != "/mcp" || resource.RawPath != "" || resource.RawQuery != "" || resource.ForceQuery {
+	resource, err := conformanceURL(flag.Arg(0))
+	if err != nil || resource.EscapedPath() != "/mcp" || resource.RawQuery != "" || resource.ForceQuery {
 		t.Fatal("expected an HTTP loopback /mcp fixture URL")
 	}
 
+	checkConformanceScenario(t, scenario, resource)
+	// The pinned suite counts server checks but discards client exit codes.
+	// Record only the allowlisted scenario name, after all client checks and
+	// manager shutdown. Never reuse a marker from a previous run.
+	if *conformanceResults != "" {
+		if err := os.Mkdir(filepath.Join(*conformanceResults, filepath.Base(scenario)), 0o700); err != nil {
+			t.Fatal("could not record conformance scenario completion")
+		}
+	}
+}
+
+// Run the same binary as the suite. Only a literal registration that completes
+// login and the tool call may leave a marker.
+func TestConformanceClientCompletion(t *testing.T) {
+	f := newOAuthPreregFixture(t, true, "client_secret_basic")
+	results := t.TempDir()
+	marker := filepath.Join(results, "pre-registration")
+	t.Setenv("MCP_CONFORMANCE_SCENARIO", "auth/pre-registration")
+	run := func() error {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestConformanceClient$", "-conformance-results", results, f.resource)
+		return cmd.Run()
+	}
+	// Interpolation would yield valid credentials if the guard regressed.
+	t.Setenv("PSI_TEST_CLIENT_SECRET", "fixture-secret")
+	t.Setenv("MCP_CONFORMANCE_CONTEXT", `{"client_id":"fixture-client","client_secret":"${PSI_TEST_CLIENT_SECRET}"}`)
+	var exit *exec.ExitError
+	if err := run(); !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("expected client to reject interpolation, got %v", err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed client must not report completion")
+	}
+	t.Setenv("MCP_CONFORMANCE_CONTEXT", `{"client_id":"fixture-client","client_secret":"fixture-secret"}`)
+	if err := run(); err != nil {
+		t.Fatalf("preregistered fixture client failed: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("successful client did not report completion")
+	}
+}
+
+func checkConformanceScenario(t *testing.T, scenario string, resource *url.URL) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	client := &http.Client{
@@ -70,8 +116,9 @@ func TestConformanceClient(t *testing.T) {
 	if err != nil {
 		t.Fatal("could not encode fixture configuration")
 	}
-	defer secretmem.Wipe(config)
-	if err := os.WriteFile(configPath, config, 0o600); err != nil {
+	err = os.WriteFile(configPath, config, 0o600)
+	secretmem.Wipe(config)
+	if err != nil {
 		t.Fatal("could not write fixture configuration")
 	}
 
@@ -95,6 +142,7 @@ func TestConformanceClient(t *testing.T) {
 		if resp.StatusCode != http.StatusFound {
 			return nil, errors.New("fixture authorization did not return a redirect")
 		}
+		// net/http retains the header string. We own only the parser input.
 		redirect := []byte(resp.Header.Get("Location"))
 		defer secretmem.Wipe(redirect)
 		return parse(redirect)
@@ -126,14 +174,20 @@ func TestConformanceClient(t *testing.T) {
 	}
 }
 
-func conformanceLoopbackURL(u *url.URL) bool {
-	port, err := strconv.ParseUint(u.Port(), 10, 16)
-	return err == nil && port != 0 && u.Scheme == "http" && u.User == nil && u.Fragment == "" && isLoopbackHost(u.Hostname())
+func conformanceURL(raw string) (*url.URL, error) {
+	u, err := validateEndpoint(raw)
+	if err != nil || u.Scheme != "http" || u.Port() == "" || !isLoopbackHost(u.Hostname()) {
+		return nil, errors.New("invalid conformance fixture endpoint")
+	}
+	return u, nil
 }
 
 func conformanceGET(ctx context.Context, client *http.Client, rawURL string) (*http.Response, error) {
+	if _, err := conformanceURL(rawURL); err != nil {
+		return nil, err
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil || !conformanceLoopbackURL(request.URL) {
+	if err != nil {
 		return nil, errors.New("invalid conformance fixture endpoint")
 	}
 	resp, err := client.Do(request)
@@ -160,7 +214,7 @@ func setConformanceClientRegistration(t *testing.T, ctx context.Context, client 
 	}
 	// The fixture supplies a literal, not a request to run a command or read
 	// another environment variable through the production config resolver.
-	if strings.HasPrefix(strings.TrimSpace(registration.Secret), "!") || variablePattern.MatchString(registration.Secret) {
+	if isCommand(registration.Secret) || variablePattern.MatchString(registration.Secret) {
 		t.Fatal("conformance client secret must be literal")
 	}
 	prmURL := *resource
@@ -170,16 +224,20 @@ func setConformanceClientRegistration(t *testing.T, ctx context.Context, client 
 		t.Fatal("could not fetch preregistration fixture metadata")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("preregistration fixture metadata request failed")
+	}
 	var prm struct {
 		Resource string   `json:"resource"`
 		Issuers  []string `json:"authorization_servers"`
 	}
 	body, err := readBounded(resp.Body, maxOAuthStoreSize)
-	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(body, &prm) != nil || prm.Resource != resource.String() || len(prm.Issuers) != 1 {
+	defer secretmem.Wipe(body)
+	if err != nil || json.Unmarshal(body, &prm) != nil || prm.Resource != resource.String() || len(prm.Issuers) != 1 {
 		t.Fatal("invalid preregistration fixture metadata")
 	}
-	issuer, err := url.Parse(prm.Issuers[0])
-	if err != nil || !conformanceLoopbackURL(issuer) || issuer.RawQuery != "" || issuer.ForceQuery {
+	issuer, err := conformanceURL(prm.Issuers[0])
+	if err != nil || issuer.RawQuery != "" || issuer.ForceQuery {
 		t.Fatal("expected a loopback preregistration fixture issuer")
 	}
 	oauth["issuer"] = issuer.String()
