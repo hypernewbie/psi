@@ -23,13 +23,18 @@ type releaseWorkflowStep struct {
 
 type releaseWorkflow struct {
 	On map[string]struct {
-		Inputs map[string]struct {
+		Tags     []string
+		Branches []string
+		Inputs   map[string]struct {
 			Required bool
 			Type     string
 		}
 	} `yaml:"on"`
+	Concurrency struct{ Group string }
 	Permissions map[string]string
 	Jobs        map[string]struct {
+		If             string
+		Env            map[string]string
 		Permissions    map[string]string
 		TimeoutMinutes int `yaml:"timeout-minutes"`
 		Steps          []releaseWorkflowStep
@@ -49,13 +54,9 @@ func readReleaseWorkflow(t *testing.T, name string) releaseWorkflow {
 	return workflow
 }
 
-func requireManualTagWorkflow(t *testing.T, workflow releaseWorkflow) {
+func requireManualTagInput(t *testing.T, workflow releaseWorkflow) {
 	t.Helper()
-	dispatch, ok := workflow.On["workflow_dispatch"]
-	if !ok || len(workflow.On) != 1 {
-		t.Fatal("release workflow must run only on workflow_dispatch")
-	}
-	tag := dispatch.Inputs["tag"]
+	tag := workflow.On["workflow_dispatch"].Inputs["tag"]
 	if !tag.Required || tag.Type != "string" {
 		t.Fatal("release workflow must require a string tag input")
 	}
@@ -63,7 +64,10 @@ func requireManualTagWorkflow(t *testing.T, workflow releaseWorkflow) {
 
 func TestReleaseProofWorkflowIsManualReadOnly(t *testing.T) {
 	workflow := readReleaseWorkflow(t, "release-proof.yml")
-	requireManualTagWorkflow(t, workflow)
+	requireManualTagInput(t, workflow)
+	if len(workflow.On) != 1 {
+		t.Fatal("release proof must run only on workflow_dispatch")
+	}
 	if !maps.Equal(workflow.Permissions, map[string]string{"contents": "read"}) {
 		t.Fatalf("permissions = %q, want read-only contents", workflow.Permissions)
 	}

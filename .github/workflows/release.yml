@@ -1,6 +1,8 @@
 name: release
 
 on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
     inputs:
       tag:
@@ -11,12 +13,16 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   draft:
-    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -27,17 +33,34 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Check out tagged source
+      - name: Check release owners and select tagged source
         id: source
         env:
-          TAG: ${{ inputs.tag }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
-            printf 'release: run this workflow from the default branch\n' >&2
+          # Reruns must honor removals since the original push or dispatch.
+          default_tip=$(git show-ref --verify --hash "refs/remotes/origin/$DEFAULT_BRANCH")
+          owners=.github/RELEASE_OWNERS
+          entry=$(git ls-tree "$default_tip" -- "$owners")
+          # Git mode 100644 is a regular, non-executable file, not a symlink.
+          if [[ "$entry" != '100644 blob '* ]]; then
+            printf 'release: missing or invalid %s on the default branch\n' "$owners" >&2
+            exit 1
+          fi
+          # GitHub logins allow up to 39 letters, digits and single internal hyphens.
+          if ! git show "$default_tip:$owners" | LC_ALL=C awk '
+            length($0) > 39 || !/^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$/ { exit 1 }
+            { allowed[tolower($0)] = 1 }
+            END {
+              if (!(tolower(ENVIRON["GITHUB_ACTOR"]) in allowed) ||
+                  !(tolower(ENVIRON["GITHUB_TRIGGERING_ACTOR"]) in allowed)) exit 1
+            }
+          '; then
+            printf 'release: RELEASE_OWNERS must be valid and list both the original actor and the run requester\n' >&2
             exit 1
           fi
           tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
@@ -51,10 +74,28 @@ jobs:
             printf 'release: expected a pushed tag pointing to a commit: %s\n' "$TAG" >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$commit" "$GITHUB_SHA"; then
+          # Pin both the ancestry check and the verifier to the same commit.
+          # On pushes GITHUB_SHA identifies the tag, not the default branch.
+          base=$GITHUB_SHA
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # An annotated tag has its own object ID, distinct from the commit.
+            if [[ "$GITHUB_REF" != "$ref" ||
+                  ( "$GITHUB_SHA" != "$commit" && "$GITHUB_SHA" != "$tag_oid" ) ]]; then
+              printf 'release: tag changed since push: %s\n' "$TAG" >&2
+              exit 1
+            fi
+            base=$default_tip
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            printf 'release: run this workflow from the default branch\n' >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" "$base"; then
             printf 'release: tagged commit is not in the default branch history\n' >&2
             exit 1
           fi
+          for script in release-proof.sh release-proof-go.sh; do
+            git show "$base:scripts/$script" > "$RUNNER_TEMP/$script"
+          done
           git checkout --detach "$commit"
           printf 'tag-oid=%s\n' "$tag_oid" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -63,14 +104,9 @@ jobs:
           cache: false
       - name: Prove release assets
         env:
-          TAG: ${{ inputs.tag }}
           GOPROXY: https://proxy.golang.org
         run: |
           set -euo pipefail
-          # Use the dispatch commit's verifier even when building an older tag.
-          for script in release-proof.sh release-proof-go.sh; do
-            git show "$GITHUB_SHA:scripts/$script" > "$RUNNER_TEMP/$script"
-          done
           bash "$RUNNER_TEMP/release-proof.sh" "$TAG" "$RUNNER_TEMP/proof"
           cd "$RUNNER_TEMP/proof/assets"
           # A partial manifest can still pass sha256sum -c on its own.
@@ -78,7 +114,6 @@ jobs:
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
           TAG_OID: ${{ steps.source.outputs.tag-oid }}
         run: |
           set -euo pipefail

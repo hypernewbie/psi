@@ -16,11 +16,22 @@ import (
 func draftReleaseSteps(t *testing.T) []releaseWorkflowStep {
 	t.Helper()
 	workflow := readReleaseWorkflow(t, "release.yml")
-	requireManualTagWorkflow(t, workflow)
+	requireManualTagInput(t, workflow)
+	push := workflow.On["push"]
+	if len(workflow.On) != 2 || len(push.Branches) != 0 || !slices.Equal(push.Tags, []string{"v[0-9]+.[0-9]+.[0-9]+"}) {
+		t.Fatal("only version tag pushes and manual dispatches should trigger release")
+	}
 	draft, ok := workflow.Jobs["draft"]
 	if !ok || len(workflow.Jobs) != 1 || len(workflow.Permissions) != 0 ||
 		!maps.Equal(draft.Permissions, map[string]string{"contents": "write"}) {
-		t.Fatal("only the manual draft job should have release write permissions")
+		t.Fatal("only the draft job should have release write permissions")
+	}
+	if !strings.Contains(draft.If, "github.event.created") || !strings.Contains(draft.If, "github.ref_type == 'tag'") {
+		t.Fatal("tag updates and deletions must not start the draft job")
+	}
+	const tag = "${{ inputs.tag || github.ref_name }}"
+	if draft.Env["TAG"] != tag || workflow.Concurrency.Group != "release-"+tag {
+		t.Fatal("automatic and manual runs must share the same tag and concurrency group")
 	}
 	// No Actions artifact may expose the assets before the draft is published.
 	if len(draft.Steps) != 5 {
@@ -36,7 +47,7 @@ func draftReleaseSteps(t *testing.T) []releaseWorkflowStep {
 		t.Fatal("draft builds must not persist checkout credentials or cache modules")
 	}
 	for _, step := range []releaseWorkflowStep{source, proof, publish} {
-		if step.Uses != "" || strings.Contains(step.Run, "${{") || step.Env["TAG"] != "${{ inputs.tag }}" {
+		if step.Uses != "" || strings.Contains(step.Run, "${{") || step.Env["TAG"] != "" {
 			t.Fatal("shell steps must receive the tag through the environment")
 		}
 	}
@@ -61,14 +72,69 @@ func runDraftShellStep(t *testing.T, code, dir string, env []string) (string, er
 	return string(out), err
 }
 
+func (f releaseProofFixture) stageReleaseOwners(t *testing.T, owners string) {
+	t.Helper()
+	dir := filepath.Join(f.repo, ".github")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeReleaseProofFile(t, filepath.Join(dir, "RELEASE_OWNERS"), owners, 0o600)
+	f.git(t, "add", ".github/RELEASE_OWNERS")
+}
+
+func TestDraftReleaseRequiresBothActorsOnCurrentDefaultBranch(t *testing.T) {
+	steps := draftReleaseSteps(t)
+	f := newReleaseProofFixture(t)
+	missing := f.git(t, "rev-parse", "HEAD")
+	commitOwners := func(owners string) string {
+		t.Helper()
+		f.stageReleaseOwners(t, owners)
+		f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qm", "update owners")
+		return f.git(t, "rev-parse", "HEAD")
+	}
+	// Both the tag and the original dispatch predate the removal of former.
+	original := commitOwners("lead\nformer\n")
+	f.git(t, "tag", releaseProofTag)
+	current := commitOwners("lead\nformer-backup\n")
+	malformed := commitOwners("lead\n*\n")
+	f.git(t, "checkout", "-q", "--detach", original)
+	for _, tc := range []struct {
+		name, tip, ref, actor, triggeringActor string
+	}{
+		{"removed pusher", current, "refs/tags/" + releaseProofTag, "former", "lead"},
+		{"removed dispatcher", current, "refs/heads/main", "former", "lead"},
+		{"unauthorized rerun", current, "refs/heads/main", "lead", "former"},
+		{"missing file", missing, "refs/heads/main", "lead", "lead"},
+		{"invalid line after match", malformed, "refs/heads/main", "lead", "lead"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.git(t, "update-ref", "refs/remotes/origin/main", tc.tip)
+			event := "workflow_dispatch"
+			if strings.HasPrefix(tc.ref, "refs/tags/") {
+				event = "push"
+			}
+			root := t.TempDir()
+			env := append(slices.Clone(f.gitEnv), "DEFAULT_BRANCH=main", "GITHUB_SHA="+original,
+				"GITHUB_EVENT_NAME="+event, "GITHUB_REF="+tc.ref, "TAG="+releaseProofTag,
+				"GITHUB_ACTOR="+tc.actor, "GITHUB_TRIGGERING_ACTOR="+tc.triggeringActor,
+				"RUNNER_TEMP="+root, "GITHUB_OUTPUT="+filepath.Join(root, "output"))
+			out, err := runDraftShellStep(t, steps[1].Run, f.repo, env)
+			if err == nil || !strings.Contains(out, "RELEASE_OWNERS") {
+				t.Fatalf("expected owner check to stop release, got %v\n%s", err, out)
+			}
+			assertDirectoryEntries(t, root)
+		})
+	}
+}
+
 func TestDraftReleaseUsesOnlyAnExistingTagFromDefaultBranchHistory(t *testing.T) {
 	steps := draftReleaseSteps(t)
 	f := newReleaseProofFixture(t)
 	candidate := f.git(t, "rev-parse", "HEAD")
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "tag", "-a", releaseProofTag, "-m", "candidate")
 	tagOID := f.git(t, "rev-parse", "refs/tags/"+releaseProofTag)
-	// Only the dispatch commit has the proof scripts. Checking out the tag
-	// must change the source being built, not the verifier that approves it.
+	// The tagged source predates the verifier. It must still use the proof
+	// from the default branch, not the files in the working directory.
 	scripts := filepath.Join(f.repo, "scripts")
 	if err := os.Mkdir(scripts, 0o700); err != nil {
 		t.Fatal(err)
@@ -79,34 +145,45 @@ mkdir -p "$2/assets"
 bash "${0%/*}/release-proof-go.sh" > "$2/assets/SHA256SUMS"
 `, 0o600)
 	writeReleaseProofFile(t, filepath.Join(scripts, "release-proof-go.sh"), "git rev-parse HEAD\n", 0o600)
+	f.stageReleaseOwners(t, "Lead\nsecond-owner\n")
 	f.git(t, "add", "scripts")
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qm", "default branch tip")
 	tip := f.git(t, "rev-parse", "HEAD")
+	f.git(t, "update-ref", "refs/remotes/origin/main", tip)
 	f.git(t, "update-ref", "refs/heads/refs/tags/v9.1.0", candidate)
-	f.git(t, "checkout", "-q", "--detach", candidate)
-	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "--allow-empty", "-qm", "other branch")
+	// A later commit has a different verifier. It is not part of the
+	// fetched default branch and cannot authorize its own tag.
+	writeReleaseProofFile(t, filepath.Join(scripts, "release-proof.sh"), "exit 1\n", 0o600)
+	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qam", "other verifier")
+	other := f.git(t, "rev-parse", "HEAD")
 	f.git(t, "tag", "v9.0.0")
 	for _, tc := range []struct {
-		name, ref, tag, wantError string
+		name, event, ref, sha, tag, wantError string
 	}{
-		{"other branch dispatch", "refs/heads/other", releaseProofTag, "run this workflow from the default branch"},
-		{"invalid tag", "refs/heads/main", "main", "tag must match vX.Y.Z"},
-		{"branch resembling a tag ref", "refs/heads/main", "v9.1.0", "expected a pushed tag"},
-		{"unmerged tag", "refs/heads/main", "v9.0.0", "not in the default branch history"},
-		{"annotated tag", "refs/heads/main", releaseProofTag, ""},
+		{"other branch dispatch", "workflow_dispatch", "refs/heads/other", tip, releaseProofTag, "run this workflow from the default branch"},
+		{"invalid tag", "workflow_dispatch", "refs/heads/main", tip, "main", "tag must match vX.Y.Z"},
+		{"branch resembling a tag ref", "workflow_dispatch", "refs/heads/main", tip, "v9.1.0", "expected a pushed tag"},
+		{"unmerged dispatch", "workflow_dispatch", "refs/heads/main", tip, "v9.0.0", "not in the default branch history"},
+		{"manual retry", "workflow_dispatch", "refs/heads/main", tip, releaseProofTag, ""},
+		{"unmerged push", "push", "refs/tags/v9.0.0", other, "v9.0.0", "not in the default branch history"},
+		{"moved before checkout", "push", "refs/tags/" + releaseProofTag, tip, releaseProofTag, "tag changed since push"},
+		{"push with commit SHA", "push", "refs/tags/" + releaseProofTag, candidate, releaseProofTag, ""},
+		{"push with annotated tag SHA", "push", "refs/tags/" + releaseProofTag, tagOID, releaseProofTag, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f.git(t, "checkout", "-q", "--detach", tip)
+			f.git(t, "checkout", "-q", "--detach", other)
 			root := t.TempDir()
 			outputFile := filepath.Join(root, "output")
-			env := append(slices.Clone(f.gitEnv), "DEFAULT_BRANCH=main", "GITHUB_SHA="+tip, "RUNNER_TEMP="+root,
+			env := append(slices.Clone(f.gitEnv), "DEFAULT_BRANCH=main", "GITHUB_SHA="+tc.sha,
+				"GITHUB_EVENT_NAME="+tc.event, "RUNNER_TEMP="+root,
+				"GITHUB_ACTOR=lead", "GITHUB_TRIGGERING_ACTOR=second-owner",
 				"TAG="+tc.tag, "GITHUB_REF="+tc.ref, "GITHUB_OUTPUT="+outputFile)
 			out, err := runDraftShellStep(t, steps[1].Run, f.repo, env)
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(out, tc.wantError) {
 					t.Fatalf("want failure %q, got %v\n%s", tc.wantError, err, out)
 				}
-				if head := f.git(t, "rev-parse", "HEAD"); head != tip {
+				if head := f.git(t, "rev-parse", "HEAD"); head != other {
 					t.Fatalf("rejected tag changed HEAD to %s", head)
 				}
 				return
