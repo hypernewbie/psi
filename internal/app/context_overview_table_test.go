@@ -57,4 +57,8 @@ func TestContextOverviewShowsTinyNonzeroShare(t *testing.T) {
 	if !strings.Contains(strings.Join(strings.Fields(screen), " "), "System prompt 1 <0.1%") {
 		t.Fatalf("one token must not be omitted or displayed as 0%%:\n%s", screen)
 	}
+	narrow := strings.Join(view.view(28, 40, true, nil), "\n")
+	if !strings.Contains(narrow, "<0.1%") || strings.Contains(narrow, "tokens · 0.0%") {
+		t.Fatalf("narrow tiny share must remain nonzero without 0.0%%:\n%s", narrow)
+	}
 }

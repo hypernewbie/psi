@@ -117,6 +117,8 @@ type ToolDef struct {
 	Name        string
 	Description string
 	Schema      map[string]any
+	// MCPServer is local declaration provenance, not a provider field.
+	MCPServer string `json:"-"`
 }
 
 type SystemSection struct {

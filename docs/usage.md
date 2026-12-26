@@ -44,28 +44,94 @@ width-adaptive bar can sit between them.
 - Sizing uses only the terminal width. psi does not request provider data to
   draw the bar.
 
-## Inspect context usage
+## Inspect context composition
 
-Enter `/context` for a local, read-only snapshot. The headline matches the
-footer and compaction estimate. Category counts are local estimates, not exact
-tokenization. The table shows token counts and shares of the composition total.
-On narrow terminals, the panel puts the values below each category name.
-The panel omits zero-token categories and shows tiny nonzero shares as `<0.1%`
-instead of `0.0%`.
+Enter `/context` for a local, read-only snapshot of what the next request can
+contain. The headline matches the footer and compaction estimate. Category
+counts are local estimates, not exact tokenization. When the columns fit, the
+root screen shows a table of token counts and shares of the composition total.
+On narrow terminals, the panel puts the values below each category name. It
+omits zero-token categories unless they still hold useful records, such as a
+short recorded prompt, incomplete tool-schema costs, or image-only tool
+results. Those rows show `0.0%` when the composition total is nonzero. Tiny
+nonzero shares show as `<0.1%` instead of `0.0%`.
 
+The root screen shows the headline used/window total, percentages, free space,
+the accounting basis, the estimated composition with shares, the native
+auto-compaction reserve and threshold, compaction totals, and the repair count.
 The tool basis shows whether definitions come from recorded declarations or
 current configuration. An invalid or missing schema omits the tool definition
-cost and marks the estimate incomplete.
-
-The panel shows native auto-compaction reserve, threshold, and room when the
-window is known and auto-compaction is enabled. Up/Down and Page Up/Page Down
-scroll. Esc, Ctrl+C, or Ctrl+D closes only the panel. Close and reopen to
-refresh. The command takes no argument; `/context all` stays ordinary prompt
+cost and marks the estimate incomplete. Close and reopen the panel to refresh
+the snapshot. The command takes no argument; `/context all` is ordinary prompt
 text. If the active path cannot be read, psi shows a local notice.
 
-`/context` sends no provider request, writes no session entry, and does not
-interrupt an active run or shell command. It is available only in the
-interactive editor.
+- The headline matches the footer and compaction number for the same inputs.
+  It uses the newest usable provider-reported usage plus an estimated tail, or
+  the full estimate when no usable usage exists. A compaction or context edit
+  makes older usage untrusted. Categories are never scaled to the provider
+  headline; the screen shows the signed composition minus headline difference.
+- System prompt uses floor(bytes/3) for recorded content, otherwise
+  ceil(current baseline bytes/3). Tool definitions use ceil(JSON list bytes/3)
+  from the last recorded declarations, or from the current configuration
+  baseline when no declaration exists. The screen labels that basis. If a
+  schema is missing, is not a JSON object, or cannot be encoded, the panel
+  omits the tool definition cost and marks the estimate incomplete.
+- Messages use UTF-8 bytes/4 with fixed overheads: +10 once for a user message
+  after combining its text, +5 per assistant text or thinking block, +5 per
+  tool-result text block, +20 per tool call, and 6,000 per image only under
+  Images. Thinking includes its opaque signature. Compaction summaries keep
+  their wrapper text. Shell, custom, and branch wrappers group under Other
+  converted entries. Repairs from missing tool results count as error results;
+  image-only results stay in result counts.
+- Tool definitions and tool results split into built-in/other and MCP; only
+  names starting with `mcp__` count as MCP. Subtotals never add to composition.
+  Native auto-compaction shows reserve, threshold, and room following the
+  strict `>` boundary; it says off when disabled and omits the threshold when
+  the window is unknown. Adaptive policy stays in `/ac`.
+- These are psi estimates, not provider tokenization or exact costs. Provider
+  replay differences such as cross-model thinking conversion, cache effects,
+  and Responses incremental system/tool updates are not modeled.
+
+Navigate with Up/Down to select, Enter or Right to open, Left or Backspace to
+return to the parent (restoring its selection), PageUp/PageDown to scroll, and
+Esc, Ctrl+C, or Ctrl+D to close only the panel. Root back and leaf open do
+nothing. Breadcrumbs and hints shorten as space permits; if only one row
+fits, the panel uses it for content. Labels are sanitized and `NO_COLOR`
+removes color.
+
+Drill screens show the detail for the selected row:
+
+- System prompt: effective base and sections with tokens, checkpoint markers,
+  and the writer declaration ID in the section detail. When several legacy
+  declarations contribute to the base, each has its own numbered row. A
+  recorded projection without entry pairing marks its writer as not recorded.
+- Tool definitions: built-in/other tools and MCP servers. Each MCP server
+  shows a tool count and estimated token subtotal. Open a server to see its
+  tools. Each tool shows its own estimate and its declaration entry and
+  checkpoint provenance when recorded. Psi saves MCP server names as local
+  session metadata. Older tools without attribution appear under
+  **Server not recorded**. Reloading by itself does not change the saved
+  view. The next request that uses the new catalog can update attribution
+  without redeclaring an unchanged tool. Empty groups show their zero total
+  without opening.
+- Tool results: tool-name groups with result, error, repair, and token counts,
+  then entries. Message categories open their entries with the full entry ID,
+  type/tool, cost, and checkpoint, error, repair, or anchor flags.
+- Accounting details shows the provider usage anchor entry ID when anchored.
+  The root shows the latest compaction `TokensBefore`, summary estimate, and
+  repair count; the Compaction summary entry detail shows the full compaction
+  entry ID and checkpoint flag. Panel data carries no payload previews;
+  message bodies, arguments, schemas, thinking, signatures, images, and result
+  details stay out.
+
+`/context` is a snapshot taken when opened. It sends no provider or MCP request,
+writes no session entry, and makes no steering, cancellation, or settings change. It
+works during an active run and a running shell without cancelling them, like
+`/session` and `/hotkeys`; login, settings, and picker owners still take input
+precedence. Suspending, releasing the terminal, or exiting retires the panel. A
+snapshot failure shows a fixed local notice and consumes the command. `/context`
+is interactive only: there is no RPC or bridge breakdown, mouse input, live
+refresh, masking, or history analysis.
 
 ## Check provider usage
 

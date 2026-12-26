@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"unicode/utf16"
 
@@ -41,7 +42,17 @@ func (e Estimator) Estimate(proj *session.Projection, systemLen, toolCount int) 
 type encodedTool struct {
 	Name        string
 	Description string
-	Schema      any // json.RawMessage for recorded tools, map[string]any for baseline tools
+	Schema      any    // json.RawMessage for recorded tools, map[string]any for baseline tools
+	MCPServer   string `json:"-"` // provenance does not contribute to the estimate
+}
+
+// toolDefinitionEstimate is the shared tool-definition cost and attribution.
+type toolDefinitionEstimate struct {
+	tokens     int
+	incomplete bool
+	recorded   bool
+	items      []ContextToolCost
+	overhead   int
 }
 
 // messageParts is the additive split of messageTokens. Every field is UTF-8
@@ -107,30 +118,62 @@ func systemEstablishesRecordedTools(message *session.SystemMessage) bool {
 	return message.Sections != nil || message.ToolsAdded != nil || message.ToolsRemoved != nil
 }
 
-func estimateToolDefinitions(recorded bool, tools []session.Tool, fallback []provider.ToolDef) (tokens int, incomplete bool) {
+func estimateToolDefinitions(recorded bool, replayed session.EffectiveSystem, fallback []provider.ToolDef, writers map[string]contextOrigin, withDetails bool) toolDefinitionEstimate {
 	var definitions []encodedTool
 	if recorded {
-		definitions = make([]encodedTool, 0, len(tools))
-		for _, tool := range tools {
-			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Parameters})
+		definitions = make([]encodedTool, 0, len(replayed.Tools))
+		for _, tool := range replayed.Tools {
+			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Parameters, MCPServer: replayed.Checkpoint.MCPToolServers[tool.Name]})
 		}
 	} else if fallback != nil {
 		definitions = make([]encodedTool, 0, len(fallback))
 		for _, tool := range fallback {
-			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema})
+			definitions = append(definitions, encodedTool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema, MCPServer: tool.MCPServer})
 		}
 	}
 
-	for _, tool := range definitions {
-		if !tool.hasSchemaObject() {
-			return 0, true
+	estimate := toolDefinitionEstimate{recorded: recorded}
+	listBytes := len("[]")
+	if definitions == nil {
+		listBytes = len("null")
+	}
+	var costs []toolEncodingCost
+	if withDetails {
+		costs = make([]toolEncodingCost, 0, len(definitions))
+	}
+	for i, tool := range definitions {
+		var size int
+		if !estimate.incomplete {
+			// Marshal each tool once. Its encoded bytes, plus list delimiters,
+			// give the same size as marshaling the whole compact JSON list.
+			if tool.hasSchemaObject() {
+				if encoded, err := json.Marshal(tool); err == nil {
+					size = len(encoded)
+				}
+			}
+			if size == 0 {
+				estimate.incomplete = true
+			}
+			if i > 0 {
+				listBytes++ // comma between items
+			}
+			listBytes += size
+		}
+		if withDetails {
+			writer := writers[tool.Name]
+			costs = append(costs, toolEncodingCost{
+				item:  ContextToolCost{Name: tool.Name, MCP: isMCPToolName(tool.Name), MCPServer: tool.MCPServer, EntryID: writer.entryID, Checkpoint: writer.checkpoint},
+				bytes: size,
+			})
 		}
 	}
-	encoded, err := json.Marshal(definitions)
-	if err != nil {
-		return 0, true
+	if !estimate.incomplete {
+		estimate.tokens = (listBytes + 2) / 3
 	}
-	return (len(encoded) + 2) / 3, false
+	if withDetails {
+		estimate.items, estimate.overhead = allocateToolCosts(costs, estimate.tokens, estimate.incomplete)
+	}
+	return estimate
 }
 
 func (tool encodedTool) hasSchemaObject() bool {
@@ -147,6 +190,46 @@ func (tool encodedTool) hasSchemaObject() bool {
 	}
 }
 
+type toolEncodingCost struct {
+	item  ContextToolCost
+	bytes int
+}
+
+// allocateToolCosts distributes JSON list bytes in name order. The first
+// item owns '[', following items own their leading comma, and the last owns
+// ']'. Differences of rounded cumulative costs add up to the list cost.
+func allocateToolCosts(costs []toolEncodingCost, totalTokens int, incomplete bool) ([]ContextToolCost, int) {
+	if len(costs) == 0 {
+		return nil, totalTokens
+	}
+	sort.SliceStable(costs, func(i, j int) bool { return costs[i].item.Name < costs[j].item.Name })
+	items := make([]ContextToolCost, 0, len(costs))
+	cumulativeBytes, previousTokens := 0, 0
+	for i, cost := range costs {
+		if !incomplete {
+			cumulativeBytes += cost.bytes + 1 // opening bracket or comma
+			if i == len(costs)-1 {
+				cumulativeBytes++ // closing bracket
+			}
+			currentTokens := (cumulativeBytes + 2) / 3
+			cost.item.Tokens = currentTokens - previousTokens
+			previousTokens = currentTokens
+		}
+		items = append(items, cost.item)
+	}
+	sortContextToolCosts(items)
+	return items, 0
+}
+
+func sortContextToolCosts(items []ContextToolCost) {
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Tokens != items[j].Tokens {
+			return items[i].Tokens > items[j].Tokens
+		}
+		return items[i].Name < items[j].Name
+	})
+}
+
 // EstimatedContext includes the effective system, recorded or baseline tool
 // definitions, and the request-transformed message estimate. It is never
 // labeled as provider-reported usage.
@@ -156,8 +239,8 @@ func EstimatedContext(proj *session.Projection, cfg Config) int {
 		flat = proj.Flat
 	}
 	replayed := session.ReplaySystem(flat)
-	tools, _ := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed.Tools, cfg.Tools)
-	return promptTokens(replayed, cfg) + tools + transformedMessageTokens(flat)
+	tools := estimateToolDefinitions(projectionHasRecordedTools(proj), replayed, cfg.Tools, nil, false)
+	return promptTokens(replayed, cfg) + tools.tokens + transformedMessageTokens(flat)
 }
 
 // transformedMessageTokens estimates the request-visible messages: conversion
@@ -466,7 +549,7 @@ func PrepareCompaction(path []*session.Entry, proj *session.Projection, keepRece
 	}
 	for cut > start {
 		previous := cut - 1
-		if proj.Entries[previous].Kind == "compaction" || len(proj.Messages[previous]) > 0 {
+		if proj.Entries[previous].Kind == "compaction" || hasCompactionContext(proj.Messages[previous]) {
 			break
 		}
 		cut--
@@ -516,40 +599,43 @@ func recoveryOmissionSuffix(proj *session.Projection, cut, end int, exceededBudg
 	if !exceededBudget || cut+1 >= end {
 		return false
 	}
-	suffix := make([]int, 0, end-cut-1)
 	omittedIDs := map[string]bool{}
+	hasOmittedAssistant := false
 	for i := cut + 1; i < end; i++ {
 		entry := proj.Entries[i]
-		intrinsicallyVisible := entry.Kind != "context_edit" && len(session.EntryToContextMessages(entry)) > 0
-		omitted := intrinsicallyVisible && len(proj.Messages[i]) == 0
-		if omitted {
-			omittedIDs[entry.ID()] = true
+		if entry.Kind == "compaction" {
+			return false
 		}
-		suffix = append(suffix, i)
-	}
-	hasExternalReplacement := false
-	hasOmittedAssistant := false
-	for _, i := range suffix {
-		entry := proj.Entries[i]
-		if entry.Kind == "context_edit" && entry.ContextEdit != nil && len(entry.ContextEdit.Replacement) > 0 && string(entry.ContextEdit.Replacement) != "null" && !omittedIDs[entry.ContextEdit.TargetID] {
-			hasExternalReplacement = true
+		if entry.Kind == "context_edit" || !hasCompactionContext(session.EntryToContextMessages(entry)) {
+			continue
 		}
-		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.Assistant != nil && len(proj.Messages[i]) == 0 {
+		if hasCompactionContext(proj.Messages[i]) {
+			return false
+		}
+		omittedIDs[entry.ID()] = true
+		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.Assistant != nil {
 			hasOmittedAssistant = true
 		}
 	}
-	if hasExternalReplacement || !hasOmittedAssistant {
+	if !hasOmittedAssistant {
 		return false
 	}
-	for _, i := range suffix {
-		entry := proj.Entries[i]
-		intrinsicallyVisible := entry.Kind != "context_edit" && len(session.EntryToContextMessages(entry)) > 0
-		omitted := intrinsicallyVisible && len(proj.Messages[i]) == 0
-		if entry.Kind == "compaction" || intrinsicallyVisible && !omitted {
+	for _, entry := range proj.Entries[cut+1 : end] {
+		edit := entry.ContextEdit
+		if entry.Kind == "context_edit" && edit != nil && len(edit.Replacement) > 0 && string(edit.Replacement) != "null" && !omittedIDs[edit.TargetID] {
 			return false
 		}
 	}
 	return true
+}
+
+func hasCompactionContext(messages []session.AgentMessage) bool {
+	for _, message := range messages {
+		if !message.System.IsMCPAttributionUpdate() {
+			return true
+		}
+	}
+	return false
 }
 
 func flattenProjectionMessages(groups [][]session.AgentMessage) []session.AgentMessage {

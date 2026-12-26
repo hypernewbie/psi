@@ -243,8 +243,18 @@ type SystemMessage struct {
 	ToolsAdded   []Tool             `json:"toolsAdded,omitempty"`
 	ToolsRemoved []ToolReference    `json:"toolsRemoved,omitempty"`
 	Timestamp    int64              `json:"timestamp"`
+	// MCPToolServers records local attribution by declared tool name. An
+	// empty server clears attribution without removing the tool.
+	MCPToolServers map[string]string `json:"mcpToolServers,omitempty"`
 	// Raw preserves unknown fields.
 	Raw json.RawMessage `json:"-"`
+}
+
+// IsMCPAttributionUpdate reports whether this record changes only local
+// attribution, without adding anything to the model context.
+func (s *SystemMessage) IsMCPAttributionUpdate() bool {
+	return s != nil && len(s.MCPToolServers) > 0 && (s.Content == nil || s.Content == "") &&
+		len(s.Sections) == 0 && len(s.ToolsAdded) == 0 && len(s.ToolsRemoved) == 0
 }
 
 type UserMessage struct {
