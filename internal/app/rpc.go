@@ -49,6 +49,8 @@ type rpcCommand struct {
 	ExcludeFromContext json.RawMessage `json:"excludeFromContext"`
 	Level              string          `json:"level"`
 	CustomInstructions string          `json:"customInstructions"`
+	// On is required by set_fast_mode; nil means the client omitted it.
+	On *bool `json:"on"`
 }
 
 // rpcResponse is one stdout answer. The id echoes the command's when present;
@@ -191,6 +193,9 @@ func (s *rpcRunner) transportError() error {
 func (s *rpcRunner) runConfig() agent.Config {
 	r := s.r
 	cfg := r.cfg
+	// Fast mode can change between runs, so the live setting, not the copy
+	// configure made at startup, decides the next request's tier.
+	cfg.ServiceTier = r.currentServiceTier()
 	mcpManager := r.mcpManager()
 	var mcpToolsAtRequest []mcp.Tool
 	cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
@@ -313,6 +318,10 @@ func (s *rpcRunner) sink(ev event.Event) {
 			end["finalError"] = ev.Err.Error()
 		}
 		s.emit(end)
+	case event.ServiceTierDowngraded:
+		// The provider served a Fast request at the standard tier; the client
+		// is told, as the terminal is, instead of the reply passing as Fast.
+		s.emit(map[string]any{"type": "fast_mode_downgraded", "message": ev.Text})
 	case event.SummarizationRetryScheduled:
 		s.emit(map[string]any{
 			"type": "summarization_retry_scheduled", "attempt": ev.RetryAttempt,
@@ -475,6 +484,8 @@ func (s *rpcRunner) handle(cmd rpcCommand) *rpcResponse {
 		return &out
 	case "set_thinking_level":
 		return s.setThinking(cmd)
+	case "set_fast_mode":
+		return s.setFastMode(cmd)
 	case "compact":
 		return s.compact(cmd)
 	case "get_session_stats":
@@ -622,6 +633,7 @@ func (s *rpcRunner) getState(cmd rpcCommand) *rpcResponse {
 		"sessionId":             r.store.Header().ID,
 		"sessionName":           r.store.SessionName(),
 		"autoCompactionEnabled": r.settings.Compaction.Enabled,
+		"fastMode":              s.rpcFastMode(),
 		"messageCount":          count,
 		"pendingMessageCount":   pending,
 	}
@@ -737,6 +749,34 @@ func (s *rpcRunner) setThinking(cmd rpcCommand) *rpcResponse {
 	r.cfg.Thinking = level
 	out := rpcOK(cmd.ID, "set_thinking_level", nil)
 	return &out
+}
+
+// setFastMode turns the session's Fast mode on or off: the same setting as
+// /fast in the terminal, so the TUI shows it too when both drive one runtime.
+// It is not a session entry and needs no run boundary; it reaches the next
+// request, including a queued one. A model that takes no tier keeps the
+// setting without sending it, which the answer's applies reports.
+func (s *rpcRunner) setFastMode(cmd rpcCommand) *rpcResponse {
+	if cmd.On == nil {
+		out := rpcErr(cmd.ID, "set_fast_mode", "on must be true or false")
+		return &out
+	}
+	tier := ""
+	if *cmd.On {
+		tier = provider.ServiceTierFast
+	}
+	s.r.setServiceTier(tier)
+	out := rpcOK(cmd.ID, "set_fast_mode", map[string]any{"fastMode": s.rpcFastMode()})
+	return &out
+}
+
+// rpcFastMode is the Fast mode view that get_state and set_fast_mode report:
+// whether the session asks for the tier and whether the active model sends it.
+func (s *rpcRunner) rpcFastMode() map[string]any {
+	return map[string]any{
+		"enabled": s.r.currentServiceTier() != "",
+		"applies": provider.SupportsServiceTier(s.r.cfg.Model),
+	}
 }
 
 // compact admits one explicit compaction and answers it from a worker, so

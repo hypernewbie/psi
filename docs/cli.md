@@ -51,8 +51,8 @@ stdin; redirected stdin fails with `noninteractive input: psi needs a terminal
 (no print/RPC mode)`. `--mode rpc` runs headless, reading JSONL commands on
 stdin and writing JSONL events on stdout: `prompt`, `bash`, `abort_bash`,
 `abort`, `get_state`, `get_available_models`, `set_model`,
-`get_available_thinking_levels`, `set_thinking_level`, `compact`,
-`get_session_stats`, and `extension_ui_response`. `get_available_models` lists
+`get_available_thinking_levels`, `set_thinking_level`, `set_fast_mode`,
+`compact`, `get_session_stats`, and `extension_ui_response`. `get_available_models` lists
 only providers with a usable credential, the same rule as `/model`; an eligible
 keyless endpoint counts as usable. `get_available_thinking_levels`
 lists the live model's advertised levels; `set_thinking_level` accepts any
@@ -81,6 +81,13 @@ A response that fails with a transient error is retried like in the terminal
 UI: clients receive `auto_retry_start` before each wait and one
 `auto_retry_end` with `success`, `attempt`, and, on failure, `finalError`.
 `abort` cancels a wait and ends the retry with `Retry cancelled`.
+`set_fast_mode` turns the session's OpenAI Fast mode on or off with a required
+boolean `on`, the same setting as `/fast` (see [providers.md](providers.md));
+it is accepted during a run and reaches the next request. Its response and
+`get_state` report `fastMode` as `{enabled, applies}`: `enabled` is the
+setting, `applies` is false while the active model takes no tier, in which
+case the setting is kept but not sent. When the provider serves a Fast request
+at the standard tier, clients receive `fast_mode_downgraded` with `message`.
 `prompt` expands a `/skill:<name> [args]` message before any user event, queue,
 store, or provider side effect. An unknown, unreadable, or oversized skill
 returns an error response instead of submitting the unexpanded command.

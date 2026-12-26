@@ -244,7 +244,8 @@ without the tier fails with the provider's error. The setting lasts for the
 session, reaches the next request even while a run is active, and while the
 active model takes the tier its name reads `gpt-6.3-astra fast` in the
 footer, `/model`, and `/session`. On any other model the setting is kept but
-not sent. Pi has no Fast mode setting. Under its ramp-rate limit OpenAI serves a Fast request at the
+not sent. In `--mode rpc`, `set_fast_mode` changes the setting and
+`get_state` reports it as `fastMode`. Pi has no Fast mode setting. Under its ramp-rate limit OpenAI serves a Fast request at the
 standard tier and charges the standard rate; the response then reports
 `service_tier: default`, and psi shows a warning for that reply. psi does not
 track cost, and the Ultrafast tier is not available.
