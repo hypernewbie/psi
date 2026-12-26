@@ -88,12 +88,13 @@ func assertPinnedAction(t *testing.T, uses, action string) {
 const releaseProofTag = "v0.5.4"
 
 type releaseProofFixture struct {
-	repo   string
-	parent string
-	script string
-	logDir string
-	gitEnv []string
-	env    []string
+	repo    string
+	parent  string
+	script  string
+	logDir  string
+	fakeBin string
+	gitEnv  []string
+	env     []string
 }
 
 func newReleaseProofFixture(t *testing.T) releaseProofFixture {
@@ -107,14 +108,14 @@ func newReleaseProofFixture(t *testing.T) releaseProofFixture {
 	}
 	home, work, _, _ := IsolatedEnv(t)
 	f := releaseProofFixture{
-		repo:   filepath.Join(work, "repo"),
-		parent: filepath.Join(work, "run parent"),
-		script: script,
-		logDir: filepath.Join(work, "go-log"),
-		gitEnv: ChildEnv(home, map[string]string{"GIT_CONFIG_NOSYSTEM": "1"}),
+		repo:    filepath.Join(work, "repo"),
+		parent:  filepath.Join(work, "run parent"),
+		script:  script,
+		logDir:  filepath.Join(work, "go-log"),
+		fakeBin: filepath.Join(work, "fake-bin"),
+		gitEnv:  ChildEnv(home, map[string]string{"GIT_CONFIG_NOSYSTEM": "1"}),
 	}
-	fakeBin := filepath.Join(work, "fake-bin")
-	for _, dir := range []string{f.repo, f.parent, f.logDir, fakeBin} {
+	for _, dir := range []string{f.repo, f.parent, f.logDir, f.fakeBin} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -125,22 +126,22 @@ func newReleaseProofFixture(t *testing.T) releaseProofFixture {
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-q", "-m", "fixture")
 
 	// One log file per command avoids concurrent appends from the two workers.
-	writeReleaseProofFile(t, filepath.Join(fakeBin, "go"), `#!/bin/sh
+	writeReleaseProofFile(t, filepath.Join(f.fakeBin, "go"), `#!/bin/sh
 set -eu
+fixtures="${0%/*}"
 case "$*" in
   'env GOVERSION')
-    : > "$PROOF_GO_LOG/toolchain"
-    if [ "${PROOF_TOOLCHAIN_UNAVAILABLE:-}" = 1 ]; then
+    env > "$fixtures/../go-log/toolchain"
+    if [ -f "$fixtures/toolchain-unavailable" ]; then
       echo 'toolchain download unavailable' >&2
       exit 1
     fi
     echo 'go1.27.5'
     ;;
   'build '*)
-    target="$GOOS/$GOARCH"
-    printf '%s GOFLAGS=[%s] GOTOOLCHAIN=%s GOWORK=%s GOENV=%s CGO_ENABLED=%s GOAMD64=%s GOARM64=%s GOEXPERIMENT=[%s] GOFIPS140=[%s]\n' \
-      "$target" "$GOFLAGS" "$GOTOOLCHAIN" "$GOWORK" "$GOENV" "$CGO_ENABLED" "${GOAMD64:-}" "${GOARM64:-}" "${GOEXPERIMENT:-}" "${GOFIPS140:-}" > "$PROOF_GO_LOG/$GOOS-$GOARCH"
-    [ "$target" != "${PROOF_FAIL_TARGET:-}" ] || exit 1
+    target="$GOOS-$GOARCH"
+    env > "$fixtures/../go-log/$target"
+    [ ! -f "$fixtures/fail-$target" ] || exit 1
     while [ "$1" != -o ]; do shift; done
     printf '%s\n' "$target" > "$2"
     ;;
@@ -148,11 +149,13 @@ case "$*" in
 esac
 `, 0o700)
 	f.env = append(slices.Clone(f.gitEnv),
-		"PATH="+fakeBin+":"+os.Getenv("PATH"),
-		"PROOF_GO_LOG="+f.logDir,
+		"PATH="+f.fakeBin+":"+os.Getenv("PATH"),
+		"GOPROXY=off", "HTTPS_PROXY=http://proxy.example.invalid:8080",
+		"GOCACHE="+filepath.Join(work, "build cache"), "GOMODCACHE="+filepath.Join(work, "module cache"),
 		// None of these caller settings may change a candidate build.
 		"GOFLAGS=-tags=acceptance", "GOTOOLCHAIN=local", "GOWORK=/synthetic/go.work", "GOENV=/synthetic/goenv",
-		"GOAMD64=v4", "GOARM64=v9.5", "GOEXPERIMENT=boringcrypto", "GOFIPS140=latest",
+		"GOOS=plan9", "GOARCH=386", "CGO_ENABLED=1",
+		"GOAMD64=v4", "GOARM64=v9.5", "GOEXPERIMENT=boringcrypto", "GOFIPS140=latest", "GOTOOLDIR=/synthetic/tools",
 	)
 	return f
 }
@@ -174,11 +177,11 @@ func (f releaseProofFixture) git(t *testing.T, args ...string) {
 	}
 }
 
-func (f releaseProofFixture) assertFailure(t *testing.T, tag, run, wantErr string, extraEnv ...string) {
+func (f releaseProofFixture) assertFailure(t *testing.T, tag, run, wantErr string) {
 	t.Helper()
 	cmd := exec.Command("bash", f.script, tag, run)
 	cmd.Dir = f.repo
-	cmd.Env = append(slices.Clone(f.env), extraEnv...)
+	cmd.Env = f.env
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(out), wantErr) {
@@ -280,13 +283,14 @@ func TestReleaseProofDoesNotReuseRunDirectory(t *testing.T) {
 func TestReleaseProofStopsWhenToolchainUnavailable(t *testing.T) {
 	f := newReleaseProofFixture(t)
 	run := filepath.Join(f.parent, "run")
-	f.assertFailure(t, releaseProofTag, run, "cannot select Go toolchain", "PROOF_TOOLCHAIN_UNAVAILABLE=1")
+	writeReleaseProofFile(t, filepath.Join(f.fakeBin, "toolchain-unavailable"), "", 0o600)
+	f.assertFailure(t, releaseProofTag, run, "cannot select Go toolchain")
 	assertDirectoryEntries(t, f.logDir, "toolchain")
 	assertDirectoryEntries(t, run, "stage", "work")
 	assertDirectoryEntries(t, filepath.Join(run, "stage"))
 }
 
-func TestReleaseProofPinsBuildEnvAndStopsAfterEitherWorkerFails(t *testing.T) {
+func TestReleaseProofIsolatesGoEnvAndStopsAfterEitherWorkerFails(t *testing.T) {
 	for _, tc := range []struct {
 		failTarget string
 		peerAsset  string
@@ -297,21 +301,43 @@ func TestReleaseProofPinsBuildEnvAndStopsAfterEitherWorkerFails(t *testing.T) {
 		t.Run(tc.failTarget, func(t *testing.T) {
 			f := newReleaseProofFixture(t)
 			run := filepath.Join(f.parent, "run")
-			f.assertFailure(t, releaseProofTag, run, "build failed for "+tc.failTarget, "PROOF_FAIL_TARGET="+tc.failTarget)
+			failureMarker := "fail-" + strings.ReplaceAll(tc.failTarget, "/", "-")
+			writeReleaseProofFile(t, filepath.Join(f.fakeBin, failureMarker), "", 0o600)
+			f.assertFailure(t, releaseProofTag, run, "build failed for "+tc.failTarget)
 			assertDirectoryEntries(t, f.logDir, "linux-amd64", "linux-arm64", "toolchain")
-			for _, arch := range []string{"amd64", "arm64"} {
-				got, err := os.ReadFile(filepath.Join(f.logDir, "linux-"+arch))
-				if err != nil {
-					t.Fatal(err)
+			work := filepath.Dir(f.repo)
+			for _, call := range []string{"linux-amd64", "linux-arm64", "toolchain"} {
+				want := map[string]string{
+					"GOTOOLCHAIN": "auto", "GOWORK": "off", "GOENV": "off",
+					"GOPROXY": "off", "HTTPS_PROXY": "http://proxy.example.invalid:8080",
+					"GOCACHE": filepath.Join(work, "build cache"), "GOMODCACHE": filepath.Join(work, "module cache"),
 				}
-				want := "linux/" + arch + " GOFLAGS=[] GOTOOLCHAIN=auto GOWORK=off GOENV=off CGO_ENABLED=0 GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=[] GOFIPS140=[]\n"
-				if string(got) != want {
-					t.Fatalf("go build env = %q, want %q", got, want)
+				if arch, isBuild := strings.CutPrefix(call, "linux-"); isBuild {
+					want["GOOS"], want["GOARCH"], want["CGO_ENABLED"] = "linux", arch, "0"
 				}
+				assertProofGoEnv(t, filepath.Join(f.logDir, call), want)
 			}
 			assertDirectoryEntries(t, run, "stage", "work")
 			assertDirectoryEntries(t, filepath.Join(run, "stage"), tc.peerAsset)
 			assertDirectoryEntries(t, filepath.Join(run, "work"))
 		})
+	}
+}
+
+func assertProofGoEnv(t *testing.T, path string, want map[string]string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]string)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		name, value, ok := strings.Cut(line, "=")
+		if ok && (strings.HasPrefix(name, "GO") || name == "CGO_ENABLED" || name == "HTTPS_PROXY") {
+			got[name] = value
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("%s Go environment = %q, want %q", filepath.Base(path), got, want)
 	}
 }

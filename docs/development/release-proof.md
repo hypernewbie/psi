@@ -11,22 +11,28 @@ Run the script from the root of a clean Git checkout at the candidate commit.
 Do not leave untracked or ignored files in the checkout. Go can include them
 as source or embed inputs even though they are not part of the commit. Use a
 normal clone with a complete working tree and no `assume-unchanged` or
-`skip-worktree` paths. The script
-rejects linked Git worktrees and submodule checkouts because Go omits `vcs.*`
-metadata when `.git` is a file.
+`skip-worktree` paths. The script rejects linked Git worktrees and submodule
+checkouts because Go omits `vcs.*` metadata when `.git` is a file.
 
 The host needs Bash 3.2 or newer, Git, Go with automatic toolchain selection
-(Go 1.21 or later), awk, tar, zip, unzip, cmp, sort, diff, and sha256sum.
+(Go 1.21 or later), env, awk, tar, zip, unzip, cmp, sort, diff, and sha256sum.
 The build requires Go 1.27 or later. Cross-compilation needs no C compiler
 because the script sets `CGO_ENABLED=0`.
 
-The script pins `GOWORK=off`, `GOENV=off`, an empty `GOFLAGS`, and the
-baseline CPU levels (`GOAMD64=v1` and `GOARM64=v8.0`). It clears caller
-`GOEXPERIMENT` and `GOFIPS140` overrides. With `GOTOOLCHAIN=auto`, an older
-host Go can select or download the toolchain declared in `go.mod` before
-any target builds start. A newer host toolchain can also build the proof;
-use the declared toolchain to match the runner. Set
-`GOPROXY=https://proxy.golang.org` for a normal run. For an offline run,
+The script starts Go with a clean environment. It keeps these non-empty
+settings from the caller:
+
+- Command and directory settings: `PATH`, `HOME`, `TMPDIR`, `XDG_CACHE_HOME`,
+  `GOCACHE`, and `GOMODCACHE`.
+- Go module proxy: `GOPROXY`.
+- HTTP proxy and certificate settings: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`
+  (also their lowercase forms), `SSL_CERT_FILE`, and `SSL_CERT_DIR`.
+
+`GOWORK=off` and `GOENV=off` disable Go's workspace and saved environment
+files. The selected toolchain supplies CPU and experiment defaults. With
+`GOTOOLCHAIN=auto`, an older host Go can select or download the toolchain
+in `go.mod` before builds start. A newer host toolchain can also build the
+proof; use the declared toolchain to match the runner. For an offline run,
 make the selected toolchain and required modules available locally first,
 then set `GOPROXY=off`. A shallow clone is sufficient.
 
@@ -68,8 +74,9 @@ The license files are byte-identical to `LICENSE`, `internal/ac/LICENSE`,
 
 The script verifies every executable with `go version -m`: module path
 `github.com/hypernewbie/psi`, the selected Go toolchain, the target `GOOS`,
-`GOARCH`, and CPU level, `CGO_ENABLED=0`, `-trimpath=true`, `vcs.revision`
-equal to the checkout commit, a nonempty `vcs.time`, and `vcs.modified=false`.
+`GOARCH`, `CGO_ENABLED=0`, `-trimpath=true`, `vcs.revision` equal to the
+checkout commit, a nonempty `vcs.time`, and `vcs.modified=false`. It reports
+the binary's CPU level when Go records it.
 It checks each archive member list before extraction, compares extracted bytes
 with the inputs, and checks that only the Unix executable is executable.
 It does not execute the built binaries.
@@ -85,8 +92,8 @@ uploads. The runner installs the Go toolchain declared in `go.mod` through
 `go-version-file`. The workflow must be on the default branch before dispatch;
 select the branch that contains the approved candidate commit, with the
 candidate tag as input. The step checks that `HEAD` equals `GITHUB_SHA`, logs
-`uname -sm` and `go version`, and runs the same script with
-`$RUNNER_TEMP/proof`.
+`uname -sm`, and runs the same script with `$RUNNER_TEMP/proof`. The script
+logs the selected Go toolchain.
 
 ## Failure recovery
 

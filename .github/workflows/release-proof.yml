@@ -26,8 +26,6 @@ jobs:
       - name: release-proof
         env:
           TAG: ${{ inputs.tag }}
-          GOTOOLCHAIN: auto
-          GOWORK: off
           GOPROXY: https://proxy.golang.org
         run: |
           set -euo pipefail
@@ -37,5 +35,4 @@ jobs:
             exit 1
           fi
           uname -sm
-          go version
           bash scripts/release-proof.sh "$TAG" "$RUNNER_TEMP/proof"

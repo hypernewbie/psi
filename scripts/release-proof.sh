@@ -6,10 +6,18 @@
 set -euo pipefail
 export LC_ALL=C
 
-# Honor go.mod's toolchain and build for baseline amd64 and arm64 CPUs.
-export GOTOOLCHAIN=auto GOWORK=off GOENV=off GOFLAGS=''
-export GOAMD64=v1 GOARM64=v8.0
-unset GOEXPERIMENT GOFIPS140
+# Keep caller build settings out of Go, while allowing local caches and proxies.
+with_go_env() {
+  local name
+  local -a settings=(LC_ALL=C GOTOOLCHAIN=auto GOWORK=off GOENV=off)
+  for name in PATH HOME TMPDIR XDG_CACHE_HOME GOCACHE GOMODCACHE GOPROXY \
+    HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR; do
+    if [ -n "${!name:-}" ]; then
+      settings+=("$name=${!name}")
+    fi
+  done
+  env -i "${settings[@]}" "$@"
+}
 
 fail() {
   printf 'release-proof: %s\n' "$*" >&2
@@ -135,7 +143,8 @@ WORK="$RUN/work"
 mkdir "$WORK" || fail "cannot create work directory: $WORK"
 
 # Resolve (and, if needed, download) the toolchain before starting workers.
-GO_VERSION=$(go env GOVERSION) || fail "cannot select Go toolchain"
+GO_VERSION=$(with_go_env go env GOVERSION) || fail "cannot select Go toolchain"
+printf 'release-proof: using %s\n' "$GO_VERSION"
 
 TARGETS=(linux/amd64 linux/arm64 darwin/arm64 windows/amd64 windows/arm64)
 
@@ -148,7 +157,7 @@ build_target() {
   if [ "$os" = windows ]; then
     output="$output.exe"
   fi
-  if ! CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -o "$output" .; then
+  if ! with_go_env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -o "$output" .; then
     printf 'release-proof: build failed for %s/%s\n' "$os" "$arch" >&2
     return 1
   fi
@@ -161,19 +170,13 @@ check_metadata() {
   local metadata=$3
   local os=${target%%/*}
   local arch=${target#*/}
-  if ! go version -m "$file" > "$metadata"; then
+  if ! with_go_env go version -m "$file" > "$metadata"; then
     fail "cannot read build metadata for $target ($file)"
   fi
-  local tuning=$GOAMD64
-  if [ "$arch" = arm64 ]; then
-    tuning=$GOARM64
-  fi
-  if ! awk -v want_os="$os" -v want_arch="$arch" -v want_head="$HEAD" \
-    -v want_toolchain="$GO_VERSION" -v want_tuning="$tuning" '
+  if ! awk -v want_os="$os" -v want_arch="$arch" -v want_head="$HEAD" -v want_toolchain="$GO_VERSION" '
     BEGIN {
       expected["GOOS"] = want_os
       expected["GOARCH"] = want_arch
-      expected["GO" toupper(want_arch)] = want_tuning
       expected["CGO_ENABLED"] = "0"
       expected["-trimpath"] = "true"
       expected["vcs.revision"] = want_head
@@ -309,12 +312,13 @@ package_target() {
   check_metadata "$target" "$standalone" "$metadata"
   check_metadata "$target" "$extract/$exe" "$scratch/metadata-extracted.txt"
 
-  local commit_time members archive_name
+  local cpu_setting commit_time members archive_name
+  cpu_setting=$(awk '$1 == "build" && $2 ~ /^GO(AMD64|ARM64)=/ { print $2; exit }' "$metadata") || fail "cannot read CPU stamp for $target"
   commit_time=$(awk '$1 == "build" && $2 ~ /^vcs\.time=/ { sub(/^vcs\.time=/, "", $2); print $2 }' "$metadata") || fail "cannot read time stamp for $target"
   members=$(awk '{ printf "%s%s", sep, $0; sep = " " } END { print "" }' "$expected") || fail "cannot format member list for $target"
   archive_name=${archive##*/}
   printf 'release-proof: verified %s: %s members=%s\n' "$target" "$archive_name" "$members"
-  printf 'release-proof:   %s vcs.revision=%s vcs.time=%s vcs.modified=false\n' "$GO_VERSION" "$HEAD" "$commit_time"
+  printf 'release-proof:   %s %s vcs.revision=%s vcs.time=%s vcs.modified=false\n' "$GO_VERSION" "${cpu_setting:-cpu-level=unreported}" "$HEAD" "$commit_time"
 }
 
 index=0
