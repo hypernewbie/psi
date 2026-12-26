@@ -9,7 +9,6 @@ import (
 	"flag"
 	"io"
 	"os"
-	"os/exec"
 	"reflect"
 	"strings"
 	"sync"
@@ -19,6 +18,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/hypernewbie/psi/internal/managedproc"
 )
 
 const (
@@ -270,15 +271,20 @@ func awaitStdioEvent(t *testing.T, event <-chan struct{}, operation string) {
 func TestStdioReapsLeaderWithBlockedWrite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMCPStdioTailHelper$")
-	cmd.Env = mergeEnvironment([]string{}, map[string]string{"PSI_MCP_TAIL_HELPER": "1"})
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer devNull.Close()
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = devNull, devNull, devNull
-	proc, err := startStdioProcess(ctx, cmd)
+	spec := managedproc.Spec{
+		Path:   os.Args[0],
+		Args:   []string{"-test.run=^TestMCPStdioTailHelper$"},
+		Env:    mergeEnvironment([]string{}, map[string]string{"PSI_MCP_TAIL_HELPER": "1"}),
+		Stdin:  devNull,
+		Stdout: devNull,
+		Stderr: devNull,
+	}
+	proc, err := startStdioProcess(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}

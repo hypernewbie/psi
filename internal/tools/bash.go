@@ -2,9 +2,10 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,16 @@ type BashRunResult struct {
 	Deadline       time.Time
 }
 
+// shellLeaderExit is the platform wait outcome translated into the shell's
+// raw result fields. Text preserves Go's process-state text.
+type shellLeaderExit struct {
+	InfraErr      error
+	At            time.Time
+	Text          string
+	ExitCode      *int
+	ShellExitCode int
+}
+
 func (t *BashTool) customShell() string {
 	if t.ShellPath != "" {
 		return t.ShellPath
@@ -59,6 +70,20 @@ func (t *BashTool) resolveShell() (shellutil.Config, error) {
 // chunk resets it (child-process.ts waitForChildProcess). A quiet inherited
 // pipe releases at the deadline with the leader exit status preserved.
 const idleDrainGrace = 100 * time.Millisecond
+
+// shellTimeoutContext builds the command timeout context. Tests replace it to
+// trigger a deadline with an explicit event instead of a wall-clock wait.
+var shellTimeoutContext = context.WithTimeout
+
+// shellOutput is the parent-side capture pipe endpoint for one shell launch.
+// Its pump copies child output into the capture; Stop interrupts the pump and
+// Wait joins it. Platform adapters normalize an intentional stop.
+type shellOutput interface {
+	StartPump(dst io.Writer) error
+	Stop()
+	Done() <-chan struct{}
+	Wait() error
+}
 
 // Run executes one verbatim command with the shared shell selection and
 // returns raw accepted output. The output reader invokes onOutput serially
@@ -135,28 +160,45 @@ func runShell(
 	defer stop()
 	if timeout > 0 {
 		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(runCtx, timeout)
+		runCtx, cancel = shellTimeoutContext(runCtx, timeout)
 		defer cancel()
 	}
 	result.Deadline, _ = runCtx.Deadline()
-	if err := runCtx.Err(); err != nil {
-		result.Cancelled = true
+	startInterrupted := func() bool {
+		err := runCtx.Err()
+		if err == nil {
+			return false
+		}
+		result.Cancelled = ctx.Err() != nil || errors.Is(err, context.Canceled)
+		result.TimedOut = !result.Cancelled
+		return true
+	}
+	if startInterrupted() {
 		return result
 	}
 	shellCfg, err := resolveShell()
+	if startInterrupted() {
+		return result
+	}
 	if err != nil {
 		result.InfraErr = fmt.Errorf("%s: %w", lowerName, err)
 		return result
 	}
 	if cwd != "" {
-		if _, err := os.Stat(cwd); err != nil {
+		_, err := os.Stat(cwd)
+		if startInterrupted() {
+			return result
+		}
+		if err != nil {
 			result.InfraErr = fmt.Errorf("Working directory does not exist: %s\nCannot execute %s commands.", cwd, shellName)
 			return result
 		}
 	}
 	f, err := os.CreateTemp("", tempFilePrefix) // 0600 from creation, not after the command
 	if err != nil {
-		result.InfraErr = fmt.Errorf("%s: cannot capture output: %w", lowerName, err)
+		if !startInterrupted() {
+			result.InfraErr = fmt.Errorf("%s: cannot capture output: %w", lowerName, err)
+		}
 		return result
 	}
 	keepFile := false
@@ -172,71 +214,74 @@ func runShell(
 	if wrapCommand != nil {
 		resolvedCmd = wrapCommand(shellCfg, cmdStr)
 	}
-	// Own the stdio pipes so leader exit, pipe completion, and idle drain
-	// stay distinct (F07). Go's WaitDelay uses one fixed deadline from exit;
-	// Pi re-arms a 100ms idle timer on every chunk instead.
-	pr, pw, err := os.Pipe()
+	// Own the stdio pipe endpoint so leader exit, pipe completion, and idle
+	// drain stay distinct (F07). Go's WaitDelay uses one fixed deadline from
+	// exit; Pi re-arms a 100ms idle timer on every chunk instead.
+	output, childOutput, err := openShellOutput()
 	if err != nil {
-		result.InfraErr = fmt.Errorf("%s: cannot capture output: %w", lowerName, err)
+		if !startInterrupted() {
+			result.InfraErr = fmt.Errorf("%s: cannot capture output: %w", lowerName, err)
+		}
 		return result
 	}
-	var cmd *exec.Cmd
-	if shellCfg.CommandTransport == shellutil.TransportStdin {
-		cmd = exec.Command(shellCfg.Shell, shellCfg.Args...)
-		cmd.Stdin = strings.NewReader(resolvedCmd)
-	} else {
-		args := make([]string, len(shellCfg.Args)+1)
-		copy(args, shellCfg.Args)
-		args[len(shellCfg.Args)] = resolvedCmd
-		cmd = exec.Command(shellCfg.Shell, args...)
-	}
-	cmd.Dir = cwd
-	cmd.Env = shellCommandEnvironment(shellName, os.Environ())
-	setNewProcessGroup(cmd)
-	shellutil.HideWindow(cmd)
-	cmd.Stdout, cmd.Stderr = pw, pw
 	result.StartedAt = time.Now()
-	if err := cmd.Start(); err != nil {
-		pr.Close()
-		pw.Close()
-		result.InfraErr = fmt.Errorf("%s: %w", lowerName, err)
-		return result
-	}
-	pg := attachProcessGroup(cmd)
-	defer closeProcessGroup(pg)
-	// Parent copies only; the child ends stay open across descendants.
-	_ = pw.Close()
-	copyDone := make(chan struct{})
-	go func() {
-		defer close(copyDone)
-		defer pr.Close()
-		buf := make([]byte, 32*1024)
-		for {
-			n, rerr := pr.Read(buf)
-			if n > 0 {
-				if _, werr := capture.Write(buf[:n]); werr != nil {
-					return
-				}
-			}
-			if rerr != nil {
-				return
+	proc, err := startShellProcess(runCtx, shellCfg, resolvedCmd, cwd, shellCommandEnvironment(shellName, os.Environ()), childOutput)
+	// Parent copy only; the launcher holds the child end through its duplicate.
+	_ = childOutput.Close()
+	if err != nil {
+		output.Stop()
+		cleanupErr := output.Wait()
+		if !startInterrupted() {
+			result.InfraErr = fmt.Errorf("%s: %w", lowerName, err)
+			if cleanupErr != nil {
+				result.InfraErr = errors.Join(result.InfraErr, fmt.Errorf("%s: output capture failed: %w", lowerName, cleanupErr))
 			}
 		}
-	}()
+		return result
+	}
+	defer proc.retire()
+	if err := output.StartPump(capture); err != nil {
+		killErr := proc.kill()
+		exited := proc.wait()
+		output.Stop()
+		pumpErr := output.Wait()
+		retireErr := proc.retire()
+		result.ExitedAt = exited.At
+		result.Output = capture.tailString()
+		result.TotalBytes = capture.total
+		result.Truncated = int64(len(result.Output)) < capture.total || strings.Count(result.Output, "\n") >= DefaultMaxLines
+		result.ExitText = exited.Text
+		result.ExitCode = exited.ExitCode
+		result.ShellExitCode = exited.ShellExitCode
+		result.InfraErr = fmt.Errorf("%s: output capture failed: %w", lowerName, err)
+		if pumpErr != nil {
+			result.InfraErr = errors.Join(result.InfraErr, fmt.Errorf("%s: output capture failed: %w", lowerName, pumpErr))
+		}
+		if killErr != nil {
+			result.InfraErr = errors.Join(result.InfraErr, fmt.Errorf("%s: process termination failed: %w", lowerName, killErr))
+		}
+		if retireErr != nil {
+			result.InfraErr = errors.Join(result.InfraErr, fmt.Errorf("%s: process cleanup failed: %w", lowerName, retireErr))
+		}
+		result.ExitCode = nil
+		return result
+	}
+	copyDone := output.Done()
 	// Leader exit never implies pipe completion: descendants may still hold
 	// the inherited write ends. Wait for the leader, then drain.
-	type shellExit struct {
-		err error
-		at  time.Time
-	}
-	waitDone := make(chan shellExit, 1)
+	waitDone := make(chan shellLeaderExit, 1)
 	go func() {
-		err := cmd.Wait()
-		waitDone <- shellExit{err: err, at: time.Now()}
+		waitDone <- proc.wait()
 	}()
-	var exited shellExit
+	var exited shellLeaderExit
 	var timedOut bool
-	killGroup := func() { killProcessGroup(cmd, pg) }
+	var killErr error
+	killGroup := func() {
+		output.Stop()
+		if err := proc.kill(); err != nil && killErr == nil {
+			killErr = err
+		}
+	}
 	drain := func() {
 		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
@@ -266,6 +311,12 @@ func runShell(
 	}
 	select {
 	case exited = <-waitDone:
+		if exited.ExitCode == nil {
+			// A failed wait does not prove the leader stopped. It could
+			// keep writing forever, so do not wait for an idle pipe.
+			killGroup()
+			break
+		}
 		// Idle grace starts at exit, not at the last pre-exit chunk.
 		capture.touch()
 		drain()
@@ -278,36 +329,35 @@ func runShell(
 	if runCtx.Err() != nil {
 		killGroup()
 	}
-	// A descendant can escape the process group but retain the pipe. Close
-	// our reader before joining its goroutine so cancellation/idle never
-	// waits for an unrelated inherited writer to exit.
-	_ = pr.Close()
-	<-copyDone
+	// A descendant can escape the process group but retain the pipe. Stop
+	// and join the output pump before retiring the job so cancellation/idle
+	// never waits for an unrelated inherited writer to exit.
+	output.Stop()
+	pumpErr := output.Wait()
 	closeErr := f.Close()
-	result.ExitedAt = exited.at
+	retireErr := proc.retire()
+	result.ExitedAt = exited.At
 	result.Output = capture.tailString()
 	result.TotalBytes = capture.total
 	result.Truncated = int64(len(result.Output)) < capture.total || strings.Count(result.Output, "\n") >= DefaultMaxLines
-	if exited.err != nil {
-		result.ExitText = exited.err.Error()
-		code := exitCode(exited.err)
-		result.ExitCode = &code
-	} else if cmd.ProcessState != nil {
-		code := shellExitCode(cmd.ProcessState)
-		result.ExitCode = &code
-	}
-	if cmd.ProcessState != nil {
-		result.ShellExitCode = shellExitCode(cmd.ProcessState)
-	} else {
-		result.ShellExitCode = 1
-	}
+	result.ExitText = exited.Text
+	result.ExitCode = exited.ExitCode
+	result.ShellExitCode = exited.ShellExitCode
 	if timedOut {
 		result.TimedOut = true
 	}
 	if capturedErr := capture.err; capturedErr != nil {
 		result.InfraErr = fmt.Errorf("%s: output capture failed: %w", lowerName, capturedErr)
+	} else if pumpErr != nil {
+		result.InfraErr = fmt.Errorf("%s: output capture failed: %w", lowerName, pumpErr)
 	} else if closeErr != nil {
 		result.InfraErr = fmt.Errorf("%s: output capture failed: %w", lowerName, closeErr)
+	} else if exited.InfraErr != nil {
+		result.InfraErr = fmt.Errorf("%s: %w", lowerName, exited.InfraErr)
+	} else if killErr != nil {
+		result.InfraErr = fmt.Errorf("%s: process termination failed: %w", lowerName, killErr)
+	} else if retireErr != nil {
+		result.InfraErr = fmt.Errorf("%s: process cleanup failed: %w", lowerName, retireErr)
 	}
 	if ctx.Err() != nil {
 		result.Cancelled = true
@@ -468,10 +518,3 @@ func (c *tailCapture) Write(p []byte) (int, error) {
 }
 
 func isFinite(f float64) bool { return f < 1e308 && f > -1e308 && f == f }
-
-func exitCode(err error) int {
-	if ee, ok := err.(*exec.ExitError); ok {
-		return ee.ExitCode()
-	}
-	return 1
-}

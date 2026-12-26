@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +26,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sys/windows"
 
+	"github.com/hypernewbie/psi/internal/managedproc"
 	"github.com/hypernewbie/psi/internal/testutil"
 	"github.com/hypernewbie/psi/internal/tools"
 )
@@ -345,46 +345,21 @@ func winTreeProcessImage(handle windows.Handle) (string, error) {
 	return testutil.ProcessImage(handle)
 }
 
-type winJobProcessIDList struct {
-	NumberOfAssignedProcesses uint32
-	NumberOfProcessIdsInList  uint32
-	ProcessIDList             [3]uintptr
-}
-
-func (f *winTreeFixture) requireJobPids(stdio *stdioConnection, roles []string) {
+func (f *winTreeFixture) requireJobPids(roles []string) {
 	f.t.Helper()
-	stdio.proc.jobMu.Lock()
-	job := stdio.proc.job
-	if job == 0 {
-		stdio.proc.jobMu.Unlock()
-		f.t.Fatal("job handle is already retired")
+	job := f.QueryJob("leader")
+	if job.Flags&windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0 {
+		f.t.Fatalf("job limit flags = %#x; want kill-on-close", job.Flags)
 	}
-	var list winJobProcessIDList
-	var pinner runtime.Pinner
-	pinner.Pin(&list)
-	var returned uint32
-	err := windows.QueryInformationJobObject(
-		job,
-		windows.JobObjectBasicProcessIdList,
-		uintptr(unsafe.Pointer(&list)),
-		uint32(unsafe.Sizeof(list)),
-		&returned,
-	)
-	runtime.KeepAlive(&list)
-	pinner.Unpin()
-	stdio.proc.jobMu.Unlock()
-	if err != nil {
-		f.t.Fatalf("query job process IDs: %v", err)
+	if job.Assigned != uint32(len(roles)) || job.Listed != uint32(len(roles)) || len(job.PIDs) != len(roles) {
+		f.t.Fatalf("job process counts = assigned %d, listed %d, pids %d; want %d", job.Assigned, job.Listed, len(job.PIDs), len(roles))
 	}
-	if list.NumberOfAssignedProcesses != uint32(len(roles)) || list.NumberOfProcessIdsInList != uint32(len(roles)) {
-		f.t.Fatalf("job process counts = assigned %d, listed %d; want %d", list.NumberOfAssignedProcesses, list.NumberOfProcessIdsInList, len(roles))
-	}
-	want := make(map[uintptr]string, len(roles))
+	want := make(map[uint32]string, len(roles))
 	for _, role := range roles {
-		want[uintptr(f.PID(role))] = role
+		want[f.PID(role)] = role
 	}
-	got := make(map[uintptr]bool, len(roles))
-	for _, pid := range list.ProcessIDList[:len(roles)] {
+	got := make(map[uint32]bool, len(roles))
+	for _, pid := range job.PIDs {
 		role, ok := want[pid]
 		if !ok || got[pid] {
 			f.t.Fatalf("job process ID %d is unexpected or duplicated (role %q)", pid, role)
@@ -415,7 +390,7 @@ func TestWinMCPCloseTree(t *testing.T) {
 		f.ping(role)
 	}
 	treeRoles := []string{"leader", "child", "grandchild"}
-	f.requireJobPids(stdio, treeRoles)
+	f.requireJobPids(treeRoles)
 
 	_ = stdio.Close()
 	for _, role := range treeRoles {
@@ -481,7 +456,15 @@ func runWinLaunch(t *testing.T, managed bool, name string, args []string, dir st
 	}
 	var run winLaunchRun
 	if managed {
-		proc, err := startStdioProcess(context.Background(), cmd)
+		proc, err := startStdioProcess(context.Background(), managedproc.Spec{
+			Path:   name,
+			Args:   args,
+			Dir:    dir,
+			Env:    env,
+			Stdin:  inFile,
+			Stdout: outFile,
+			Stderr: errFile,
+		})
 		run.startErr = err
 		if err == nil {
 			run.started = true
@@ -1407,35 +1390,19 @@ func TestWinMCPReload(t *testing.T) {
 	})
 }
 
-func TestWinMCPOwnedUTF16GrowthWipesRetiredAllocation(t *testing.T) {
-	old := make([]uint16, 0, 2)
-	old = appendOwnedUTF16(old, 'a')
-	alias := old[:cap(old)]
-	// U+1F680 ROCKET requires a surrogate pair, so appending it forces growth.
-	got := appendOwnedUTF16(old, '\U0001F680')
-	want := []uint16{'a', 0xD83D, 0xDE80}
-	if !slices.Equal(got, want) {
-		t.Fatalf("grown UTF-16 = %#x; want %#x", got, want)
-	}
-	for i, unit := range alias {
-		if unit != 0 {
-			t.Fatalf("old UTF-16 unit %d survived growth: %#x", i, unit)
-		}
-	}
-}
-
 func TestWinMCPFailurePolicy(t *testing.T) {
-	event, err := windows.CreateEvent(nil, 0, 0, nil)
-	if err != nil {
-		t.Fatalf("create event handle: %v", err)
+	cases := []struct {
+		name  string
+		err   error
+		class string
+	}{
+		{"job-setup", classifyStdioStartError(managedproc.ErrJobSetup), "job-setup"},
+		{"stdio-launch", classifyStdioStartError(managedproc.ErrLaunch), "stdio-launch"},
 	}
-	defer windows.CloseHandle(event)
-	err = configureStdioJob(event)
-	if err == nil {
-		t.Fatal("configureStdioJob accepted an event handle as a job")
-	}
-	if got := ErrorClass(err); got != "job-setup" {
-		t.Fatalf("configureStdioJob error class = %q, want job-setup", got)
+	for _, tc := range cases {
+		if got := ErrorClass(tc.err); got != tc.class {
+			t.Fatalf("%s error class = %q, want %s", tc.name, got, tc.class)
+		}
 	}
 	sleeps := 0
 	manager := NewManager(Options{sleep: func(context.Context, time.Duration) bool {
@@ -1446,9 +1413,9 @@ func TestWinMCPFailurePolicy(t *testing.T) {
 		manager.Stop()
 		manager.Wait()
 	})
-	for _, failure := range []error{err, stdioLaunchErr()} {
-		if manager.waitDiscoveryRetry(context.Background(), nil, 0, failure) {
-			t.Fatalf("waitDiscoveryRetry retried %s", ErrorClass(failure))
+	for _, tc := range cases {
+		if manager.waitDiscoveryRetry(context.Background(), nil, 0, tc.err) {
+			t.Fatalf("waitDiscoveryRetry retried %s", tc.class)
 		}
 	}
 	if sleeps != 0 {

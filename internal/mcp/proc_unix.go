@@ -5,63 +5,47 @@ package mcp
 import (
 	"context"
 	"os"
-	"os/exec"
-	"syscall"
+
+	"github.com/hypernewbie/psi/internal/managedproc"
 )
 
 func openStdioPipe() (*os.File, *os.File, error) { return os.Pipe() }
 
 type stdioProcess struct {
-	cmd *exec.Cmd
+	proc *managedproc.Process
 }
 
-func startStdioProcess(ctx context.Context, cmd *exec.Cmd) (*stdioProcess, error) {
-	prepareCommand(cmd)
-	if err := cmd.Start(); err != nil {
+func startStdioProcess(ctx context.Context, spec managedproc.Spec) (*stdioProcess, error) {
+	proc, err := managedproc.Start(ctx, spec)
+	if err != nil {
 		return nil, err
 	}
-	return &stdioProcess{cmd: cmd}, nil
+	return &stdioProcess{proc: proc}, nil
+}
+
+func (p *stdioProcess) pid() int {
+	if p == nil || p.proc == nil {
+		return 0
+	}
+	return p.proc.Pid()
 }
 
 func (p *stdioProcess) signal(force bool) {
-	if p == nil {
+	if p == nil || p.proc == nil {
 		return
 	}
-	signalCommand(p.cmd, force)
+	_ = p.proc.Signal(force)
 }
 
 func (p *stdioProcess) wait() error {
-	if p == nil || p.cmd == nil {
+	if p == nil || p.proc == nil {
 		return nil
 	}
-	err := p.cmd.Wait()
+	exit := p.proc.Wait()
 	// Stop remaining owned descendants before publishing exit, even if the
 	// launcher exits first.
-	terminateCommand(p.cmd)
-	return err
+	_ = p.proc.Signal(true)
+	return exit.Err
 }
 
 func (p *stdioProcess) closeErr() error { return nil }
-
-// prepareCommand starts the child in its own process group so cleanup can
-// signal the owned group and not the psi process.
-func prepareCommand(cmd *exec.Cmd) {
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.Setpgid = true
-}
-
-func signalCommand(cmd *exec.Cmd, force bool) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	sig := syscall.SIGTERM
-	if force {
-		sig = syscall.SIGKILL
-	}
-	// The negative PID targets the owned process group.
-	_ = syscall.Kill(-cmd.Process.Pid, sig)
-}
-
-func terminateCommand(cmd *exec.Cmd) { signalCommand(cmd, true) }

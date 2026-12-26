@@ -210,10 +210,21 @@ grant later.
   Each command has a 10-second deadline, a 64 KiB stdout limit, and a bounded
   64 KiB retained stderr tail. Trailing CR and LF characters are removed.
   If cancellation occurs before the command starts, the resolver does not run it.
-  After shell exit or cancellation, the resolver waits up to one second to
-  drain the output pipes. If the pipes stay open, resolution fails. On Unix,
-  cancellation stops the shell's process group. On Windows, it stops only
-  the shell. Descendants outside the group can outlive cancellation.
+  After the shell exits or the call is cancelled, a one-second drain window
+  starts and is not reset. Cancellation during that window stops the managed
+  process group or job immediately. If the output pipes stay open after the
+  window, resolution fails with the fixed diagnostic
+  `interpolation command output pipes stayed open`. On Unix, cancellation
+  stops the shell's process group. On Windows, each interpolation launch owns
+  a kill-on-close Job Object created with the process; normal completion,
+  cancellation, drain expiry, and psi exiting stop the remaining job members.
+  An enclosing job must accept nested jobs; if launch preparation or job setup
+  fails, resolution fails with the fixed diagnostic
+  `cannot start interpolation command` rather than starting unmanaged.
+  Processes outside the job, including Linux-side WSL processes, are not
+  covered. On Windows, the 10-second deadline does not interrupt executable
+  lookup or process creation; cancellation is checked before and after
+  creation, and a late start is closed without use.
 
 The loader rejects invalid HTTP header names and values. The resolver also
 rejects header values that are invalid after interpolation.
@@ -718,6 +729,15 @@ are not transient setup retries. psi does not fall back to a leader-only
 launch, does not scan for process IDs, does not use breakaway or suspended
 creation, and does not use a shell. Other servers and chat remain usable.
 
+Configuration interpolation `!command` uses the same managed launch helper. On
+Windows, each interpolation command gets its own kill-on-close Job Object at
+process creation; normal completion, cancellation, drain expiry, and psi
+exiting stop the remaining job members, and a launch or job setup failure
+returns the fixed `cannot start interpolation command` diagnostic. On Unix,
+interpolation keeps its own process group and Go's one-second `WaitDelay` pipe
+drain; cancellation sends SIGKILL to the group. The deadline, output bounds, and
+drain timing are described under [Interpolate secrets](#interpolate-secrets).
+
 ## Known deviations from Pi
 
 - `codemode` tools are declared directly instead of becoming a script tool.
@@ -753,7 +773,12 @@ control helper. The default Windows suite covers `TestWinMCPCloseTree`,
 `^(TestWinMCP|TestStdio|TestManagerStdioEndToEnd|TestManagerStderrFloodDoesNotContaminateStdout|TestCallCancellationDoesNotWaitForUncooperativeServer)`.
 These checks require job membership, tree exit on close, cancellation, reload,
 launcher exit, and last-handle close, launch parity, unrelated-handle
-exclusion, and non-retry of job-setup and stdio-launch failures. The real
+exclusion, and non-retry of job-setup and stdio-launch failures.
+Configuration interpolation and managed shell launches use the same ownership
+boundary: `TestWinManagedInterpolation` exercises separate stderr, output
+limits, inherited output with a successful or failing leader, cancellation
+during drain, and live-tree cancellation; `TestWinManagedShellLifecycle`
+exercises normal completion and RPC abort over the actual application. The real
 launch-rejection check is the acceptance-tagged `TestWinMCPJobRejection` in
 `internal/app/mcp_job_acceptance_windows_test.go`. It runs on a Windows host
 that accepts a test-owned nested job with `-tags acceptance` and selector
