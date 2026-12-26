@@ -29,6 +29,7 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 	command := args[0]
 	arguments := args[1:]
 	var options checkOptions
+	var verifyOnly bool
 
 	switch command {
 	case "check":
@@ -44,7 +45,13 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 			printCheckUsage(stdout)
 			return 0
 		}
-	case "build", "install", "gen":
+	case "gen":
+		verifyOnly = len(arguments) == 1 && arguments[0] == "--verify"
+		if len(arguments) != 0 && !verifyOnly {
+			fmt.Fprintln(stderr, "Usage: go tool dev gen [--verify]")
+			return 2
+		}
+	case "build", "install":
 		if len(arguments) != 0 {
 			fmt.Fprintf(stderr, "dev: %s accepts no arguments\n", command)
 			printUsage(stderr)
@@ -82,7 +89,7 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 	case "build":
 		return runChild(runner, "go", []string{"build", "."}, stdout, stderr, "go build .")
 	case "gen":
-		return runGenTarget(root, bridgeProtobufTarget, stdout, stderr, runner)
+		return runGenTarget(root, bridgeProtobufTarget, verifyOnly, stdout, stderr, runner)
 	case "run":
 		goArguments := append([]string{"run", "."}, arguments...)
 		return runChild(runner, "go", goArguments, stdout, stderr, "go run .")
@@ -130,12 +137,13 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  install                Install psi from this checkout; respects GOBIN.")
 	fmt.Fprintln(writer, "  bake <new-directory>   Generate catalog files in a new directory (network required).")
 	fmt.Fprintln(writer, "  check [flags]          Run the repository checks.")
-	fmt.Fprintln(writer, "  gen                    Regenerate the committed protobuf bindings.")
+	fmt.Fprintln(writer, "  gen                    Regenerate the protobuf bindings and stamp.")
+	fmt.Fprintln(writer, "  gen --verify           Compare regenerated bindings and stamp without replacing files.")
 	fmt.Fprintln(writer, "")
 	fmt.Fprintln(writer, "Run all commands from the psi checkout root. Go uses its normal download settings.")
 	fmt.Fprintln(writer, "build, run, and install regenerate stale protobuf bindings first.")
 	fmt.Fprintln(writer, "Run go tool dev check --help for checker flags.")
-	fmt.Fprintln(writer, "Regenerating bindings requires protoc, protoc-gen-go, and protoc-gen-go-grpc on PATH.")
+	fmt.Fprintln(writer, "Both gen modes require protoc, protoc-gen-go, and protoc-gen-go-grpc on PATH. See docs/bridge.md for versions.")
 }
 
 func printCheckUsage(writer io.Writer) {

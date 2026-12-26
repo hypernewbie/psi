@@ -40,6 +40,21 @@ jobs:
           Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\usr\bin'
           Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
           where.exe bash
+      - name: Reproduce bridge bindings
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          tools=$(mktemp -d "$RUNNER_TEMP/psi-protobuf.XXXXXXXX")
+          # Keep these versions in sync with docs/bridge.md.
+          curl -fsSL -o "$tools/protoc.zip" \
+            https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip
+          echo "121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278  $tools/protoc.zip" | sha256sum --check
+          unzip -q "$tools/protoc.zip" bin/protoc -d "$tools"
+          GOBIN="$tools/bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          GOBIN="$tools/bin" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          PATH="$tools/bin:$PATH" go tool dev gen --verify
+          git diff --exit-code HEAD -- internal/pibridge/pb internal/pibridge/proto
       - name: check
         if: runner.os == 'Linux'
         run: go tool dev check

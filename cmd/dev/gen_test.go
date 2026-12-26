@@ -42,6 +42,64 @@ func TestGenRecreatesMissingBindingsDirectory(t *testing.T) {
 	}
 }
 
+func TestGenVerifyComparesCompilerOutputWithoutPublishing(t *testing.T) {
+	target := bridgeProtobufTarget
+	for _, changed := range []string{"", target.bindings[0], target.bindings[1], target.stamp} {
+		name := "matches"
+		if changed != "" {
+			name = "changed " + filepath.Base(changed)
+		}
+		t.Run(name, func(t *testing.T) {
+			root := enterFakeCheckout(t)
+			if changed == target.stamp {
+				writeCheckoutFile(t, root, changed, "stale stamp\n")
+			} else if changed != "" {
+				// Recompute the stamp so only real generation can detect the edit.
+				writeCheckoutFile(t, root, changed, "package pibridgepb\n// manual edit\n")
+				stamp, err := target.checkoutStamp(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeCheckoutFile(t, root, target.stamp, stamp)
+				if verifyBindings(root, target, io.Discard) != 0 {
+					t.Fatal("fixture must pass the stamp check")
+				}
+			}
+
+			before := map[string]string{target.stamp: readCheckoutFile(t, root, target.stamp)}
+			for _, path := range target.bindings {
+				before[path] = readCheckoutFile(t, root, path)
+			}
+			called := false
+			runner := func(executable string, args []string, _ io.Writer) error {
+				called = true
+				output := protocOutput(t, executable, args)
+				for _, path := range target.bindings {
+					writeCheckoutFile(t, output, filepath.Base(path), "package pibridgepb\n")
+				}
+				return nil
+			}
+			var stderr bytes.Buffer
+			code := run([]string{"gen", "--verify"}, io.Discard, &stderr, runner)
+			if !called {
+				t.Fatal("verification skipped protoc")
+			}
+			if changed == "" {
+				if code != 0 {
+					t.Fatalf("verification failed: %s", stderr.String())
+				}
+			} else if code != 1 || !strings.Contains(stderr.String(), changed) || !strings.Contains(stderr.String(), "go tool dev gen") {
+				t.Fatalf("exit = %d, stderr %q; want failure naming %s and the repair command", code, stderr.String(), changed)
+			}
+			for path, contents := range before {
+				if readCheckoutFile(t, root, path) != contents {
+					t.Errorf("verification changed %s", path)
+				}
+			}
+		})
+	}
+}
+
 func TestGenPreservesBindingsAndStampWhenGenerationCannotFinish(t *testing.T) {
 	for _, test := range []struct {
 		name      string

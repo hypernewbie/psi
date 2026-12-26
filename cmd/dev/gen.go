@@ -73,7 +73,7 @@ func (target protobufTarget) stale(root string) (bool, error) {
 	return string(recorded) != current, nil
 }
 
-func runGenTarget(root string, target protobufTarget, stdout, stderr io.Writer, runner commandRunner) int {
+func runGenTarget(root string, target protobufTarget, verifyOnly bool, stdout, stderr io.Writer, runner commandRunner) int {
 	contractPath := filepath.Join(root, target.contract)
 	contract, err := os.ReadFile(contractPath)
 	if err != nil {
@@ -112,14 +112,14 @@ func runGenTarget(root string, target protobufTarget, stdout, stderr io.Writer, 
 		}
 		return commandExitCode(err)
 	}
-	if err := target.publish(root, stage, contract); err != nil {
-		fmt.Fprintf(stderr, "dev: publish protobuf bindings: %v\n", err)
+	if err := target.finishGeneration(root, stage, contract, verifyOnly); err != nil {
+		fmt.Fprintf(stderr, "dev: protobuf generation: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func (target protobufTarget) publish(root, stage string, contract []byte) error {
+func (target protobufTarget) finishGeneration(root, stage string, contract []byte, verifyOnly bool) error {
 	for _, name := range target.bindings {
 		path := filepath.Join(stage, filepath.Base(name))
 		info, err := os.Lstat(path)
@@ -150,6 +150,16 @@ func (target protobufTarget) publish(root, stage string, contract []byte) error 
 	if !bytes.Equal(current, contract) {
 		return fmt.Errorf("%s changed during generation; rerun go tool dev gen", target.contract)
 	}
+	if verifyOnly {
+		// A hand-edited binding can have a matching stamp. Compare the
+		// actual compiler output before accepting the stamp.
+		for _, name := range target.bindings {
+			if err := compareStagedFile(root, stage, name); err != nil {
+				return err
+			}
+		}
+		return compareStagedFile(root, stage, target.stamp)
+	}
 	if err := os.MkdirAll(filepath.Join(root, target.output), 0o755); err != nil {
 		return err
 	}
@@ -163,6 +173,21 @@ func (target protobufTarget) publish(root, stage string, contract []byte) error 
 	return os.Rename(stagedStamp, filepath.Join(root, target.stamp))
 }
 
+func compareStagedFile(root, stage, name string) error {
+	generated, err := os.ReadFile(filepath.Join(stage, filepath.Base(name)))
+	if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(filepath.Join(root, name))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err != nil || !bytes.Equal(current, generated) {
+		return fmt.Errorf("%s is missing or differs from generated output; run go tool dev gen", name)
+	}
+	return nil
+}
+
 func refreshBindings(root string, target protobufTarget, stdout, stderr io.Writer, runner commandRunner) int {
 	stale, err := target.stale(root)
 	if err != nil {
@@ -174,7 +199,7 @@ func refreshBindings(root string, target protobufTarget, stdout, stderr io.Write
 	}
 
 	fmt.Fprintf(stdout, "%s or its bindings do not match %s; regenerating the bindings first.\n", target.contract, target.stamp)
-	return runGenTarget(root, target, stdout, stderr, runner)
+	return runGenTarget(root, target, false, stdout, stderr, runner)
 }
 
 func verifyBindings(root string, target protobufTarget, stderr io.Writer) int {

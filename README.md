@@ -46,7 +46,7 @@ go tool dev run [args...]
 go tool dev install
 go tool dev bake <new-output-directory>
 go tool dev check
-go tool dev gen
+go tool dev gen [--verify]
 ```
 
 `build` creates the native `psi` or `psi.exe` binary in the checkout. `install`
@@ -74,8 +74,11 @@ macOS and Windows use `--skip-race`.
 `internal/pibridge/proto/bridge.proto` and records their digests in
 `internal/pibridge/proto/bridge.stamp`. `build`, `run`, and `install` regenerate
 first if the stamp is missing or does not match the checkout. They stop if
-regeneration fails. Matching files need no protobuf toolchain. To regenerate,
-see [Bridge contract](docs/bridge.md#contract) for the tool versions.
+regeneration fails. Matching files need no protobuf toolchain for these commands.
+
+`gen --verify` always runs the generator. It fails if either binding or the stamp
+is missing or differs from the generated output. It does not replace files.
+Linux CI runs this check with the [pinned tool versions](docs/bridge.md#contract).
 
 ## Run
 

@@ -223,3 +223,13 @@ and does not download tools. It stages the standalone schema and requires two
 nonempty, regular output files before replacing the bindings. If a replacement
 fails, run `go tool dev gen` again after resolving the file error. The stamp is
 replaced last.
+
+Run `go tool dev gen --verify` to check that the compiler reproduces the
+bindings. Unlike the stamp check, this command runs the generator even when
+the stamp matches. It needs write access to `internal/pibridge` for temporary
+files but never replaces the bindings or stamp. A tool error, a missing file,
+or a byte difference in either binding or the stamp causes a nonzero exit.
+
+Linux CI downloads the compiler, checks the archive's SHA-256 digest and
+installs both plugins at the versions listed above. It runs `gen --verify`
+and checks for tracked changes in the binding and contract directories.

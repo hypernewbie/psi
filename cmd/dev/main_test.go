@@ -33,7 +33,9 @@ func TestRunHelpDoesNotRequireCheckoutOrStartChild(t *testing.T) {
 func TestRunRejectsInvalidArgumentsBeforeStartingChild(t *testing.T) {
 	for _, arguments := range [][]string{
 		{}, {"unknown"}, {"check", "--unknown"}, {"check", "unexpected"}, {"--help", "extra"},
-		{"build", "extra"}, {"install", "extra"}, {"gen", "extra"}, {"bake"}, {"bake", "one", "two"}, {"bake", ""},
+		{"build", "extra"}, {"install", "extra"}, {"gen", "extra"}, {"gen", "--verify", "extra"},
+		{"gen", "--verify", "--verify"}, {"gen", "--verify=true"}, {"gen", "--", "--verify"},
+		{"bake"}, {"bake", "one", "two"}, {"bake", ""},
 	} {
 		t.Run(strings.Join(arguments, "_"), func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
