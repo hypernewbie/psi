@@ -754,7 +754,17 @@ func serverNeedsInterpolation(server Server) bool {
 			return true
 		}
 	}
-	return false
+	return server.OAuth != nil && variablePattern.MatchString(server.OAuth.ClientSecret)
+}
+
+func resolvedValuesEqual(a, b Server) bool {
+	if !maps.Equal(a.Env, b.Env) || !maps.Equal(a.Headers, b.Headers) {
+		return false
+	}
+	if a.OAuth == nil || b.OAuth == nil {
+		return a.OAuth == nil && b.OAuth == nil
+	}
+	return a.OAuth.ClientSecret == b.OAuth.ClientSecret
 }
 
 // applyPolicyLossLocked withdraws connections that the current policy can no
@@ -849,7 +859,7 @@ func (m *Manager) acceptConfigLockedMode(cfg *Config, input Input, resolutions m
 				newServers[server.Name] = old
 				continue
 			}
-			if !old.resolvedValid || !maps.Equal(old.resolved.Env, resolution.resolved.Env) || !maps.Equal(old.resolved.Headers, resolution.resolved.Headers) {
+			if !old.resolvedValid || !resolvedValuesEqual(old.resolved, resolution.resolved) {
 				m.withdrawLocked(old, "")
 				old.cfg = server
 				old.catalog = nil
@@ -913,7 +923,7 @@ func serverUsesCommand(server Server) bool {
 			return true
 		}
 	}
-	return false
+	return server.OAuth != nil && isCommand(server.OAuth.ClientSecret)
 }
 
 func recomputeExposure(catalog []Tool, server Server) []Tool {
@@ -932,7 +942,7 @@ func recomputeExposure(catalog []Tool, server Server) []Tool {
 // Keep connection-defining fields separate: env and headers are not interchangeable.
 func sameConnectionConfig(a, b Server) bool {
 	return a.Transport == b.Transport && a.Command == b.Command && slices.Equal(a.Args, b.Args) &&
-		a.Cwd == b.Cwd && a.URL == b.URL && (a.OAuth == nil) == (b.OAuth == nil) && maps.Equal(a.Env, b.Env) && maps.Equal(a.Headers, b.Headers) &&
+		a.Cwd == b.Cwd && a.URL == b.URL && sameOAuthConfig(a.OAuth, b.OAuth) && maps.Equal(a.Env, b.Env) && maps.Equal(a.Headers, b.Headers) &&
 		a.Source == b.Source && a.ProjectCommand == b.ProjectCommand
 }
 
@@ -1331,6 +1341,15 @@ func (m *Manager) setupFailed(state *serverState, epoch uint64, err error) {
 	}
 	state.errDetail = safeMCPConfigDetail(err)
 	m.publishLocked()
+}
+
+func sameOAuthConfig(a, b *OAuthConfig) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.ClientID == b.ClientID && a.ClientSecret == b.ClientSecret && a.Issuer == b.Issuer &&
+		slices.Equal(a.Scopes, b.Scopes) && (a.Scopes == nil) == (b.Scopes == nil) &&
+		a.RedirectHost == b.RedirectHost && a.RedirectPort == b.RedirectPort
 }
 
 // Allocate epochs across the manager so a removed server's routes stay stale

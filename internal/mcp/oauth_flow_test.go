@@ -34,6 +34,11 @@ func TestOAuthConfigIsUserHTTPOnly(t *testing.T) {
 		{"null", `"url":"http://127.0.0.1:1234/mcp","oauth":null`, false},
 		{"unknown key", `"url":"http://127.0.0.1:1234/mcp","oauth":{"unknown":true}`, false},
 		{"stdio", `"command":"fixture","oauth":{}`, false},
+		{"secret without ID", `"url":"https://example.test/mcp","oauth":{"clientSecret":"fixture"}`, false},
+		{"issuer with query", `"url":"https://example.test/mcp","oauth":{"issuer":"https://example.test?tenant=x"}`, false},
+		{"non-loopback redirect", `"url":"https://example.test/mcp","oauth":{"redirectHost":"0.0.0.0"}`, false},
+		{"port overflow", `"url":"https://example.test/mcp","oauth":{"redirectPort":65536}`, false},
+		{"combined scopes", `"url":"https://example.test/mcp","oauth":{"scopes":["read write"]}`, false},
 		{"authorization header", `"url":"http://127.0.0.1:1234/mcp","oauth":{},"headers":{"aUtHoRiZaTiOn":"Bearer fixture"}`, false},
 	}
 	for _, tc := range cases {
@@ -52,6 +57,38 @@ func TestOAuthConfigIsUserHTTPOnly(t *testing.T) {
 				t.Fatal("invalid OAuth entry was not rejected with a warning")
 			}
 		})
+	}
+}
+
+func TestOAuthResolvedSecretValidation(t *testing.T) {
+	server := Server{Source: "user", OAuth: &OAuthConfig{ClientID: "fixture", ClientSecret: "${PSI_TEST_CLIENT_SECRET}"}}
+	for _, value := range []string{"", "fixture\nsecret", strings.Repeat("x", 8193)} {
+		t.Setenv("PSI_TEST_CLIENT_SECRET", value)
+		if _, err := Resolve(t.Context(), server, false); ErrorClass(err) != "config" || (value != "" && strings.Contains(err.Error(), value)) {
+			t.Fatalf("invalid resolved secret of length %d was accepted or exposed", len(value))
+		}
+	}
+}
+
+func TestOAuthReloadRunsClientSecretCommandOnce(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "runs")
+	t.Setenv("PSI_TEST_MCP_MARKER", filepath.ToSlash(marker))
+	// An empty result makes setup fail before any network access. Reload must
+	// run the command during setup only, not again during comparison.
+	user := writeTestFile(t, dir, "mcp.json", `{"mcpServers":{"demo":{"url":"https://example.invalid/mcp","oauth":{
+		"clientId":"fixture", "clientSecret":"!printf x >> \"$PSI_TEST_MCP_MARKER\""
+	}}}}`)
+	input := Input{UserPath: user, Cwd: dir, ReadAvailable: true}
+	manager := NewManager(Options{Input: input})
+	defer manager.Stop()
+	for _, want := range []string{"x", "xx"} {
+		manager.Reload(input)
+		manager.applyReload(<-manager.reloads)
+		manager.Wait()
+		if got, err := os.ReadFile(marker); err != nil || string(got) != want {
+			t.Fatalf("client secret command runs = %q, want %q (error: %v)", got, want, err)
+		}
 	}
 }
 
@@ -418,7 +455,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 		t.Fatalf("startup without consent made %d OAuth requests", got)
 	}
 
-	interaction := func(ctx context.Context, authorizationURL string, callback <-chan OAuthResult) (*OAuthResult, error) {
+	interaction := func(ctx context.Context, authorizationURL string, callback <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, authorizationURL, nil)
 		if err != nil {
 			return nil, err
@@ -617,7 +654,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	loginCtx, cancelLogin := context.WithCancel(t.Context())
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- fresh.Login(loginCtx, "demo", func(ctx context.Context, _ string, _ <-chan OAuthResult) (*OAuthResult, error) {
+		firstDone <- fresh.Login(loginCtx, "demo", func(ctx context.Context, _ string, _ <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
 			close(entered)
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -674,7 +711,7 @@ func TestOAuthDCRFlow(t *testing.T) {
 	loginCtx, cancelLogin = context.WithCancel(t.Context())
 	firstDone = make(chan error, 1)
 	go func() {
-		firstDone <- fresh.Login(loginCtx, "demo", func(ctx context.Context, _ string, _ <-chan OAuthResult) (*OAuthResult, error) {
+		firstDone <- fresh.Login(loginCtx, "demo", func(ctx context.Context, _ string, _ <-chan OAuthResult, _ func([]byte) (*OAuthResult, error)) (*OAuthResult, error) {
 			close(entered)
 			<-ctx.Done()
 			return nil, ctx.Err()
