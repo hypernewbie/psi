@@ -20,14 +20,21 @@ func runCheck(root string, options checkOptions, stdout, stderr io.Writer, runne
 		return code
 	}
 
-	fmt.Fprintln(stdout, "Checking gofmt...")
 	rootFiles, err := rootGoFiles(root)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev: enumerate root Go files failed: %v\n", err)
 		return 1
 	}
+
+	fmt.Fprintln(stdout, "Checking protobuf bindings...")
+	if code := verifyBindings(root, bridgeProtobufTarget, stderr); code != 0 {
+		return code
+	}
+
+	fmt.Fprintln(stdout, "Checking gofmt...")
 	formatArguments := append([]string{"-l"}, rootFiles...)
 	formatArguments = append(formatArguments, "cmd", "internal", "docs")
+
 	var formatOutput bytes.Buffer
 	formatErr := runner("gofmt", formatArguments, &formatOutput)
 	if formatOutput.Len() > 0 {

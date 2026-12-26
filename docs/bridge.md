@@ -210,4 +210,30 @@ the variables to opt out of the native bridge.
 The wire contract, bounds, and status mappings live in Phi at
 `bonus/pi-phi/PROTOCOL.md`, pinned at revision `617fe132b6749b23e832b94cf06953f6d6667c5c`. The bindings under
 `internal/pibridge/pb` are generated from `internal/pibridge/proto/bridge.proto`
-and must be regenerated from that same Phi revision.
+and must be regenerated from that same Phi revision. Run `go tool dev gen` after
+copying the contract, and commit the regenerated bindings with the stamp in
+`internal/pibridge/proto/bridge.stamp`. The `build`, `run`, and `install`
+commands regenerate them first when the contract or a binding no longer matches
+that stamp. `go tool dev check` compares the stamp without running `protoc` or
+changing the bindings.
+
+To reproduce the committed bindings, put `protoc` 36.2, `protoc-gen-go`
+v1.36.12, and `protoc-gen-go-grpc` v1.6.2 on `PATH`. The generator runs locally
+and does not download tools. It stages the standalone schema and requires two
+nonempty, regular output files. The bindings and stamp in the checkout must
+be regular files or missing. The generator checks all three destinations before
+replacing any file. It replaces the stamp last. The replacements are not one
+atomic operation. If a replacement fails, correct the file error and run
+`go tool dev gen` again.
+
+Run `go tool dev gen --verify` to check that the compiler reproduces the
+bindings. Unlike the stamp check, this command runs the generator even when
+the stamp matches. It needs write access to `internal/pibridge` for temporary
+files but never replaces the bindings or stamp. A tool error, a missing file,
+or a byte difference in either binding or the stamp causes a nonzero exit.
+
+Linux CI downloads the compiler, checks the archive's SHA-256 digest and
+installs both plugins at the versions listed above. It can retry the compiler
+download up to three times. A digest mismatch stops the step immediately.
+CI runs `gen --verify` and checks for tracked changes in the binding and
+contract directories.

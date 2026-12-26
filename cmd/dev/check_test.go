@@ -248,6 +248,9 @@ func TestRunCheckNoJSOnlyRunsOnlyGit(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := makeCheckRoot(t, "main.go")
+			if err := os.Remove(filepath.Join(root, bridgeProtobufTarget.stamp)); err != nil {
+				t.Fatal(err)
+			}
 			var calls []recordedCommand
 			var stdout, stderr bytes.Buffer
 			runner := func(executable string, arguments []string, output io.Writer) error {
@@ -352,5 +355,33 @@ func makeCheckRoot(t *testing.T, rootGoFiles ...string) string {
 			t.Fatal(err)
 		}
 	}
+	writeBridgeFixture(t, root)
 	return root
+}
+
+func TestRunCheckFailsWhenBindingsDoNotMatchTheStamp(t *testing.T) {
+	root := makeCheckRoot(t, "main.go")
+	// Change a generated binding without changing its size.
+	binding := bridgeProtobufTarget.bindings[0]
+	writeCheckoutFile(t, root, binding, "package pibridgepx\n")
+
+	var stdout, stderr bytes.Buffer
+	var calls []recordedCommand
+	runner := func(executable string, arguments []string, _ io.Writer) error {
+		calls = append(calls, recordedCommand{executable: executable, arguments: append([]string(nil), arguments...)})
+		return nil
+	}
+	if code := runCheck(root, checkOptions{}, &stdout, &stderr, runner); code != 1 {
+		t.Fatalf("runCheck exit = %d, want 1; stderr %q", code, stderr.String())
+	}
+	// The gate stops before formatting or compiling drifted bindings.
+	if len(calls) != 1 || calls[0].executable != "git" {
+		t.Fatalf("commands = %#v, want only the Git file gate", calls)
+	}
+	if !strings.Contains(stderr.String(), "go tool dev gen") {
+		t.Fatalf("failure diagnostic %q does not name the fix", stderr.String())
+	}
+	if got := readCheckoutFile(t, root, binding); got != "package pibridgepx\n" {
+		t.Fatalf("check modified %s: %q", binding, got)
+	}
 }
