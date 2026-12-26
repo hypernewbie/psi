@@ -19,17 +19,7 @@ func TestGenRecreatesMissingBindingsDirectory(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	runner := func(executable string, args []string, _ io.Writer) error {
-		output := protocOutput(t, executable, args)
-		for _, path := range bridgeProtobufTarget.bindings {
-			// Like protoc, the fake requires the output directory to exist.
-			if err := os.WriteFile(filepath.Join(output, filepath.Base(path)), []byte(generatedFixtureBinding(path)), 0o644); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 0 {
+	if code := run([]string{"gen"}, io.Discard, &stderr, fixtureProtoc(t)); code != 0 {
 		t.Fatalf("gen exit = %d, stderr %q", code, stderr.String())
 	}
 	for _, path := range bridgeProtobufTarget.bindings {
@@ -66,10 +56,7 @@ func TestGenVerifyComparesCompilerOutputWithoutPublishing(t *testing.T) {
 				}
 			}
 
-			before := map[string]string{target.stamp: readCheckoutFile(t, root, target.stamp)}
-			for _, path := range target.bindings {
-				before[path] = readCheckoutFile(t, root, path)
-			}
+			before := bridgeFileContents(t, root)
 			called := false
 			runner := func(executable string, args []string, _ io.Writer) error {
 				called = true
@@ -91,11 +78,7 @@ func TestGenVerifyComparesCompilerOutputWithoutPublishing(t *testing.T) {
 			} else if code != 1 || !strings.Contains(stderr.String(), changed) || !strings.Contains(stderr.String(), "go tool dev gen") {
 				t.Fatalf("exit = %d, stderr %q; want failure naming %s and the repair command", code, stderr.String(), changed)
 			}
-			for path, contents := range before {
-				if readCheckoutFile(t, root, path) != contents {
-					t.Errorf("verification changed %s", path)
-				}
-			}
+			assertBridgeFilesUnchanged(t, root, before)
 		})
 	}
 }
@@ -116,6 +99,13 @@ func TestGenPreservesBindingsAndStampWhenGenerationCannotFinish(t *testing.T) {
 			writeCheckoutFile(t, output, "bridge_grpc.pb.go", "")
 			return nil
 		}},
+		{"stamp path occupied", "bridge.stamp", func(t *testing.T, _, output string) error {
+			path := bridgeProtobufTarget.bindings[1]
+			writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
+			// Only dev owns this path. A compiler output here could be a link.
+			writeCheckoutFile(t, output, "bridge.stamp", "unexpected output\n")
+			return nil
+		}},
 		{"contract edited", "changed during generation", func(t *testing.T, root, output string) error {
 			path := bridgeProtobufTarget.bindings[1]
 			writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
@@ -125,7 +115,7 @@ func TestGenPreservesBindingsAndStampWhenGenerationCannotFinish(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := enterFakeCheckout(t)
-			stamp := readCheckoutFile(t, root, bridgeProtobufTarget.stamp)
+			before := bridgeFileContents(t, root)
 			var stderr bytes.Buffer
 			runner := func(executable string, args []string, _ io.Writer) error {
 				output := protocOutput(t, executable, args)
@@ -136,52 +126,42 @@ func TestGenPreservesBindingsAndStampWhenGenerationCannotFinish(t *testing.T) {
 			if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 1 || !strings.Contains(stderr.String(), test.wantError) {
 				t.Fatalf("gen exit = %d, stderr %q; want failure mentioning %q", code, stderr.String(), test.wantError)
 			}
-			for _, path := range bridgeProtobufTarget.bindings {
-				if got := readCheckoutFile(t, root, path); got != "package pibridgepb\n" {
-					t.Errorf("failed generation changed %s: %q", path, got)
-				}
-			}
-			if got := readCheckoutFile(t, root, bridgeProtobufTarget.stamp); got != stamp {
-				t.Error("failed generation changed the stamp")
-			}
+			assertBridgeFilesUnchanged(t, root, before)
 		})
 	}
 }
 
-func TestGenLeavesStampUnchangedIfReplacingABindingFails(t *testing.T) {
-	root := enterFakeCheckout(t)
-	stamp := readCheckoutFile(t, root, bridgeProtobufTarget.stamp)
-	blockedPath := filepath.Join(root, bridgeProtobufTarget.bindings[1])
-	if err := os.Remove(blockedPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(blockedPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runner := func(executable string, args []string, _ io.Writer) error {
-		output := protocOutput(t, executable, args)
-		for _, path := range bridgeProtobufTarget.bindings {
-			writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
-		}
-		return nil
-	}
-
-	var stderr bytes.Buffer
-	if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 1 || !strings.Contains(stderr.String(), filepath.Base(blockedPath)) {
-		t.Fatalf("gen exit = %d, stderr %q; want replacement failure", code, stderr.String())
-	}
-	if got := readCheckoutFile(t, root, bridgeProtobufTarget.stamp); got != stamp {
-		t.Fatal("gen updated the stamp after a partial publication")
-	}
-	if err := os.Remove(blockedPath); err != nil {
-		t.Fatal(err)
-	}
-	stderr.Reset()
-	if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 0 {
-		t.Fatalf("gen could not recover after clearing the destination: exit = %d, stderr %q", code, stderr.String())
-	}
-	if stale, err := bridgeProtobufTarget.stale(root); err != nil || stale {
-		t.Fatalf("recovered bindings are not current: stale = %t, error = %v", stale, err)
+func TestGenChecksAllDestinationsBeforeReplacingBindings(t *testing.T) {
+	target := bridgeProtobufTarget
+	for _, blocked := range []string{target.bindings[1], target.stamp} {
+		t.Run(filepath.Base(blocked), func(t *testing.T) {
+			root := enterFakeCheckout(t)
+			before := bridgeFileContents(t, root)
+			delete(before, blocked)
+			blockedPath := filepath.Join(root, blocked)
+			if err := os.Remove(blockedPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(blockedPath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			runner := fixtureProtoc(t)
+			var stderr bytes.Buffer
+			if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 1 || !strings.Contains(stderr.String(), filepath.Base(blocked)) {
+				t.Fatalf("gen exit = %d, stderr %q; want failure naming %s", code, stderr.String(), blocked)
+			}
+			assertBridgeFilesUnchanged(t, root, before)
+			if err := os.Remove(blockedPath); err != nil {
+				t.Fatal(err)
+			}
+			stderr.Reset()
+			if code := run([]string{"gen"}, io.Discard, &stderr, runner); code != 0 {
+				t.Fatalf("gen failed after clearing the destination: exit = %d, stderr %q", code, stderr.String())
+			}
+			if stale, err := target.stale(root); err != nil || stale {
+				t.Fatalf("recovered bindings are not current: stale = %t, error = %v", stale, err)
+			}
+		})
 	}
 }
 
@@ -197,18 +177,17 @@ func TestCompilingCommandsRefreshBindingsBeforeGo(t *testing.T) {
 				writeCheckoutFile(t, root, bridgeProtobufTarget.contract, "syntax = \"proto3\";\n// changed before generation\n")
 
 				var stderr bytes.Buffer
+				protoc := fixtureProtoc(t)
 				var calls []string
-				runner := func(executable string, args []string, _ io.Writer) error {
+				runner := func(executable string, args []string, stdout io.Writer) error {
 					calls = append(calls, executable)
 					if executable == "protoc" {
 						if fail {
 							return &exec.Error{Name: "protoc", Err: exec.ErrNotFound}
 						}
-						output := protocOutput(t, executable, args)
-						for _, path := range bridgeProtobufTarget.bindings {
-							writeCheckoutFile(t, output, filepath.Base(path), generatedFixtureBinding(path))
-						}
-					} else if executable == "go" {
+						return protoc(executable, args, stdout)
+					}
+					if executable == "go" {
 						if stale, err := bridgeProtobufTarget.stale(root); err != nil || stale {
 							t.Fatalf("Go started before generation was published: stale = %t, error = %v", stale, err)
 						}
@@ -228,6 +207,19 @@ func TestCompilingCommandsRefreshBindingsBeforeGo(t *testing.T) {
 	}
 }
 
+func fixtureProtoc(t *testing.T) commandRunner {
+	return func(executable string, args []string, _ io.Writer) error {
+		output := protocOutput(t, executable, args)
+		for _, path := range bridgeProtobufTarget.bindings {
+			// Like protoc, the fake requires the output directory to exist.
+			if err := os.WriteFile(filepath.Join(output, filepath.Base(path)), []byte(generatedFixtureBinding(path)), 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
 func protocOutput(t *testing.T, executable string, args []string) string {
 	t.Helper()
 	const goOut = "--go_out=paths=source_relative:"
@@ -244,6 +236,25 @@ func protocOutput(t *testing.T, executable string, args []string) string {
 
 func generatedFixtureBinding(path string) string {
 	return "// generated " + filepath.Base(path) + "\npackage pibridgepb\n"
+}
+
+func bridgeFileContents(t *testing.T, root string) map[string]string {
+	t.Helper()
+	target := bridgeProtobufTarget
+	files := map[string]string{target.stamp: readCheckoutFile(t, root, target.stamp)}
+	for _, path := range target.bindings {
+		files[path] = readCheckoutFile(t, root, path)
+	}
+	return files
+}
+
+func assertBridgeFilesUnchanged(t *testing.T, root string, before map[string]string) {
+	t.Helper()
+	for path, contents := range before {
+		if readCheckoutFile(t, root, path) != contents {
+			t.Errorf("unexpected change to %s", path)
+		}
+	}
 }
 
 func readCheckoutFile(t *testing.T, root, name string) string {

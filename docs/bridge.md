@@ -220,9 +220,11 @@ changing the bindings.
 To reproduce the committed bindings, put `protoc` 36.2, `protoc-gen-go`
 v1.36.12, and `protoc-gen-go-grpc` v1.6.2 on `PATH`. The generator runs locally
 and does not download tools. It stages the standalone schema and requires two
-nonempty, regular output files before replacing the bindings. If a replacement
-fails, run `go tool dev gen` again after resolving the file error. The stamp is
-replaced last.
+nonempty, regular output files. The bindings and stamp in the checkout must
+be regular files or missing. The generator checks all three destinations before
+replacing any file. It replaces the stamp last. The replacements are not one
+atomic operation. If a replacement fails, correct the file error and run
+`go tool dev gen` again.
 
 Run `go tool dev gen --verify` to check that the compiler reproduces the
 bindings. Unlike the stamp check, this command runs the generator even when
@@ -231,5 +233,7 @@ files but never replaces the bindings or stamp. A tool error, a missing file,
 or a byte difference in either binding or the stamp causes a nonzero exit.
 
 Linux CI downloads the compiler, checks the archive's SHA-256 digest and
-installs both plugins at the versions listed above. It runs `gen --verify`
-and checks for tracked changes in the binding and contract directories.
+installs both plugins at the versions listed above. It can retry the compiler
+download up to three times. A digest mismatch stops the step immediately.
+CI runs `gen --verify` and checks for tracked changes in the binding and
+contract directories.

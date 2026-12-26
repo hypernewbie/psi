@@ -42,12 +42,15 @@ jobs:
           where.exe bash
       - name: Reproduce bridge bindings
         if: runner.os == 'Linux'
+        timeout-minutes: 5
         shell: bash
         run: |
           set -eu
           tools=$(mktemp -d "$RUNNER_TEMP/psi-protobuf.XXXXXXXX")
           # Keep these versions in sync with docs/bridge.md.
-          curl -fsSL -o "$tools/protoc.zip" \
+          # Retry the download only. A bad digest or a generation error is final.
+          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
+            --retry-max-time 120 -o "$tools/protoc.zip" \
             https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip
           echo "121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278  $tools/protoc.zip" | sha256sum --check
           unzip -q "$tools/protoc.zip" bin/protoc -d "$tools"

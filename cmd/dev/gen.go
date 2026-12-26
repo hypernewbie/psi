@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -53,9 +54,37 @@ func (target protobufTarget) checkoutStamp(root string) (string, error) {
 	return target.stampText(contract, filepath.Join(root, target.output))
 }
 
+// Publish the stamp last. If a rename fails midway, the previous stamp
+// can still detect a partial update on the next command.
+func (target protobufTarget) outputs() []string {
+	return slices.Concat(target.bindings, []string{target.stamp})
+}
+
+// Check every destination before the first rename. A blocked stamp must
+// not leave the checkout with new bindings and the previous stamp.
+func (target protobufTarget) checkDestinations(root string) error {
+	for _, name := range target.outputs() {
+		info, err := os.Lstat(filepath.Join(root, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // Generation can restore a missing file.
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("protobuf destination %s is not a regular file", name)
+		}
+	}
+	return nil
+}
+
 // Timestamps are deliberately ignored: a fresh checkout does not order the
 // files by when they were generated.
 func (target protobufTarget) stale(root string) (bool, error) {
+	// Do not try to read a pipe or follow a link in place of an output.
+	if err := target.checkDestinations(root); err != nil {
+		return false, err
+	}
 	recorded, err := os.ReadFile(filepath.Join(root, target.stamp))
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, nil
@@ -139,8 +168,14 @@ func (target protobufTarget) finishGeneration(root, stage string, contract []byt
 	if err != nil {
 		return fmt.Errorf("read generated bindings: %w", err)
 	}
+	// The compiler must not supply the stamp or a link to another file.
 	stagedStamp := filepath.Join(stage, filepath.Base(target.stamp))
-	if err := os.WriteFile(stagedStamp, []byte(stamp), 0o644); err != nil {
+	file, err := os.OpenFile(stagedStamp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.WriteString(stamp)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
 	}
 	current, err := os.ReadFile(filepath.Join(root, target.contract))
@@ -150,27 +185,28 @@ func (target protobufTarget) finishGeneration(root, stage string, contract []byt
 	if !bytes.Equal(current, contract) {
 		return fmt.Errorf("%s changed during generation; rerun go tool dev gen", target.contract)
 	}
+	if err := target.checkDestinations(root); err != nil {
+		return err
+	}
 	if verifyOnly {
 		// A hand-edited binding can have a matching stamp. Compare the
 		// actual compiler output before accepting the stamp.
-		for _, name := range target.bindings {
+		for _, name := range target.outputs() {
 			if err := compareStagedFile(root, stage, name); err != nil {
 				return err
 			}
 		}
-		return compareStagedFile(root, stage, target.stamp)
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Join(root, target.output), 0o755); err != nil {
 		return err
 	}
-	// Publish the stamp last. If a replacement fails midway, the previous
-	// stamp can still detect a partial update on the next command.
-	for _, name := range target.bindings {
+	for _, name := range target.outputs() {
 		if err := os.Rename(filepath.Join(stage, filepath.Base(name)), filepath.Join(root, name)); err != nil {
 			return err
 		}
 	}
-	return os.Rename(stagedStamp, filepath.Join(root, target.stamp))
+	return nil
 }
 
 func compareStagedFile(root, stage, name string) error {
