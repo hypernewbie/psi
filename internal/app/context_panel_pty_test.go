@@ -162,7 +162,34 @@ func TestContextPanelBinaryMissingSchema(t *testing.T) {
 	q.write("/context\r")
 	q.waitScreenMatch("incomplete composition excludes missing schema", func(screen string) bool {
 		return strings.Contains(screen, "estimate incomplete") && strings.Contains(screen, "Headline 13") &&
-			strings.Contains(screen, "Category       Tokens  Share")
+			strings.Contains(screen, "Category          Tokens  Share") &&
+			strings.Contains(screen, "Tool definitions       0   0.0%")
+	})
+	q.write("\x1b[B")
+	q.waitScreenMatch("incomplete tool category selected", func(screen string) bool {
+		return strings.Contains(screen, "→ Tool definitions") && strings.Contains(screen, "0.0%")
+	})
+	q.write("\r")
+	q.waitScreenMatch("incomplete tool groups", func(screen string) bool {
+		return strings.Contains(screen, "Context › Tool definitions") &&
+			strings.Contains(screen, "built-in / other  0 tokens") &&
+			strings.Contains(screen, "MCP  0 tokens") &&
+			strings.Contains(screen, "Tool cost omitted: estimate incomplete.")
+	})
+	q.write("\r")
+	q.waitScreenMatch("incomplete recorded tool row", func(screen string) bool {
+		return strings.Contains(screen, "Context › Tool definitions › built-in / other") &&
+			strings.Contains(screen, "read  0 tokens")
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("back to incomplete tool groups", func(screen string) bool {
+		return strings.Contains(screen, "Context › Tool definitions") &&
+			!strings.Contains(screen, "Context › Tool definitions ›")
+	})
+	q.write("\x1b[D")
+	q.waitScreenMatch("back to incomplete root", func(screen string) bool {
+		return strings.Contains(screen, "Context · ") && strings.Contains(screen, "estimate incomplete") &&
+			!strings.Contains(screen, "Context ›")
 	})
 	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 40, Cols: 40}); err != nil {
 		t.Fatal(err)

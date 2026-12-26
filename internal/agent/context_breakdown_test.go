@@ -1093,3 +1093,153 @@ func TestContextBreakdownRepeatedPayloadsKeepOccurrenceIdentity(t *testing.T) {
 		t.Fatalf("category sum=%d estimate=%d", categorySum(b), EstimatedContext(snapshot.Projection, cfg))
 	}
 }
+
+func TestContextBreakdownImageOnlyResultStaysReachable(t *testing.T) {
+	store := breakdownStore(t)
+	resultID := breakdownAppend(t, store, session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+		Role: "toolResult", ToolCallID: "image-call", ToolName: "read",
+		Content: []session.UserContentBlock{{Type: "image", Image: &session.ImageContent{Type: "image", Data: "c3ludGhldGlj", MimeType: "image/png"}}},
+	}})
+	cfg := Config{Model: provider.ModelMeta{ID: "m", Provider: "p", ContextWindow: 120}}
+	snapshot := breakdownSnapshot(t, store)
+	b := ContextBreakdown(snapshot, cfg)
+
+	if got := b.CategoryTokens(ContextCategoryToolResults); got != 0 {
+		t.Fatalf("tool results=%d, want 0", got)
+	}
+	if got := b.CategoryTokens(ContextCategoryImages); got != 6000 {
+		t.Fatalf("images=%d, want 6000", got)
+	}
+	wantGroup := ContextToolResultGroup{Name: "read", Results: 1, Errors: 0, Repairs: 0, Tokens: 0}
+	if len(b.ToolResultGroups) != 1 || b.ToolResultGroups[0] != wantGroup {
+		t.Fatalf("groups=%+v, want [%+v]", b.ToolResultGroups, wantGroup)
+	}
+	entry := entryCostByID(b, resultID, ContextCategoryToolResults)
+	if entry == nil || entry.Tokens != 0 || entry.Tool != "read" || entry.Repair || entry.Error {
+		t.Fatalf("image-only result entry=%+v", entry)
+	}
+	image := entryCostByID(b, resultID, ContextCategoryImages)
+	if image == nil || image.Tokens != 6000 || image.Tool != "read" {
+		t.Fatalf("image entry=%+v", image)
+	}
+	if categorySum(b) != b.CompositionTotal || b.CompositionTotal != EstimatedContext(snapshot.Projection, cfg) {
+		t.Fatalf("categories=%d composition=%d estimate=%d", categorySum(b), b.CompositionTotal, EstimatedContext(snapshot.Projection, cfg))
+	}
+}
+
+func TestContextBreakdownOriginAttribution(t *testing.T) {
+	store := breakdownStore(t)
+	preamble := "base"
+	skills := "skills body"
+	cwd := "cwd body"
+	read := session.Tool{Name: "read", Parameters: json.RawMessage(`{}`)}
+	search := session.Tool{Name: "search", Parameters: json.RawMessage(`{}`)}
+	other := session.Tool{Name: "other", Parameters: json.RawMessage(`{}`)}
+	checkpointID, err := store.AppendCompactionWithUsage("summary", "", 100, &session.SystemMessage{
+		Role: "system", Content: "",
+		Sections:   map[string]*string{"preamble": &preamble, "skills": &skills, "cwd": &cwd},
+		ToolsAdded: []session.Tool{read, search, other},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preambleNew := "base updated"
+	rules := "rules body"
+	readNew := session.Tool{Name: "read", Description: "changed", Parameters: json.RawMessage(`{"type":"object"}`)}
+	added := session.Tool{Name: "added", Parameters: json.RawMessage(`{}`)}
+	removed := "search"
+	declarationID := breakdownAppend(t, store, session.AgentMessage{Role: "system", System: &session.SystemMessage{
+		Role: "system", Content: "",
+		Sections:     map[string]*string{"preamble": &preambleNew, "rules": &rules, "skills": nil},
+		ToolsRemoved: []session.ToolReference{{Name: &removed}},
+		ToolsAdded:   []session.Tool{readNew, added},
+	}})
+	cfg := Config{Model: provider.ModelMeta{ID: "m", Provider: "p", ContextWindow: 400}}
+	snapshot := breakdownSnapshot(t, store)
+	b := ContextBreakdown(snapshot, cfg)
+
+	if b.CompactionID != checkpointID {
+		t.Fatalf("compaction ID=%q, want %q", b.CompactionID, checkpointID)
+	}
+	if b.ToolSource != ContextToolSourceRecorded || b.Incomplete {
+		t.Fatalf("tool source=%q incomplete=%v", b.ToolSource, b.Incomplete)
+	}
+	sections := map[string]ContextPromptSection{}
+	for _, section := range b.PromptSections {
+		sections[section.Name] = section
+	}
+	if _, ok := sections["skills"]; ok {
+		t.Fatalf("tombstoned section remains: %+v", b.PromptSections)
+	}
+	for name, want := range map[string]struct {
+		entryID    string
+		checkpoint bool
+	}{
+		"preamble": {declarationID, false},
+		"rules":    {declarationID, false},
+		"cwd":      {checkpointID, true},
+	} {
+		got, ok := sections[name]
+		if !ok || got.EntryID != want.entryID || got.Checkpoint != want.checkpoint {
+			t.Fatalf("section %s=%+v, want entry %q checkpoint %v", name, got, want.entryID, want.checkpoint)
+		}
+	}
+	tools := map[string]ContextToolCost{}
+	for _, tool := range b.Tools {
+		tools[tool.Name] = tool
+	}
+	for name, want := range map[string]struct {
+		entryID    string
+		checkpoint bool
+	}{
+		"read":  {declarationID, false},
+		"other": {checkpointID, true},
+		"added": {declarationID, false},
+	} {
+		got, ok := tools[name]
+		if !ok || got.EntryID != want.entryID || got.Checkpoint != want.checkpoint {
+			t.Fatalf("tool %s=%+v, want entry %q checkpoint %v", name, got, want.entryID, want.checkpoint)
+		}
+	}
+	if _, ok := tools["search"]; ok {
+		t.Fatalf("removed tool remains: %+v", b.Tools)
+	}
+
+	sumSections := func(entryID string) int {
+		total := 0
+		for _, section := range b.PromptSections {
+			if section.EntryID == entryID {
+				total += section.Tokens
+			}
+		}
+		return total
+	}
+	sumTools := func(entryID string) int {
+		total := 0
+		for _, tool := range b.Tools {
+			if tool.EntryID == entryID {
+				total += tool.Tokens
+			}
+		}
+		return total
+	}
+	for _, tc := range []struct {
+		entryID    string
+		category   ContextCategory
+		tokens     int
+		checkpoint bool
+	}{
+		{checkpointID, ContextCategorySystemPrompt, sumSections(checkpointID), true},
+		{declarationID, ContextCategorySystemPrompt, sumSections(declarationID), false},
+		{checkpointID, ContextCategoryToolDefinitions, sumTools(checkpointID), true},
+		{declarationID, ContextCategoryToolDefinitions, sumTools(declarationID), false},
+	} {
+		got := entryCostByID(b, tc.entryID, tc.category)
+		if got == nil || got.Tokens != tc.tokens || got.Checkpoint != tc.checkpoint || tc.tokens == 0 {
+			t.Fatalf("entry %s %s=%+v, want %d tokens checkpoint=%v", tc.entryID, tc.category, got, tc.tokens, tc.checkpoint)
+		}
+	}
+	if categorySum(b) != b.CompositionTotal || b.CompositionTotal != EstimatedContext(snapshot.Projection, cfg) {
+		t.Fatalf("categories=%d composition=%d estimate=%d", categorySum(b), b.CompositionTotal, EstimatedContext(snapshot.Projection, cfg))
+	}
+}

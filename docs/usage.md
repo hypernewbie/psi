@@ -50,9 +50,11 @@ Enter `/context` for a local, read-only snapshot of what the next request can
 contain. The headline matches the footer and compaction estimate. Category
 counts are local estimates, not exact tokenization. When the columns fit, the
 root screen shows a table of token counts and shares of the composition total.
-On narrow terminals, the panel puts the values below each category name, omits
-zero-token categories, and shows tiny nonzero shares as `<0.1%` instead of
-`0.0%`.
+On narrow terminals, the panel puts the values below each category name. It
+omits zero-token categories unless they still hold useful records, such as
+incomplete tool-schema costs or image-only tool results; those rows show
+`0.0%` when the composition total is nonzero. Tiny nonzero shares show as
+`<0.1%` instead of `0.0%`.
 
 The root screen shows the headline used/window total, percentages, free space,
 the accounting basis, the estimated composition with shares, the native
@@ -101,9 +103,11 @@ Drill screens show the detail for the selected row:
 
 - System prompt: effective base and sections with tokens, checkpoint markers,
   and the writer declaration ID in the section detail. When several legacy
-  declarations contribute to the base, each has its own numbered row.
+  declarations contribute to the base, each has its own numbered row. A
+  recorded projection without entry pairing marks its writer as not recorded.
 - Tool definitions: built-in/other and MCP groups, then tools; tool detail shows
-  the declaration ID and checkpoint provenance when recorded.
+  the declaration ID and checkpoint provenance when recorded. Empty groups
+  show their zero total without opening.
 - Tool results: tool-name groups with result, error, repair, and token counts,
   then entries. Message categories open their entries with the full entry ID,
   type/tool, cost, and checkpoint, error, repair, or anchor flags.

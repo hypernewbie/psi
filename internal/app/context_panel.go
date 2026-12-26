@@ -129,16 +129,37 @@ func contextEntryRowText(entry agent.ContextEntryCost) string {
 }
 
 // contextCategoryShare keeps a small nonzero share visible rather than
-// rounding it to 0.0%. Total zero leaves the share undefined.
+// rounding it to 0.0%. A zero contribution is a real zero; a zero total leaves
+// the share undefined.
 func contextCategoryShare(tokens, total int) string {
 	if total <= 0 {
 		return ""
 	}
-	share := fmt.Sprintf("%.1f%%", 100*float64(tokens)/float64(total))
+	if tokens <= 0 {
+		return "0.0%"
+	}
+	share := formatFooterFixedOneDecimal(100*float64(tokens)/float64(total), "%")
 	if share == "0.0%" {
 		return "<0.1%"
 	}
 	return share
+}
+
+// contextCategoryHasRecords keeps zero-token categories out of the root unless
+// they hold inspectable records: unavailable tool-schema costs or image-only
+// tool results. Categories with neither costs nor records are noise.
+func contextCategoryHasRecords(b agent.ContextBreakdownResult, item agent.ContextCategoryCost) bool {
+	if item.Tokens > 0 {
+		return true
+	}
+	switch item.Category {
+	case agent.ContextCategoryToolDefinitions:
+		return len(b.Tools) > 0
+	case agent.ContextCategoryToolResults:
+		return len(b.ToolResultGroups) > 0
+	default:
+		return false
+	}
 }
 
 func (v *contextView) buildRoot() *contextScreen {
@@ -152,8 +173,7 @@ func (v *contextView) buildRoot() *contextScreen {
 	root.add(contextPanelRow{text: v.basisLabel(), token: terminal.TokenMuted})
 	root.add(contextPanelRow{text: fmt.Sprintf("Composition total %d (estimated) · delta %s vs headline", b.CompositionTotal, signedInt(b.CompositionDelta)), token: terminal.TokenText, bold: true})
 	for _, item := range b.Categories {
-		// Zero-token categories add noise to the aggregate screen.
-		if item.Tokens <= 0 {
+		if !contextCategoryHasRecords(b, item) {
 			continue
 		}
 		category := &contextCategoryDisplay{
@@ -218,10 +238,13 @@ func (v *contextView) buildSectionsScreen() *contextScreen {
 			text += " · checkpoint"
 		}
 		detail := &contextScreen{path: []string{"Context", "System prompt", contextLabel(section.Name)}}
-		if section.EntryID != "" {
+		switch {
+		case section.EntryID != "":
 			detail.add(contextPanelRow{text: "Writer entry: " + contextLabel(section.EntryID), token: terminal.TokenText})
-		} else if section.Fallback {
+		case section.Fallback:
 			detail.add(contextPanelRow{text: "Source: current configuration baseline", token: terminal.TokenMuted})
+		default:
+			detail.add(contextPanelRow{text: "Writer entry: not recorded", token: terminal.TokenMuted})
 		}
 		if section.Checkpoint {
 			detail.add(contextPanelRow{text: "Writer: compaction checkpoint", token: terminal.TokenMuted})
@@ -248,10 +271,13 @@ func (v *contextView) buildToolGroupsScreen() *contextScreen {
 		detail := &contextScreen{path: []string{"Context", "Tool definitions", pathGroup, contextLabel(tool.Name)}}
 		detail.add(contextPanelRow{text: "Tool: " + contextLabel(tool.Name), token: terminal.TokenText})
 		detail.add(contextPanelRow{text: "Group: " + pathGroup, token: terminal.TokenMuted})
-		if tool.EntryID != "" {
+		switch {
+		case tool.EntryID != "":
 			detail.add(contextPanelRow{text: "Declaration entry: " + contextLabel(tool.EntryID), token: terminal.TokenText})
-		} else {
+		case b.ToolSource == agent.ContextToolSourceBaseline:
 			detail.add(contextPanelRow{text: "Source: current configuration baseline", token: terminal.TokenMuted})
+		default:
+			detail.add(contextPanelRow{text: "Declaration entry: not recorded", token: terminal.TokenMuted})
 		}
 		if tool.Checkpoint {
 			detail.add(contextPanelRow{text: "Writer: compaction checkpoint", token: terminal.TokenMuted})
@@ -264,15 +290,10 @@ func (v *contextView) buildToolGroupsScreen() *contextScreen {
 			builtIn.add(row)
 		}
 	}
-	if len(builtIn.rows) == 0 {
-		builtIn.add(contextPanelRow{text: "No built-in or other tools.", token: terminal.TokenMuted})
-	}
-	if len(mcp.rows) == 0 {
-		mcp.add(contextPanelRow{text: "No MCP tools.", token: terminal.TokenMuted})
-	}
 	screen := &contextScreen{path: []string{"Context", "Tool definitions"}}
-	screen.add(contextPanelRow{text: fmt.Sprintf("built-in / other  %d tokens", b.ToolDefinitionsBuiltIn), token: terminal.TokenText, child: detailScreen(builtIn)})
-	screen.add(contextPanelRow{text: fmt.Sprintf("MCP  %d tokens", b.ToolDefinitionsMCP), token: terminal.TokenText, child: detailScreen(mcp)})
+	// Empty groups are not selectable choices; their token totals still show.
+	screen.add(contextToolGroupRow("built-in / other", b.ToolDefinitionsBuiltIn, builtIn))
+	screen.add(contextToolGroupRow("MCP", b.ToolDefinitionsMCP, mcp))
 	if b.ToolDefinitionOverhead > 0 {
 		screen.add(contextPanelRow{text: fmt.Sprintf("encoding overhead  %d tokens", b.ToolDefinitionOverhead), token: terminal.TokenMuted})
 	}
@@ -280,6 +301,16 @@ func (v *contextView) buildToolGroupsScreen() *contextScreen {
 		screen.add(contextPanelRow{text: "Tool cost omitted: estimate incomplete.", token: terminal.TokenWarning})
 	}
 	return screen
+}
+
+// contextToolGroupRow opens a tool group only when it has tools to list.
+func contextToolGroupRow(label string, tokens int, group *contextScreen) contextPanelRow {
+	row := contextPanelRow{text: fmt.Sprintf("%s  %d tokens", label, tokens), token: terminal.TokenMuted}
+	if len(group.rows) > 0 {
+		row.token = terminal.TokenText
+		row.child = detailScreen(group)
+	}
+	return row
 }
 
 // detailScreen wraps the small section and tool screens built with their list.

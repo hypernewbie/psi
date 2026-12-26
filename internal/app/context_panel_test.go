@@ -152,12 +152,24 @@ func TestContextPanelShowsCategoryCostInNarrowTerminal(t *testing.T) {
 	}
 }
 
-func TestContextPanelRoundsHeadlineLikeFooter(t *testing.T) {
+func TestContextPanelPercentagesRoundLikeFooter(t *testing.T) {
 	breakdown := contextViewFixture()
 	breakdown.Headline, breakdown.Window, breakdown.Free = 49, 400, 351
 	view := newContextView(breakdown)
 	if label := view.headlineLabel(); !strings.Contains(label, "49 / 400 tokens (12.3%)") {
 		t.Fatalf("headline = %q, want the footer's 12.3%%", label)
+	}
+	if share := contextCategoryShare(49, 400); share != "12.3%" {
+		t.Fatalf("category share = %q, want the footer's 12.3%%", share)
+	}
+	if share := contextCategoryShare(0, 400); share != "0.0%" {
+		t.Fatalf("zero share = %q, want 0.0%%", share)
+	}
+	if share := contextCategoryShare(1, 10_000); share != "<0.1%" {
+		t.Fatalf("tiny share = %q, want <0.1%%", share)
+	}
+	if share := contextCategoryShare(0, 0); share != "" {
+		t.Fatalf("undefined share = %q, want empty", share)
 	}
 }
 
@@ -188,6 +200,168 @@ func TestContextPanelThresholdWarningVisibleWhenNarrow(t *testing.T) {
 	text := strings.Join(strings.Fields(strings.Join(rows, " ")), " ")
 	if !strings.Contains(text, "Native auto-compaction threshold exceeded") {
 		t.Fatalf("narrow view clipped the threshold warning: %q", rows)
+	}
+}
+
+func TestContextPanelUsefulZeroTokenCategories(t *testing.T) {
+	breakdown := contextViewFixture()
+	breakdown.CompositionTotal = 10
+	breakdown.Categories = []agent.ContextCategoryCost{
+		{Category: agent.ContextCategoryToolDefinitions, Tokens: 0},
+		{Category: agent.ContextCategoryToolResults, Tokens: 0},
+		{Category: agent.ContextCategoryUserMessages, Tokens: 10},
+	}
+	breakdown.ToolSource = agent.ContextToolSourceRecorded
+	breakdown.Incomplete = true
+	breakdown.ToolDefinitions = 0
+	breakdown.ToolDefinitionsBuiltIn = 0
+	breakdown.ToolDefinitionsMCP = 0
+	breakdown.ToolDefinitionOverhead = 0
+	breakdown.Tools = []agent.ContextToolCost{{Name: "read", Tokens: 0}}
+	breakdown.ToolResults = 0
+	breakdown.ToolResultsBuiltIn = 0
+	breakdown.ToolResultsMCP = 0
+	breakdown.ToolResultGroups = []agent.ContextToolResultGroup{{Name: "read", Tokens: 0, Results: 1}}
+	breakdown.Entries = []agent.ContextEntryCost{{
+		EntryID: "image-result", Type: "toolResult", Tool: "read",
+		Category: agent.ContextCategoryToolResults, Tokens: 0,
+	}}
+	v := newContextView(breakdown)
+	root := strings.Join(v.view(80, 30, true, nil), "\n")
+	fields := strings.Join(strings.Fields(root), " ")
+	for _, want := range []string{
+		"→ Tool definitions 0 0.0%",
+		"Tool results 0 0.0%",
+		"User messages 10 100.0%",
+	} {
+		if !strings.Contains(fields, want) {
+			t.Fatalf("root missing %q: %q", want, root)
+		}
+	}
+	if strings.Contains(root, "<0.1%") {
+		t.Fatalf("zero-token records showed a tiny nonzero share: %q", root)
+	}
+
+	if !v.open() {
+		t.Fatal("useful Tool definitions row did not open")
+	}
+	groups := v.current
+	rows := strings.Join(v.view(80, 30, true, nil), "\n")
+	if !strings.Contains(rows, "built-in / other  0 tokens") || !strings.Contains(rows, "MCP  0 tokens") {
+		t.Fatalf("tool groups missing zero-cost totals: %q", rows)
+	}
+	if len(groups.selectableRows) != 1 {
+		t.Fatalf("empty MCP group became selectable: rows=%+v", groups.rows)
+	}
+	for _, rowIndex := range groups.selectableRows {
+		if groups.rows[rowIndex].text != "built-in / other  0 tokens" {
+			t.Fatalf("unexpected selectable tool group: %q", groups.rows[rowIndex].text)
+		}
+	}
+	if !v.open() {
+		t.Fatal("built-in tool group did not open")
+	}
+	if !v.open() {
+		t.Fatal("zero-cost tool did not open")
+	}
+	toolDetail := strings.Join(v.view(80, 30, true, nil), "\n")
+	if !strings.Contains(toolDetail, "Declaration entry: not recorded") || strings.Contains(toolDetail, "current configuration baseline") {
+		t.Fatalf("recorded tool without pairing reported the baseline: %q", toolDetail)
+	}
+	v.back()
+	v.back()
+	v.back()
+	if !strings.Contains(v.view(80, 30, true, nil)[0], "Context") {
+		t.Fatal("back did not restore the root")
+	}
+
+	v.moveSelection(1)
+	if !v.open() {
+		t.Fatal("useful Tool results row did not open")
+	}
+	groups = v.current
+	rows = strings.Join(v.view(80, 30, true, nil), "\n")
+	if !strings.Contains(rows, "read  0 tokens · 1 results") {
+		t.Fatalf("image-only result group missing: %q", rows)
+	}
+	if len(groups.selectableRows) != 1 || !v.open() {
+		t.Fatal("image-only result group did not open")
+	}
+	if !v.open() {
+		t.Fatal("zero-token result entry did not open")
+	}
+	entryDetail := strings.Join(v.view(80, 30, true, nil), "\n")
+	if !strings.Contains(entryDetail, "Entry ID: image-result") || !strings.Contains(entryDetail, "Category: Tool results · 0 tokens") {
+		t.Fatalf("image-only result entry detail: %q", entryDetail)
+	}
+}
+
+func TestContextPanelProvenanceLabels(t *testing.T) {
+	breakdown := contextViewFixture()
+	breakdown.CompositionTotal = 20
+	breakdown.Categories = []agent.ContextCategoryCost{
+		{Category: agent.ContextCategorySystemPrompt, Tokens: 10},
+		{Category: agent.ContextCategoryToolDefinitions, Tokens: 10},
+	}
+	breakdown.PromptSections = []agent.ContextPromptSection{{Name: "rules", Tokens: 10}}
+	breakdown.ToolSource = agent.ContextToolSourceRecorded
+	breakdown.Tools = []agent.ContextToolCost{{Name: "read", Tokens: 10}}
+	breakdown.ToolDefinitions = 10
+	breakdown.ToolDefinitionsBuiltIn = 10
+	breakdown.ToolDefinitionsMCP = 0
+	v := newContextView(breakdown)
+	v.view(80, 20, true, nil)
+	v.open()
+	section := strings.Join(v.view(80, 20, true, nil), "\n")
+	if !strings.Contains(section, "rules  10 tokens") {
+		t.Fatalf("section row missing: %q", section)
+	}
+	v.open()
+	sectionDetail := strings.Join(v.view(80, 20, true, nil), "\n")
+	if !strings.Contains(sectionDetail, "Writer entry: not recorded") {
+		t.Fatalf("recorded section without pairing lacked provenance: %q", sectionDetail)
+	}
+	v.back()
+	v.back()
+	v.moveSelection(1)
+	v.view(80, 20, true, nil)
+	if !v.open() || !v.open() || !v.open() {
+		t.Fatal("could not reach recorded tool detail")
+	}
+	toolDetail := strings.Join(v.view(80, 20, true, nil), "\n")
+	if !strings.Contains(toolDetail, "Declaration entry: not recorded") {
+		t.Fatalf("recorded tool without pairing lacked provenance: %q", toolDetail)
+	}
+
+	fallback := contextViewFixture()
+	fallback.Categories = []agent.ContextCategoryCost{
+		{Category: agent.ContextCategorySystemPrompt, Tokens: 1},
+		{Category: agent.ContextCategoryToolDefinitions, Tokens: 16},
+	}
+	fallback.PromptSections = []agent.ContextPromptSection{{Name: "preamble", Tokens: 1, Fallback: true}}
+	fallback.ToolSource = agent.ContextToolSourceBaseline
+	fallback.Tools = []agent.ContextToolCost{{Name: "read", Tokens: 16}}
+	fallback.ToolDefinitions = 16
+	fallback.ToolDefinitionsBuiltIn = 16
+	fallback.ToolDefinitionsMCP = 0
+	fb := newContextView(fallback)
+	fb.view(80, 20, true, nil)
+	fb.open()
+	fb.open()
+	fbSection := strings.Join(fb.view(80, 20, true, nil), "\n")
+	if !strings.Contains(fbSection, "Source: current configuration baseline") {
+		t.Fatalf("fallback section source missing: %q", fbSection)
+	}
+	fb.back()
+	fb.back()
+	fb.moveSelection(1)
+	fb.view(80, 20, true, nil)
+	if !fb.open() || !fb.open() || !fb.open() {
+		t.Fatal("could not reach baseline tool detail")
+	}
+	fbTool := strings.Join(fb.view(80, 20, true, nil), "\n")
+	if !strings.Contains(fbTool, "Source: current configuration baseline") {
+		t.Fatalf("baseline tool source missing: %q", fbTool)
 	}
 }
 
