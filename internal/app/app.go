@@ -2667,6 +2667,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 		case event.ServiceTierDowngraded:
 			notice(terminal.NoticeWarning, ev.Text)
+			r.bridgeFastModeDowngraded()
 		case event.AutoRetryEnd:
 			// A failed end is reported once the run settles; a success needs no
 			// notice, because the retried response is already on screen.
@@ -3254,6 +3255,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	fastCommand := func(args string) {
 		r.handleFastCommand(args, out)
+		r.syncBridge()
 	}
 	stopLoopCommand := func() {
 		if r.loops == nil {

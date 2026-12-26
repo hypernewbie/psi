@@ -36,6 +36,7 @@ const (
 	RequestCompact     = "compact"
 	RequestReload      = "reload"
 	RequestAttachment  = "attachments"
+	RequestSetFastMode = "set-fast-mode"
 )
 
 // ModelRef is one selectable catalog entry, named the way snapshots name it.
@@ -112,6 +113,7 @@ type Request struct {
 	provider, model string
 	thinkingLevel   string
 	name            string
+	fastModeOn      bool
 
 	query      string
 	sessionID  string
@@ -162,6 +164,9 @@ func (r Request) Level() string { return r.thinkingLevel }
 
 // Name is the requested skill name.
 func (r Request) Name() string { return r.name }
+
+// FastModeOn reports the requested OpenAI Fast mode state.
+func (r Request) FastModeOn() bool { return r.fastModeOn }
 
 // Query is the search text. It is matched literally, never as a pattern.
 func (r Request) Query() string { return r.query }
@@ -287,6 +292,19 @@ func (r Request) ReplySetThinking(ok bool, reason string) bool {
 			RequestId: r.requestID,
 			Ok:        ok,
 			Reason:    reason,
+		}}
+	})
+}
+
+// ReplySetFastMode answers a Fast mode toggle with the stored setting and
+// whether it applies to the active model.
+func (r Request) ReplySetFastMode(ok, enabled, applies bool) bool {
+	return r.send(func(m *pibridgepb.PiToPhi) {
+		m.Payload = &pibridgepb.PiToPhi_SetFastModeAck{SetFastModeAck: &pibridgepb.SetFastModeAck{
+			RequestId: r.requestID,
+			Ok:        ok,
+			Enabled:   enabled,
+			Applies:   applies,
 		}}
 	})
 }
@@ -552,6 +570,8 @@ func (r Request) ReplyUnavailable() bool {
 		return r.ReplyReload(false, "unavailable")
 	case RequestAttachment:
 		return r.ReplyAttachment(AttachmentRefused, "unavailable")
+	case RequestSetFastMode:
+		return r.ReplySetFastMode(false, false, false)
 	default:
 		return false
 	}
@@ -633,6 +653,9 @@ func (c *Client) dispatch(msg *pibridgepb.PhiToPi, ctx context.Context, out *out
 				Kind: ref.GetKind(), SHA256: ref.GetSha256(),
 			})
 		}
+	case *pibridgepb.PhiToPi_SetFastModeRequest:
+		req.kind, req.requestID = RequestSetFastMode, payload.SetFastModeRequest.GetRequestId()
+		req.fastModeOn = payload.SetFastModeRequest.GetOn()
 	default:
 		return Request{}, false
 	}

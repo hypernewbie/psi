@@ -53,6 +53,7 @@ const (
 	capReload       = "pi.reload.v1"
 	capSyncboard    = "pi.syncboard.v1"
 	capAttachments  = "pi.attachments.v3"
+	capFastMode     = "psi.fast-mode.v1"
 
 	// attachDeadline must stay below Phi's own 5s hello deadline: that status
 	// is terminal, so the local timeout has to fire first for the retry to
@@ -78,7 +79,7 @@ const (
 // baseCapabilities is advertised by every bridge client. Attachments are added
 // per client only when Phi's handoff root opens safely; a capability is listed
 // only once its handler answers every host path.
-var baseCapabilities = []string{capLifecycle, capState, capModels, capThinking, capHistory, capContext, capSkills, capTranscript, capCompact, capCompactV2, capSyncboard, capReload}
+var baseCapabilities = []string{capLifecycle, capState, capModels, capThinking, capHistory, capContext, capSkills, capTranscript, capCompact, capCompactV2, capSyncboard, capReload, capFastMode}
 
 var (
 	errAcceptTimeout = errors.New("pibridge: attach not accepted")
@@ -120,6 +121,13 @@ type Snapshot struct {
 	Provider   string
 	Model      string
 	Thinking   string
+
+	// Fast mode state: ServiceTier carries the stored session setting ("fast"
+	// or "") so a toggle stays accurate across model switches;
+	// ServiceTierApplies reports whether the active model takes the tier.
+	ServiceTier           string
+	ServiceTierApplies    bool
+	HasServiceTierApplies bool
 
 	// Context telemetry is a point-in-time estimate. Presence is explicit:
 	// an absent token count is unknown, never zero. A known window stays
@@ -171,6 +179,11 @@ type edge struct {
 	outcome pibridgepb.RunOutcome
 }
 
+type fastDowngrade struct {
+	seq   uint64
+	runID uint64
+}
+
 // Client publishes one pane's lifecycle and state to Phi. Every exported
 // method is nil-receiver safe.
 type Client struct {
@@ -191,9 +204,11 @@ type Client struct {
 	dirty   bool
 	running bool
 	runID   uint64
-	jrn     journal
-	pending []edge
-	wake    chan struct{}
+	jrn                   journal
+	pending               []edge
+	fastDowngradeSeq      uint64
+	pendingFastDowngrades []fastDowngrade
+	wake                  chan struct{}
 	// requests carries capability requests to the host loop. It exists for
 	// the lifetime of the client so a host select arm never sees it appear.
 	requests chan Request
@@ -345,6 +360,8 @@ func (c *Client) Sync(s Snapshot) {
 		c.jrn.reset()
 		c.running = false
 		c.pending = nil
+		c.fastDowngradeSeq = 0
+		c.pendingFastDowngrades = nil
 		c.runtimeID = newRuntimeID()
 	}
 	c.snap = s
@@ -387,6 +404,27 @@ func (c *Client) RunSettled(outcome Outcome) {
 		c.rev++
 		c.dirty = true
 	}
+	c.mu.Unlock()
+	c.poke()
+}
+
+// FastModeDowngraded reports that the provider served a Fast-mode request at
+// the standard tier. Each call allocates a monotonic per-generation sequence so
+// Phi surfaces the warning once; peers that did not negotiate psi.fast-mode.v1
+// never receive the frame.
+func (c *Client) FastModeDowngraded() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.fastDowngradeSeq++
+	if len(c.pendingFastDowngrades) == pendingLimit {
+		c.pendingFastDowngrades = c.pendingFastDowngrades[1:]
+	}
+	c.pendingFastDowngrades = append(c.pendingFastDowngrades, fastDowngrade{
+		seq:   c.fastDowngradeSeq,
+		runID: c.runID,
+	})
 	c.mu.Unlock()
 	c.poke()
 }
@@ -708,6 +746,8 @@ func capabilityOf(kind string) string {
 		return capState
 	case RequestAttachment:
 		return capAttachments
+	case RequestSetFastMode:
+		return capFastMode
 	}
 	return ""
 }
@@ -797,6 +837,10 @@ func (c *Client) snapshotLocked(requestID string) *pibridgepb.StateSnapshot {
 		StateRevision: c.rev,
 		ThinkingLevel: c.snap.Thinking,
 		RequestId:     requestID,
+		ServiceTier:   c.snap.ServiceTier,
+	}
+	if c.snap.HasServiceTierApplies {
+		snap.ServiceTierApplies = proto.Bool(c.snap.ServiceTierApplies)
 	}
 	if c.snap.Provider != "" || c.snap.Model != "" {
 		snap.Model = &pibridgepb.ModelSnapshot{Provider: c.snap.Provider, Model: c.snap.Model}
@@ -903,7 +947,7 @@ func (c *Client) dropReplayed(last uint64) {
 func (c *Client) flush(stream pibridgepb.Integration_ConnectClient, gen uint64) error {
 	for {
 		c.mu.Lock()
-		if len(c.pending) == 0 && !c.dirty {
+		if len(c.pending) == 0 && len(c.pendingFastDowngrades) == 0 && !c.dirty {
 			c.mu.Unlock()
 			// Reverse-direction calls ride the same flush: with no edges
 			// pending they go out at once instead of waiting for the
@@ -921,13 +965,14 @@ func (c *Client) flush(stream pibridgepb.Integration_ConnectClient, gen uint64) 
 		}
 		edges := c.pending
 		c.pending = nil
+		downgrades := c.pendingFastDowngrades
+		c.pendingFastDowngrades = nil
 		rev := c.rev
 		if c.snap.Generation != gen {
-			// The generation moved under us: the edges just taken belong
-			// to the old runtime. Restore them; Sync already reset the
-			// journal for the new generation, and the stale peek would
-			// otherwise drop edges Phi has not merged yet.
+			// The generation moved under us: anything queued after Sync
+			// belongs to the new generation, so restore it before reattaching.
 			c.pending = append(edges, c.pending...)
+			c.pendingFastDowngrades = append(downgrades, c.pendingFastDowngrades...)
 			c.mu.Unlock()
 			return errRegeneration
 		}
@@ -950,6 +995,23 @@ func (c *Client) flush(stream pibridgepb.Integration_ConnectClient, gen uint64) 
 				Payload:           &pibridgepb.PiToPhi_StateSnapshot{StateSnapshot: snap},
 			}); err != nil {
 				return err
+			}
+		}
+		if len(downgrades) > 0 && c.Accepted(capFastMode) {
+			for _, d := range downgrades {
+				if err := stream.Send(&pibridgepb.PiToPhi{
+					PaneId:            c.paneID,
+					ProcessId:         c.processID,
+					RuntimeGeneration: gen,
+					Payload: &pibridgepb.PiToPhi_FastModeDowngraded{
+						FastModeDowngraded: &pibridgepb.FastModeDowngraded{
+							Sequence: d.seq,
+							RunId:    d.runID,
+						},
+					},
+				}); err != nil {
+					return err
+				}
 			}
 		}
 

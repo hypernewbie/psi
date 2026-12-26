@@ -192,9 +192,34 @@ func (h *bridgeHandler) handle(req pibridge.Request, runBusy bool) {
 		h.startReload(req, runBusy)
 	case pibridge.RequestAttachment:
 		h.startAttachment(req, runBusy)
+	case pibridge.RequestSetFastMode:
+		h.setFastMode(req)
 	default:
 		req.ReplyUnavailable()
 	}
+}
+
+// setFastMode stores the session's OpenAI Fast mode setting and republishes
+// it to any running loop. Unlike model/thinking changes, Fast mode is not a
+// session mutation and does not wait for an idle boundary or pin model
+// identity: the setting survives /model switches and takes effect on the next
+// provider request.
+func (h *bridgeHandler) setFastMode(req pibridge.Request) {
+	if req.Expired() {
+		req.ReplySetFastMode(false, false, false)
+		return
+	}
+	tier := ""
+	if req.FastModeOn() {
+		tier = provider.ServiceTierFast
+	}
+	h.r.setServiceTier(tier)
+	h.r.syncBridge()
+	if h.console != nil {
+		h.r.draw(h.console)
+	}
+	applies := provider.SupportsServiceTier(h.r.cfg.Model)
+	req.ReplySetFastMode(true, tier != "", applies)
 }
 
 // listModels answers from the loaded catalog without reconfiguring a provider.
