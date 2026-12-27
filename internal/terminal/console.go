@@ -395,20 +395,20 @@ func (c *Console) currentWidth() int {
 }
 
 func streamPrefixLen(fragment []byte, width int) int {
-	text := string(fragment)
-	limit, cells, end := max(1, width-1), CellWidth("  "), 0
-	gr := uniseg.NewGraphemes(text)
-	for gr.Next() {
-		cluster := gr.Str()
-		clusterWidth := GraphemeWidth(cluster)
-		if cluster == "\t" {
+	limit, indent := max(1, width-1), CellWidth(MessageIndent)
+	cells, end, state := indent, 0, -1
+	for end < len(fragment) {
+		cluster, _, clusterWidth, nextState := uniseg.FirstGraphemeCluster(fragment[end:], state)
+		clusterWidth = secretGraphemeWidth(cluster, clusterWidth)
+		if len(cluster) == 1 && cluster[0] == '\t' {
 			clusterWidth = 8 - cells%8
 		}
-		if cells > CellWidth("  ") && cells+clusterWidth > limit {
+		if cells > indent && cells+clusterWidth > limit {
 			break
 		}
 		cells += clusterWidth
-		_, end = gr.Positions()
+		end += len(cluster)
+		state = nextState
 	}
 	return end
 }
