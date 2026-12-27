@@ -152,8 +152,11 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 			errorImages = nil
 		}
 	}
-	// Mark the converted history before the trailing effort message.
-	markAnthropicCacheTail(messages)
+	markCache := !req.CompactionSummary
+	if markCache {
+		// Mark the converted history before the trailing effort message.
+		markAnthropicCacheTail(messages)
+	}
 	if managed {
 		messages = append(messages, effortMarker(effort))
 	}
@@ -164,7 +167,11 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		"stream":     true,
 	}
 	if req.System != "" {
-		out["system"] = []map[string]any{{"type": "text", "text": req.System, "cache_control": newAnthropicCacheControl()}}
+		system := map[string]any{"type": "text", "text": req.System}
+		if markCache {
+			system["cache_control"] = newAnthropicCacheControl()
+		}
+		out["system"] = []map[string]any{system}
 	}
 	if len(req.Tools) > 0 {
 		var tools []map[string]any
@@ -180,7 +187,7 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 			}
 			tools = append(tools, tool)
 		}
-		if boolCompat(req.Model, "supportsCacheControlOnTools", true) {
+		if markCache && boolCompat(req.Model, "supportsCacheControlOnTools", true) {
 			tools[len(tools)-1]["cache_control"] = newAnthropicCacheControl()
 		}
 		out["tools"] = tools

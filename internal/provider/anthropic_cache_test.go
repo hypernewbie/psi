@@ -184,6 +184,49 @@ func anthropicCacheRequest() Request {
 	}
 }
 
+func TestAnthropicCacheCompactionRetry(t *testing.T) {
+	client, bodies := newAnthropicCacheClient(t, 1, func(w http.ResponseWriter, attempt int) {
+		if attempt == 1 {
+			// Use a short server-directed backoff; the assertions do not measure time.
+			w.Header().Set("Retry-After", "0.001")
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, betaTestStream)
+	})
+	req := anthropicCacheRequest()
+	req.CompactionSummary = true
+	resp, err := client.Send(t.Context(), req, nil)
+	if err != nil || resp == nil || resp.Text != "synthetic answer" {
+		t.Fatalf("response = %+v, error = %v; want successful summary after retry", resp, err)
+	}
+	requests := bodies(2)
+	if !bytes.Equal(requests[0], requests[1]) {
+		t.Fatal("Anthropic retry changed the summary request bytes")
+	}
+	if bytes.Contains(requests[0], []byte(`"cache_control":`)) {
+		t.Fatal("summary request sent explicit cache_control markers")
+	}
+	var body map[string]any
+	if err := json.Unmarshal(requests[0], &body); err != nil {
+		t.Fatal(err)
+	}
+	system := cacheTestObjects(t, body, "system", 1)[0]
+	tool := cacheTestObjects(t, body, "tools", 1)[0]
+	message := cacheTestObjects(t, body, "messages", 1)[0]
+	user := cacheTestObjects(t, message, "content", 1)[0]
+	if system["type"] != "text" || system["text"] != req.System {
+		t.Fatalf("system block = %v, want unchanged system text", system)
+	}
+	if tool["name"] != req.Tools[0].Name {
+		t.Fatalf("tool name = %v, want %q", tool["name"], req.Tools[0].Name)
+	}
+	if message["role"] != "user" || user["type"] != "text" || user["text"] != req.Messages[0].Content[0].Text {
+		t.Fatalf("message = %v, want unchanged user text", message)
+	}
+}
+
 func TestAnthropicCacheMarkersAreIndependent(t *testing.T) {
 	body, err := BuildAnthropicRequest(anthropicCacheRequest())
 	if err != nil {

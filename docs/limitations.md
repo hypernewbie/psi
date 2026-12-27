@@ -189,7 +189,8 @@ as a busy run and has no retry indicator.
 
 Live provider service acceptance has not run.
 
-The `anthropic-messages` protocol sends [prompt-cache markers](providers.md#prompt-cache-markers).
+On `anthropic-messages`, ordinary chat can include [prompt-cache markers](providers.md#prompt-cache-markers).
+Compaction summaries omit explicit markers but still use a system array.
 An endpoint can reject the system array or the markers, or ignore the markers.
 psi does not resend the request without markers. Cache hits and input charges
 depend on the endpoint. The markers do not guarantee savings.

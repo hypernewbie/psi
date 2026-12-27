@@ -348,6 +348,11 @@ func TestSplitCompactionSummarizesHistoryAndPrefixWithCombinedUsage(t *testing.T
 	if len(fake.Calls) != 2 {
 		t.Fatalf("summary calls=%d, want two", len(fake.Calls))
 	}
+	for i, call := range fake.Calls {
+		if !call.CompactionSummary {
+			t.Errorf("split stage %d did not identify the compaction summary", i+1)
+		}
+	}
 	if !strings.Contains(fake.Calls[0].Messages[0].Content[0].Text, "older task") || !strings.Contains(fake.Calls[1].Messages[0].Content[0].Text, "Original Request") {
 		t.Fatalf("wrong two-stage prompts: %#v", fake.Calls)
 	}

@@ -296,7 +296,7 @@ without it. The first-party Anthropic adapter also uses
 
 ## Prompt-cache markers
 
-For `anthropic-messages`, psi sends up to three explicit cache markers:
+For ordinary chat on `anthropic-messages`, psi sends up to three explicit cache markers:
 
 - On the system prompt, if present. psi sends the unchanged text in a single
   system text block rather than as a string.
@@ -306,6 +306,9 @@ For `anthropic-messages`, psi sends up to three explicit cache markers:
   The block must be an image, an outer tool result, or nonblank text. psi does
   not search earlier blocks. The trailing managed-effort message is not a
   cache target.
+
+For compaction summaries on this route, psi keeps the system text block but
+sends no explicit cache markers. The endpoint can still cache input automatically.
 
 The tool marker is enabled by default. To disable only that marker for a
 provider, set `providers.<provider>.compat.supportsCacheControlOnTools` to
