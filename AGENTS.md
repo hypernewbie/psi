@@ -14,6 +14,9 @@
 
 - Write code for people who must read and change it. Compilation and passing tests are not enough.
 - Prefer clear names and direct control flow over cleverness or fewer lines.
+- Look for similar code before implementing a change. Follow repository conventions and reuse existing helpers and libraries when they fit. If they do not fit, explain why before adding a new helper, pattern, or dependency.
+- Make the smallest complete change. Leave unrelated cleanup for a separate change.
+- Remove unnecessary work instead of adding code to manage it. Add abstractions for current needs, not hypothetical future uses.
 - Explain special values, including Unicode code points and bit masks, where the code uses them.
 - For character exceptions, state the character names and why the rule includes or excludes them.
 - Use meaningful names for constants and helper functions that clarify a rule. Do not add abstractions that only hide unexplained values.
