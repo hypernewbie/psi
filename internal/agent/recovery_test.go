@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,6 +92,231 @@ func TestContextLimitRecovery(t *testing.T) {
 				}
 			} else if len(phases) != 0 {
 				t.Fatalf("partial stream entered compaction: %+v", phases)
+			}
+		})
+	}
+}
+
+func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
+	diskErr := errors.New("synthetic disk refusal")
+	summaryErr := errors.New("synthetic summary failure")
+	for _, tc := range []struct {
+		mode                            string
+		main, summaries, checkpoints    int
+		replacements, failedAttemptOmit int
+		wantErr                         error
+	}{
+		{"overflow", 4, 2, 1, 2, 0, nil},
+		{"ordinary", 3, 1, 1, 0, 0, nil},
+		{"first replacement fails", 2, 2, 1, 0, 0, diskErr},
+		{"second replacement fails", 2, 2, 1, 1, 0, diskErr},
+		{"cancel after checkpoint", 2, 2, 1, 0, 0, context.Canceled},
+		{"summary fails", 2, 1, 0, 0, 0, summaryErr},
+		{"checkpoint fails", 2, 2, 0, 0, 0, diskErr},
+		{"transport retry", 3, 0, 0, 0, 1, nil},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			store, err := session.New(session.OpenOptions{Cwd: dir, SessionDir: dir, AgentDir: dir, Persist: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Unlock()
+			cfg := Config{Model: modelMeta(), Thinking: "off", KeepRecentTokens: 1, AutoCompact: tc.mode != "ordinary", Tools: tools.Definitions([]string{"read"})}
+			cfg.Model.ContextWindow = 100000
+			if tc.mode == "ordinary" {
+				cfg.KeepRecentTokens = 12000
+			}
+			if tc.mode == "transport retry" {
+				cfg.RetryAttempts = 1
+			}
+			if _, err := store.AppendMessage(userMsg("older request")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.AppendMessage(toSessionAssistant(&provider.Response{Text: "older answer", StopReason: "stop"}, cfg)); err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{"read-a", "read-b"}
+			body := make(map[string]string)
+			for _, id := range ids {
+				head, mid, tail := id+"-head", id+"-middle", id+"-tail"
+				text := head + strings.Repeat("A", 8*1024-len(head)) + mid
+				body[id] = text + strings.Repeat("Z", 16*1024-len(text)-len(tail)) + tail
+				writeFileFor(t, dir, id+".txt", body[id])
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var main, summaries, completedOverflow int
+			var executions []string
+			rejected := make(map[string]string)
+			shortened := func(text string) string { return text[:4096] + overflowTextGap + text[len(text)-1024:] }
+			fake := reviewProvider(func(_ context.Context, req provider.Request, _ func(provider.Delta)) (*provider.Response, error) {
+				if req.System == summarizationSystemPrompt {
+					summaries++
+					if len(req.Tools) != 0 || summaries > tc.summaries {
+						return nil, fmt.Errorf("unexpected summary request %d", summaries)
+					}
+					if tc.mode == "summary fails" {
+						return nil, summaryErr
+					}
+					if tc.mode == "checkpoint fails" && summaries == 2 {
+						store.FailWritesForTest(diskErr)
+					}
+					return &provider.Response{Text: "summary part", StopReason: "stop", Usage: provider.Usage{Input: 2, Output: 1, TotalTokens: 3}}, nil
+				}
+				main++
+				if main > tc.main {
+					return nil, fmt.Errorf("unexpected provider resend %d", main)
+				}
+				if main == 1 {
+					res := batchResponse(readCall(ids[0], ids[0]+".txt"), readCall(ids[1], ids[1]+".txt"))
+					res.Usage = provider.Usage{Input: 100, Output: 25, TotalTokens: 125}
+					return res, nil
+				}
+				var callIDs, resultIDs []string
+				var toolTokens int
+				for _, msg := range req.Messages {
+					for _, b := range msg.Content {
+						if b.Type == "toolCall" {
+							callIDs = append(callIDs, b.ID)
+						}
+					}
+					if msg.Role != "toolResult" {
+						continue
+					}
+					id := msg.ToolCallID
+					resultIDs = append(resultIDs, id)
+					if msg.IsError || len(msg.Content) != 1 || msg.Content[0].Type != "text" {
+						return nil, fmt.Errorf("bad tool result for %s", id)
+					}
+					text := msg.Content[0].Text
+					want := body[id]
+					if main == 2 {
+						rejected[id] = text
+					} else if tc.mode == "overflow" && rejected[id] != "" {
+						want = shortened(rejected[id])
+						if len(text)/4+5 >= len(rejected[id])/4+5 || strings.Count(text, overflowTextGap) != 1 {
+							t.Errorf("%s did not shrink to one gap on request %d: %d bytes", id, main, len(text))
+						}
+					}
+					if text != want {
+						t.Errorf("%s on request %d differs from its expected text (%d bytes, want %d)", id, main, len(text), len(want))
+					}
+					toolTokens += len(text)/4 + 5
+				}
+				if !slices.Equal(callIDs, ids) || !slices.Equal(resultIDs, ids) {
+					return nil, fmt.Errorf("tool pairs changed: calls=%v results=%v", callIDs, resultIDs)
+				}
+				if main == 2 || tc.mode == "overflow" && main == 3 {
+					snapshot, err := store.ContextSnapshot()
+					if err != nil {
+						return nil, err
+					}
+					b := ContextBreakdown(snapshot, cfg)
+					wantUsage := main == 2
+					if snapshot.HasUsage != wantUsage || b.HasUsage != wantUsage || (b.AnchorEntryID != "") != wantUsage || b.ToolResults != toolTokens || b.RepairCount != 0 || b.Incomplete {
+						t.Errorf("request %d: inconsistent context accounting: snapshot usage=%t breakdown usage=%t tool tokens=%d want=%d", main, snapshot.HasUsage, b.HasUsage, b.ToolResults, toolTokens)
+					}
+				}
+				if main == 2 && tc.mode != "ordinary" {
+					if tc.mode == "transport retry" {
+						return nil, providerErr("service unavailable")
+					}
+					return nil, &provider.ProviderError{Kind: provider.ErrContextLimit, Status: 400, Message: "synthetic context limit"}
+				}
+				return &provider.Response{Text: "synthetic answer", StopReason: "stop"}, nil
+			})
+			loop := New(store, tools.NewRegistry(dir), fake, func(e event.Event) {
+				if e.Type == event.ToolStart {
+					executions = append(executions, e.ToolCallID)
+				}
+				if e.Type != event.CompactionEnd || e.State != event.CompactionOverflow || e.Err != nil {
+					return
+				}
+				completedOverflow++
+				switch tc.mode {
+				case "first replacement fails":
+					store.FailWritesForTest(diskErr)
+				case "second replacement fails":
+					store.FailWritesAfterForTest(1, diskErr)
+				case "cancel after checkpoint":
+					cancel()
+				}
+			})
+			const promptStart = "current compaction task"
+			err = loop.Submit(ctx, promptStart+strings.Repeat("p", 20*1024-len(promptStart)), cfg)
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("submit: %v, want %v", err, tc.wantErr)
+			}
+			if tc.mode == "ordinary" {
+				prepared, err := loop.CheckCompaction(cfg)
+				if err != nil || prepared.Disposition != CompactionEligible || prepared.SplitTurn {
+					t.Fatalf("ordinary compaction must retain the entire turn: disposition=%s split=%t err=%v", prepared.Disposition, prepared.SplitTurn, err)
+				}
+				if err := loop.Compact(ctx, cfg, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.mode == "ordinary" || tc.mode == "overflow" {
+				if err := loop.Submit(ctx, "follow-up after compaction", cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantCompletedOverflow := tc.checkpoints
+			if tc.mode == "ordinary" {
+				wantCompletedOverflow = 0
+			}
+			if main != tc.main || summaries != tc.summaries || completedOverflow != wantCompletedOverflow || !slices.Equal(executions, ids) {
+				t.Errorf("main=%d/%d summary=%d/%d successful overflow events=%d/%d tool starts=%v", main, tc.main, summaries, tc.summaries, completedOverflow, wantCompletedOverflow, executions)
+			}
+			store.Unlock()
+			reopened, err := session.OpenFile(store.File(), dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Unlock()
+			proj, err := reopened.Projection()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var checkpoints, replacements, omissions int
+			var checkpoint string
+			for _, e := range reopened.Entries() {
+				switch e.Kind {
+				case "compaction":
+					checkpoints++
+					checkpoint = e.ID()
+				case "context_edit":
+					if len(e.ContextEdit.Replacement) == 0 || string(e.ContextEdit.Replacement) == "null" {
+						omissions++
+						continue
+					}
+					replacements++
+					if !strings.Contains(string(e.ContextEdit.Replacement), `"psiOverflowCheckpoint":"`+checkpoint+`"`) || proj.EditOutcome(e.ContextEdit.TargetID) != session.ContextEditReplaced {
+						t.Error("reopened replacement did not apply to its retained ID")
+					}
+				}
+			}
+			if checkpoints != tc.checkpoints || replacements != tc.replacements || omissions != tc.failedAttemptOmit {
+				t.Errorf("persisted checkpoints=%d/%d replacements=%d/%d omissions=%d/%d", checkpoints, tc.checkpoints, replacements, tc.replacements, omissions, tc.failedAttemptOmit)
+			}
+			var reopenedIDs []string
+			for i, e := range proj.Entries {
+				if !projectedToolResult(proj.Messages[i]) {
+					continue
+				}
+				r := proj.Messages[i][0].ToolResult
+				want := body[r.ToolCallID]
+				if len(reopenedIDs) < tc.replacements && want != "" {
+					want = shortened(want)
+				}
+				if len(r.Content) != 1 || r.Content[0].Text.Text != want || e.Message.Message.ToolResult.Content[0].Text.Text != body[r.ToolCallID] {
+					t.Errorf("raw or projected text changed unexpectedly for %s", r.ToolCallID)
+				}
+				reopenedIDs = append(reopenedIDs, r.ToolCallID)
+			}
+			if !slices.Equal(reopenedIDs, ids) {
+				t.Errorf("reopen lost retained tool results: %v", reopenedIDs)
 			}
 		})
 	}

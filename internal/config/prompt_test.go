@@ -198,6 +198,7 @@ func TestSessionHistoryPromptGuidance(t *testing.T) {
 		"read_session: Read a narrow raw excerpt",
 		"Use read_session only for a specific missing fact",
 		"Search or list before reading",
+		"Raw session history keeps the original preview",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q: %s", want, prompt)
@@ -229,6 +230,30 @@ func TestWebToolGuidanceFollowsCanonicalOrder(t *testing.T) {
 	content := strings.Index(prompt, "- get_search_content:")
 	if search < 0 || fetch < 0 || content < 0 || !(search < fetch && fetch < content) {
 		t.Fatalf("web tool order: %d %d %d", search, fetch, content)
+	}
+}
+
+func TestPreviewRecoveryGuidanceRequiresAvailableTools(t *testing.T) {
+	const shell = "use read with offset and limit instead of rerunning the command"
+	const web = "use get_search_content with that ID and the zero-based urlIndex"
+	for _, tc := range []struct {
+		name       string
+		tools      []string
+		shell, web bool
+	}{
+		{"bash", []string{"bash", "read"}, true, false},
+		{"powershell", []string{"powershell", "read"}, true, false},
+		{"no read", []string{"bash", "powershell"}, false, false},
+		{"web pair", []string{"fetch_content", "get_search_content"}, false, true},
+		{"fetch only", []string{"fetch_content"}, false, false},
+		{"retrieval only", []string{"get_search_content"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := RenderSections(BuildPromptSections("/workspace", nil, nil, tc.tools, "", false, nil))
+			if strings.Contains(prompt, shell) != tc.shell || strings.Contains(prompt, web) != tc.web {
+				t.Fatalf("incorrect preview recovery guidance for %v", tc.tools)
+			}
+		})
 	}
 }
 

@@ -58,6 +58,34 @@ func TestShellCommandEnvironmentDisablesPowerShellTelemetry(t *testing.T) {
 	}
 }
 
+func TestPowerShellModelPreview(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only PowerShell execution test")
+	}
+	tmp := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, tmp)
+	}
+	tool := &PowerShellTool{Cwd: t.TempDir()}
+	const head, tail = "PS_PREVIEW_HEAD", "PS_PREVIEW_TAIL"
+	want := head + strings.Repeat("a", 60000) + tail
+	res := tool.ExecuteCtx(t.Context(), Invocation{Arguments: map[string]any{
+		"command": `[Console]::Write('PS_PREVIEW_HEAD' + ('a' * 60000) + 'PS_PREVIEW_TAIL')`,
+	}})
+	text := res.Content[0].Text
+	if res.IsError || len(text)/4+5 > 12500 || !strings.HasPrefix(text, head) || !strings.Contains(text, tail) {
+		t.Fatalf("invalid PowerShell preview: error=%t bytes=%d prefix=%.80q", res.IsError, len(text), text)
+	}
+	path, _ := res.Details.(map[string]any)["fullOutputPath"].(string)
+	if filepath.Dir(path) != tmp || !strings.Contains(text, ShellSpillNotice(path)) {
+		t.Fatal("missing fixture-owned PowerShell spill")
+	}
+	defer os.Remove(path)
+	if data, err := os.ReadFile(path); err != nil || string(data) != want {
+		t.Fatalf("spill bytes=%d want=%d: %v", len(data), len(want), err)
+	}
+}
+
 func TestPowerShellExecutionDisablesTelemetry(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows-only PowerShell execution test")

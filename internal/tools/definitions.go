@@ -11,6 +11,8 @@ func Definitions(names []string) []provider.ToolDef {
 	obj := func(properties map[string]any, required ...string) map[string]any {
 		return map[string]any{"type": "object", "properties": properties, "required": required}
 	}
+	const shellOutput = "Returns up to 49,983 bytes including notices and status, with up to 2000 lines of output. " +
+		"A full-output notice points to a temporary capture file. No default timeout."
 	defs := map[string]provider.ToolDef{
 		Read: {Name: Read, Description: "Read a file. Text is limited to 2000 lines or 50 KiB. Use offset and limit to continue large reads.", Schema: obj(map[string]any{
 			"path":   str("File path, relative to the workspace or absolute"),
@@ -26,10 +28,10 @@ func Definitions(names []string) []provider.ToolDef {
 				"oldText": str("Unique exact text from the original file"), "newText": str("Replacement text"),
 			}, "oldText", "newText")},
 		}, "path", "edits")},
-		Bash: {Name: Bash, Description: "Run a command in the selected shell. Returns the last 2000 lines or 50 KiB, with a full-output file when truncated. No default timeout. The tool name does not guarantee Bash syntax; use the selected shell's syntax and explicitly invoke an available sh or bash when needed.", Schema: obj(map[string]any{
+		Bash: {Name: Bash, Description: "Run a command in the selected shell. " + shellOutput + " The tool name does not guarantee Bash syntax; use the selected shell's syntax and explicitly invoke an available sh or bash when needed.", Schema: obj(map[string]any{
 			"command": str("Shell command"), "timeout": map[string]any{"type": "number", "exclusiveMinimum": 0, "description": "Optional timeout in seconds"},
 		}, "command")},
-		PowerShell: {Name: PowerShell, Description: "Run a PowerShell command in the workspace. Returns the last 2000 lines or 50 KiB, with a full-output file when truncated. No default timeout.", Schema: obj(map[string]any{
+		PowerShell: {Name: PowerShell, Description: "Run a PowerShell command in the workspace. " + shellOutput, Schema: obj(map[string]any{
 			"command": str("PowerShell command"), "timeout": map[string]any{"type": "number", "exclusiveMinimum": 0, "description": "Optional timeout in seconds"},
 		}, "command")},
 	}

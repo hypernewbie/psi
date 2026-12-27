@@ -244,6 +244,11 @@ is always available, independently of these flags, and reads bounded excerpts fr
 the raw active branch, including entries hidden by compaction or context edits.
 `syncboard` remains available while the connected Phi bridge accepts that capability.
 
+Shell tools and web tools return up to 49,983 bytes of text per result.
+The limit includes status and notices. Direct shell commands and the `read`
+tool keep their existing limits. For recovery paths and paging, see
+[Run a shell command](usage.md#run-a-shell-command) and [Web access](web.md).
+
 `defaultTools` in `settings.json` accepts the same names, plus `+name` and
 `-name` entries that add to or remove from the default set.
 

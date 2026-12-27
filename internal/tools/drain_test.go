@@ -257,5 +257,10 @@ func TestF53SpoolFailure(t *testing.T) {
 	if !cancelled {
 		t.Fatal("capture failure did not cancel the run")
 	}
+	run := BashRunResult{InfraErr: cap.err, Output: "untrusted partial output"}
+	res, keep := formatModelShellResult(run, "", name)
+	if !res.IsError || keep || res.Content[0].Text != cap.err.Error() {
+		t.Fatal("failed capture did not preserve its error without advertising a spill")
+	}
 	_ = dir
 }

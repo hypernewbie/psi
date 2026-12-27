@@ -71,6 +71,10 @@ const (
 	DefaultMaxBytes = 50 * 1024
 )
 
+// ModelResultMaxBytes fits one tool-result text block in 12,500 estimated
+// tokens, using integer division by four and the five-token block overhead.
+const ModelResultMaxBytes = (12500-5+1)*4 - 1
+
 type Truncation struct {
 	Content     string
 	Truncated   bool

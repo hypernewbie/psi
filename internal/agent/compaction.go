@@ -9,9 +9,11 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/tools"
 )
 
 // Compaction estimates, boundaries, and compatible entries (Phase 9).
@@ -389,6 +391,7 @@ func messagePartsFor(m session.AgentMessage) messageParts {
 		if m.ToolResult != nil {
 			for _, b := range m.ToolResult.Content {
 				if b.Text != nil {
+					// tools.ModelResultMaxBytes budgets one block against this estimate.
 					parts.toolResultText += len(b.Text.Text)/4 + 5
 				}
 				if b.Image != nil {
@@ -493,6 +496,10 @@ func PrepareCompaction(path []*session.Entry, proj *session.Projection, keepRece
 	if proj == nil || len(proj.Entries) == 0 {
 		return prepared, nil
 	}
+	if overflowEditSuffix(path, proj) {
+		prepared.Disposition = CompactionAlreadyDone
+		return prepared, nil
+	}
 	start := 0
 	for i, entry := range proj.Entries {
 		if entry.Kind == "compaction" && len(proj.Messages[i]) > 0 {
@@ -587,6 +594,170 @@ func PrepareCompaction(path []*session.Entry, proj *session.Projection, keepRece
 	prepared.FirstKeptEntryID = proj.Entries[cut].ID()
 	prepared.Disposition = CompactionEligible
 	return prepared, nil
+}
+
+// overflowToolEdit uses the existing context edit format. The tag is only
+// for recognizing an already-committed checkpoint; projection reads content.
+type overflowToolEdit struct {
+	Content    []session.UserContentBlock `json:"content"`
+	Checkpoint string                     `json:"psiOverflowCheckpoint"`
+}
+
+func overflowEditSuffix(path []*session.Entry, proj *session.Projection) bool {
+	first := len(path)
+	for first > 0 && path[first-1].Kind == "context_edit" {
+		first--
+	}
+	if first == len(path) || first == 0 || path[first-1].Kind != "compaction" || path[first-1].ID() == "" || proj.Entries[0].ID() != path[first-1].ID() {
+		return false
+	}
+	checkpoint := path[first-1].ID()
+	retained := make(map[string]bool)
+	for i, entry := range proj.Entries {
+		if projectedToolResult(proj.Messages[i]) && proj.EditOutcome(entry.ID()) == session.ContextEditReplaced {
+			retained[entry.ID()] = true
+		}
+	}
+	for _, entry := range path[first:] {
+		edit := entry.ContextEdit
+		if edit == nil || !retained[edit.TargetID] {
+			return false
+		}
+		var replacement overflowToolEdit
+		if err := json.Unmarshal(edit.Replacement, &replacement); err != nil || replacement.Content == nil || replacement.Checkpoint != checkpoint {
+			return false
+		}
+	}
+	return true
+}
+
+func projectedToolResult(messages []session.AgentMessage) bool {
+	return len(messages) == 1 && messages[0].Role == "toolResult" && messages[0].ToolResult != nil
+}
+
+// pruneOverflowToolResults shortens only retained tool results by appending
+// branch-local replacements after the committed overflow checkpoint.
+func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpoint string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	proj, err := store.Projection()
+	if err != nil {
+		return err
+	}
+	if checkpoint == "" || proj == nil || len(proj.Entries) == 0 || proj.Entries[0].Kind != "compaction" || proj.Entries[0].ID() != checkpoint {
+		return fmt.Errorf("overflow checkpoint is missing from the retained context")
+	}
+	for i, entry := range proj.Entries {
+		messages := proj.Messages[i]
+		if !projectedToolResult(messages) {
+			continue
+		}
+		original := messages[0]
+		short := shortenOverflowText(original.ToolResult.Content)
+		if short == nil || losesShellSpillNotice(original.ToolResult, short) {
+			continue
+		}
+		updated := *original.ToolResult
+		updated.Content, updated.Raw = short, nil
+		if messageTokens(session.AgentMessage{Role: "toolResult", ToolResult: &updated}) >= messageTokens(original) {
+			continue
+		}
+		replacement, err := json.Marshal(overflowToolEdit{Content: short, Checkpoint: checkpoint})
+		if err != nil {
+			return fmt.Errorf("encode retained tool result replacement: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := store.AppendContextEdit(entry.ID(), replacement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A context edit can remove a notice without changing Details. Keep only
+// links still present in the projected result; never restore a removed link.
+func losesShellSpillNotice(result *session.ToolResultMessage, shortened []session.UserContentBlock) bool {
+	if result.ToolName != tools.Bash && result.ToolName != tools.PowerShell {
+		return false
+	}
+	var details struct {
+		FullOutputPath string `json:"fullOutputPath"`
+	}
+	if json.Unmarshal(result.Details, &details) != nil || details.FullOutputPath == "" {
+		return false
+	}
+	notice := strings.TrimPrefix(tools.ShellSpillNotice(details.FullOutputPath), "\n\n")
+	containsNotice := func(blocks []session.UserContentBlock) bool {
+		for _, b := range blocks {
+			if b.Text != nil && strings.Contains(b.Text.Text, notice) {
+				return true
+			}
+		}
+		return false
+	}
+	return containsNotice(result.Content) && !containsNotice(shortened)
+}
+
+const (
+	overflowTextLimit = 8192
+	overflowHeadRunes = 4096
+	overflowTailRunes = 1024
+	overflowTextGap   = "\n[... tool output omitted after context overflow ...]\n"
+)
+
+// shortenOverflowText budgets the text of the whole result, not each block.
+// Non-text blocks stay in order and don't count toward the text budget.
+func shortenOverflowText(content []session.UserContentBlock) []session.UserContentBlock {
+	total := 0
+	for _, block := range content {
+		if block.Text != nil {
+			total += utf8.RuneCountInString(block.Text.Text)
+		}
+	}
+	if total <= overflowTextLimit {
+		return nil
+	}
+	tailStart := total - overflowTailRunes
+	var short []session.UserContentBlock
+	var start int
+	gapAdded := false
+	for _, block := range content {
+		if block.Text == nil {
+			short = append(short, block)
+			continue
+		}
+		text := block.Text.Text
+		end := start + utf8.RuneCountInString(text)
+		if text == "" || end <= overflowHeadRunes || start >= tailStart {
+			short = append(short, block)
+		} else {
+			head := text[:runeByteIndex(text, max(0, overflowHeadRunes-start))]
+			tail := text[runeByteIndex(text, tailStart-start):]
+			gap := ""
+			if !gapAdded {
+				gap, gapAdded = overflowTextGap, true
+			}
+			if kept := head + gap + tail; kept != "" {
+				short = append(short, session.UserContentBlock{Type: "text", Text: &session.TextContent{Type: "text", Text: kept}})
+			}
+		}
+		start = end
+	}
+	return short
+}
+
+// runeByteIndex returns the byte boundary after at most n Unicode code points.
+func runeByteIndex(s string, n int) int {
+	for i := range s {
+		if n == 0 {
+			return i
+		}
+		n--
+	}
+	return len(s)
 }
 
 // recoveryOmissionSuffix mirrors Pi's special cut adjustment for a closed
