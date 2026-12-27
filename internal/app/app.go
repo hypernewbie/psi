@@ -2608,29 +2608,22 @@ func (r *runtime) repl(console *terminal.Console) error {
 		_, after, _, _ := console.FrameStats()
 		r.eventFrames += after - before
 	}
-	// showQueuedMessages refreshes the pending rows above the editor. Pi
-	// shows the run's own queue and the messages typed during a compaction
-	// in one place, each with its own label.
+	// showQueuedMessages refreshes the pending rows above the editor.
 	showQueuedMessages := func() {
 		var steering, followUp []string
 		if activeLoop != nil {
 			steering = activeLoop.PendingSteering()
 			followUp = activeLoop.PendingFollowUp()
-			steering = append(steering, activeLoop.PendingCompactionSteering()...)
-			followUp = append(followUp, activeLoop.PendingCompactionFollowUp()...)
 		}
 		console.SetSteeringRows(steering)
 		console.SetFollowUpRows(followUp)
 	}
-	// dequeueCommand takes the queued messages back to the editor, like Pi's
-	// app.message.dequeue. The messages leave the run's own queue and the
-	// compaction queue, so the user can edit them before they run.
+	// dequeueCommand returns undelivered messages to the editor.
 	dequeueCommand := func() {
 		var texts []string
 		if activeLoop != nil {
 			texts = append(texts, r.takeSteering(activeLoop)...)
 			texts = append(texts, activeLoop.ClearFollowUp()...)
-			texts = append(texts, activeLoop.ClearCompactionQueue()...)
 		}
 		if len(texts) == 0 && len(r.queuedTextRecovery) == 0 {
 			console.Status("No queued messages to restore")
@@ -3979,9 +3972,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 					lateQueueLoop = activeLoop
 				} else {
 					undelivered = append(r.takeSteering(activeLoop), activeLoop.ClearFollowUp()...)
-					if reloadRequested {
-						undelivered = append(undelivered, activeLoop.ClearCompactionQueue()...)
-					}
 				}
 			}
 			if lateQueueLoop != nil {
@@ -5128,16 +5118,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 				}
 				if activeLoop != nil {
-					if activeLoop.Compacting() {
-						// A message typed during a compaction waits for the
-						// checkpoint. Pi keeps it out of the run's queue so
-						// the summary is generated without it.
-						activeLoop.QueueDuringCompaction(agent.UserInput{Content: text, Display: text}, input.FollowUp)
-						console.Status("Queued message for after compaction")
-					} else if input.FollowUp {
+					if input.FollowUp {
 						activeLoop.FollowUp(text)
 					} else {
 						activeLoop.Steer(text)
+					}
+					if activeLoop.Compacting() {
+						console.Status("Queued message for after compaction")
 					}
 					showQueuedMessages()
 					r.bumpContextRev()

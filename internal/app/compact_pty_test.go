@@ -86,6 +86,7 @@ func TestActualAppReloadCompact(t *testing.T) {
 			// Keep the cut at a user boundary so this test expects one
 			// summary request, not both halves of a split turn.
 			appendBumpUser(t, store, "retained user turn "+strings.Repeat("context ", 40))
+			writeAppFile(t, filepath.Join(agentDir, "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Test skill\n---\nSKILL_BODY\n")
 			f := startBridgePhi(t)
 			q := startReviewProcessEnv(t, home, work, agentDir, *reviewBinary, "", []string{
 				"PHI_PI_BRIDGE_ENDPOINT=" + f.target,
@@ -117,6 +118,11 @@ func TestActualAppReloadCompact(t *testing.T) {
 					t.Fatal("the saved checkpoint did not continue with the queued turn")
 				}
 				q.wait("POST_CHECKPOINT_PARTIAL")
+			} else {
+				q.write("FIRST_STEER\r")
+				q.waitScreen("Steering: FIRST_STEER")
+				q.write("/skill:demo second\r")
+				q.waitScreen(`Steering: <skill name="demo"`)
 			}
 			q.write("/reload\r")
 			q.wait("Reloaded themes")
@@ -126,8 +132,12 @@ func TestActualAppReloadCompact(t *testing.T) {
 				if retry := compactRequestText(t, compactWaitBody(t, bodies)); retry != original {
 					t.Fatal("retry changed the compaction input or focus")
 				}
+				// The editor restores the invocation, not the expanded skill,
+				// after the message that was queued first.
+				q.waitScreen("\nFIRST_STEER\n\n/skill:demo second\n")
 				close(complete)
 				q.wait("Compacted from")
+				q.write("\x03") // Clear recovered text without submitting it.
 			}
 			q.prompt()
 			result := f.waitFrame(t, "terminal compact result", func(frame *pibridgepb.PiToPhi) bool {

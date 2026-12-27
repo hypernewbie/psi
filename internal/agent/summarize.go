@@ -232,9 +232,6 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 	applyLiveSettings(&cfg, l)
 	prepared, err := l.CheckCompaction(cfg)
 	if err != nil {
-		// Nothing to compact: the messages typed during the attempt still
-		// belong to the run.
-		l.flushCompactionQueue()
 		return err
 	}
 	if cfg.ACPolicy != nil {
@@ -282,11 +279,13 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 	defer cleanup()
 	cfg.SummaryRetryReason = reason
 	err = l.compactPrepared(ctx, cfg, focus, prepared, summaryProvider, summaryModel, overrideUsed)
+	// A cancelled stream can end with a transport error. After recording
+	// partial usage, report cancellation to the caller without masking a
+	// storage failure or discarding a committed checkpoint.
+	if ctx.Err() != nil && IsSummaryFailure(err) {
+		err = ctx.Err()
+	}
 	record(err)
-	// The checkpoint is committed (or the summary failed without changing
-	// the context): the messages typed during the compaction join the run's
-	// queue now, like Pi's flush after the compaction.
-	l.flushCompactionQueue()
 	return err
 }
 
