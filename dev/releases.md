@@ -35,7 +35,8 @@ manage releases directly through GitHub.
 3. Check **Actions > release**. Do not start a second run for the same tag.
 4. Open the draft in **Releases**. Review the notes, assets, checksums,
    license notices, and [distribution limits](release-proof.md#distribution-limits)
-   before you publish. Use the published archive and its checksum for Homebrew.
+   before you publish. Use the published production archive and its checksum
+   for Homebrew. Select the archive without the `_debug` suffix.
 
 Branch pushes, prerelease tags such as `v1.2.3-rc1`, and tag updates or
 deletions do not start a draft build. Do not move or reuse release tags.
