@@ -692,29 +692,39 @@ func applyMarkdownMarks(spans []StyledSpan) []StyledSpan {
 	if len(spans) == 0 {
 		return spans
 	}
-	text := ""
-	offsets := make([][2]int, 0, len(spans))
+	// A plain paragraph is already one string. Only copy it if another span contributes text.
+	var joined string
+	var text strings.Builder
 	for _, span := range spans {
-		if span.Token == TokenCode || span.Token == TokenLinkURL {
-			offsets = append(offsets, [2]int{len(text), len(text)})
+		if span.Text == "" || span.Token == TokenCode || span.Token == TokenLinkURL {
 			continue
 		}
-		start := len(text)
-		text += span.Text
-		offsets = append(offsets, [2]int{start, len(text)})
+		if joined == "" {
+			joined = span.Text
+			continue
+		}
+		if text.Len() == 0 {
+			text.WriteString(joined)
+		}
+		text.WriteString(span.Text)
 	}
-	marks := markdownStrictStrikeMarks(text)
+	if text.Len() > 0 {
+		joined = text.String()
+	}
+	marks := markdownStrictStrikeMarks(joined)
 	if len(marks) == 0 {
 		return spans
 	}
 	out := make([]StyledSpan, 0, len(spans)+len(marks))
-	for index, span := range spans {
-		start, end := offsets[index][0], offsets[index][1]
-		if start == end {
+	position := 0
+	for _, span := range spans {
+		if span.Text == "" || span.Token == TokenCode || span.Token == TokenLinkURL {
 			out = append(out, span)
 			continue
 		}
-		pieces := markdownSplitSpan(span, text, start, end, marks)
+		start := position
+		position += len(span.Text)
+		pieces := markdownSplitSpan(span, joined, start, position, marks)
 		out = append(out, pieces...)
 	}
 	return mergeStyledSpans(out)
