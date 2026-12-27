@@ -2910,12 +2910,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// A bump that never reaches RunStart is a silent admission refusal.
 		// Track it here, in the REPL goroutine; RunStart clears it.
 		bumpAwaitingStart = bump
-		// Every submitted message and every compaction boundary moves the
-		// reload fence, so a moved-on session reads stale. Bump adds no user
-		// message and must not move that fence.
-		if compact || (!bump && !input.Empty()) {
-			r.bumpContextRev()
-		}
 		if !bump && strings.TrimSpace(input.Display) != "" {
 			display := input.Display
 			if input.Source == "skill" {
@@ -2938,6 +2932,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		setActivity("Working")
 		if compact {
 			r.state = StateCompacting
+		}
+		// Publish the new revision only after marking the pane busy. Otherwise
+		// the bridge can see an idle pane between reload and retry. A bump
+		// adds no user message and must not move the reload fence.
+		if compact || (!bump && !input.Empty()) {
+			r.bumpContextRev()
 		}
 		gen, seq := r.generation, int64(0)
 		cfg := r.cfg
