@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"bytes"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -62,57 +61,39 @@ func TestStreamFragmentKeepsEditorFooterAndStableScrollback(t *testing.T) {
 func TestStreamPrefixBoundaries(t *testing.T) {
 	joinedEmoji := "👩\u200d👩\u200d👧\u200d👦"
 	cases := []struct {
-		name   string
-		input  []byte
-		width  int
-		prefix []byte
+		name  string
+		width int
+		rows  []string
 	}{
-		{"empty", []byte(""), 1, []byte("")},
-		{"ascii", []byte("abc"), 5, []byte("ab")},
-		{"tab", []byte("a\tb"), 9, []byte("a\t")},
-		{"wide rune", []byte("界x"), 1, []byte("界")},
-		{"keycap", []byte("1\ufe0f\u20e3x"), 5, []byte("1\ufe0f\u20e3")},
-		{"combining accent", []byte("e\u0301x"), 4, []byte("e\u0301")},
-		{"leading combining accent", []byte("\u0301界x"), 1, []byte("\u0301界")},
-		{"joined emoji", []byte(joinedEmoji + "x"), 5, []byte(joinedEmoji)},
-		{"truncated wide rune", []byte("a\xe7\x95"), 5, []byte("a\xe7")},
-		{"truncated four-byte rune", []byte("\xf0\x9f\x92"), 1, []byte("\xf0")},
-		{"invalid continuation", []byte("a\x80b"), 5, []byte("a\x80")},
+		{"empty", 1, []string{""}},
+		{"ascii", 5, []string{"ab", "c"}},
+		{"tab", 9, []string{"a\t", "b"}},
+		{"wide rune", 1, []string{"界", "x"}},
+		{"keycap", 5, []string{"1\ufe0f\u20e3", "x"}},
+		{"combining accent", 4, []string{"e\u0301", "x"}},
+		{"leading combining accent", 1, []string{"\u0301界", "x"}},
+		{"joined emoji", 5, []string{joinedEmoji, "x"}},
+		{"mixed widths", 6, []string{"ab", "界c", "d" + joinedEmoji, "e"}},
+		{"truncated wide rune", 5, []string{"a\xe7", "\x95"}},
+		{"truncated four-byte rune", 1, []string{"\xf0", "\x9f", "\x92"}},
+		{"invalid continuation", 5, []string{"a\x80", "b"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			checkStreamPrefixCuts(t, tc.input, tc.width, tc.prefix)
+			original := strings.Join(tc.rows, "")
+			input := []byte(original)
+			rest := input
+			for i, want := range tc.rows {
+				end := streamPrefixLen(rest, tc.width)
+				if end != len(want) {
+					t.Fatalf("row %d: cut at byte %d, want %d for %q", i+1, end, len(want), want)
+				}
+				rest = rest[end:]
+			}
+			if string(input) != original {
+				t.Fatalf("changed input to %q, want %q", input, original)
+			}
 		})
-	}
-}
-
-func checkStreamPrefixCuts(t *testing.T, input []byte, width int, wantPrefix []byte) {
-	t.Helper()
-	original := append([]byte(nil), input...)
-	end := streamPrefixLen(input, width)
-	if len(input) > 0 && (end <= 0 || end > len(input)) {
-		t.Fatalf("width %d returned offset %d for nonempty %d-byte input", width, end, len(input))
-	}
-	if end != len(wantPrefix) {
-		t.Fatalf("width %d offset %d, want %d for prefix %q", width, end, len(wantPrefix), wantPrefix)
-	}
-	if !bytes.Equal(input[:end], wantPrefix) {
-		t.Fatalf("width %d prefix %q, want %q", width, input[:end], wantPrefix)
-	}
-	rebuilt := append([]byte(nil), input[:end]...)
-	for rest := input[end:]; len(rest) > 0; {
-		next := streamPrefixLen(rest, width)
-		if next <= 0 || next > len(rest) {
-			t.Fatalf("width %d returned offset %d for nonempty %d-byte remainder", width, next, len(rest))
-		}
-		rebuilt = append(rebuilt, rest[:next]...)
-		rest = rest[next:]
-	}
-	if !bytes.Equal(rebuilt, original) {
-		t.Fatalf("width %d rebuilt %q, want unchanged %q", width, rebuilt, original)
-	}
-	if !bytes.Equal(input, original) {
-		t.Fatalf("width %d changed input %q, want %q", width, input, original)
 	}
 }
 
