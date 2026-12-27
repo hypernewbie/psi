@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -121,11 +122,13 @@ func TestACCompactionFailureAndCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			calls := 0
-			fake := reviewProvider(func(ctx context.Context, _ provider.Request, _ func(provider.Delta)) (*provider.Response, error) {
+			fake := reviewProvider(func(context.Context, provider.Request, func(provider.Delta)) (*provider.Response, error) {
 				calls++
 				if cancelSummary {
+					// A broken stream can report EOF instead of the cancellation.
 					cancel()
-					return nil, ctx.Err()
+					partial := &provider.Response{Usage: provider.Usage{Input: 42}}
+					return nil, &provider.StreamInterrupt{Err: io.ErrUnexpectedEOF, Partial: partial}
 				}
 				return nil, &provider.ProviderError{Kind: provider.ErrAuth, Status: 401, Message: "synthetic summary failure"}
 			})
@@ -154,7 +157,12 @@ func TestACCompactionFailureAndCancellation(t *testing.T) {
 					t.Fatal("failed or cancelled summary wrote a checkpoint")
 				}
 			}
-			if !cancelSummary {
+			if cancelSummary {
+				entries := store.Entries()
+				if last := entries[len(entries)-1]; last.Usage == nil || last.Usage.Usage.Input != 42 {
+					t.Fatal("cancelled summary lost partial stream usage")
+				}
+			} else {
 				policy.SetEnabled(true)
 				if policy.Snapshot().StoppedAfterError {
 					t.Fatal("enabling AC did not clear the failure")

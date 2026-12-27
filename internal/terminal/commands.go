@@ -45,9 +45,9 @@ var commandSpecs = []CommandSpec{
 	{Name: "minicompact", Description: "Halve the session context, keeping the newest half"},
 	{Name: "b", Description: "Request another response without a new prompt"},
 	{Name: "bump", Description: "Request another response without a new prompt"},
-	{Name: "dequeue", Description: "Restore queued messages to the editor"},
+	{Name: "dequeue", Description: "Restore whole queued messages to the editor"},
 	{Name: "resume", Description: "Resume another session"},
-	{Name: "reload", Description: "Reload themes, display settings, prompt inputs, skills, queue modes, the local model catalog, and MCP configuration"},
+	{Name: "reload", Description: "Reload local resources, interrupting an active run first"},
 	{Name: "mcp", Description: "Show status or manage MCP servers", ArgumentHint: "[status|add|remove|enable|disable|reconnect|login|logout]"},
 	{Name: "quit", Description: "Quit " + AppName},
 	// Embedded extensions requested for psi: adaptive compaction and the loop.

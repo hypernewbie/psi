@@ -52,7 +52,12 @@ func (f *bridgePhi) acceptedCaps(offered []string) []string {
 
 func startBridgePhi(t *testing.T) *bridgePhi {
 	t.Helper()
-	dir := t.TempDir()
+	// Keep test names out of the socket path. macOS often has a long TMPDIR.
+	dir, err := os.MkdirTemp("", "pb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	path := filepath.Join(dir, "bridge.sock")
 	if len(path) >= 100 {
 		t.Skipf("socket path too long for this host: %d bytes", len(path))
