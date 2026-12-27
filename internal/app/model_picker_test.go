@@ -460,7 +460,7 @@ func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
 	}
 	select {
 	case body := <-requests:
-		system, _ := body["system"].(string)
+		system := anthropicSystemText(t, body)
 		if !strings.Contains(system, "context summarization assistant") {
 			t.Fatalf("compaction did not send a summary request: %v", body)
 		}

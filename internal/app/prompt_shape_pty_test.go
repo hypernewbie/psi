@@ -111,7 +111,7 @@ func TestActualAppPromptSections(t *testing.T) {
 	if err := json.Unmarshal(first, &request); err != nil {
 		t.Fatal(err)
 	}
-	system, _ := request["system"].(string)
+	system := anthropicSystemText(t, request)
 	if system == "" {
 		t.Fatalf("request has no system prompt: %s", bodies[0])
 	}
@@ -204,7 +204,7 @@ func TestActualAppPromptSections(t *testing.T) {
 		if err := json.Unmarshal(body, &request); err != nil {
 			t.Fatal(err)
 		}
-		got, _ := request["system"].(string)
+		got := anthropicSystemText(t, request)
 		if i == 0 {
 			if !strings.HasPrefix(got, "RELOADED_CUSTOM_BASE\n\n") || strings.Contains(got, "<tools>") || strings.Contains(got, "<docs>") {
 				t.Fatalf("reload did not install the custom prompt: %q", got)

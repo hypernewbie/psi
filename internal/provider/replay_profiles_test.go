@@ -52,4 +52,17 @@ func TestAnthropicErrorImagesFollowTheCompleteToolResultBatch(t *testing.T) {
 	if len(inner) != 1 || inner[0].(map[string]any)["type"] != "text" {
 		t.Fatal("error tool result contains forbidden image content")
 	}
+	for _, block := range content[:3] {
+		assertNoCacheMarker(t, block.(map[string]any))
+	}
+	for _, result := range content[:2] {
+		for _, block := range cacheTestObjects(t, result.(map[string]any), "content", 1) {
+			assertNoCacheMarker(t, block)
+		}
+	}
+	label := content[2].(map[string]any)
+	if label["type"] != "text" || label["text"] != "Image from failed tool a (read)" {
+		t.Fatalf("relocated image label = %#v", label)
+	}
+	assertShortCacheMarker(t, content[3].(map[string]any))
 }

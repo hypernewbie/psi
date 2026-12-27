@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,75 @@ import (
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
 )
+
+func TestAnthropicCacheProviderScope(t *testing.T) {
+	const providerID = "local-messages"
+	const catalog = `{"providers":{"local-messages":{
+		"api":"anthropic-messages","baseUrl":"https://provider.example",
+		"compat":{"supportsCacheControlOnTools":false},
+		"models":[
+			{"id":"inherited"},
+			{"id":"overridden","compat":{"supportsCacheControlOnTools":false}},
+			{"id":"reset","compat":{"supportsCacheControlOnTools":null}}
+		],
+		"modelOverrides":{"overridden":{"compat":{"supportsCacheControlOnTools":true}}}
+	}}}`
+	path := filepath.Join(t.TempDir(), "models.json")
+	if err := os.WriteFile(path, []byte(catalog), 0600); err != nil {
+		t.Fatal(err)
+	}
+	models, err := config.LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		id       string
+		markTool bool
+	}{{"inherited", false}, {"overridden", true}, {"reset", true}} {
+		t.Run(tt.id, func(t *testing.T) {
+			meta, err := models.SelectModel(providerID, tt.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := provider.BuildRequest(provider.Request{
+				Model: providerModel(providerID, meta), Thinking: "off", System: "Synthetic instructions.",
+				Tools:    []provider.ToolDef{{Name: "read", Description: "Read a file"}},
+				Messages: []provider.Message{{Role: "user", Content: []provider.Block{{Type: "text", Text: "Read this."}}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			onlyObject := func(key string) map[string]any {
+				t.Helper()
+				objects, ok := body[key].([]map[string]any)
+				if !ok || len(objects) != 1 {
+					t.Fatalf("%s = %#v, want one object", key, body[key])
+				}
+				return objects[0]
+			}
+			marker := map[string]any{"type": "ephemeral"}
+			if got := onlyObject("system")["cache_control"]; !reflect.DeepEqual(got, marker) {
+				t.Fatalf("system cache_control = %#v, want %#v", got, marker)
+			}
+			content, ok := onlyObject("messages")["content"].([]any)
+			if !ok || len(content) != 1 {
+				t.Fatalf("user content = %#v, want a single block", content)
+			}
+			user, _ := content[0].(map[string]any)
+			if got := user["cache_control"]; !reflect.DeepEqual(got, marker) {
+				t.Fatalf("user cache_control = %#v, want %#v", got, marker)
+			}
+			tool := onlyObject("tools")
+			schema := map[string]any{"type": "object", "properties": map[string]any{}}
+			if tool["name"] != "read" || tool["description"] != "Read a file" || tool["eager_input_streaming"] != true || !reflect.DeepEqual(tool["input_schema"], schema) {
+				t.Fatalf("tool definition changed: %#v", tool)
+			}
+			if got, present := tool["cache_control"]; present != tt.markTool || (present && !reflect.DeepEqual(got, marker)) {
+				t.Fatalf("tool cache_control = %#v (present: %v), want short marker present: %v", got, present, tt.markTool)
+			}
+		})
+	}
+}
 
 // A command line reference to a provider from models.json resolves after the
 // file loads.
