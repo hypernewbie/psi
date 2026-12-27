@@ -109,6 +109,23 @@ func TestAdmissionIgnoresBotsAndSelf(t *testing.T) {
 	}
 }
 
+func TestAdmissionRejectsMissingAuthor(t *testing.T) {
+	settings := mustSettings(t, `{ channels: { discord: {
+  dmPolicy: "open", allowFrom: ["*"], groupPolicy: "open",
+  dm: { groupEnabled: true },
+} } }`)
+	policy := newAccessPolicy(settings)
+	for name, msg := range map[string]inboundMessage{
+		"direct message":       {IsDM: true},
+		"group direct message": {IsGroupDM: true, GroupMembersKnown: true, GroupMemberIDs: []string{"123456789012345678"}},
+		"guild message":        {GuildID: "323456789012345678", ChannelID: "423456789012345678"},
+	} {
+		if got := policy.admit(msg, true); got.Allowed {
+			t.Fatalf("%s without an author was admitted", name)
+		}
+	}
+}
+
 func TestAdmissionOpenGuildWithoutEntry(t *testing.T) {
 	settings := mustSettings(t, `{ channels: { discord: { groupPolicy: "open" } } }`)
 	policy := newAccessPolicy(settings)
@@ -195,7 +212,10 @@ func TestGroupDMAdmissionUsesChannelAllowlistAndSenderPolicy(t *testing.T) {
   } },
 }`)
 	policy := newAccessPolicy(settings)
-	member := inboundMessage{AuthorID: "123456789012345678", ChannelID: "523456789012345678", IsGroupDM: true}
+	member := inboundMessage{
+		AuthorID: "123456789012345678", ChannelID: "523456789012345678", IsGroupDM: true,
+		GroupMembersKnown: true, GroupMemberIDs: []string{"123456789012345678"},
+	}
 	if got := policy.admit(member, false); !got.Allowed {
 		t.Fatalf("allowed group DM denied: %+v", got)
 	}
@@ -209,29 +229,54 @@ func TestGroupDMAdmissionUsesChannelAllowlistAndSenderPolicy(t *testing.T) {
 	if got := policy.admit(otherChannel, false); got.Allowed {
 		t.Fatal("unlisted group channel admitted")
 	}
+	unknownMembers := member
+	unknownMembers.GroupMembersKnown = false
+	if got := policy.admit(unknownMembers, false); got.Allowed {
+		t.Fatal("group DM with unknown membership admitted")
+	}
+	emptyMembers := member
+	emptyMembers.GroupMemberIDs = nil
+	if got := policy.admit(emptyMembers, false); got.Allowed {
+		t.Fatal("group DM with empty membership admitted")
+	}
+	untrustedMember := member
+	untrustedMember.GroupMemberIDs = []string{"123456789012345678", "999999999999999999"}
+	if got := policy.admit(untrustedMember, false); got.Allowed {
+		t.Fatal("group DM containing a non-allowlisted member admitted")
+	}
 }
 
-func TestOwnerBootstrapUsesFirstExplicitAllowFromEntry(t *testing.T) {
+func TestDMAndGroupDMSwitchesAreIndependent(t *testing.T) {
+	settings := mustSettings(t, `{
+  channels: { discord: {
+    dmPolicy: "disabled",
+    allowFrom: ["123456789012345678"],
+    dm: { enabled: false, groupEnabled: true },
+  } },
+}`)
+	policy := newAccessPolicy(settings)
+	if got := policy.admit(inboundMessage{AuthorID: "123456789012345678", IsDM: true}, false); got.Allowed {
+		t.Fatal("1:1 DM admitted with dm.enabled false")
+	}
+	group := inboundMessage{
+		AuthorID: "123456789012345678", ChannelID: "523456789012345678", IsGroupDM: true,
+		GroupMembersKnown: true, GroupMemberIDs: []string{"123456789012345678"},
+	}
+	if got := policy.admit(group, false); !got.Allowed {
+		t.Fatalf("group DM blocked by disabled 1:1 policy: %s", got.Reason)
+	}
+}
+
+func TestOwnerRequiresExplicitOwnerAllowFrom(t *testing.T) {
 	settings := mustSettings(t, `{
   channels: { discord: { dmPolicy: "allowlist", allowFrom: ["223456789012345678", "323456789012345678"] } },
 }`)
 	policy := newAccessPolicy(settings)
-	if !policy.ownerBootstrapped {
-		t.Fatal("owner was not bootstrapped from the allowlist")
+	if len(policy.ownerAllowFrom) != 0 {
+		t.Fatalf("allowlist bootstrapped an owner: %+v", policy.ownerAllowFrom)
 	}
-	if !policy.isOwner("223456789012345678") {
-		t.Fatal("first allowlist entry is not the owner")
-	}
-	if policy.isOwner("323456789012345678") {
-		t.Fatal("second allowlist entry wrongly became an owner")
-	}
-}
-
-func TestOwnerBootstrapSkipsWildcardsAndHonorsExplicitOwners(t *testing.T) {
-	wildcard := mustSettings(t, `{ channels: { discord: { dmPolicy: "open", allowFrom: ["*"] } } }`)
-	policy := newAccessPolicy(wildcard)
-	if policy.ownerBootstrapped || len(policy.ownerAllowFrom) != 0 {
-		t.Fatalf("wildcard allowlist bootstrapped an owner: %+v", policy.ownerAllowFrom)
+	if policy.isOwner("223456789012345678") || policy.isOwner("323456789012345678") {
+		t.Fatal("allowlist entries became owners without ownerAllowFrom")
 	}
 
 	explicit := mustSettings(t, `{
@@ -239,11 +284,17 @@ func TestOwnerBootstrapSkipsWildcardsAndHonorsExplicitOwners(t *testing.T) {
   commands: { ownerAllowFrom: ["323456789012345678"] },
 }`)
 	policy = newAccessPolicy(explicit)
-	if policy.ownerBootstrapped {
-		t.Fatal("explicit owners were replaced by the bootstrap")
-	}
 	if !policy.isOwner("323456789012345678") || policy.isOwner("223456789012345678") {
 		t.Fatal("explicit owner set is wrong")
+	}
+
+	wildcard := mustSettings(t, `{ channels: { discord: { dmPolicy: "open", allowFrom: ["*"] } } }`)
+	if len(newAccessPolicy(wildcard).ownerAllowFrom) != 0 {
+		t.Fatal("wildcard allowlist bootstrapped an owner")
+	}
+
+	if (&accessPolicy{ownerAllowFrom: map[string]bool{"": true}}).isOwner("") {
+		t.Fatal("empty owner ID matched an empty author")
 	}
 }
 

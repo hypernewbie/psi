@@ -3,107 +3,73 @@ package main
 import (
 	"context"
 	"errors"
-	"sync"
+	"io"
+	"log"
+	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// TestTypingIndicatorKeepsRenewing proves the indicator is sent at once and
-// renewed while the turn runs.
-func TestTypingIndicatorKeepsRenewing(t *testing.T) {
-	var mu sync.Mutex
-	var calls []string
-	stop := startTyping(context.Background(), "channel-1", 10*time.Millisecond, time.Minute, func(channelID string) error {
-		mu.Lock()
-		calls = append(calls, channelID)
-		mu.Unlock()
-		return nil
-	}, nil)
-	time.Sleep(60 * time.Millisecond)
-	stop()
-	mu.Lock()
-	got := len(calls)
-	mu.Unlock()
-	if got < 2 {
-		t.Fatalf("typing requests = %d", got)
+func TestTypingIndicatorRenewalLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		max  time.Duration
+		err  error
+		want int
+	}{
+		// An immediate request and two renewals before the five-second cutoff.
+		{"deadline", 5 * time.Second, nil, 3},
+		{"consecutive failures", time.Minute, errors.New("synthetic failure"), typingMaxFailures},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				stop := startTyping(t.Context(), "channel-1", 2*time.Second, tc.max, func(channelID string) error {
+					if channelID != "channel-1" {
+						t.Errorf("channel = %q", channelID)
+					}
+					calls++
+					return tc.err
+				}, nil)
+				// Advance the fake clock past the first prohibited renewal.
+				<-time.After(9 * time.Second)
+				stop()
+				if calls != tc.want {
+					t.Fatalf("typing requests = %d, want %d", calls, tc.want)
+				}
+			})
+		})
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, channelID := range calls {
-		if channelID != "channel-1" {
-			t.Fatalf("channel = %q", channelID)
+}
+
+func TestTurnCancellationReachesTypingRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, err := newDiscordTransport("test", mustSettings(t, `{channels:{discord:{}}}`), log.New(io.Discard, "", 0))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-}
-
-// TestTypingIndicatorStopsAfterFailures proves a revoked permission cannot
-// turn into a request loop.
-func TestTypingIndicatorStopsAfterFailures(t *testing.T) {
-	var mu sync.Mutex
-	calls := 0
-	stop := startTyping(context.Background(), "channel-1", 5*time.Millisecond, time.Minute, func(string) error {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		return errors.New("synthetic failure")
-	}, nil)
-	time.Sleep(80 * time.Millisecond)
-	stop()
-	mu.Lock()
-	got := calls
-	mu.Unlock()
-	if got > typingMaxFailures {
-		t.Fatalf("typing requests = %d", got)
-	}
-}
-
-// TestTypingIndicatorEndsWithTheContext proves a cancelled turn stops the
-// indicator.
-func TestTypingIndicatorEndsWithTheContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	var mu sync.Mutex
-	calls := 0
-	stop := startTyping(ctx, "channel-1", 5*time.Millisecond, time.Minute, func(string) error {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		return nil
-	}, nil)
-	time.Sleep(30 * time.Millisecond)
-	cancel()
-	time.Sleep(30 * time.Millisecond)
-	stop()
-	mu.Lock()
-	before := calls
-	mu.Unlock()
-	time.Sleep(30 * time.Millisecond)
-	mu.Lock()
-	after := calls
-	mu.Unlock()
-	if after != before {
-		t.Fatalf("typing continued after the cancellation: %d -> %d", before, after)
-	}
-}
-
-// TestTypingIndicatorIsBoundedByItsDeadline proves the indicator gives up
-// after its maximum duration.
-func TestTypingIndicatorIsBoundedByItsDeadline(t *testing.T) {
-	var mu sync.Mutex
-	calls := 0
-	stop := startTyping(context.Background(), "channel-1", 5*time.Millisecond, 40*time.Millisecond, func(string) error {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		return nil
-	}, nil)
-	time.Sleep(120 * time.Millisecond)
-	stop()
-	mu.Lock()
-	got := calls
-	mu.Unlock()
-	if got > 20 {
-		t.Fatalf("typing requests = %d", got)
-	}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		release := make(chan struct{})
+		calls := 0
+		d.session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			<-release
+			if req.Context().Err() != context.Canceled {
+				t.Error("typing request outlived the turn")
+			}
+			return nil, context.Canceled
+		})
+		stop := d.startTyping(ctx, "channel-1")
+		synctest.Wait()
+		cancel()
+		close(release)
+		stop()
+		if calls != 1 {
+			t.Fatalf("typing requests = %d, want 1", calls)
+		}
+	})
 }
 
 // TestTypingIndicatorIgnoresAnEmptyChannel proves no request is made without
