@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/hypernewbie/psi/internal/argv"
 )
 
 const (
@@ -193,23 +195,33 @@ func isRuntimeSuite(name string) bool {
 	return false
 }
 
+// parseOptions handles commands with flags but no positional arguments. Register
+// both help spellings so neither can be consumed as a missing directory value.
+func parseOptions(flags *flag.FlagSet, args []string) (bool, error) {
+	flags.SetOutput(io.Discard)
+	var help bool
+	flags.BoolVar(&help, "h", false, "show help")
+	flags.BoolVar(&help, "help", false, "show help")
+	rest, err := argv.Parse(flags, args, argv.Rules{})
+	if err != nil {
+		return false, err
+	}
+	if len(rest.Positionals) != 0 || len(rest.Tail) != 0 {
+		return false, errors.New("unexpected argument")
+	}
+	return help, nil
+}
+
 func parseSuiteOptions(name string, args []string) (suiteOptions, bool, error) {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
 	var options suiteOptions
 	flags.BoolVar(&options.smoke, "smoke", false, "run one smoke sample per case")
 	flags.StringVar(&options.out, "out", "", "write raw output and report.json to a new directory")
 	if name == "perf" {
 		flags.StringVar(&options.assets, "assets", "", "read a completed local release proof from this assets directory")
 	}
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return suiteOptions{}, true, nil
-		}
-		return suiteOptions{}, false, err
-	}
-	if flags.NArg() != 0 {
-		return suiteOptions{}, false, errors.New("unexpected argument")
+	if help, err := parseOptions(flags, args); help || err != nil {
+		return suiteOptions{}, help, err
 	}
 	flags.Visit(func(changed *flag.Flag) {
 		switch changed.Name {
@@ -236,24 +248,11 @@ func parseSuiteOptions(name string, args []string) (suiteOptions, bool, error) {
 
 func parseSizeOptions(args []string) (sizeOptions, bool, error) {
 	flags := flag.NewFlagSet("size", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
 	assets := flags.String("assets", "", "completed local release proof assets directory")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return sizeOptions{}, true, nil
-		}
-		return sizeOptions{}, false, err
+	if help, err := parseOptions(flags, args); help || err != nil {
+		return sizeOptions{}, help, err
 	}
-	if flags.NArg() != 0 {
-		return sizeOptions{}, false, errors.New("unexpected argument")
-	}
-	assetsSet := false
-	flags.Visit(func(changed *flag.Flag) {
-		if changed.Name == "assets" {
-			assetsSet = true
-		}
-	})
-	if !assetsSet || *assets == "" {
+	if *assets == "" {
 		return sizeOptions{}, false, errors.New("-assets requires a directory")
 	}
 	return sizeOptions{assets: *assets}, false, nil
@@ -401,7 +400,7 @@ func executeSuite(ctx context.Context, suites []string, options suiteOptions, ro
 		for _, row := range parsed.rows {
 			samples := samplesByLeaf[row.leaf]
 			samplesByLeaf[row.leaf] = append(samples, reportSample{
-				Index:      len(samples),
+				Index:      new(len(samples)),
 				Iterations: row.iterations,
 				Metrics:    canonicalMetrics(row, byLeaf[row.leaf].units),
 			})
@@ -446,11 +445,11 @@ func executeSuite(ctx context.Context, suites []string, options suiteOptions, ro
 		SchemaVersion:  reportSchemaVersion,
 		FixtureVersion: fixtureVersion,
 		Suites:         suiteNames,
-		Smoke:          options.smoke,
+		Smoke:          &options.smoke,
 		RevisionBefore: before.revision,
 		RevisionAfter:  after.revision,
-		DirtyBefore:    len(before.status) > 0,
-		DirtyAfter:     len(after.status) > 0,
+		DirtyBefore:    new(len(before.status) > 0),
+		DirtyAfter:     new(len(after.status) > 0),
 		StrictBefore:   strictBefore,
 		StrictAfter:    strictAfter,
 		Candidate:      candidate,
@@ -460,7 +459,7 @@ func executeSuite(ctx context.Context, suites []string, options suiteOptions, ro
 			Arch:        runtime.GOARCH,
 			CPUClass:    cpuClass,
 			Concurrency: expectedParallelism,
-			CGO:         false,
+			CGO:         new(false),
 			Tags:        append([]string(nil), benchmarkTags...),
 		},
 		Cases: make([]reportCase, 0, len(cases)),
@@ -501,7 +500,7 @@ func executeSuite(ctx context.Context, suites []string, options suiteOptions, ro
 		label := "diagnostic run"
 		if rep.ReleaseEligible {
 			label = "release candidate: eligible"
-		} else if rep.DirtyBefore {
+		} else if *rep.DirtyBefore {
 			label = "diagnostic run: working tree dirty"
 		}
 		fmt.Fprintf(stdout, "wrote report: %s (%s)\n", filepath.Join(outputDir, "report.json"), label)
@@ -531,6 +530,7 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  -smoke          Run one smoke sample per case with one iteration.")
 	fmt.Fprintln(writer, "  -out NEW_DIR    Save raw child output and report.json in a new directory.")
 	fmt.Fprintln(writer, "  -assets DIR     With -out, run a complete release candidate from proof assets.")
+	fmt.Fprintln(writer, "Use -out=NAME or -assets=NAME if a directory name matches a flag or --.")
 	fmt.Fprintln(writer, "Saving a report requires a filesystem that supports hard links.")
 	fmt.Fprintln(writer, "Run commands from the psi checkout root. Compare reads only saved reports; size never builds or runs assets.")
 	fmt.Fprintln(writer, "Measurements are disabled when CI or GITHUB_ACTIONS is 1 or true.")

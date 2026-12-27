@@ -55,6 +55,10 @@ publishes the completed report with a hard link so it cannot replace an
 existing report. If the filesystem does not support hard links, publication
 fails. Keep the raw output and retry on a filesystem that supports hard links.
 
+If a directory name matches a command flag or `--`, use the inline form
+`-out=NAME` or `-assets=NAME`. For example, `-out -smoke` is a usage error,
+not a request to save a full run in a directory named `-smoke`.
+
 Normal runs use five samples. Fixed-iteration cases use ten iterations per
 sample, and adaptive cases use a one-second benchmark target. `-smoke` uses one
 sample and one iteration per case. Dirty checkouts are labeled diagnostic.
@@ -66,10 +70,11 @@ Compare two saved reports from the same host:
 go tool perf compare temp/old/report.json temp/new/report.json
 ```
 
-The comparison recomputes medians, ranges, signed differences, and
-percentages. It does not apply a timing threshold. When an old value is zero,
-the change is shown in units with `n/a` for the percentage. Diagnostic reports
-are not release references.
+The comparison rejects missing sample positions, metric values, smoke mode,
+CGO settings, or checkout status. It recomputes medians, ranges, signed
+differences, and percentages. It does not apply a timing threshold. When an
+old value is zero, it shows the change in units and `n/a` for the percentage.
+Diagnostic reports are not release references.
 
 ## Complete release candidate flow
 
@@ -94,10 +99,11 @@ The combined `-assets ... -out ...` command is reserved for a complete release
 candidate run. It rejects `-smoke`, requires all five runtime suites, and
 requires both the assets and output directory to be outside the checkout. The
 output must also be outside the assets directory, and parent symlinks are
-resolved before creation. It checks for a real `.git` directory, an empty Git
-prefix, an entirely clean checkout (including ignored files), and clean index
-flags before asset checks and again before publication. A changed HEAD or any
-strict check failure publishes no `report.json`.
+resolved before creation. Before asset checks and again before publication,
+the tool requires a real `.git` directory and a clean checkout (including
+ignored files). Git must return an empty prefix line and a nonempty list of
+tracked files without assume-unchanged or skip-worktree flags. A changed HEAD
+or any strict check failure prevents publication of `report.json`.
 
 The report records both strict check outcomes and candidate version, revision,
 target, toolchain, digest, and byte count separately from samples. Release

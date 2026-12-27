@@ -153,13 +153,15 @@ func candidateScript(t *testing.T, revision string) suiteScript {
 	t.Helper()
 	cache, modCache := tempCachePair(t)
 	return suiteScript{
-		cache:        cache,
-		modCache:     modCache,
-		cases:        allRuntimeCases(),
-		revBefore:    revision,
-		revAfter:     revision,
-		baseValue:    100,
-		adaptiveBase: 2,
+		cache:         cache,
+		modCache:      modCache,
+		cases:         allRuntimeCases(),
+		revBefore:     revision,
+		revAfter:      revision,
+		baseValue:     100,
+		adaptiveBase:  2,
+		lsFilesBefore: []byte("H go.mod\x00H main.go\x00"),
+		lsFilesAfter:  []byte("H go.mod\x00H main.go\x00"),
 	}
 }
 
@@ -257,8 +259,8 @@ func TestSyntheticCandidateRunPublicationReloadAndReleaseComparison(t *testing.T
 		if !slices.Equal(rep.Suites, []string{"context", "markdown", "provider", "submit", "terminal"}) {
 			t.Fatalf("%s suites = %v", name, rep.Suites)
 		}
-		if len(rep.Cases) != len(allRuntimeCases()) || rep.Smoke {
-			t.Fatalf("%s cases = %d smoke=%t", name, len(rep.Cases), rep.Smoke)
+		if len(rep.Cases) != len(allRuntimeCases()) || *rep.Smoke {
+			t.Fatalf("%s cases = %d smoke=%t", name, len(rep.Cases), *rep.Smoke)
 		}
 		for _, c := range rep.Cases {
 			if len(c.Samples) != normalSamples {
@@ -349,6 +351,23 @@ func TestCandidateRunRejectsStrictCheckoutAndFinalSnapshot(t *testing.T) {
 			},
 			wantStderr: "clean",
 			skipAssets: true,
+		},
+		{
+			name:       "missing prefix response",
+			configure:  func(s *suiteScript) { s.prefixBefore = []byte{} },
+			wantStderr: "prefix",
+			skipAssets: true,
+		},
+		{
+			name:       "empty file listing",
+			configure:  func(s *suiteScript) { s.lsFilesBefore = nil },
+			wantStderr: "git ls-files",
+			skipAssets: true,
+		},
+		{
+			name:       "unknown index flag after measurement",
+			configure:  func(s *suiteScript) { s.lsFilesAfter = []byte("X main.go\x00") },
+			wantStderr: "git ls-files",
 		},
 		{
 			name: "hidden assume-unchanged flag",
@@ -867,7 +886,7 @@ func TestReportReleaseStatusIsDerivedAndValidated(t *testing.T) {
 		}},
 		{name: "candidate invalid digest", mutate: func(r *report) { r.Candidate.Artifacts[0].Digest = "ABC" }},
 		{name: "candidate zero bytes", mutate: func(r *report) { r.Candidate.Artifacts[0].Bytes = 0 }},
-		{name: "candidate with CGO enabled claims release", mutate: func(r *report) { r.Runtime.CGO = true }},
+		{name: "candidate with CGO enabled claims release", mutate: func(r *report) { r.Runtime.CGO = new(true) }},
 		{name: "candidate with unexpected tags claims release", mutate: func(r *report) {
 			r.Runtime.Tags = []string{"other"}
 		}},
@@ -883,8 +902,8 @@ func TestReportReleaseStatusIsDerivedAndValidated(t *testing.T) {
 			r.ReleaseEligible = true
 		}},
 		{name: "dirty candidate claims release", mutate: func(r *report) {
-			r.DirtyBefore = true
-			r.DirtyAfter = true
+			r.DirtyBefore = new(true)
+			r.DirtyAfter = new(true)
 			r.ReleaseEligible = true
 		}},
 	}
@@ -1008,8 +1027,8 @@ func TestRunWithoutSuiteRunsAllRuntimeSuites(t *testing.T) {
 	if !slices.Equal(rep.Suites, []string{"context", "markdown", "provider", "submit", "terminal"}) {
 		t.Fatalf("suites = %v", rep.Suites)
 	}
-	if len(rep.Cases) != len(allRuntimeCases()) || !rep.Smoke || rep.Candidate != nil || rep.ReleaseEligible {
-		t.Fatalf("all-suite report = suites=%v cases=%d smoke=%t candidate=%v eligible=%t", rep.Suites, len(rep.Cases), rep.Smoke, rep.Candidate, rep.ReleaseEligible)
+	if len(rep.Cases) != len(allRuntimeCases()) || !*rep.Smoke || rep.Candidate != nil || rep.ReleaseEligible {
+		t.Fatalf("all-suite report = suites=%v cases=%d smoke=%t candidate=%v eligible=%t", rep.Suites, len(rep.Cases), *rep.Smoke, rep.Candidate, rep.ReleaseEligible)
 	}
 	for _, c := range rep.Cases {
 		if len(c.Samples) != smokeSamples || c.Samples[0].Iterations != 1 {

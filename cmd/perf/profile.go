@@ -61,17 +61,10 @@ func parseProfileArguments(args []string) (profileOptions, bool, error) {
 		return profileOptions{}, false, fmt.Errorf("unknown suite %q", suite)
 	}
 	flags := flag.NewFlagSet("profile", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
 	caseName := flags.String("case", "", "benchmark leaf to profile (exact name or unambiguous prefix)")
 	out := flags.String("out", "", "write profiles and test binaries to a new directory")
-	if err := flags.Parse(args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return profileOptions{}, true, nil
-		}
-		return profileOptions{}, false, err
-	}
-	if flags.NArg() != 0 {
-		return profileOptions{}, false, errors.New("unexpected argument")
+	if help, err := parseOptions(flags, args[1:]); help || err != nil {
+		return profileOptions{}, help, err
 	}
 	if *caseName == "" {
 		return profileOptions{}, false, errors.New("-case requires a benchmark name")

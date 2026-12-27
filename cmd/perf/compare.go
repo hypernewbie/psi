@@ -36,7 +36,7 @@ func compareReports(oldReport, newReport report, stdout io.Writer) error {
 		fmt.Fprintln(&out, "Diagnostic comparison: not a release reference.")
 	}
 	fmt.Fprintf(&out, "old revision=%s dirty=%t; new revision=%s dirty=%t\n",
-		oldReport.RevisionBefore, oldReport.DirtyBefore, newReport.RevisionBefore, newReport.DirtyBefore)
+		oldReport.RevisionBefore, *oldReport.DirtyBefore, newReport.RevisionBefore, *newReport.DirtyBefore)
 	if releaseComparison {
 		fmt.Fprintf(&out, "old candidate version=%s toolchain=%s; new candidate version=%s toolchain=%s\n",
 			oldReport.Candidate.Version, oldReport.Candidate.Toolchain,
@@ -57,7 +57,7 @@ func compareReports(oldReport, newReport report, stdout io.Writer) error {
 		}
 		fmt.Fprintln(&out, "Runtime metrics (informational; no timing threshold):")
 	}
-	if oldReport.DirtyBefore || newReport.DirtyBefore {
+	if *oldReport.DirtyBefore || *newReport.DirtyBefore {
 		fmt.Fprintln(&out, "diag: working tree dirty; diagnostic comparison only")
 	}
 	if oldReport.Runtime.CPUClass == "" || newReport.Runtime.CPUClass == "" {
@@ -110,14 +110,14 @@ func checkCompatibleReports(oldReport, newReport report) error {
 	if !sameUnitSet(oldReport.Suites, newReport.Suites) {
 		return fmt.Errorf("report suite sets differ: %w", errIncompatibleReport)
 	}
-	if oldReport.Smoke != newReport.Smoke {
+	if *oldReport.Smoke != *newReport.Smoke {
 		return fmt.Errorf("report sample modes differ: %w", errIncompatibleReport)
 	}
 	if oldReport.Runtime.GoVersion != newReport.Runtime.GoVersion ||
 		oldReport.Runtime.OS != newReport.Runtime.OS ||
 		oldReport.Runtime.Arch != newReport.Runtime.Arch ||
 		oldReport.Runtime.Concurrency != newReport.Runtime.Concurrency ||
-		oldReport.Runtime.CGO != newReport.Runtime.CGO {
+		*oldReport.Runtime.CGO != *newReport.Runtime.CGO {
 		return fmt.Errorf("report runtime settings differ: %w", errIncompatibleReport)
 	}
 	if !sameUnitSet(oldReport.Runtime.Tags, newReport.Runtime.Tags) {

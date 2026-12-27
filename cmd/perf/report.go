@@ -33,7 +33,7 @@ type runtimeInfo struct {
 	Arch        string   `json:"arch"`
 	CPUClass    string   `json:"cpu_class"`
 	Concurrency int      `json:"concurrency"`
-	CGO         bool     `json:"cgo"`
+	CGO         *bool    `json:"cgo"`
 	Tags        []string `json:"tags"`
 }
 
@@ -44,7 +44,7 @@ type reportMetric struct {
 }
 
 type reportSample struct {
-	Index      int            `json:"index"`
+	Index      *int           `json:"index"`
 	Iterations int64          `json:"iterations"`
 	Metrics    []reportMetric `json:"metrics"`
 }
@@ -62,11 +62,11 @@ type report struct {
 	SchemaVersion   int            `json:"schema_version"`
 	FixtureVersion  int            `json:"fixture_version"`
 	Suites          []string       `json:"suites"`
-	Smoke           bool           `json:"smoke"`
+	Smoke           *bool          `json:"smoke"`
 	RevisionBefore  string         `json:"revision_before"`
 	RevisionAfter   string         `json:"revision_after"`
-	DirtyBefore     bool           `json:"dirty_before"`
-	DirtyAfter      bool           `json:"dirty_after"`
+	DirtyBefore     *bool          `json:"dirty_before"`
+	DirtyAfter      *bool          `json:"dirty_after"`
 	StrictBefore    bool           `json:"strict_before"`
 	StrictAfter     bool           `json:"strict_after"`
 	Candidate       *candidateInfo `json:"candidate,omitempty"`
@@ -102,6 +102,10 @@ func validateReportInventory(rep *report, inventory []benchmarkCase) error {
 	if rep.FixtureVersion != fixtureVersion {
 		return fmt.Errorf("report fixture version %d does not match %d: %w", rep.FixtureVersion, fixtureVersion, errIncompatibleReport)
 	}
+	// Missing evidence must not default to a clean, non-smoke run with CGO off.
+	if rep.Smoke == nil || rep.DirtyBefore == nil || rep.DirtyAfter == nil || rep.Runtime.CGO == nil {
+		return fmt.Errorf("report lacks run settings or checkout status: %w", errReportInventory)
+	}
 	if len(rep.Suites) == 0 {
 		return fmt.Errorf("report names no suites: %w", errReportInventory)
 	}
@@ -136,7 +140,7 @@ func validateReportInventory(rep *report, inventory []benchmarkCase) error {
 			return fmt.Errorf("report repeats a case: %w", errReportInventory)
 		}
 		seen[key] = true
-		if err := validateReportCase(reported, expectedCase, rep.Smoke); err != nil {
+		if err := validateReportCase(reported, expectedCase, *rep.Smoke); err != nil {
 			return err
 		}
 	}
@@ -149,7 +153,7 @@ func validateReportInventory(rep *report, inventory []benchmarkCase) error {
 	if rep.RevisionBefore != rep.RevisionAfter {
 		return errors.New("report revision changed during the run")
 	}
-	if rep.DirtyBefore != rep.DirtyAfter {
+	if *rep.DirtyBefore != *rep.DirtyAfter {
 		return errors.New("report working tree status changed during the run")
 	}
 	if err := validateRuntimeInfo(rep.Runtime); err != nil {
@@ -164,10 +168,10 @@ func releaseEligibility(rep report) bool {
 	if rep.Candidate == nil || !rep.StrictBefore || !rep.StrictAfter {
 		return false
 	}
-	if rep.Smoke || rep.DirtyBefore || rep.DirtyAfter || rep.RevisionBefore != rep.RevisionAfter {
+	if *rep.Smoke || *rep.DirtyBefore || *rep.DirtyAfter || rep.RevisionBefore != rep.RevisionAfter {
 		return false
 	}
-	if rep.Runtime.CGO || rep.Runtime.Concurrency != expectedParallelism || !sameUnitSet(rep.Runtime.Tags, benchmarkTags) {
+	if *rep.Runtime.CGO || rep.Runtime.Concurrency != expectedParallelism || !sameUnitSet(rep.Runtime.Tags, benchmarkTags) {
 		return false
 	}
 	suiteSet := make(map[string]bool, len(rep.Suites))
@@ -283,13 +287,13 @@ func validateReportCase(reported reportCase, expected benchmarkCase, smoke bool)
 	positions := make([]bool, len(reported.Samples))
 	wantIterations := fixedIterationCount(smoke)
 	for _, sample := range reported.Samples {
-		if sample.Index < 0 || sample.Index >= len(reported.Samples) {
+		if sample.Index == nil || *sample.Index < 0 || *sample.Index >= len(reported.Samples) {
 			return fmt.Errorf("report sample position is out of range: %w", errReportInventory)
 		}
-		if positions[sample.Index] {
+		if positions[*sample.Index] {
 			return fmt.Errorf("report repeats a sample position: %w", errReportInventory)
 		}
-		positions[sample.Index] = true
+		positions[*sample.Index] = true
 		if sample.Iterations <= 0 {
 			return fmt.Errorf("report sample iterations must be positive: %w", errReportInventory)
 		}
@@ -424,13 +428,13 @@ func summarizeMetric(samples []reportSample, unit string) (metricRange, bool) {
 
 func writeSummary(writer io.Writer, rep report) {
 	fmt.Fprintf(writer, "suites=%s smoke=%t samples=%d revision=%s dirty=%t\n",
-		strings.Join(rep.Suites, ","), rep.Smoke, sampleCount(rep.Smoke), rep.RevisionBefore, rep.DirtyBefore)
+		strings.Join(rep.Suites, ","), *rep.Smoke, sampleCount(*rep.Smoke), rep.RevisionBefore, *rep.DirtyBefore)
 	if rep.Runtime.CPUClass == "" {
 		fmt.Fprintln(writer, "note: CPU class unavailable")
 	} else {
 		fmt.Fprintf(writer, "runtime=%s %s/%s cpu=%q concurrency=%d cgo=%t tags=%s\n",
 			rep.Runtime.GoVersion, rep.Runtime.OS, rep.Runtime.Arch, rep.Runtime.CPUClass,
-			rep.Runtime.Concurrency, rep.Runtime.CGO, strings.Join(rep.Runtime.Tags, ","))
+			rep.Runtime.Concurrency, *rep.Runtime.CGO, strings.Join(rep.Runtime.Tags, ","))
 	}
 	for _, c := range rep.Cases {
 		fmt.Fprintf(writer, "%s [%s %s]", c.Leaf, c.Suite, c.Policy)
@@ -446,7 +450,7 @@ func writeSummary(writer io.Writer, rep report) {
 	}
 	if rep.ReleaseEligible {
 		fmt.Fprintln(writer, "release candidate: eligible")
-	} else if rep.DirtyBefore {
+	} else if *rep.DirtyBefore {
 		fmt.Fprintln(writer, "diagnostic run: working tree dirty")
 	} else {
 		fmt.Fprintln(writer, "diagnostic run: not a release reference")
