@@ -169,7 +169,8 @@ select `one-at-a-time` (Pi's default, one message per turn) or `all`; the
 Bare `quit` and `exit` are local main-editor keywords: the first shows a confirmation without interrupting the run, and a second one follows the busy `/quit` path. Phrases such as `quit now` remain prompt text. Pickers, secret prompts, the bridge, and RPC are unaffected.
 Unknown slash text queues as ordinary prompt text. Recognized commands without
 busy-run handling and a bare `/` return to the draft.
-During an interactive run, `/reload` waits for cancellation and session writes before it reloads resources. An interrupted prompt can restart once as a new turn; an interrupted bump adds no user record. This does not undo tool effects. A second abort cancels the pending restart. A write failure blocks reload and retry. Reload cannot interrupt an active shell command or a compaction that has not started.
+
+During an interactive run, `/reload` waits for cancellation and session writes before it reloads resources. An interrupted prompt can restart once as a new turn. An interrupted bump or a turn that already received queued input resumes without another user record. This does not undo tool effects. A second abort cancels the pending restart. A write failure blocks reload and retry. Reload cannot interrupt an active shell command or a compaction that has not started.
 
 The editor limit is 256 KiB per draft. Undelivered text that does not fit stays in memory for repeated `/dequeue`. Psi keeps whole messages in order, does not send them automatically, and discards them at session replacement or exit.
 

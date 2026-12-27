@@ -86,6 +86,7 @@ func TestReloadOverflowRecovery(t *testing.T) {
 // have independent responses and cannot pass the first worker's gate.
 type reloadProvider struct {
 	*gatedCancelProvider
+	before     *compactCleanFinishProvider // Optional completed turn before the interrupted request.
 	calls      atomic.Int32
 	original   provider.Request // Set by the first call; inspect after shutdown.
 	later      provider.Fake
@@ -103,6 +104,9 @@ func newReloadProvider() *reloadProvider {
 }
 
 func (p *reloadProvider) Send(ctx context.Context, req provider.Request, sink func(provider.Delta)) (*provider.Response, error) {
+	if p.before != nil && p.before.calls.Load() == 0 {
+		return p.before.Send(ctx, req, sink)
+	}
 	n := p.calls.Add(1)
 	if n != 1 {
 		if n == 2 && p.retrying != nil {
@@ -135,19 +139,6 @@ func (p *reloadProvider) SetRetryObserver(observer func(provider.RetryInfo)) {
 	case p.settled <- struct{}{}:
 	default:
 	}
-}
-
-func requestLastUser(req provider.Request) string {
-	for _, msg := range slices.Backward(req.Messages) {
-		if msg.Role == "user" {
-			var text strings.Builder
-			for _, block := range msg.Content {
-				text.WriteString(block.Text)
-			}
-			return text.String()
-		}
-	}
-	return ""
 }
 
 // summaryReloadProvider sends a complete answer before holding the summary.
@@ -215,7 +206,7 @@ func TestReloadSettlement(t *testing.T) {
 				if got := p.requests.Load(); got != want {
 					t.Fatalf("provider requests = %d, want %d", got, want)
 				}
-				if !endTurn && requestLastUser(p.later.Requests()[0]) != original {
+				if !endTurn && rpcLastUserText(t, p.later.Requests()[0]) != original {
 					t.Fatal("retry did not receive the original prompt")
 				}
 				if _, _, checkpoints := compactTranscript(t, store.File()); checkpoints != 0 {
@@ -261,10 +252,39 @@ func TestReloadSettlement(t *testing.T) {
 		finish()
 		var users []string
 		for _, req := range p.later.Requests() {
-			users = append(users, requestLastUser(req))
+			users = append(users, rpcLastUserText(t, req))
 		}
 		if want := []string{"ORIGINAL_STARTUP", "NEXT_STARTUP"}; !slices.Equal(users, want) {
 			t.Fatalf("last user text after interruption = %q, want %q", users, want)
+		}
+	})
+
+	t.Run("delivered follow-up supersedes the original prompt", func(t *testing.T) {
+		p := newReloadProvider()
+		p.before = &compactCleanFinishProvider{first: make(chan struct{}), release: make(chan struct{})}
+		p.later.Responses = []*provider.Response{{Text: "FOLLOWUP_RETRIED", StopReason: "stop"}}
+		r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+		_, out, send, finish := startBumpREPL(t, r)
+		releaseFirst := sync.OnceFunc(func() { close(p.before.release) })
+		t.Cleanup(releaseFirst)
+		close(p.settle)
+		send("already answered\r")
+		waitBumpSettlement(t, p.before.first)
+		send("next question\x1b\r")
+		waitBumpOutput(t, out, "Follow-up: next question")
+		releaseFirst()
+		waitBumpOutput(t, out, quitPartial)
+		send("/reload\r")
+		waitBumpOutput(t, out, "FOLLOWUP_RETRIED")
+		send("/quit\r")
+		finish()
+		reqs := p.later.Requests()
+		if len(reqs) != 1 || rpcLastUserText(t, reqs[0]) != "next question" {
+			t.Fatal("reload did not resume the interrupted follow-up")
+		}
+		users := rpcStoredUserTexts(store)
+		if !slices.Equal(users, []string{"seed", "already answered", "next question"}) {
+			t.Fatalf("reload duplicated a saved user turn: %q", users)
 		}
 	})
 
@@ -409,8 +429,8 @@ func TestReloadInputRecovery(t *testing.T) {
 				t.Fatalf("skill requests = %d, want %d", got, want)
 			}
 			if !fail {
-				text := requestLastUser(p.later.Requests()[0])
-				if text != requestLastUser(p.original) || !strings.Contains(text, "OLD_SKILL_BODY") || strings.Contains(text, "CHANGED_SKILL_BODY") {
+				text := rpcLastUserText(t, p.later.Requests()[0])
+				if text != rpcLastUserText(t, p.original) || !strings.Contains(text, "OLD_SKILL_BODY") || strings.Contains(text, "CHANGED_SKILL_BODY") {
 					t.Fatal("retry did not use the original skill expansion")
 				}
 			}
@@ -442,6 +462,19 @@ func TestReloadInputRecovery(t *testing.T) {
 			data := writeAttachmentPNG(t, root)
 			t.Setenv("PHI_PI_ATTACHMENT_ROOT", root)
 			f, _ := startBridgeRuntime(t, r)
+			if !fail {
+				// Sample readiness when snapshots are built on the REPL thread.
+				// The bridge can coalesce intermediate snapshots on the wire.
+				p.onDone = func() {
+					busy := r.bridgeWork
+					r.bridgeWork = func() bool {
+						if p.calls.Load() == 1 && r.state == StateIdle && !r.reloadPending {
+							t.Error("bridge advertised idle between reload and retry")
+						}
+						return busy()
+					}
+				}
+			}
 			_, out, send, finish := startBumpREPL(t, r)
 			release := sync.OnceFunc(func() { close(p.settle) })
 			t.Cleanup(release)

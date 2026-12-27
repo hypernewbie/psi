@@ -84,12 +84,7 @@ func TestActualAppReloadRetriesOriginalInput(t *testing.T) {
 	q.waitScreen("Steering: " + steering)
 	writeAppFile(t, instructions, updated+"\n")
 	q.write("/reload\r")
-	q.waitScreenMatch("reload accepted or returned to editor", func(text string) bool {
-		return strings.Contains(text, "Cancelling the run for reload.") || strings.Contains(text, "\n/reload\n")
-	})
-	if !strings.Contains(q.raw.String(), "Cancelling the run for reload.") {
-		t.Fatal("busy reload was returned to the editor instead of interrupting the run")
-	}
+	q.wait("Cancelling the run for reload.")
 	second := compactWaitBody(t, bodies)
 
 	_, entries, _, err := session.ReadFileEntries(store.File())

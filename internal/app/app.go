@@ -400,7 +400,7 @@ Positional messages are sent in order after the terminal starts. Options can app
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
-/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. Bridge reload requires an idle pane. See --docs keyboard.
+/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input is delivered, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] checks the active or named direct Z.AI or DeepSeek account. Accounts appears below the detail: Up/Down highlights, Enter loads, Page Up/Page Down scrolls the detail, and Esc closes the panel. The active model does not change.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
@@ -2721,8 +2721,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.clearInFlight()
 			r.bridgeRunStarted()
 		case event.SteeringDelivered, event.FollowUpDelivered:
-			// A delivered queued message becomes a normal user turn. Remove it
-			// from the appropriate dim queue and append its durable transcript row.
+			// A queued turn is now durable. Resume it from history on reload
+			// instead of resubmitting the prompt that started the worker.
+			if launch != nil && launch.mode == inputPrompt {
+				launch.mode = inputBump
+				launch.input = agent.UserInput{}
+				r.reloadInputBytes = 0
+			}
 			showQueuedMessages()
 			console.EnsureTranscriptGap()
 			_ = out.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentUser, Text: ev.Text})
@@ -4095,11 +4100,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 			compacting = false
 			ownsReload := reloadRequested && reloadLaunch == finished &&
 				finished.store == r.store && finished.sessionID == r.store.Header().ID && finished.generation == r.generation
-			if reloadRequested {
-				reloadLaunch = nil
-				r.reloadPending = false
-			}
 			if exiting {
+				r.reloadPending = false
 				if manualCompact != nil {
 					// Quit wins over a reservation that has not started. Report the
 					// pre-start failure exactly once and never dispatch.
@@ -4121,6 +4123,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 			skipDispatch := retryFailedToStart
 			if reloadRequested {
 				skipDispatch = !ownsReload || reloadAborted || suspendPending || !pendingFlushOK || settledState == StateStorageBlocked
+				reloadLaunch = nil
+				// Resource loading publishes bridge snapshots. Keep the pane
+				// unavailable until reload finishes, before admitting a retry.
+				if !skipDispatch {
+					if _, reloadErr := r.handleReloadCommand("", out); reloadErr != nil {
+						notice(terminal.NoticeError, "Resource reload failed. "+reloadErr.Error())
+						skipDispatch = true
+					} else if watch != nil {
+						watch.SetSelected(r.selectedUserThemePath())
+					}
+				}
+				r.reloadPending = false
 				if ownsReload {
 					// A complete answer may be persisted before the agent returns
 					// context.Canceled at its next turn boundary.
@@ -4129,14 +4143,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 					retry := replayable && !retryFailedToStart && recoveredInFlight == 0 && cancelled &&
 						(!finished.started || runOutcome == event.OutcomeInterrupted || finished.cancelledSummary)
 					retryCompact := settledCompact != nil && settledCompact.started && !manualCompleted && cancelled
-					if !skipDispatch {
-						if _, reloadErr := r.handleReloadCommand("", out); reloadErr != nil {
-							notice(terminal.NoticeError, "Resource reload failed. "+reloadErr.Error())
-							skipDispatch = true
-						} else if watch != nil {
-							watch.SetSelected(r.selectedUserThemePath())
-						}
-					}
 					if !skipDispatch {
 						switch {
 						case retryCompact:
