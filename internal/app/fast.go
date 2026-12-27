@@ -68,13 +68,16 @@ func (r *runtime) handleFastCommand(args string, out io.Writer) {
 	}
 	report := func(message string) { fmt.Fprintln(out, terminal.Sanitize(message)) }
 	model := r.ov.Provider + "/" + r.ov.Model
+	// Each reply is one short line, or short lines without column alignment:
+	// the transcript wraps raw text at the pane width, so padding spaces and
+	// long sentences turn into ragged rows and half-empty lines.
 	switch command {
 	case "on":
 		r.setServiceTier(provider.ServiceTierFast)
 		if provider.SupportsServiceTier(r.cfg.Model) {
-			report("Fast mode on: requests to " + model + ", compaction summaries included, ask for the fast tier. Tokens cost about twice the standard rate.")
+			report("Fast mode on: " + model + ", about twice the token price.")
 		} else {
-			report("Fast mode on. It applies to GPT models on OpenAI Responses and Codex only; " + model + " does not take a service tier.")
+			report("Fast mode on; it reaches GPT models only, not " + model + ".")
 		}
 	case "off":
 		r.setServiceTier("")
@@ -84,16 +87,15 @@ func (r *runtime) handleFastCommand(args string, out io.Writer) {
 		if r.currentServiceTier() != "" {
 			state = "on"
 		}
-		applies := model + " does not take a service tier; only GPT models on OpenAI Responses and Codex do"
+		applies := "No service tier for " + model + "; GPT models on OpenAI Responses and Codex take one"
 		if provider.SupportsServiceTier(r.cfg.Model) {
-			applies = "applies to " + model
+			applies = "Applies to " + model + ", compaction summaries included"
 		}
 		report(strings.Join([]string{
 			"Fast mode: " + state,
 			applies,
-			"Usage: /fast        toggle Fast mode for this session",
-			"       /fast on|off  set it; /fast status shows it",
-			"Under its ramp-rate limit OpenAI serves a Fast request at the standard tier and charges the standard rate; psi reports that when it happens.",
+			"/fast toggles it; /fast on|off sets it; /fast status shows this",
+			"Under OpenAI's ramp-rate limit a Fast request may be served at the standard tier and charged that way; psi warns.",
 		}, "\n"))
 	default:
 		report("Usage: /fast [on|off|status]")

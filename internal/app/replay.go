@@ -43,6 +43,17 @@ func renderTimelineAtWidthWithDisplayAndColor(emit func(string) bool, items []se
 	return renderTimelineItems(emit, items, width, display, noColor, &spacing, palette...) && spacing.finish(emit)
 }
 
+// visibleTimelineLines reports whether rendered rows carry any non-space
+// content; blank-only rows are an invisible item.
+func visibleTimelineLines(lines []string) bool {
+	for _, line := range lines {
+		if strings.TrimSpace(terminal.Sanitize(line)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func renderTimelineItems(emit func(string) bool, items []session.TranscriptItem, width int, display terminal.DisplaySettings, noColor bool, spacing *toolBatchSpacing, palette ...*pitheme.Theme) bool {
 	for _, it := range items {
 		var lines []string
@@ -84,7 +95,9 @@ func renderTimelineItems(emit func(string) bool, items []session.TranscriptItem,
 		case session.KindNotice:
 			lines = []string{terminal.Sanitize(it.Text)}
 		}
-		if len(lines) == 0 {
+		if !visibleTimelineLines(lines) {
+			// A whitespace-only reply shows nothing and must not open a gap
+			// in the tool batch around it, exactly like the live stream.
 			continue
 		}
 		if it.Kind != session.KindTool && !spacing.finish(emit) {

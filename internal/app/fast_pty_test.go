@@ -5,6 +5,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -88,5 +89,54 @@ func TestActualAppFastCommandReachesTheWire(t *testing.T) {
 	}
 	if first, second := requestBodies[0]["input"], requestBodies[1]["input"]; !strings.Contains(fmt.Sprint(first), "FAST_FIRST_ASK") || !strings.Contains(fmt.Sprint(second), "FAST_SECOND_ASK") {
 		t.Fatalf("unexpected prompt order: %v %v", first, second)
+	}
+}
+
+// /fast during a run writes its reply above the streaming answer. The answer
+// must open after a blank row rather than stick to the status line, which is
+// the spacing every other transcript block gets.
+func TestActualAppFastDuringRunKeepsTheReplyOffTheStatusLine(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	var releaseOnce sync.Once
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		writeAnthropicTestResponse(w, "fast-busy", "FAST_BUSY_REPLY")
+	}))
+	defer server.Close()
+	defer releaseOnce.Do(func() { close(release) })
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"local-model","defaultThinkingLevel":"off","compaction":{"enabled":false}}`)
+	writeAppFile(t, filepath.Join(agentDir, "models.json"), `{"providers":{"anthropic":{"baseUrl":"`+server.URL+`","models":[{"id":"local-model","api":"anthropic-messages","contextWindow":65536,"maxTokens":4096,"reasoning":false,"input":["text"]}]}}}`)
+	writeAppFile(t, filepath.Join(agentDir, "auth.json"), `{"anthropic":{"type":"api_key","key":"synthetic-key"}}`)
+
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
+	q.prompt()
+	q.write("busy ask\r")
+	q.wait("Working")
+	q.write("/fast\r")
+	q.wait("Fast mode on")
+	releaseOnce.Do(func() { close(release) })
+	q.wait("FAST_BUSY_REPLY")
+	q.prompt()
+	q.write("/quit\r")
+	q.finish()
+
+	rows := append(append([]string{}, q.screen.Scrollback...), strings.Split(q.screen.Text(), "\n")...)
+	status := -1
+	for i, row := range rows {
+		if strings.Contains(row, "Fast mode on") {
+			status = i
+		}
+	}
+	if status < 0 || status+2 >= len(rows) || strings.TrimSpace(rows[status+1]) != "" || !strings.Contains(rows[status+2], "FAST_BUSY_REPLY") {
+		t.Fatalf("reply sticks to the /fast status line: %q", rows)
 	}
 }

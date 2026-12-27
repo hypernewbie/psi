@@ -118,11 +118,23 @@ type Console struct {
 	pendingAppend       strings.Builder
 	transcriptSpacing   transcriptSpacing
 	documentBlocks      []DocumentBlock
-	documentToolPending bool
-	fullDocumentRedraw  bool
-	streamDocumentIndex int
-	streamDocumentLive  bool
-	lastDraw            time.Time
+	// documentGapPending: the last block is a tool row, so the next block of
+	// another kind opens after a blank row unless a gap block arrives first.
+	documentGapPending bool
+	// documentStatusPending: the last block is a command's reply (raw text or
+	// a status message). Raw output, boundaries, and notices stay tight with
+	// it; the next content block opens after a blank row.
+	documentStatusPending bool
+	fullDocumentRedraw    bool
+	streamDocumentIndex   int
+	streamDocumentLive    bool
+	// streamGapText holds the blank row the live assistant block owes the
+	// block before it until the stream shows visible text, so an empty reply
+	// opens no gap. streamHeldGap and streamHeldStatus are the pending flags
+	// the block consumed, restored when the reply ends without output.
+	streamGapText                                     string
+	streamHeldGap, streamHeldStatus, streamGapVisible bool
+	lastDraw                                          time.Time
 	// Completion sources (no exec/scan/provider).
 	Commands               []string
 	Skills                 []string
@@ -278,11 +290,11 @@ func (c *Console) Write(p []byte) (int, error) {
 }
 
 func (c *Console) emitDocumentBlock(block DocumentBlock, text string) error {
-	start, wasToolPending := len(c.documentBlocks), c.documentToolPending
+	start, wasGapPending, wasStatusPending := len(c.documentBlocks), c.documentGapPending, c.documentStatusPending
 	prefix := c.recordDocumentBlock(block)
 	if err := c.emitComposed(prefix + text); err != nil {
 		c.documentBlocks = c.documentBlocks[:start]
-		c.documentToolPending = wasToolPending
+		c.documentGapPending, c.documentStatusPending = wasGapPending, wasStatusPending
 		return err
 	}
 	return nil
@@ -307,20 +319,56 @@ func (c *Console) FinishTranscriptGroup() error {
 	return c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentGap})
 }
 
+// recordDocumentBlock appends a block to the retained document and returns the
+// text that must precede its rows on screen. Two blocks open a blank row
+// before what follows them: a tool row, before the next block of another kind,
+// and a command's reply such as /fast or /ac output, before the next content
+// block, so a reply streaming after a status line never sticks to it. Raw
+// output stays tight with itself and with boundaries and notices, so the
+// banner and startup diagnostics keep their layout.
 func (c *Console) recordDocumentBlock(block DocumentBlock) string {
 	prefix := ""
-	if block.Kind != DocumentTool && block.Kind != DocumentGap && c.documentToolPending {
+	toolRow := block.Kind == DocumentTool
+	if !toolRow && block.Kind != DocumentGap && c.documentGapPending {
 		c.documentBlocks = append(c.documentBlocks, DocumentBlock{Kind: DocumentGap})
-		c.documentToolPending = false
+		c.documentGapPending = false
 		prefix = "\r\n"
 	}
+	if isContentBlock(block.Kind) && c.documentStatusPending {
+		if prefix == "" {
+			c.documentBlocks = append(c.documentBlocks, DocumentBlock{Kind: DocumentGap})
+			prefix = "\r\n"
+		}
+		c.documentStatusPending = false
+	}
 	c.documentBlocks = append(c.documentBlocks, block)
-	if block.Kind == DocumentTool {
-		c.documentToolPending = true
-	} else if block.Kind == DocumentGap {
-		c.documentToolPending = false
+	switch {
+	case toolRow:
+		c.documentGapPending = true
+	case isStatusBlock(block):
+		c.documentStatusPending = true
+	case block.Kind == DocumentGap || block.Kind == DocumentBoundary:
+		c.documentGapPending, c.documentStatusPending = false, false
 	}
 	return prefix
+}
+
+// isStatusBlock reports whether a block is a command's one-line or multi-line
+// reply, written as raw text or as a status message. Startup banners and
+// diagnostics are raw text too and follow the same rule.
+func isStatusBlock(block DocumentBlock) bool {
+	return (block.Kind == DocumentRaw || block.Kind == DocumentStatus) && strings.TrimSpace(block.Text) != ""
+}
+
+// isContentBlock reports whether a block is conversation content: a message,
+// reasoning, a shell block, or a tool row. Only these open a blank row after a
+// command's reply.
+func isContentBlock(kind DocumentKind) bool {
+	switch kind {
+	case DocumentUser, DocumentAssistant, DocumentThinking, DocumentTool, DocumentShell:
+		return true
+	}
+	return false
 }
 
 func rowsAppend(rows []string) string {
@@ -1168,16 +1216,25 @@ func (c *Console) MarkdownWrite(p []byte) (int, error) {
 	}
 	appendTextPrefix := ""
 	if !c.streamDocumentLive {
+		wasGap, wasStatus := c.documentGapPending, c.documentStatusPending
 		streamPrefix := c.recordDocumentBlock(DocumentBlock{Kind: DocumentAssistant, Streaming: true})
 		c.streamDocumentIndex = len(c.documentBlocks) - 1
 		c.streamDocumentLive = true
-		if streamPrefix != "" {
-			appendTextPrefix = streamPrefix
-		}
+		c.streamGapText, c.streamHeldGap, c.streamHeldStatus, c.streamGapVisible = streamPrefix, wasGap, wasStatus, false
 	}
 	stable := c.markdownStream.feedStable(string(p))
 	c.documentBlocks[c.streamDocumentIndex].Text = c.markdownStream.CommittedSource()
 	c.streamRows = c.markdownStream.DisplayTail()
+	// The blank row belongs to the visible text: whitespace-only rows keep
+	// holding it, and a reply that never shows text opens no gap.
+	for _, row := range stable {
+		if strings.TrimSpace(Sanitize(row)) != "" {
+			c.streamGapVisible = true
+		}
+	}
+	if c.streamGapVisible {
+		appendTextPrefix = c.takeStreamGap()
+	}
 	appendText := appendTextPrefix + markdownRowsAppend(stable)
 	if err := c.emitComposed(appendText); err != nil {
 		return 0, err
@@ -1276,6 +1333,14 @@ func (c *Console) CloseThinking() error {
 	return c.emitComposed(markdownRowsAppend(rows) + "\r\n")
 }
 
+// takeStreamGap releases the blank row held for the live reply once the reply
+// shows visible text.
+func (c *Console) takeStreamGap() string {
+	gap := c.streamGapText
+	c.streamGapText = ""
+	return gap
+}
+
 // CloseMarkdown settles the current assistant message at a tool or run boundary.
 func (c *Console) CloseMarkdown() error {
 	if c.markdownStream == nil {
@@ -1298,9 +1363,17 @@ func (c *Console) CloseMarkdown() error {
 		hadOutput = hadOutput || strings.TrimSpace(Sanitize(row)) != ""
 	}
 	if !hadOutput {
+		// An empty reply consumed the pending blank row without showing it;
+		// hand it back so the next block is spaced as if the reply never came.
+		if c.streamGapText != "" {
+			c.documentGapPending, c.documentStatusPending = c.streamHeldGap, c.streamHeldStatus
+		}
+		c.streamGapText, c.streamHeldGap, c.streamHeldStatus, c.streamGapVisible = "", false, false, false
 		return c.emitComposed("")
 	}
-	return c.emitComposed(markdownRowsAppend(rows) + "\r\n")
+	gap := c.streamGapText
+	c.streamGapText, c.streamHeldGap, c.streamHeldStatus, c.streamGapVisible = "", false, false, false
+	return c.emitComposed(gap + markdownRowsAppend(rows) + "\r\n")
 }
 
 // markThinkingDisplayed records the rows already rendered by a full document

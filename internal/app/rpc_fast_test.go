@@ -98,7 +98,7 @@ func TestRPCSetFastModeOnTheWire(t *testing.T) {
 	if s.r.currentServiceTier() != provider.ServiceTierFast {
 		t.Fatalf("tier after the loop = %q", s.r.currentServiceTier())
 	}
-	if len(downgrades) != 1 || !strings.Contains(downgrades[0]["message"].(string), "served the reply at the standard tier") {
+	if len(downgrades) != 1 || !strings.Contains(downgrades[0]["message"].(string), "at the standard tier") {
 		t.Fatalf("downgrade events = %v", downgrades)
 	}
 }

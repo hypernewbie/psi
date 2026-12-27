@@ -968,7 +968,7 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		// The tier is compared with the request, not the live setting, which may
 		// have changed while the response streamed.
 		if provider.ServiceTierDowngraded(req.ServiceTier, resp.ServiceTier) {
-			l.sink(event.Event{Type: event.ServiceTierDowngraded, Text: "Fast mode was not applied: the provider served the reply at the standard tier."})
+			l.sink(event.Event{Type: event.ServiceTierDowngraded, Text: "Fast mode was not applied: the reply was served at the standard tier."})
 		}
 		providerFailure := ""
 		var providerErr error
