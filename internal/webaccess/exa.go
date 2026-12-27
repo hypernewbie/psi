@@ -225,9 +225,9 @@ func randomRequestID() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-func formatOverview(provider, query string, results []searchHit, unresponsive []string) string {
+func formatOverview(language, provider, query string, results []searchHit, unresponsive []string) string {
 	var b strings.Builder
-	b.WriteString("Search results for: " + clipMeta(query, 300) + "\n")
+	b.WriteString(resultText(language, "search-for", clipMeta(query, 300)))
 	b.WriteString("provider: " + provider + "\n")
 	b.WriteString(fmt.Sprintf("results: %d\n", len(results)))
 	if len(unresponsive) > 0 {
@@ -235,7 +235,7 @@ func formatOverview(provider, query string, results []searchHit, unresponsive []
 		for _, item := range unresponsive {
 			safe = append(safe, clipMeta(item, 200))
 		}
-		b.WriteString("unresponsive engines: " + strings.Join(safe, "; ") + "\n")
+		b.WriteString(resultText(language, "unresponsive", strings.Join(safe, "; ")))
 	}
 	for i, result := range results {
 		b.WriteString(fmt.Sprintf("\n%d. %s\n", i+1, clipMeta(result.Title, 300)))
@@ -258,7 +258,7 @@ func formatOverview(provider, query string, results []searchHit, unresponsive []
 			b.WriteString("   fetch-error: " + clipMeta(result.Error, 200) + "\n")
 		}
 		if result.Truncated {
-			b.WriteString("   source-truncated: true (5 MiB cap)\n")
+			b.WriteString("   " + resultText(language, "source-cap"))
 		}
 		if len(meta) > 0 {
 			b.WriteString("   " + strings.Join(meta, " | ") + "\n")

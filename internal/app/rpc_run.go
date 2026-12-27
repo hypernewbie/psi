@@ -56,7 +56,7 @@ func activateSessionWithStore(o Options, cwd, agentDir string, st *config.Settin
 	// A provider from models.json resolves after the file loads.
 	o, err = resolveConfiguredModelOption(o, models)
 	if err != nil {
-		return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, err
+		return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, displayCLIError(effectivePromptLanguage(o, *st), err)
 	}
 	resources, err := preparePromptResources(o, cwd, agentDir, *st, promptToolNames(st.DefaultTools, web), consent)
 	if err != nil {
@@ -83,10 +83,10 @@ var ErrRPCInterrupted = errors.New("RPC interrupted by signal")
 // defaults instead of interactive prompts.
 func runRPC(o Options, version string) error {
 	if o.Resume {
-		return fmt.Errorf("psi --resume needs a terminal; use --session, --session-id, or --continue in RPC mode")
+		return startupError(offlineOutputLanguage(o.Language), "rpc.resume")
 	}
 	if len(o.Messages) > 0 {
-		return fmt.Errorf("positional messages are not supported in RPC mode; send a prompt command")
+		return startupError(offlineOutputLanguage(o.Language), "rpc.messages")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -107,7 +107,7 @@ func runRPC(o Options, version string) error {
 			}
 			info, statErr = os.Stat(preparedStore.Cwd())
 			if statErr != nil || !info.IsDir() {
-				return fmt.Errorf("Stored session working directory does not exist: %s\nSession file: %s\nCurrent working directory: %s", preparedStore.Cwd(), preparedStore.File(), cwd)
+				return startupError(effectivePromptLanguage(o, userSettings.Settings), "rpc.missing-cwd", preparedStore.Cwd(), preparedStore.File(), cwd)
 			}
 			cwd = preparedStore.Cwd()
 		}
@@ -128,9 +128,10 @@ func runRPC(o Options, version string) error {
 		}
 	}
 	st := loaded.Settings
+	language := effectivePromptLanguage(o, st)
 	web, webDiagnostics := loadWebAccess()
 	defer web.CloseIdle()
-	for _, line := range webDiagnosticsLines(webDiagnostics) {
+	for _, line := range webDiagnosticsLines(language, webDiagnostics) {
 		fmt.Fprintln(os.Stderr, line)
 	}
 	models, sk, _, prompt, sections, _, store, err := activateSessionWithStore(o, cwd, agentDir, &st, consent, nil, nil, preparedStore, web)
@@ -141,7 +142,7 @@ func runRPC(o Options, version string) error {
 	// same provider as the startup selection.
 	o, err = resolveConfiguredModelOption(o, models)
 	if err != nil {
-		return err
+		return displayCLIError(language, err)
 	}
 	if err := store.TryLock(); err != nil {
 		return err
@@ -175,7 +176,7 @@ func runRPC(o Options, version string) error {
 	if o.Name != "" {
 		if _, err := r.store.AppendSessionInfo(o.Name); err != nil {
 			cleanupAll()
-			return fmt.Errorf("set session name: %w", err)
+			return startupError(language, "session.set-name", err)
 		}
 	}
 	transport, err := openRPCTransport()

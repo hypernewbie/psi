@@ -42,18 +42,18 @@ func (r *runtime) handleACCommand(args string, out io.Writer, compact func(strin
 		case "default":
 			target := ac.DefaultTargetPercent
 			r.ac.SetTargetPercent(&target)
-			report("Adaptive target reset to 50% or 230,000 tokens, whichever is lower.")
+			report(r.acText("target.default"))
 		case "off", "null", "none":
 			r.ac.SetTargetPercent(nil)
-			report("Adaptive percentage target disabled for this session; growth forecasting still uses psi's threshold.")
+			report(r.acText("target.off"))
 		default:
 			target, err := strconv.ParseFloat(value, 64)
 			if err != nil || math.IsNaN(target) || math.IsInf(target, 0) || target <= 0 || target > 100 {
-				report("Usage: /ac threshold <default|1-100|off>")
+				report(r.acText("target.syntax"))
 				return
 			}
 			r.ac.SetTargetPercent(&target)
-			report(fmt.Sprintf("Adaptive compaction target set to %s%%, capped at 230,000 tokens, for this session.", strconv.FormatFloat(target, 'f', -1, 64)))
+			report(r.acText("target.set", strconv.FormatFloat(target, 'f', -1, 64)))
 		}
 	case "end-turn":
 		if value == "" {
@@ -63,20 +63,20 @@ func (r *runtime) handleACCommand(args string, out io.Writer, compact func(strin
 		if strings.EqualFold(value, "default") {
 			threshold := ac.EndOfTurnThreshold{Unit: "percent", Value: ac.DefaultEndTurnPercent}
 			r.ac.SetEndOfTurnThreshold(&threshold, true)
-			report("End-of-turn compaction reset to 200,000 tokens or 40%, whichever is higher.")
+			report(r.acText("end-turn.default"))
 			return
 		}
 		threshold, valid := ac.ParseEndOfTurnThreshold(value)
 		if !valid {
-			report("Usage: /ac end-turn <default|off|token-count|percent%>")
+			report(r.acText("end-turn.syntax"))
 			return
 		}
 		r.ac.SetEndOfTurnThreshold(threshold, false)
 		if threshold == nil {
 			cancelTimer()
-			report("End-of-turn compaction disabled for this session.")
+			report(r.acText("end-turn.off"))
 		} else {
-			report("End-of-turn compaction threshold set to " + formatACThreshold(threshold, 0, false) + ".")
+			report(r.acText("end-turn.set", r.formatACThreshold(threshold, 0, false)))
 		}
 	case "end-turn-delay":
 		if value == "" {
@@ -86,15 +86,15 @@ func (r *runtime) handleACCommand(args string, out io.Writer, compact func(strin
 		wasPending := timerPending()
 		delay, valid := ac.ParseEndOfTurnDelay(value)
 		if !valid {
-			report("End-of-turn delay must be between 0 and 35,791.39 minutes.")
+			report(r.acText("end-turn.delay-range"))
 			return
 		}
 		cancelTimer()
 		r.ac.SetEndOfTurnDelay(delay)
 		if delay == 0 {
-			report("End-of-turn compaction delay set to 0 minutes (immediate).")
+			report(r.acText("end-turn.delay-immediate"))
 		} else {
-			report(fmt.Sprintf("End-of-turn compaction delay set to %s minute(s).", strconv.FormatFloat(delay.Minutes(), 'f', -1, 64)))
+			report(r.acText("end-turn.delay-set", strconv.FormatFloat(delay.Minutes(), 'f', -1, 64)))
 		}
 		if wasPending {
 			rescheduleTimer()
@@ -105,55 +105,38 @@ func (r *runtime) handleACCommand(args string, out io.Writer, compact func(strin
 			report(r.acStatusText())
 		case "clear":
 			r.ac.SetCompactorModel("")
-			report("Compactor cleared; compaction will use the active model.")
+			report(r.acText("compactor.cleared"))
 		case "current":
 			if r.ov.Provider == "" || r.ov.Model == "" {
-				report("No active model is available to save as the compactor.")
+				report(r.acText("compactor.no-model"))
 				return
 			}
 			model := r.ov.Provider + "/" + r.ov.Model
 			r.ac.SetCompactorModel(model)
-			report("Compactor set to " + model + " for this session.")
+			report(r.acText("compactor.set", model))
 		default:
-			report("Usage: /ac compactor <current|clear>")
+			report(r.acText("compactor.syntax"))
 		}
 	case "enable":
 		r.ac.SetEnabled(true)
-		report("Automatic compaction enabled.")
+		report(r.acText("enabled"))
 	case "disable":
 		r.ac.SetEnabled(false)
 		cancelTimer()
-		report("Automatic compaction disabled. psi's native compaction remains available.")
+		report(r.acText("disabled"))
 	default:
-		report("Unknown /ac command: " + command + "\n\n" + r.acHelpText())
+		report(r.acText("unknown-command", command, r.acHelpText()))
 	}
 }
 
 func (r *runtime) acHelpText() string {
-	return strings.Join([]string{
-		"psi-ac: adaptive context compaction controls",
-		"",
-		"Usage: /ac [help] or /ac <command> [arguments]",
-		"/autocompact is an alias for /ac.",
-		"/ac compact [focus]       cancel active work, compact, and resume if unfinished",
-		"/ac status                show thresholds, growth forecast, and last compaction",
-		"/ac threshold <default|1-100|off> set the predictive target",
-		"/ac end-turn <default|off|token-count|percent%> set final-run threshold",
-		"/ac end-turn-delay <minutes> wait before final-run compaction; default 10, zero is immediate",
-		"/ac compactor current|clear select or clear the summary model",
-		"/ac enable | disable      toggle proactive compaction",
-		"",
-		"Defaults: adaptive min(230K, 50%); end-turn max(200K, 40%) after 10 minutes.",
-		"Settings are session-local. Pi's configured compaction reserve remains the safety threshold.",
-		"",
-		r.acStatusText(),
-	}, "\n")
+	return r.acText("help") + "\n\n" + r.acStatusText()
 }
 
 func (r *runtime) acStatusText() string {
 	state := r.ac.Snapshot()
 	proj, err := r.store.Projection()
-	contextText := "unknown / unknown"
+	contextText := r.acText("status.unknown-context")
 	window, tokens := r.cfg.Model.ContextWindow, 0
 	if err == nil {
 		usage, usageID, hasUsage := r.store.LastContextUsage()
@@ -164,51 +147,52 @@ func (r *runtime) acStatusText() string {
 	// active protection. pi-ac latches StoppedAfterError to avoid paying for the
 	// same failed summary every turn; native threshold and manual requests stay
 	// available while proactive attempts pause.
-	effective := "enabled"
+	effective := r.acText("status.enabled")
 	switch {
 	case !state.Enabled:
-		effective = "disabled"
+		effective = r.acText("status.disabled")
 	case !r.settings.Compaction.Enabled:
-		effective = "unavailable (native automatic compaction is off)"
+		effective = r.acText("status.unavailable")
 	case state.StoppedAfterError:
-		effective = "paused after an error; use /ac enable to retry"
+		effective = r.acText("status.paused")
 	}
-	piEnabled := "disabled"
+	piEnabled := r.acText("status.disabled")
 	if r.settings.Compaction.Enabled {
-		piEnabled = "enabled"
+		piEnabled = r.acText("status.enabled")
+	}
+	compactor := r.acText("status.compactor-active")
+	if state.CompactorModel != "" {
+		compactor = r.acText("status.compactor", state.CompactorModel)
 	}
 	lines := []string{
-		"pi-ac: automatic compaction " + effective,
-		"context: " + contextText,
-		"end-of-turn compaction: " + formatACThreshold(state.EndOfTurnThreshold, window, state.EndOfTurnUsesDefault),
-		"end-of-turn delay: " + formatACDelay(state.EndOfTurnDelay),
-		"compactor model: " + state.CompactorModel,
-	}
-	if state.CompactorModel == "" {
-		lines[len(lines)-1] = "compactor model: active model (no switch)"
+		r.acText("status.controller", effective),
+		r.acText("status.context", contextText),
+		r.acText("status.end-turn", r.formatACThreshold(state.EndOfTurnThreshold, window, state.EndOfTurnUsesDefault)),
+		r.acText("status.end-turn-delay", r.formatACDelay(state.EndOfTurnDelay)),
+		compactor,
 	}
 	if window > 0 {
 		native := max(0, window-r.cfg.ReserveTokens)
-		adaptive := "Pi threshold"
+		adaptive := r.acText("status.native-target")
 		if state.TargetPercent != nil {
 			threshold := min(native, int(float64(window)**state.TargetPercent/100), ac.DefaultTargetTokens)
-			adaptive = fmt.Sprintf("%s%% or %s tokens (whichever is lower; ~%s)", strconv.FormatFloat(*state.TargetPercent, 'f', -1, 64), commaAC(ac.DefaultTargetTokens), formatACTokens(threshold))
+			adaptive = r.acText("status.target-bounded", strconv.FormatFloat(*state.TargetPercent, 'f', -1, 64), commaAC(ac.DefaultTargetTokens), formatACTokens(threshold))
 		}
 		lines = append(lines,
-			"adaptive target: "+adaptive,
-			fmt.Sprintf("Pi threshold: ~%s · reserve %s", formatACTokens(native), formatACTokens(r.cfg.ReserveTokens)),
-			fmt.Sprintf("recent growth forecast: ~%s", formatACTokens(state.Growth.EstimateNextTurnGrowth())),
+			r.acText("status.target", adaptive),
+			r.acText("status.native-threshold", formatACTokens(native), formatACTokens(r.cfg.ReserveTokens)),
+			r.acText("status.growth", formatACTokens(state.Growth.EstimateNextTurnGrowth())),
 		)
 	}
-	lines = append(lines, "Pi auto-compaction: "+piEnabled)
+	lines = append(lines, r.acText("status.native", piEnabled))
 	if state.Compacting {
-		lines = append(lines, "compaction: running")
+		lines = append(lines, r.acText("status.running"))
 	}
 	if state.StoppedAfterError {
-		lines = append(lines, "adaptive compaction stopped after an error; use /ac enable to retry")
+		lines = append(lines, r.acText("status.stopped"))
 	}
 	if state.LastCompaction != nil {
-		lines = append(lines, fmt.Sprintf("last compaction: %s · ~%s before", state.LastCompaction.Source, formatACTokens(state.LastCompaction.TokensBefore)))
+		lines = append(lines, r.acText("status.last", state.LastCompaction.Source, formatACTokens(state.LastCompaction.TokensBefore)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -233,33 +217,34 @@ func hasAssistantAfterCompaction(path []*session.Entry) bool {
 	return false
 }
 
-func formatACThreshold(threshold *ac.EndOfTurnThreshold, window int, useDefault bool) string {
+func (r *runtime) formatACThreshold(threshold *ac.EndOfTurnThreshold, window int, useDefault bool) string {
 	if threshold == nil {
-		return "off"
+		return r.acText("threshold.off")
 	}
 	if threshold.Unit == "tokens" {
-		return commaAC(int(threshold.Value)) + " tokens"
+		return r.acText("threshold.tokens", commaAC(int(threshold.Value)))
 	}
+	percent := strconv.FormatFloat(threshold.Value, 'f', -1, 64)
 	if useDefault {
 		effective := max(ac.DefaultEndTurnMinTokens, int(float64(window)*threshold.Value/100))
-		return fmt.Sprintf("%s tokens or %s%% of context window (whichever is higher) (~%s)", formatACTokens(ac.DefaultEndTurnMinTokens), strconv.FormatFloat(threshold.Value, 'f', -1, 64), formatACTokens(effective))
+		return r.acText("threshold.default", formatACTokens(ac.DefaultEndTurnMinTokens), percent, formatACTokens(effective))
 	}
-	result := strconv.FormatFloat(threshold.Value, 'f', -1, 64) + "% of context window"
+	result := r.acText("threshold.percent", percent)
 	if window > 0 {
-		result += " (~" + formatACTokens(int(float64(window)*threshold.Value/100)) + ")"
+		result += r.acText("threshold.estimated", formatACTokens(int(float64(window)*threshold.Value/100)))
 	}
 	return result
 }
 
-func formatACDelay(delay time.Duration) string {
+func (r *runtime) formatACDelay(delay time.Duration) string {
 	minutes := delay.Minutes()
 	if minutes == 0 {
-		return "0 minutes (immediate)"
+		return r.acText("delay.immediate")
 	}
 	if minutes == 1 {
-		return "1 minute"
+		return r.acText("delay.one-minute")
 	}
-	return strconv.FormatFloat(minutes, 'f', -1, 64) + " minutes"
+	return r.acText("delay.minutes", strconv.FormatFloat(minutes, 'f', -1, 64))
 }
 
 func formatACTokens(tokens int) string {

@@ -14,16 +14,16 @@ func TestGoalLoopHasNoAdvanceTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := controller.Snapshot()
-	if defs := ToolDefinitions(state); len(defs) != 1 || defs[0].Name != DoneToolName {
+	if defs := ToolDefinitions(state, "en"); len(defs) != 1 || defs[0].Name != DoneToolName {
 		t.Fatalf("goal working tools = %+v", defs)
 	}
-	for _, text := range []string{BuildPrompt(state), SystemPromptAddition(state), NudgePrompt(state)} {
+	for _, text := range []string{BuildPrompt(state, "en"), SystemPromptAddition(state, "en"), NudgePrompt(state, "en")} {
 		if strings.Contains(text, NextToolName) {
 			t.Fatalf("goal prompt advertises %s: %q", NextToolName, text)
 		}
 	}
 
-	result := controller.HandleNext(map[string]any{"summary": "skip ahead"})
+	result := controller.HandleNext(map[string]any{"summary": "skip ahead"}, "en")
 	if !result.Error || !strings.Contains(result.Text, "count loop") {
 		t.Fatalf("goal next = %+v", result)
 	}
@@ -39,14 +39,14 @@ func TestCountLoopKeepsAdvanceTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := controller.Snapshot()
-	defs := ToolDefinitions(state)
+	defs := ToolDefinitions(state, "en")
 	if len(defs) != 2 || defs[0].Name != NextToolName || defs[1].Name != DoneToolName {
 		t.Fatalf("count working tools = %+v", defs)
 	}
-	if !strings.Contains(BuildPrompt(state), NextToolName) {
-		t.Fatalf("count prompt does not advertise %s: %q", NextToolName, BuildPrompt(state))
+	if !strings.Contains(BuildPrompt(state, "en"), NextToolName) {
+		t.Fatalf("count prompt does not advertise %s: %q", NextToolName, BuildPrompt(state, "en"))
 	}
-	if result := controller.HandleNext(nil); result.Error || result.State.CurrentStep != 1 {
+	if result := controller.HandleNext(nil, "en"); result.Error || result.State.CurrentStep != 1 {
 		t.Fatalf("count next = %+v", result)
 	}
 }

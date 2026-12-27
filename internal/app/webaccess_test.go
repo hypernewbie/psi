@@ -40,13 +40,13 @@ func TestWebDefinitionsRespectSelectionAndEnablement(t *testing.T) {
 		web:      client,
 		settings: config.Settings{DefaultTools: []string{"read", "fetch_content"}},
 	}
-	defs := r.webDefinitions()
-	if len(defs) != 1 || defs[0].Name != webaccess.ToolFetch {
+	defs := r.webDefinitions(config.LanguageChinese)
+	if len(defs) != 1 || defs[0].Name != webaccess.ToolFetch || !strings.Contains(defs[0].Description, "抓取一个或最多 20 个 URL") {
 		t.Fatalf("definitions = %+v", defs)
 	}
 
 	r.settings.DefaultTools = []string{"read"}
-	if defs := r.webDefinitions(); len(defs) != 0 {
+	if defs := r.webDefinitions(config.LanguageChinese); len(defs) != 0 {
 		t.Fatalf("unselected web tool advertised: %+v", defs)
 	}
 
@@ -54,7 +54,7 @@ func TestWebDefinitionsRespectSelectionAndEnablement(t *testing.T) {
 	disabled := testWebConfig()
 	disabled.FetchEnabled = false
 	r.web = webaccess.New(disabled)
-	if defs := r.webDefinitions(); len(defs) != 0 {
+	if defs := r.webDefinitions(config.LanguageChinese); len(defs) != 0 {
 		t.Fatalf("disabled web tool advertised: %+v", defs)
 	}
 	if handlers := r.webHandlers(); len(handlers) != 0 {
@@ -169,7 +169,7 @@ func TestFilterPromptToolsDropsDisabledWebTools(t *testing.T) {
 
 func TestNilWebClientHasNoDefinitions(t *testing.T) {
 	r := &runtime{settings: config.Settings{DefaultTools: []string{"fetch_content"}}}
-	if defs := r.webDefinitions(); len(defs) != 0 {
+	if defs := r.webDefinitions(config.LanguageChinese); len(defs) != 0 {
 		t.Fatalf("nil client advertised tools: %+v", defs)
 	}
 	if handlers := r.webHandlers(); len(handlers) != 0 {

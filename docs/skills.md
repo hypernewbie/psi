@@ -1,5 +1,7 @@
 # Skills
 
+[简体中文](zh/skills.md)
+
 A skill is an instruction file psi loads on demand. The description is
 advertised in the system prompt; the body is read only when the task matches,
 so a set of skills costs a few lines of context until one is used.

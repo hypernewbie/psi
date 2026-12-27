@@ -153,7 +153,7 @@ func TestSettingsEntriesUseStoredLanguage(t *testing.T) {
 	if got := items["model-thinking"].Values[0].Label; got != "未设置" {
 		t.Fatalf("model thinking summary = %q", got)
 	}
-	if got := items["language"].Description; got != "内置提示词语言。" {
+	if got := items["language"].Description; got != "内置提示词和受支持界面文本的语言。" {
 		t.Fatalf("language description = %q", got)
 	}
 	picker := r.newSettingsPicker()

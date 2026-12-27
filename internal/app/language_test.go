@@ -3,11 +3,15 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/loop"
+	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/webaccess"
 )
 
 func languageTestEnv(t *testing.T) (work, agentDir string) {
@@ -321,6 +325,19 @@ func TestRPCLanguageStartup(t *testing.T) {
 		store.Unlock()
 	}()
 	assertPromptLanguage(t, r.cfg.System, config.LanguageChinese)
+	const wantRead = "读取文件。文本最多 2000 行或 50 KiB。用 offset 和 limit 继续读取较大的文件。"
+	if len(r.cfg.Tools) != 1 || r.cfg.Tools[0].Name != "read" || r.cfg.Tools[0].Description != wantRead {
+		t.Fatalf("startup tools = %+v", r.cfg.Tools)
+	}
+	active := (&rpcRunner{r: r}).runConfig()
+	if active.Language != config.LanguageChinese || r.cfg.Language != active.Language {
+		t.Fatalf("startup language = %q, RPC request language = %q", r.cfg.Language, active.Language)
+	}
+	requestPrompt, _, definitions := active.DynamicConfig()
+	assertPromptLanguage(t, requestPrompt, config.LanguageChinese)
+	if len(definitions) != 2 || definitions[0].Name != "read" || definitions[0].Description != wantRead || definitions[1].Name != readSessionToolName {
+		t.Fatalf("RPC tools = %+v", definitions)
+	}
 	if strings.Join(sectionNames(r.cfg.Sections), " ") != strings.Join(sectionNames(sections), " ") {
 		t.Fatalf("runtime sections = %v, want %v", sectionNames(r.cfg.Sections), sectionNames(sections))
 	}
@@ -328,6 +345,64 @@ func TestRPCLanguageStartup(t *testing.T) {
 		if !strings.Contains(r.cfg.System, section.Body) {
 			t.Fatalf("runtime system missing section %q:\n%s", section.Name, r.cfg.System)
 		}
+	}
+}
+
+func TestLanguageToolDefinitionsPreserveSchema(t *testing.T) {
+	r := &runtime{
+		web: webaccess.New(testWebConfig()),
+		settings: config.Settings{DefaultTools: []string{
+			"read", "write", "edit", "bash", "powershell", "web_search", "fetch_content", "get_search_content",
+		}},
+	}
+	definitions := func(language string) []provider.ToolDef {
+		defs := append(r.selectedToolDefinitions(language), readSessionToolDefinition(language), syncboardToolDefinition(language))
+		defs = append(defs, loop.ToolDefinitions(loop.State{Active: true, MaxSteps: 3}, language)...)
+		return append(defs, loop.ToolDefinitions(loop.State{Active: true, Evaluating: true}, language)...)
+	}
+	english, chinese := definitions("en"), definitions("zh")
+	wantNames := []string{"read", "write", "edit", "bash", "powershell", "web_search", "fetch_content", "get_search_content", "read_session", "syncboard", "loop_next", "loop_done", "loop_approve"}
+	if len(english) != len(wantNames) || len(chinese) != len(wantNames) {
+		t.Fatalf("declaration counts: English=%d Chinese=%d, want %d", len(english), len(chinese), len(wantNames))
+	}
+	for i, name := range wantNames {
+		en, zh := english[i], chinese[i]
+		if en.Name != name || zh.Name != name || en.Description == "" || zh.Description == "" || en.Description == zh.Description {
+			t.Fatalf("tool %d (%s) declarations lack paired descriptions: %+v, %+v", i, name, en, zh)
+		}
+		compareLocalizedToolSchema(t, name, en.Schema, zh.Schema)
+	}
+}
+
+// compareLocalizedToolSchema compares descriptions separately, then compares
+// the schema. The properties map is not itself a schema node: its keys are
+// parameter names, including a possible parameter named "description".
+func compareLocalizedToolSchema(t *testing.T, path string, english, chinese map[string]any) {
+	t.Helper()
+	enDescription, hasDescription := english["description"]
+	if hasDescription {
+		zhDescription, ok := chinese["description"].(string)
+		if !ok || zhDescription == "" || enDescription == zhDescription {
+			t.Errorf("%s: parameter description not translated: %q / %q", path, enDescription, zhDescription)
+		}
+		delete(english, "description")
+		delete(chinese, "description")
+	}
+	if properties, ok := english["properties"].(map[string]any); ok {
+		localizedProperties, _ := chinese["properties"].(map[string]any)
+		for key, property := range properties {
+			if en, ok := property.(map[string]any); ok {
+				zh, _ := localizedProperties[key].(map[string]any)
+				compareLocalizedToolSchema(t, path+"."+key, en, zh)
+			}
+		}
+	}
+	if en, ok := english["items"].(map[string]any); ok {
+		zh, _ := chinese["items"].(map[string]any)
+		compareLocalizedToolSchema(t, path+"[]", en, zh)
+	}
+	if !reflect.DeepEqual(english, chinese) {
+		t.Errorf("%s: schema changed: English=%v Chinese=%v", path, english, chinese)
 	}
 }
 

@@ -86,6 +86,7 @@ func TestConcurrentExternalToolCancelledBeforeDispatchDoesNotRun(t *testing.T) {
 	external := "mcp__fixture__echo"
 	h := newParallelHarness(t, nil)
 	cfg := h.config()
+	cfg.Language = "zh"
 	cfg.Tools = append(cfg.Tools, externalToolDef(external))
 	var calls atomic.Int32
 	cfg.ConcurrentTools = func(name string) (InternalToolHandler, bool) {
@@ -124,6 +125,10 @@ func TestConcurrentExternalToolCancelledBeforeDispatchDoesNotRun(t *testing.T) {
 		}
 		if got := string(details["psiOutcome"]); got != `"not_started"` {
 			t.Fatalf("psiOutcome = %s, want \"not_started\"", got)
+		}
+		text := textOf(message.ToolResult.Content)
+		if !message.ToolResult.IsError || len(text) != 1 || text[0] != "运行已取消，未启动此工具。" {
+			t.Fatalf("not-started result did not keep its Chinese notice and error status: %+v", message.ToolResult)
 		}
 		return
 	}

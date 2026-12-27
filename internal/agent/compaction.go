@@ -689,8 +689,7 @@ func losesShellSpillNotice(result *session.ToolResultMessage, shortened []sessio
 	if json.Unmarshal(result.Details, &details) != nil || details.FullOutputPath == "" {
 		return false
 	}
-	notice := strings.TrimPrefix(tools.ShellSpillNotice(details.FullOutputPath), "\n\n")
-	containsNotice := func(blocks []session.UserContentBlock) bool {
+	containsNotice := func(blocks []session.UserContentBlock, notice string) bool {
 		for _, b := range blocks {
 			if b.Text != nil && strings.Contains(b.Text.Text, notice) {
 				return true
@@ -698,7 +697,14 @@ func losesShellSpillNotice(result *session.ToolResultMessage, shortened []sessio
 		}
 		return false
 	}
-	return containsNotice(result.Content) && !containsNotice(shortened)
+	// Retained output may predate a change of request language.
+	for _, language := range []string{"en", "zh"} {
+		notice := strings.TrimPrefix(tools.ShellSpillNotice(details.FullOutputPath, language), "\n\n")
+		if containsNotice(result.Content, notice) && !containsNotice(shortened, notice) {
+			return true
+		}
+	}
+	return false
 }
 
 const (

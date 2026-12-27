@@ -1,5 +1,7 @@
 # psi
 
+[简体中文](zh/index.md)
+
 psi is a minimal AI coding agent for the terminal, written in Go. Give it a
 goal and a working folder, and it can read files, run shell commands, edit
 content, search the web, fetch pages, and work through multi-step tasks.

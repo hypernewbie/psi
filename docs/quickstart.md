@@ -1,5 +1,7 @@
 # Quickstart (matches binary)
 
+[简体中文](zh/quickstart.md)
+
 Install with Go 1.27 or later (no Node, npm, or Pi packages). Go installation
 requires psi v0.5.0 or later:
 

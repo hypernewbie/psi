@@ -16,19 +16,18 @@ const readSessionToolName = "read_session"
 // readSessionToolDefinition advertises a bounded read of the raw active-branch
 // history. The compaction-aware projection hides entries that a summary
 // replaced, so this tool exists to recover one specific missing fact.
-func readSessionToolDefinition() provider.ToolDef {
+func readSessionToolDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
-		Name: readSessionToolName,
-		Description: "Read a small, specific raw excerpt from earlier messages on the active branch of the current session, including compacted history. " +
-			"Search or list first, then read a narrow range. Output is bounded and intended for specific missing facts, not whole sessions.",
+		Name:        readSessionToolName,
+		Description: requestText(language, "read-session"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"action":       map[string]any{"type": "string", "enum": []string{"list", "search", "read"}},
-				"query":        map[string]any{"type": "string", "description": "Literal text to search for; required for search"},
-				"startEntryId": map[string]any{"type": "string", "description": "First entry ID to read; required for read"},
-				"endEntryId":   map[string]any{"type": "string", "description": "Last entry ID to read; required for read"},
-				"maxTokens":    map[string]any{"type": "integer", "minimum": 500, "maximum": 8000, "description": "Maximum estimated output tokens for read (default 4000); list and search use separate limits"},
+				"query":        map[string]any{"type": "string", "description": requestText(language, "read-session.query")},
+				"startEntryId": map[string]any{"type": "string", "description": requestText(language, "read-session.start")},
+				"endEntryId":   map[string]any{"type": "string", "description": requestText(language, "read-session.end")},
+				"maxTokens":    map[string]any{"type": "integer", "minimum": 500, "maximum": 8000, "description": requestText(language, "read-session.limit")},
 			},
 			"required": []string{"action"},
 		},
@@ -36,6 +35,7 @@ func readSessionToolDefinition() provider.ToolDef {
 }
 
 func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocation) tools.Result {
+	language := invocation.Language
 	action, _ := invocation.Arguments["action"].(string)
 	query, _ := invocation.Arguments["query"].(string)
 	startID, _ := invocation.Arguments["startEntryId"].(string)
@@ -46,8 +46,8 @@ func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocat
 	if err != nil {
 		result := session.HistoryResult{
 			Action: action,
-			Error:  "the active session branch is unavailable",
-			Text:   "Cannot read session history: the active session branch is unavailable.",
+			Error:  requestText(language, "read-session.unavailable"),
+			Text:   requestText(language, "read-session.unavailable-notice"),
 		}
 		return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result, IsError: true}
 	}
@@ -55,18 +55,15 @@ func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocat
 	var result session.HistoryResult
 	switch action {
 	case session.HistoryActionList:
-		result = session.ListHistory(path, 0)
+		result = session.ListHistory(path, 0, language)
 	case session.HistoryActionSearch:
-		result = session.SearchHistory(path, query, 0)
+		result = session.SearchHistory(path, query, 0, language)
 	case session.HistoryActionRead:
-		result = session.ReadHistory(path, startID, endID, maxTokens)
+		result = session.ReadHistory(path, startID, endID, maxTokens, language)
 	default:
-		message := fmt.Sprintf("Unknown action %q. Use list, search, or read.", action)
-		result = session.HistoryResult{
-			Action: action,
-			Error:  message,
-			Text:   "Cannot read session history: " + message,
-		}
+		message := fmt.Sprintf(requestText(language, "read-session.unknown-action"), action)
+		result = session.HistoryFailure(language, action, message)
+		result.ReturnedIDs = nil
 	}
 	return tools.Result{
 		Content: []tools.Block{{Type: "text", Text: result.Text}},

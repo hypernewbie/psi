@@ -360,6 +360,8 @@ func (r *runtime) settingsEntries() []settingsEntry {
 				r.skills, r.prompt, r.sections = prepared.skills, prepared.prompt, prepared.sections
 				r.cfg.System = prepared.prompt
 				r.cfg.Sections = prepared.sections
+				r.cfg.Language = effectivePromptLanguage(r.options, r.settings)
+				r.cfg.Tools = r.selectedToolDefinitions(r.cfg.Language)
 				return nil
 			},
 		},

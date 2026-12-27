@@ -137,7 +137,7 @@ func TestCodexQuotaSuffixDrainsRemainingTrack(t *testing.T) {
 		{99.5, "[▏░░░░░░░░░] Codex: <1% Left"},
 		{100, "[░░░░░░░░░░] Codex: 0% Left"},
 	} {
-		if got := codexQuotaSuffix(tc.used); got != tc.want {
+		if got := codexQuotaSuffix(false, tc.used); got != tc.want {
 			t.Fatalf("used %v suffix = %q, want %q", tc.used, got, tc.want)
 		}
 	}

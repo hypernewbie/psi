@@ -19,6 +19,10 @@ import (
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
+func newContextView(breakdown agent.ContextBreakdownResult) *contextView {
+	return newLocalizedContextView(breakdown, false)
+}
+
 // TestContextPanelLocal proves bare /context opens a local read-only panel and
 // that closing it restores the editor without calling the provider or the
 // dynamic configuration hook.

@@ -1,5 +1,7 @@
 # MCP servers
 
+[简体中文](zh/mcp.md)
+
 psi can use tools from Model Context Protocol (MCP) servers over stdio or
 streamable HTTP. This is a tool-call client, not a full MCP host. It does not
 run MCP Apps, JavaScript, codemode, prompts, resources, sampling, elicitation,
@@ -372,6 +374,11 @@ setup.
 `--no-tools` disables the tools listed under `--tools`. It does not disable MCP.
 
 ## List and check servers
+
+Standalone `psi mcp` commands use the language saved in user settings for
+usage, confirmations, and status labels. Project settings do not select the
+language for these commands. The interactive `/mcp` uses the current session
+language. Server names, command syntax, and status codes are unchanged.
 
 `psi mcp` and `psi mcp list` print every saved server and check its health:
 

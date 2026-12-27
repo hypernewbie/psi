@@ -1,5 +1,7 @@
 # Command line
 
+[简体中文](zh/cli.md)
+
 psi runs interactively in a terminal by default. `--mode rpc` selects the
 headless interface. It has no general subcommand interface; MCP server
 management is available as `psi mcp add/remove`. Run `psi --help` for the exact
@@ -298,16 +300,20 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 
 ## Prompts and process
 
-- `--language en|zh` selects the built-in system-prompt language for this run.
+- `--language en|zh` selects the language for built-in prompts and supported interface text for this run.
   `en` is the default; `zh` means Simplified Chinese. The flag overrides
   project and user settings, survives `/reload`, and applies to a resumed
-  session instead of its stored prompt. It localizes prompt text, the
+  session instead of its stored prompt. It localizes prompt text, supported
+  Psi tool and parameter descriptions (see [Configuration](config.md)), the
   `/settings` labels, descriptions, prose value labels, and key hint,
   app-authored terminal notices, command usage errors, the `error:` prefix, and
-  login, logout, and OAuth sign-in text. Theme names, config literals, terminal
-  chrome (including notice kind labels), replay and offline banners, embedded
-  docs, user files, skill metadata, skill bodies, compaction prompts, tool
-  schemas, CLI help text, and error details from lower layers stay unchanged.
+  login, logout, OAuth sign-in text, CLI help, model-list labels, and embedded documentation.
+  It also localizes compaction instructions, replay and offline headings, and
+  selected terminal labels. It does not change theme names, config values,
+  user files, skill metadata or bodies, protocol fields, or lower-layer error details.
+  Some lower-layer diagnostics and tool status details still use English.
+  If option parsing fails before a valid `--language` takes effect, errors use
+  the saved user language or English. Project settings do not select this language.
   Pi has no such flag; it is Psi-only.
 - `--system-prompt <text|file>` replaces the base preamble. A path that exists
   is read as a file. Custom prompt text suppresses the built-in tools, rules,
@@ -318,7 +324,12 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 - `-na`, `--no-approve` denies them. Escape and `Ctrl+C` at the prompt also
   deny.
 - `--offline` is accepted and does nothing; psi never refreshes catalogs.
-- `-h`, `--help` prints help. `-v`, `--version` prints three lines: the release,
+- `-h`, `--help` prints help without loading project settings or resources. It
+  uses an explicit `--language`, otherwise the saved user setting. Missing,
+  nonregular, unreadable, or invalid user settings fall back to English.
+  `--list-models` uses the same language order for its labels and leaves model
+  identifiers unchanged.
+  `-v`, `--version` prints three lines: the release,
   the commit stamp Go embeds at build time, and the build toolchain with platform.
   A build with no stamp, for example one made in a Git worktree where `.git` is a
   file rather than a directory, prints `commit unknown (no VCS stamp)`.
@@ -329,7 +340,10 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 psi --docs             # list every topic
 psi --docs cli         # print one topic
 psi --docs=cli         # same
+psi --language zh --docs security
 ```
 
-`--docs` reads the documentation embedded in the binary. It needs no settings
-file, no terminal, and no network. An unknown topic fails with the topic list.
+`--docs` reads the documentation embedded in the binary, without a terminal or
+network. Like `--help`, it uses an explicit `--language`, then the saved user
+setting, otherwise English. It does not load project settings. Topic IDs do
+not change. An unknown topic fails with the topic list in the selected language.

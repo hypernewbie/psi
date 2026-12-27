@@ -81,5 +81,5 @@ func (t *PowerShellTool) ExecuteCtx(ctx context.Context, inv Invocation) Result 
 	if errRes != nil {
 		return *errRes
 	}
-	return executeShellCommand(ctx, t.Cwd, "PowerShell", "psi-powershell-*", t.resolve, wrapPowerShellCommand, cmdStr, timeout, t.now)
+	return executeShellCommand(ctx, t.Cwd, "PowerShell", "psi-powershell-*", t.resolve, wrapPowerShellCommand, cmdStr, timeout, t.now, inv.Language)
 }

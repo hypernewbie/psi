@@ -1936,22 +1936,23 @@ func (m *Manager) workerDone() {
 
 // Call runs one declared tool through its captured connection identity.
 func (m *Manager) Call(ctx context.Context, tool Tool, inv tools.Invocation) tools.Result {
+	language := inv.Language
 	m.mu.Lock()
 	state := m.servers[tool.Server]
 	if m.stopped || state == nil || state.conn == nil || state.epoch != tool.Epoch || state.status != serverStateReady {
 		m.mu.Unlock()
-		return callError("stale", tool)
+		return callError(language, "stale", tool)
 	}
 	if !m.policyAllows(state.cfg) {
 		m.mu.Unlock()
-		return callError("permission", tool)
+		return callError(language, "permission", tool)
 	}
 	conn := state.conn
 	live, ok := findCatalogTool(conn.catalog, tool.Name)
 	_, published := m.snapshot.Load().Find(tool.Name)
 	if !published || !ok || !declared(live) || live.RawName != tool.RawName {
 		m.mu.Unlock()
-		return callError("stale", tool)
+		return callError(language, "stale", tool)
 	}
 	timeout := state.cfg.Timeout
 	readAvailable := m.input.ReadAvailable
@@ -1968,8 +1969,12 @@ func findCatalogTool(catalog []Tool, name string) (Tool, bool) {
 	return Tool{}, false
 }
 
-func callError(class string, tool Tool) tools.Result {
-	return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: fmt.Sprintf("MCP tool %s/%s is unavailable (%s)", tool.Server, tool.RawName, class)}}}
+func callError(language, class string, tool Tool) tools.Result {
+	return failedCallResult(resultText(language, "call.unavailable", tool.Server, tool.RawName, class))
+}
+
+func failedCallResult(text string) tools.Result {
+	return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: text}}}
 }
 
 func (c *connection) call(parent context.Context, tool Tool, inv tools.Invocation, timeout time.Duration, readAvailable bool) tools.Result {
@@ -1998,16 +2003,16 @@ func (c *connection) call(parent context.Context, tool Tool, inv tools.Invocatio
 	defer obs.finish()
 
 	if err := c.acquire(callCtx); err != nil {
-		return c.admissionFailure(tool, parent)
+		return c.admissionFailure(inv.Language, tool, parent)
 	}
 	defer c.release()
 	if state.idle.Load() || callCtx.Err() != nil {
-		return c.admissionFailure(tool, parent)
+		return c.admissionFailure(inv.Language, tool, parent)
 	}
 	// Recheck the live route after admission so a queued call cannot reach a
 	// replacement connection or a newly hidden tool.
 	if !c.manager.routeLive(tool, c) {
-		return callError("stale", tool)
+		return callError(inv.Language, "stale", tool)
 	}
 	c.registerToken(state)
 	defer c.retireToken(state)
@@ -2015,9 +2020,9 @@ func (c *connection) call(parent context.Context, tool Tool, inv tools.Invocatio
 	params.SetProgressToken(state.token)
 	result, err := c.session.CallTool(callCtx, params)
 	if err != nil {
-		return c.callFailure(tool, err, state, callCtx, parent)
+		return c.callFailure(inv.Language, tool, err, state, callCtx, parent)
 	}
-	return Convert(result, ConvertOptions{Server: tool.Server, Tool: tool.RawName, ReadAvailable: readAvailable})
+	return Convert(result, ConvertOptions{Server: tool.Server, Tool: tool.RawName, ReadAvailable: readAvailable, Language: inv.Language})
 }
 
 func (m *Manager) routeLive(tool Tool, conn *connection) bool {
@@ -2035,53 +2040,48 @@ func (m *Manager) routeLive(tool Tool, conn *connection) bool {
 
 // Admission can end because of the caller, a timeout, or connection withdrawal.
 // None of these paths has sent a request to the server.
-func (c *connection) admissionFailure(tool Tool, parent context.Context) tools.Result {
+func (c *connection) admissionFailure(language string, tool Tool, parent context.Context) tools.Result {
 	if errors.Is(parent.Err(), context.Canceled) {
-		return cancelledResult(tool)
+		return failedCallResult(resultText(language, "call.cancelled", tool.Server, tool.RawName))
 	}
 	if parent.Err() == nil && c.ctx.Err() != nil {
-		return callError("stale", tool)
+		return callError(language, "stale", tool)
 	}
-	return timeoutResult(tool, "admission")
+	return timeoutResult(language, tool, resultText(language, "call.admission"))
 }
 
-func cancelledResult(tool Tool) tools.Result {
-	return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: fmt.Sprintf("MCP tool %s/%s was cancelled", tool.Server, tool.RawName)}}}
+func timeoutResult(language string, tool Tool, phase string) tools.Result {
+	return failedCallResult(resultText(language, "call.timeout", tool.Server, tool.RawName, phase))
 }
 
-func timeoutResult(tool Tool, phase string) tools.Result {
-	return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: fmt.Sprintf("MCP tool %s/%s timed out (%s)", tool.Server, tool.RawName, phase)}}}
-}
-
-func (c *connection) callFailure(tool Tool, err error, state *callState, ctx, parent context.Context) tools.Result {
+func (c *connection) callFailure(language string, tool Tool, err error, state *callState, ctx, parent context.Context) tools.Result {
 	class := c.latchedClass()
 	if obs := requestObservationFrom(ctx); obs != nil {
 		class, _ = obs.snapshot()
 	}
 	if class == "session-lost" {
 		go c.manager.connectionLost(c, &ConfigError{Class: class, Message: "session lost"})
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: fmt.Sprintf("MCP tool %s/%s failed (session-lost); the outcome may be unknown", tool.Server, tool.RawName)}}}
 	}
 	if class != "" {
-		text := fmt.Sprintf("MCP tool %s/%s failed (%s)", tool.Server, tool.RawName, class)
+		text := resultText(language, "call.failed", tool.Server, tool.RawName, class)
 		switch class {
-		case "server", "timeout", "rate-limit", "limit":
-			text += "; the outcome may be unknown"
+		case "session-lost", "server", "timeout", "rate-limit", "limit":
+			text += resultText(language, "call.uncertain")
 		}
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: text}}}
+		return failedCallResult(text)
 	}
 	if state.idle.Load() {
-		return timeoutResult(tool, "waiting for progress")
+		return timeoutResult(language, tool, resultText(language, "call.progress"))
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return timeoutResult(tool, "hard deadline")
+		return timeoutResult(language, tool, resultText(language, "call.deadline"))
 	}
 	// Connection loss also cancels ctx. Only cancellation of the calling
 	// turn means the user or run cancelled this tool rather than losing it.
 	if errors.Is(parent.Err(), context.Canceled) {
-		return cancelledResult(tool)
+		return failedCallResult(resultText(language, "call.cancelled", tool.Server, tool.RawName))
 	}
-	return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: fmt.Sprintf("MCP tool %s/%s failed: %s; the outcome may be unknown", tool.Server, tool.RawName, safeErrorText(err))}}}
+	return failedCallResult(resultText(language, "call.failed-detail", tool.Server, tool.RawName, safeErrorText(err)) + resultText(language, "call.uncertain"))
 }
 
 func safeErrorText(err error) string {

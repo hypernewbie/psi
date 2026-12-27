@@ -291,25 +291,25 @@ type projectTrustOption struct {
 
 // projectTrustOptions returns pi's trust options for cwd: trust, trust the
 // parent folder, and the session-only variants.
-func projectTrustOptions(cwd string) []projectTrustOption {
+func projectTrustOptions(cwd, language string) []projectTrustOption {
 	trustPath := canonicalTrustPath(cwd)
 	trusted := true
 	untrusted := false
 	options := []projectTrustOption{
-		{label: "Trust", trusted: true, savedPath: trustPath, updates: []projectTrustUpdate{{path: trustPath, decision: &trusted}}},
+		{label: startupText(language, "trust.allow"), trusted: true, savedPath: trustPath, updates: []projectTrustUpdate{{path: trustPath, decision: &trusted}}},
 	}
 	if parent := filepath.Dir(trustPath); parent != trustPath {
 		options = append(options, projectTrustOption{
-			label:     "Trust parent folder (" + parent + ")",
+			label:     startupText(language, "trust.parent", parent),
 			trusted:   true,
 			savedPath: parent,
 			updates:   []projectTrustUpdate{{path: parent, decision: &trusted}, {path: trustPath, decision: nil}},
 		})
 	}
 	options = append(options,
-		projectTrustOption{label: "Trust (this session only)", trusted: true},
-		projectTrustOption{label: "Do not trust", trusted: false, savedPath: trustPath, updates: []projectTrustUpdate{{path: trustPath, decision: &untrusted}}},
-		projectTrustOption{label: "Do not trust (this session only)", trusted: false},
+		projectTrustOption{label: startupText(language, "trust.allow-once"), trusted: true},
+		projectTrustOption{label: startupText(language, "trust.deny"), trusted: false, savedPath: trustPath, updates: []projectTrustUpdate{{path: trustPath, decision: &untrusted}}},
+		projectTrustOption{label: startupText(language, "trust.deny-once"), trusted: false},
 	)
 	return options
 }
@@ -356,15 +356,16 @@ func resolveProjectTrust(o Options, cwd, agentDir, defaultTrust string, console 
 	if console == nil || lifecycle == nil {
 		return projectUntrusted, nil
 	}
-	options := projectTrustOptions(cwd)
+	language := console.GetPresentation().Language
+	options := projectTrustOptions(cwd, language)
 	choices := make([]terminal.ChoiceOption, 0, len(options))
 	for _, option := range options {
 		choices = append(choices, terminal.ChoiceOption{Label: option.label})
 	}
 	picker := &terminal.ChoicePicker{
-		Title: "Trust project folder?",
-		Context: cwd + "\n\nThis allows psi to load .pi settings and resources, install missing project packages, " +
-			"execute project extensions, and start project MCP servers.",
+		Language: language,
+		Title:    startupText(language, "trust.title"),
+		Context:  cwd + "\n\n" + startupText(language, "trust.context"),
 		Options:  choices,
 		Selected: 0,
 	}

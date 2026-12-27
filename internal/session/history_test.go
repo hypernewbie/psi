@@ -58,7 +58,7 @@ func TestHistoryListNewestFirstAndSkipsStateOnlyEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := ListHistory(path, 0)
+	result := ListHistory(path, 0, "en")
 	if !result.OK || len(result.ReturnedIDs) != 4 {
 		t.Fatalf("list result = %+v", result)
 	}
@@ -97,17 +97,17 @@ func TestHistorySearchFindsEntriesHiddenByCompaction(t *testing.T) {
 		t.Fatal("projection unexpectedly kept the compacted detail")
 	}
 
-	result := SearchHistory(path, "needle-42", 0)
+	result := SearchHistory(path, "needle-42", 0, "en")
 	if !result.OK || len(result.ReturnedIDs) != 1 {
 		t.Fatalf("search result = %+v", result)
 	}
 	if !strings.Contains(result.Text, "NEEDLE-42") || !strings.Contains(result.Text, "matches for") {
 		t.Fatalf("search text = %q", result.Text)
 	}
-	if result := SearchHistory(path, "  ", 0); result.OK || !strings.Contains(result.Text, "non-empty query") {
+	if result := SearchHistory(path, "  ", 0, "en"); result.OK || !strings.Contains(result.Text, "non-empty query") {
 		t.Fatalf("blank search = %+v", result)
 	}
-	if result := SearchHistory(path, "absent-needle", 0); !result.OK || !strings.Contains(result.Text, "No raw session entries match") {
+	if result := SearchHistory(path, "absent-needle", 0, "en"); !result.OK || !strings.Contains(result.Text, "No raw session entries match") {
 		t.Fatalf("miss search = %+v", result)
 	}
 }
@@ -144,7 +144,7 @@ func TestHistoryReadExpandsToolPairsAndBoundsOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Asking for the call alone must return its result too, bounded.
-	read := ReadHistory(path, path[1].ID(), path[1].ID(), 1_000)
+	read := ReadHistory(path, path[1].ID(), path[1].ID(), 1_000, "en")
 	if !read.OK {
 		t.Fatalf("read result = %+v", read)
 	}
@@ -184,7 +184,7 @@ func TestHistoryReadRejectsBadRanges(t *testing.T) {
 		{"reversed", path[1].ID(), path[0].ID(), "must come before"},
 	}
 	for _, tc := range cases {
-		result := ReadHistory(path, tc.start, tc.end, 0)
+		result := ReadHistory(path, tc.start, tc.end, 0, "en")
 		if result.OK || !strings.Contains(result.Text, tc.want) {
 			t.Fatalf("%s read = %+v", tc.name, result)
 		}

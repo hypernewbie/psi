@@ -1,5 +1,7 @@
 # Phi bridge
 
+[简体中文](zh/bridge.md)
+
 psi speaks Phi's integration protocol natively when Phi provisions the pane.
 No extension is loaded and no extra process runs.
 

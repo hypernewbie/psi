@@ -177,18 +177,20 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 	if rowBudget <= 0 {
 		return nil
 	}
-	label := "Sessions"
+	label := startupCatalog.Text(s.Chinese, "selector.sessions")
 	// Pi's no-match treatment is component-specific: the model selector says
 	// "No matching models", the session list says "No sessions found", and the
 	// thinking selector inherits the shared SelectList wording.
-	noMatch := "  No sessions found"
+	noMatch := startupCatalog.Text(s.Chinese, "selector.no-sessions")
 	if s.Models {
-		label, noMatch = "Models", "  No matching models"
+		label = startupCatalog.Text(s.Chinese, "selector.models")
+		noMatch = startupCatalog.Text(s.Chinese, "selector.no-models")
 		if len(s.Items) == 0 {
-			noMatch = "  No credentialed models. Run /login or set a provider API key."
+			noMatch = startupCatalog.Text(s.Chinese, "selector.no-credentials")
 		}
 	} else if s.Thinking {
-		label, noMatch = "Thinking levels", "  No matching commands"
+		label = startupCatalog.Text(s.Chinese, "selector.thinking")
+		noMatch = startupCatalog.Text(s.Chinese, "selector.no-commands")
 	} else if s.AuthMode == AuthLogin {
 		if s.Chinese {
 			label, noMatch = loginText(true, "login.providers-label"), "  "+loginText(true, "login.no-providers")
@@ -220,14 +222,14 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 			if s.AuthMode != AuthNone && s.Chinese {
 				appendRow(fmt.Sprintf(loginText(true, "login.picker-matches"), label, len(s.Filtered)), terminal.TokenMuted)
 			} else {
-				appendRow(fmt.Sprintf("%s · %d matches", label, len(s.Filtered)), terminal.TokenMuted)
+				appendRow(fmt.Sprintf(startupCatalog.Text(s.Chinese, "selector.matches"), label, len(s.Filtered)), terminal.TokenMuted)
 			}
 		}
 	}
 	if len(s.Filtered) == 0 {
 		appendRow(noMatch, terminal.TokenMuted)
 		if rowBudget-len(rows) > 0 {
-			searchHint := "Type to search · Esc/Ctrl+C cancel"
+			searchHint := startupCatalog.Text(s.Chinese, "selector.search")
 			if s.AuthMode != AuthNone && s.Chinese {
 				searchHint = loginText(true, "login.type-to-search")
 			}
@@ -327,9 +329,9 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 		appendRow("  "+s.Filtered[s.Selected].FirstMessage, terminal.TokenMuted)
 	}
 	if help {
-		hint := pickerHelpText(width)
+		hint := pickerHelpText(width, s.Chinese)
 		if s.Thinking && !s.ModelThinkingLevel {
-			hint = thinkingPickerHelpText(width)
+			hint = thinkingPickerHelpText(width, s.Chinese)
 		} else if s.AuthMode == AuthCodexMethods {
 			if s.Chinese {
 				hint = terminal.FitHint(width, loginText(true, "login.codex-method-hint"), "↑↓ · Enter · Esc", "Enter Esc")
@@ -346,10 +348,10 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 
 // thinkingPickerHelpText adds the save-default key to the plain thinking
 // picker. The per-model level picker keeps the shared hint.
-func thinkingPickerHelpText(width int) string {
+func thinkingPickerHelpText(width int, chinese bool) string {
 	return terminal.FitHint(width,
-		"↑/↓ select · PageUp/PageDown move · Enter apply · Ctrl+S save default · Esc cancel",
-		"↑↓ select · PgUp/PgDn · Enter · Ctrl+S save default · Esc",
+		startupCatalog.Text(chinese, "selector.thinking-hint"),
+		startupCatalog.Text(chinese, "selector.thinking-hint-short"),
 		"↑↓ · Enter · Ctrl+S · Esc",
 		"Enter Ctrl+S Esc",
 		"Enter Esc",
@@ -358,11 +360,11 @@ func thinkingPickerHelpText(width int) string {
 
 // pickerHelpText keeps the key hint on one row. A narrow terminal gets a
 // shorter hint instead of a clipped word.
-func pickerHelpText(width int) string {
+func pickerHelpText(width int, chinese bool) string {
 	return terminal.FitHint(width,
-		"↑/↓ select · PageUp/PageDown move · Enter apply · Esc cancel",
-		"↑↓ select · PgUp/PgDn · Enter · Esc",
-		"↑↓ select · Enter apply · Esc",
+		startupCatalog.Text(chinese, "selector.hint"),
+		startupCatalog.Text(chinese, "selector.hint-medium"),
+		startupCatalog.Text(chinese, "selector.hint-short"),
 		"↑↓ · Enter · Esc",
 		"Enter Esc",
 	)
@@ -383,7 +385,7 @@ func (s *Selector) pickerText(item session.SessionInfo, now time.Time) (string, 
 		if found {
 			metadata := "[" + provider + "]"
 			if item.Unavailable != "" {
-				metadata += " unavailable"
+				metadata += startupCatalog.Text(s.Chinese, "selector.model-unavailable")
 			}
 			return model, metadata
 		}
@@ -396,35 +398,35 @@ func (s *Selector) pickerText(item session.SessionInfo, now time.Time) (string, 
 	if name == "" {
 		name = shortID(item.ID)
 	}
-	metadata := fmt.Sprintf("%d %s · %s", item.MessageCount, formatSessionAge(item.Modified, now), shortID(item.ID))
+	metadata := fmt.Sprintf("%d %s · %s", item.MessageCount, formatSessionAge(item.Modified, now, s.Chinese), shortID(item.ID))
 	if item.Unavailable != "" && item.ID != s.ActiveID {
-		metadata = "unavailable: " + item.Unavailable + " · " + shortID(item.ID)
+		metadata = startupCatalog.Text(s.Chinese, "selector.session-unavailable") + item.Unavailable + " · " + shortID(item.ID)
 	}
 	return name, metadata
 }
 
 // formatSessionAge follows Pi's session-selector.ts formatSessionDate. Unknown
 // timestamps stay unknown instead of becoming a fabricated age.
-func formatSessionAge(modified, now time.Time) string {
+func formatSessionAge(modified, now time.Time, chinese bool) string {
 	if modified.IsZero() {
 		return "?"
 	}
 	age := now.Sub(modified)
 	switch {
 	case age < time.Minute:
-		return "now"
+		return startupCatalog.Text(chinese, "selector.age-now")
 	case age < time.Hour:
-		return fmt.Sprintf("%dm", age/time.Minute)
+		return fmt.Sprintf(startupCatalog.Text(chinese, "selector.age-minute"), age/time.Minute)
 	case age < 24*time.Hour:
-		return fmt.Sprintf("%dh", age/time.Hour)
+		return fmt.Sprintf(startupCatalog.Text(chinese, "selector.age-hour"), age/time.Hour)
 	case age < 7*24*time.Hour:
-		return fmt.Sprintf("%dd", age/(24*time.Hour))
+		return fmt.Sprintf(startupCatalog.Text(chinese, "selector.age-day"), age/(24*time.Hour))
 	case age < 30*24*time.Hour:
-		return fmt.Sprintf("%dw", age/(7*24*time.Hour))
+		return fmt.Sprintf(startupCatalog.Text(chinese, "selector.age-week"), age/(7*24*time.Hour))
 	case age < 365*24*time.Hour:
-		return fmt.Sprintf("%dmo", age/(30*24*time.Hour))
+		return fmt.Sprintf(startupCatalog.Text(chinese, "selector.age-month"), age/(30*24*time.Hour))
 	default:
-		return fmt.Sprintf("%dy", age/(365*24*time.Hour))
+		return fmt.Sprintf(startupCatalog.Text(chinese, "selector.age-year"), age/(365*24*time.Hour))
 	}
 }
 

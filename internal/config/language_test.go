@@ -118,6 +118,8 @@ func TestLanguageSettings(t *testing.T) {
 }
 
 func TestBuildPromptSectionsChinese(t *testing.T) {
+	const shellGuidance = "使用选定 shell 的语法和与之匹配的 shellCommandPrefix；如果命令需要 sh 或 Bash 语法，请显式调用可用的 sh 或 bash。"
+	const usageGuidance = "要查看提供商账户用量，请引导用户在交互式编辑器中使用 /usage [provider]。详情下方的 Accounts 区域列出符合条件的 Z.AI 和 DeepSeek 直连账户。按上键或下键高亮账户，按 Enter 加载详情，不会切换当前模型。面板不会将用量数据发送给模型；不要索要凭据或账户用量数值。"
 	skillsDesc := "<available_skills>\n<skill>demo</skill>\n</available_skills>"
 
 	t.Run("default sections", func(t *testing.T) {
@@ -133,8 +135,10 @@ func TestBuildPromptSectionsChinese(t *testing.T) {
 		rendered := RenderSections(sections)
 		for _, want := range []string{
 			chinesePreamble,
-			"<tools>\n- read: 读取文件内容\n- bash: 执行 shell 命令\n- edit: 使用精确文本替换进行文件编辑，支持在一次调用中修改多个不相交的位置\n- write: 创建或覆盖文件\n</tools>",
+			"<tools>\n- read: 读取文件内容\n- bash: 在选定的 shell 中执行命令（工具名不保证使用 Bash 语法）\n- edit: 使用精确文本替换进行文件编辑，支持在一次调用中修改多个不相交的位置\n- write: 创建或覆盖文件\n</tools>",
 			chineseBashRule,
+			shellGuidance,
+			usageGuidance,
 			"使用 read 查看文件，不要使用 cat 或 sed。",
 			chineseReplyRule,
 			chineseCredentialRule,
@@ -158,11 +162,13 @@ func TestBuildPromptSectionsChinese(t *testing.T) {
 	t.Run("filtered tools", func(t *testing.T) {
 		sections := BuildPromptSections("/workspace", nil, nil, []string{"read"}, "", false, nil, LanguageChinese)
 		rendered := RenderSections(sections)
-		if strings.Contains(rendered, "bash") || strings.Contains(rendered, "edit") || strings.Contains(rendered, "write") {
+		if strings.Contains(rendered, "bash") || strings.Contains(rendered, "shellCommandPrefix") || strings.Contains(rendered, "edit") || strings.Contains(rendered, "write") {
 			t.Fatalf("disabled tool text leaked:\n%s", rendered)
 		}
-		if !strings.Contains(rendered, chineseReplyRule) {
-			t.Fatalf("reply rule missing with filtered tools:\n%s", rendered)
+		for _, want := range []string{chineseReplyRule, usageGuidance} {
+			if !strings.Contains(rendered, want) {
+				t.Fatalf("fixed rule %q missing with filtered tools:\n%s", want, rendered)
+			}
 		}
 	})
 
@@ -185,7 +191,7 @@ func TestBuildPromptSectionsChinese(t *testing.T) {
 		if !strings.HasPrefix(rendered, "CUSTOM_BASE\n\n") {
 			t.Fatalf("custom base is not the preamble:\n%s", rendered)
 		}
-		for _, absent := range []string{"<tools>", "<rules>", "<docs>", chinesePreamble, chineseReplyRule} {
+		for _, absent := range []string{"<tools>", "<rules>", "<docs>", chinesePreamble, chineseReplyRule, "shellCommandPrefix", "/usage [provider]"} {
 			if strings.Contains(rendered, absent) {
 				t.Fatalf("custom base kept %q:\n%s", absent, rendered)
 			}

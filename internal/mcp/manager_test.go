@@ -834,13 +834,22 @@ func TestCallFailureDistinguishesConnectionLossFromCallerCancellation(t *testing
 			// derived context alone cannot identify who cancelled the call.
 			cancelCall()
 			conn := &connection{}
-			result := conn.callFailure(Tool{Server: "fixture", RawName: "crash"}, sdk.ErrConnectionClosed, &callState{}, callCtx, parent)
-			want := "outcome may be unknown"
-			if callerCancelled {
-				want = "was cancelled"
-			}
-			if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, want) {
-				t.Fatalf("call failure = %+v; want %q", result, want)
+			tool := Tool{Server: "fixture", RawName: "crash"}
+			for _, language := range []string{"en", "zh"} {
+				result := conn.callFailure(language, tool, sdk.ErrConnectionClosed, &callState{}, callCtx, parent)
+				want := "outcome may be unknown"
+				if language == "zh" {
+					want = "结果可能未知"
+				}
+				if callerCancelled {
+					want = "was cancelled"
+					if language == "zh" {
+						want = "已取消"
+					}
+				}
+				if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, want) || !strings.Contains(result.Content[0].Text, "fixture/crash") {
+					t.Fatalf("%s call failure = %+v; want %q and tool identifier", language, result, want)
+				}
 			}
 		})
 	}

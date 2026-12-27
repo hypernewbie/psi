@@ -309,12 +309,12 @@ func TestWebCardPTYFetchMVP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := func() *reviewPTY {
-		q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--session", store.File(), "--tools", "fetch_content")
+	start := func(language string) *reviewPTY {
+		q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--session", store.File(), "--tools", "fetch_content", "--language", language)
 		q.prompt()
 		return q
 	}
-	q := start()
+	q := start("en")
 	q.write("ASK_FETCH\r")
 	page.waitArrived(t)
 	q.waitScreen("fetch " + target)
@@ -387,7 +387,7 @@ func TestWebCardPTYFetchMVP(t *testing.T) {
 	q.write("/quit\r")
 	q.finish()
 
-	replay := start()
+	replay := start("en")
 	replayRows := webCardRows(replay)
 	replayCall := rowIndex(t, replayRows, "fetch "+target)
 	if replayCall < 0 || replayCall+2 >= len(replayRows) {
@@ -401,6 +401,28 @@ func TestWebCardPTYFetchMVP(t *testing.T) {
 	t.Logf("replayed card rows: %q", append([]string{}, replayRows[replayCall:replayCall+3]...))
 	replay.write("/quit\r")
 	replay.finish()
+
+	// Reopen the same result in Chinese: the display changes language, but
+	// the duration, title, preview, and call URL come from the same record.
+	localized := start("zh")
+	localizedRows := webCardRows(localized)
+	localizedCall := -1
+	for i, row := range localizedRows {
+		if strings.Join(strings.Fields(row), "") == "抓取"+target {
+			localizedCall = i
+			break
+		}
+	}
+	duration := strings.TrimSuffix(strings.TrimPrefix(settledTitle, wantTitle+" · "), " total")
+	wantLocalizedTitle := fmt.Sprintf("%s（%d 字符） · 总耗时 %s", webCardPageTitle, wantChars, duration)
+	if localizedCall < 0 || localizedCall+2 >= len(localizedRows) ||
+		strings.Join(strings.Fields(localizedRows[localizedCall+1]), "") != strings.Join(strings.Fields(wantLocalizedTitle), "") ||
+		strings.TrimSpace(localizedRows[localizedCall+2]) != settledPreview {
+		t.Fatalf("Chinese replay lost the localized title or retained data: %q", localizedRows)
+	}
+	localized.write("/quit\r")
+	localized.finish()
+
 	if want := int32(1); page.requests.Load() != want {
 		t.Fatalf("replay fetched the page again: %d requests", page.requests.Load())
 	}

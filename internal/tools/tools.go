@@ -47,6 +47,7 @@ type Invocation struct {
 	ID        string
 	Name      string
 	Arguments map[string]any
+	Language  string // Selects tool-authored prose, not arguments or result data.
 	// Report optionally streams display-only progress for this call. It is
 	// nil for non-interactive callers and never affects execution.
 	Report func(event.WebProgress)
@@ -100,7 +101,7 @@ func (r *Registry) Dispatch(inv Invocation) Result {
 // filesystem operations from starting after cancellation.
 func (r *Registry) DispatchCtx(ctx context.Context, inv Invocation) Result {
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("cancelled before dispatch: %v", err))
+		return errResult(resultText(inv.Language, "dispatch.cancelled", cancellationText(inv.Language, err)))
 	}
 	switch inv.Name {
 	case Read:
@@ -114,7 +115,7 @@ func (r *Registry) DispatchCtx(ctx context.Context, inv Invocation) Result {
 	case PowerShell:
 		return r.PowerShell.ExecuteCtx(ctx, inv)
 	default:
-		return Result{Content: []Block{{Type: "text", Text: fmt.Sprintf("unknown tool %q: supported built-in tools are read, write, edit, bash, powershell", inv.Name)}}, IsError: true}
+		return errResult(resultText(inv.Language, "dispatch.unknown", inv.Name))
 	}
 }
 

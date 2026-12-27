@@ -1,0 +1,162 @@
+# 命令行
+
+[English](../cli.md)
+
+psi 默认在终端以交互模式运行。`--mode rpc` 选择无界面模式。psi 没有通用的子命令界面；使用 `psi mcp add/remove` 管理 MCP 服务器。运行 `psi --help` 查看当前二进制文件支持的确切选项。
+
+```sh
+psi [options] [messages...]
+```
+
+位置参数是提示词。终端启动后按顺序发送。选项可出现在消息之前或之后。在以 `-` 开头的提示词前使用 `--`；`--` 之后的参数都是提示词，不按选项解析（仍不支持 `@file` 提示词）。
+
+需要值的选项读取下一个参数，除非该参数缺失、为 `--` 或是另一个已注册的选项，包括别名和 `--no-mcp=false` 这样的内联赋值。要传入这样的值，请使用 `--flag=value`。例如，`--name=--version` 会将显示名称设为 `--version`，而不是报告缺少值。不是已注册选项的独立值仍可以以连字符开头，例如 `--name -demo`。单独使用 `--docs` 和 `--list-models` 时，仅当下一个值不以 `-` 或 `@` 开头时才将其作为参数。`--docs=cli`、`--docs=true` 和 `-docs=cli` 等内联形式按原样传递值；不接受单独的 `-docs` 和 `-list-models`。
+
+ChatGPT 和 OpenAI Codex 只能交互登录：从 `/login` 选择 OpenAI 或 OpenAI Codex，或直接输入 `/login openai` 或 `/login openai-codex`。位置参数中的消息和 RPC `prompt` 命令不会触发登录，仍按原有提示词数据规则处理。
+
+对于符合条件的内置 `openai-codex`、`zai` 和 `opencode-go` 模型，交互页脚有空间时会定期尝试显示剩余配额。Codex 显示主窗口，GLM 显示 token 窗口，Go 显示 `R`（滚动）、`W`（每周）和 `M`（每月）百分比。查询使用活动凭据，失败后延长重试间隔，不影响推理。端点、适用条件和限制见[提供商](providers.md)。
+
+## 启动
+
+```sh
+psi
+psi "review the diff in this folder"
+psi --language zh
+psi --continue
+psi --mode rpc
+```
+
+psi 有两种模式。默认在终端内联交互，要求 stdin 是终端。重定向 stdin 会报错 `noninteractive input: psi needs a terminal (no print/RPC mode)`。`--mode rpc` 无界面运行，从 stdin 读取 JSONL 命令并向 stdout 写入 JSONL 事件。命令有 `prompt`、`bash`、`abort_bash`、`abort`、`get_state`、`get_available_models`、`set_model`、`get_available_thinking_levels`、`set_thinking_level`、`set_fast_mode`、`compact`、`get_session_stats` 和 `extension_ui_response`。
+
+`get_available_models` 与 `/model` 遵循相同规则，仅列出具有可用凭据的提供商。符合条件的免密钥端点也算可用。`get_available_thinking_levels` 列出当前模型声明的级别。`set_thinking_level` 接受模型可应用的任何级别；如果模型未声明该级别，则调整到受支持的级别。
+
+`bash` 接受 `command` 和可选的 `excludeFromContext`。它流式发送 `bash_execution_update` 帧，然后返回 `output`、可选的 `exitCode`、`cancelled`、`truncated`，以及发生截断时已保留的 `fullOutputPath`。非零退出或取消是执行结果，不是协议故障。RPC 最多允许八个未完成的直接 shell 命令，且可与模型运行重叠。模型运行期间完成的结果在模型边界追加。延迟追加失败时报告 `extension_error`。`abort_bash` 取消所有活动的直接 shell 命令，不影响模型。`abort` 仍只取消模型运行。
+
+RPC 客户端必须持续读取 stdout。对于受支持的流，psi 最多等待 10 秒写入一帧 JSONL。写入失败或超时后，停止接收命令并取消活动任务，仍会尝试保存部分结果。将 stdout 重定向到常规文件时，同步写入，不设此超时。请以换行结束最后一条命令，或正常关闭 stdin。输入出错时，psi 不执行未结束的命令。
+
+`compact` 只允许一次手动操作。可选的 `customInstructions` 最多为 4096 个 UTF-8 字节。模型运行期间，该命令取消运行一次，等待持久化结束，再进行总结，不重新执行被中断的提示词。操作完成时发出命令的最终响应；读取操作和 `abort` 仍可响应。发出第一次最终响应前，不接受第二次 `compact`。
+
+回复遇到临时错误时，与终端界面一样重试。每次等待前，客户端收到 `auto_retry_start`，最后收到一条带 `success`、`attempt` 和失败时 `finalError` 的 `auto_retry_end`。`abort` 取消等待，并以 `Retry cancelled` 结束重试。
+
+`set_fast_mode` 通过必需的布尔值 `on` 打开或关闭本会话的 OpenAI 快速模式，与 `/fast` 共用设置（见[提供商](providers.md)）。运行中也接受此命令，对下一个请求生效。响应和 `get_state` 以 `{enabled, applies}` 报告 `fastMode`。`enabled` 是设定值；当前模型不使用服务级别时，`applies` 为 false，设置会保留但不会发送。提供商按标准级别处理快速请求时，客户端收到带 `message` 的 `fast_mode_downgraded`。
+
+`prompt` 在产生任何用户事件、排队、写入存储或联系提供商之前，展开 `/skill:<name> [args]` 消息。技能未知、不可读取或过大时，返回错误响应，不会提交未展开的命令。
+
+RPC 没有终端界面、主题或选择面板。RPC 事件包括可见的助手文本和工具调用，不发送推理或思考增量。推理仍可在交互终端和持久化会话记录中查看。
+
+不支持打印模式（`--print/-p`）、Pi 的 JSON 事件模式、HTML 导出和 `@file` 参数。
+
+`--session-id <id>` 重用当前工作区中该 ID 的会话；不存在时创建。`--session <path|id>` 打开已有文件或按 ID 前缀查找会话。
+
+## 模型
+
+```sh
+psi --provider anthropic --model claude-sonnet-4-6:high
+psi --list-models sonnet
+```
+
+- `--provider <name>` 选择提供商。未指定 `--model` 时，使用该提供商配置的默认模型。也可选择 `models.json` 中声明的提供商。
+- `--model <id|provider/id>` 选择模型 ID 或含提供商的 ID。可选后缀 `:<thinking>` 覆盖首次选择的已保存思考默认值。
+- `--thinking <level>` 接受 `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 和 `max`。它覆盖首次选择的已保存思考默认值。以后切换模型时，重新按模型和全局设置确定默认值。
+- `--list-models [search]` 输出内置、缓存和已配置的模型，支持可选的模糊搜索，然后退出。它不使用网络，也不按凭据过滤。
+
+提供商凭据来自 `auth.json`、`models.json` 或该提供商的环境变量。使用 `openai-completions`、`openai-responses` 或 `anthropic-messages` 的自定义提供商可以省略密钥。只有显式覆盖 `baseUrl` 为非默认地址时，内置的 `openai` 和 `anthropic` 才能省略密钥。省略密钥时不发送自动生成的身份验证请求头。见[提供商的可选密钥说明](providers.md#可选密钥)。
+
+## 交互式登录
+
+登录和退出登录需要交互终端和可写的活动会话。运行、打开选择面板、压缩或重新加载期间不可用。RPC 和非交互客户端必须使用环境变量或预先写入的凭据。
+
+在交互会话中使用 `/login [provider]`。省略提供商参数时，psi 打开可搜索的选择面板。选择 OpenAI（或输入 `/login openai`）以使用 ChatGPT 订阅登录。选择 OpenAI Codex（或输入 `/login openai-codex`），用方向键和 `Enter` 选择浏览器登录（默认）或设备代码登录（无界面）。登录面板会替换编辑器，直到尝试结束或取消。
+
+Codex 浏览器登录依次尝试 `127.0.0.1:1455`、`127.0.0.1:1457` 和一个由操作系统分配的端口。只有前一个端口被占用时才尝试下一个。如果没有自动打开浏览器，请打开面板中的链接。如果面板无法显示完整链接，请扩大终端。
+
+如果浏览器无法回到 psi，请将重定向 URL、`code#state`、查询字符串或单独的代码粘贴到掩码输入框。粘贴内容必须为单行且不超过 8 KiB。如果包含 state 值，必须与当前登录尝试一致。粘贴内容不会进入对话或召回历史。由操作系统分配的端口只作为备用，OpenAI 可能拒绝对应重定向。如果被拒绝，请关闭网页、取消尝试并选择设备代码登录。设备代码面板显示用户代码和 `https://auth.openai.com/codex/device`。按 `Enter` 打开页面，或在其他设备访问。psi 不会将代码复制到剪贴板。可用性取决于账户。按 `Esc` 取消登录，或按 `Ctrl+D` 取消并退出 psi。
+
+对于其他受支持的提供商，输入框会遮蔽 API 密钥。不要将密钥放入命令参数。API 密钥登录支持 `deepseek`、`google`、`groq`、`kimi-coding`、`minimax`、`mistral`、`moonshotai`、`opencode-go`、`openrouter`、`qwen-token-plan`、`xai`、`xiaomi`、`xiaomi-token-plan-ams`、`xiaomi-token-plan-cn`、`xiaomi-token-plan-sgp` 和 `zai`。不支持 Anthropic API 密钥登录；请使用环境变量或 `models.json`。OpenAI Codex 没有 API 密钥备用方式。
+
+API 密钥登录将密钥保存在 `<agentDir>/auth.json`。代理目录依次由 `PSI_CODING_AGENT_DIR`、`PI_CODING_AGENT_DIR` 和 `~/.pi/agent` 确定。已保存的密钥优先于 `models.json` 密钥和提供商环境变量。现有的 `auth.json` 符号链接会保留：psi 锁定逻辑路径，并原子替换解析后的常规文件目标。链接损坏或目标不是常规文件时操作失败。如果解析目标与逻辑路径的租约不同，`/logout` 也获取 Pi 的目标租约。两次租约获取共享五秒预算。目标路径竞争和内存清理的限制见[安全](security.md)。
+
+psi 不在登录期间验证密钥，首次提供商请求仍可能失败。如果会话离线且该提供商有默认模型，登录会选择该模型，并保存默认提供商和模型。否则，保存密钥而不改变当前模型。如果密钥保存后，模型选择或默认设置持久化失败，psi 报告失败并保留密钥。
+
+使用 `/logout` 从 `auth.json` 中选择并移除已保存的内置凭据。选择面板列出已保存的 API 密钥、直连 OpenAI ChatGPT OAuth 和 OpenAI Codex OAuth。对于 OAuth，退出登录会尝试向 `https://auth.openai.com/oauth/revoke` 发送一次 POST，最长等待十秒，不跟随重定向。请求被拒绝、超时或失败时，不阻止本地删除。通知分别报告两个结果：即使 OpenAI 接受请求，并发文件更改仍可阻止本地删除。接受请求不能证明已签发的访问令牌或其他客户端的副本停止工作。条目共享时，Pi 在下一次成功读取时看到删除结果。
+
+`/logout` 不会删除环境变量或 `models.json` 中的凭据。退出 API 密钥登录无法撤销提供商端的密钥。如果凭据属于当前提供商，psi 从其余凭据来源重新加载提供商。如果没有可用凭据，符合条件的免密钥覆盖仍可在线，否则 psi 转为离线，直到配置凭据。`/logout` 不接受参数。
+
+## 会话
+
+```sh
+psi --continue
+psi --resume
+psi --session ~/.pi/agent/sessions/--work-proj--/0193f2b1-7c4a-7d1e-9f0a-3b6c8d2e5a01.jsonl
+```
+
+- `-c` 或 `--continue` 继续当前目录的最近会话。
+- `-r` 或 `--resume` 打开当前目录的会话选择面板。
+- `--session <path|id>` 打开会话文件，或按 ID 前缀查找。
+- `--session-id <id>` 重用当前工作区中该 ID 的会话；不存在时创建。
+- `--session-dir <dir>` 覆盖本次运行的会话目录。
+- `--no-session` 将会话保存在内存中，不写文件。
+- `-n` 或 `--name <name>` 设置会话显示名称。
+
+不支持分叉和会话导出。使用 `/clone` 复制会话。见[会话](sessions.md)。
+
+## 工具
+
+```sh
+psi --tools read,bash
+psi --exclude-tools bash
+psi --no-tools
+```
+
+- `-t` 或 `--tools <list>` 用逗号分隔的允许列表替换默认选择。运行 `psi --help`，查看 `--tools` 下的名称。
+- `-xt` 或 `--exclude-tools <list>` 从当前选择中移除列出的工具。
+- `-nt` 或 `--no-tools` 禁用所有可选工具。
+- `-nbt` 或 `--no-builtin-tools` 与 `--no-tools` 相同。
+
+这些选项只影响 `--tools` 中列出的工具。`powershell` 是仅 Windows 可用的可选 shell 工具，默认关闭。用 `--tools` 或 `defaultTools` 选择，例如 `["-bash", "+powershell"]`。网页工具遵守 [网页访问](web.md)中说明的 `web-search.json` 开关。排除 `fetch_content` 会在发出任何网络请求之前阻止设置了 `includeContent: true` 的 `web_search`，但仅查询元数据仍可用。可读的 `fetch_content` 调用在直接抓取失败时可使用已配置的 Crawl4AI 备用服务（`crawl4aiBaseUrl`）；`raw` 模式仅使用直接 HTTP。
+
+目标循环或定次循环运行期间可使用 `loop_next` 和 `loop_done`；检查完成声明时只可使用 `loop_approve`。`read_session` 不受这些选项影响，始终可用。它从原始的活动分支读取有限摘录，包括压缩或上下文编辑隐藏的条目。已连接的 Phi 桥接接受 `syncboard` 能力时，`syncboard` 可用。
+
+`settings.json` 的 `defaultTools` 接受同样的名称，还接受 `+name` 和 `-name`，用于在默认工具集合中添加或移除工具。
+
+## 资源
+
+```sh
+psi --theme ./themes/custom.json --use-theme custom
+psi --no-skills --no-context-files
+```
+
+- `--theme <path>` 加载额外的主题文件或目录，可重复。
+- `--use-theme <name>` 选择初始主题。
+- `--no-themes` 禁用配置或发现的主题。
+- `-ns` 或 `--no-skills` 禁用技能发现。
+- `-nc` 或 `--no-context-files` 完全禁用说明文件发现：`AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`SYSTEM.md` 和 `APPEND_SYSTEM.md`，包括代理目录中的副本。
+
+项目技能、主题、设置和 `.pi/SYSTEM.md` 或 `.pi/APPEND_SYSTEM.md` 仅在授权项目资源后加载。`AGENTS.md` 等上下文文件不需要授权。psi 没有扩展运行时、技能文件选项或提示词模板，因此没有用来加载这些资源的 Pi 选项。
+
+MCP 服务器使用 `<agentDir>/mcp.json` 和受信任的 `.pi/mcp.json`。`--no-mcp` 在本次运行中禁用客户端。使用 `psi mcp` 或 `psi mcp list` 列出已保存的服务器并检查状态。不启动当前项目禁用的服务器。使用 `psi mcp add/remove` 可在命令行编辑选定作用域而不连接。名称以连字符开头时，用 `--name=-demo` 代替位置参数中的名称。交互应用中，`/mcp` 打开服务器列表，`/mcp status` 始终输出文本，`/mcp add` 和 `/mcp remove` 管理条目，`/mcp enable|disable <name>` 和 `/mcp reconnect <name|all>` 无需打开面板。
+
+项目禁用设置按精确的规范化工作目录保存在 `<agentDir>/mcp-disabled.json` 中。`mcp.json` 的 `enabled:false` 在所有项目中都强制禁用。移除服务器时，也会尝试清除其项目偏好。编辑项目文件不会授予信任。见 [MCP 服务器](mcp.md)。
+
+向用户作用域添加 HTTP 服务器时，使用 `--oauth` 启用动态客户端注册。要登录，在终端运行 `psi mcp login <name>` 或 `/mcp login <name>`。运行 `psi mcp logout <name>` 或 `/mcp logout <name>` 删除本地授权。退出登录不需要浏览器或就绪的连接。如果授权有经过验证的撤销端点，本地删除之后会尝试远程撤销。在用户 `settings.json` 的 `timeouts.mcpOAuth` 中设置共用的超时。
+
+## 提示词和进程
+
+- `--language en|zh` 为本次运行选择内置提示词和受支持界面文本的语言。`en` 是默认值，`zh` 为简体中文。此选项覆盖项目和用户设置，经 `/reload` 后仍然生效。继续会话时，使用该选项指定的语言，不使用保存时的提示词。它改变提示词文本、受支持的 Psi 工具和参数描述（见[配置](config.md)）、`/settings` 的标签、描述、文字值标签和按键提示、应用提供的终端通知、命令用法错误、`error:` 前缀、登录、退出登录和 OAuth 登录文本，以及命令行帮助、模型列表标签和内嵌文档。压缩指令、回放及离线标题和部分终端标签也会改用所选语言。主题名称、配置值、用户文件、技能元数据和正文、协议字段及下层错误详情保持原样。部分下层诊断及工具状态详情仍使用英文。若解析选项时出错且有效的 `--language` 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。项目设置不决定这类错误的语言。此选项仅适用于 Psi，Pi 没有此选项。
+- `--system-prompt <text|file>` 替换系统提示词的开头。如果路径存在，作为文件读取。自定义提示词会隐藏内置的工具、规则和文档部分，因此不会加入中文回复规则。项目上下文和技能包装文字仍可随语言改变。
+- `--append-system-prompt <text|file>` 追加一个部分，可重复。
+- `-a` 或 `--approve` 信任本次运行的本地项目资源。
+- `-na` 或 `--no-approve` 拒绝信任。在询问时按 Escape 或 `Ctrl+C` 也会拒绝。
+- `--offline` 可用但不改变行为；psi 从不刷新模型目录。
+- `-h` 或 `--help` 输出帮助，不加载项目设置或资源。优先使用显式 `--language`，其次使用已保存的用户设置。用户设置缺失、不是常规文件、不可读或无效时，回退到英文。`--list-models` 按同样的顺序为列表标签选择语言，不更改模型标识符。`-v` 或 `--version` 输出三行：发布版本、Go 构建时嵌入的提交标记，以及构建工具链和平台。如果构建没有提交标记，例如在 `.git` 为文件而不是目录的 Git 工作树中构建，则输出 `commit unknown (no VCS stamp)`。
+
+## 文档
+
+```sh
+psi --docs             # 列出所有主题
+psi --docs cli         # 输出一个主题
+psi --docs=cli         # 等效写法
+psi --language zh --docs security
+```
+
+`--docs` 读取内嵌在二进制文件中的文档，不需要终端或网络。与 `--help` 一样，依次使用显式 `--language`、已保存的用户设置或英文默认值，不加载项目设置。主题 ID 不变。如果主题未知，则用所选语言报错并列出主题。

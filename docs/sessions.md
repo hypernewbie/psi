@@ -1,5 +1,7 @@
 # Sessions
 
+[简体中文](zh/sessions.md)
+
 psi saves every conversation as a JSONL file unless `--no-session` is used.
 A file records messages, tool calls and results, model and thinking changes,
 compactions, shell executions, and session metadata. A shell entry can be the

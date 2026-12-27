@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
 	"github.com/hypernewbie/psi/internal/testutil/leakcheck"
@@ -77,6 +79,58 @@ func TestInlineProjectTrustPickerOffersPiChoices(t *testing.T) {
 			}
 			q.write("/quit\r")
 			q.finish()
+		})
+	}
+}
+
+func TestProjectTrustLanguageFollowsConsent(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		deny         bool
+		wantLanguage string
+	}{
+		{name: "accept project language", wantLanguage: config.LanguageEnglish},
+		{name: "deny and restart", deny: true, wantLanguage: config.LanguageChinese},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, work := t.TempDir(), t.TempDir()
+			agentDir := filepath.Join(home, "agent")
+			server, requests := newLanguageProvider(t)
+			reviewSettings(t, agentDir, server.URL)
+			writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","language":"zh","compaction":{"enabled":false}}`)
+			writeAppFile(t, filepath.Join(work, ".pi", "settings.json"), `{"language":"en"}`)
+
+			q := startReviewPTY(t, home, work, agentDir, "--no-session")
+			waitLanguageScreenMatch(t, q, regexp.MustCompile(`是\s*否\s*信\s*任\s*项\s*目\s*文\s*件\s*夹`))
+			if tc.deny {
+				q.write("\x1b[B\x1b[B\x1b[B")
+				waitLanguageScreenMatch(t, q, regexp.MustCompile(`→\s*不\s*信\s*任`))
+			}
+			q.write("\r")
+			waitLanguageEditorReady(t, q)
+			q.write("first prompt\r")
+			q.wait("LANG_DONE_1")
+			waitLanguageEditorReady(t, q)
+			q.write("/quit\r")
+			q.finish()
+			assertPromptLanguage(t, requests.system(t, 0), tc.wantLanguage)
+
+			wantRequests := 1
+			if tc.deny {
+				wantRequests++
+				q = startReviewPTY(t, home, work, agentDir, "--no-session")
+				waitLanguageEditorReady(t, q)
+				q.write("after restart\r")
+				q.wait("LANG_DONE_2")
+				waitLanguageEditorReady(t, q)
+				q.write("/quit\r")
+				q.finish()
+				assertPromptLanguage(t, requests.system(t, 1), tc.wantLanguage)
+			}
+			server.Close()
+			if got := requests.count(); got != wantRequests {
+				t.Fatalf("provider requests = %d, want %d", got, wantRequests)
+			}
 		})
 	}
 }
