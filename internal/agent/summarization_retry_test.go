@@ -36,6 +36,11 @@ func TestSummaryRequestRetriesTransientStreamFailure(t *testing.T) {
 	if len(fake.Calls) != 2 {
 		t.Fatalf("summary calls = %d, want 2", len(fake.Calls))
 	}
+	for i, call := range fake.Calls {
+		if !call.CompactionSummary {
+			t.Errorf("attempt %d did not identify the compaction summary", i+1)
+		}
+	}
 	var retryEvents []event.Event
 	for _, e := range events {
 		if e.Type == event.SummarizationRetryScheduled || e.Type == event.SummarizationRetryAttemptStart || e.Type == event.SummarizationRetryFinished {
@@ -134,6 +139,9 @@ func TestAutomaticCompactionFailureKeepsRunAlive(t *testing.T) {
 	}
 	if len(fake.Calls) != 2 {
 		t.Fatalf("provider calls = %d, want summary attempt plus model request", len(fake.Calls))
+	}
+	if summary, chat := fake.Calls[0].CompactionSummary, fake.Calls[1].CompactionSummary; !summary || chat {
+		t.Errorf("CompactionSummary on summary and chat requests = %t, %t; want true, false", summary, chat)
 	}
 	if len(phases) != 2 || phases[1].Type != event.CompactionEnd || phases[1].Err == nil {
 		t.Fatalf("compaction phases = %+v", phases)

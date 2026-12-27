@@ -72,6 +72,10 @@ type Request struct {
 	// Codex adapters send it; see SupportsServiceTier.
 	ServiceTier string
 
+	// CompactionSummary identifies a one-off summary that does not need
+	// explicit Anthropic Messages cache markers.
+	CompactionSummary bool
+
 	// chatGPTSignIn is set by ResponsesClient after resolving the bearer.
 	// Direct ChatGPT subscription tokens reject configuration_update items.
 	chatGPTSignIn bool
