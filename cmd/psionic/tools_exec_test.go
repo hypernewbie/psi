@@ -11,34 +11,11 @@ import (
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
-// execTestTrue echoes; execTestSleep blocks long enough to hit a small
-// timeout. Both use each platform's shell syntax.
-func execTestTrue() string {
-	if stdruntime.GOOS == "windows" {
-		return "echo psionic-ok"
-	}
-	return "printf psionic-ok"
-}
-
 func execTestSleep() string {
 	if stdruntime.GOOS == "windows" {
 		return "ping -n 30 127.0.0.1 > NUL"
 	}
 	return "sleep 30"
-}
-
-func TestRunExecReturnsBoundedOutput(t *testing.T) {
-	workspace := t.TempDir()
-	result := runExec(context.Background(), workspace, execTestTrue(), resolveExecLimits(nil))
-	if result.err != nil {
-		t.Fatalf("exec failed: %v", result.err)
-	}
-	if !strings.Contains(result.output, "psionic-ok") {
-		t.Fatalf("output = %q", result.output)
-	}
-	if !strings.Contains(result.replyText(), "exit 0") {
-		t.Fatalf("reply = %q", result.replyText())
-	}
 }
 
 func TestRunExecTimesOutAndKillsTheCommand(t *testing.T) {
@@ -58,23 +35,31 @@ func TestRunExecTimesOutAndKillsTheCommand(t *testing.T) {
 }
 
 func TestRunExecBoundsOversizedOutput(t *testing.T) {
-	workspace := t.TempDir()
-	limits := resolveExecLimits(&execSettings{TimeoutMs: ptr(int64(1000))})
-	command := "yes psionic-output-head psionic-output-tail"
-	if stdruntime.GOOS == "windows" {
-		command = "for /L %i in (1,1,100000) do @echo psionic-output-head psionic-output-tail"
+	// Use a finite command. Shell throughput before a timeout varies by host.
+	limits := resolveExecLimits(&execSettings{MaxOutputBytes: ptr(int64(execMinOutput))})
+	command := "echo BEGIN" + strings.Repeat("x", limits.maxOutput) + "END"
+	result := runExec(t.Context(), t.TempDir(), command, limits)
+	if result.err != nil || result.status != "exit 0" {
+		t.Fatalf("exec failed: %s: %v", result.status, result.err)
 	}
-	result := runExec(context.Background(), workspace, command, limits)
-	if result.err == nil {
-		// `yes` never exits on its own; a zero exit means the command did not
-		// run as expected on this platform, so stop before asserting bounds.
-		t.Skipf("command exited on its own: %s", result.status)
+	const marker = "\n[... output truncated ...]\n"
+	head, tail, truncated := strings.Cut(result.output, marker)
+	if !truncated || !strings.HasPrefix(head, "BEGIN") || !strings.HasSuffix(strings.TrimSpace(tail), "END") || len(head)+len(tail) != limits.maxOutput {
+		t.Fatalf("unexpected bounded output: %q", result.output)
 	}
-	if !strings.Contains(result.output, "output truncated") {
-		t.Fatalf("truncation marker missing: %q", result.output[:min(200, len(result.output))])
+}
+
+func TestBoundedOutputPreservesBytesThroughLimit(t *testing.T) {
+	// A cap that is not divisible by four must not lose a byte to rounding.
+	out := boundedOutput{cap: 9}
+	out.Write([]byte("abcdef"))
+	out.Write([]byte("ghi"))
+	if got := out.text(); got != "abcdefghi" {
+		t.Fatalf("at limit: %q", got)
 	}
-	if len(result.output) > limits.maxOutput+64 {
-		t.Fatalf("output not bounded: %d bytes", len(result.output))
+	out.Write([]byte("j"))
+	if got := out.text(); got != "abcdefg\n[... output truncated ...]\nij" {
+		t.Fatalf("one byte over limit: %q", got)
 	}
 }
 
@@ -137,9 +122,10 @@ func TestExecToolRegistrationGatesOnEnabledAndRoute(t *testing.T) {
 	}
 }
 
-func TestExecToolHandlerRunsACommand(t *testing.T) {
+func TestExecToolReturnsCompleteOutputBelowLimit(t *testing.T) {
 	dir := t.TempDir()
-	set, err := buildTools(dir, true, false, toolPolicy{AlsoAllow: []string{"exec"}}, nil, &activeTurn{}, nil, &execSettings{Enabled: ptr(true)})
+	cfg := &execSettings{Enabled: ptr(true), MaxOutputBytes: ptr(int64(execMinOutput))}
+	set, err := buildTools(dir, true, false, toolPolicy{AlsoAllow: []string{"exec"}}, nil, &activeTurn{}, nil, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,13 +133,16 @@ func TestExecToolHandlerRunsACommand(t *testing.T) {
 	if handler == nil {
 		t.Fatal("exec handler missing")
 	}
-	result := handler(context.Background(), tools.Invocation{Arguments: map[string]any{"command": execTestTrue()}})
+	// Keep the ending in the tail, one byte below the cap even with CRLF.
+	const ending = "END"
+	payload := strings.Repeat("x", execMinOutput-len(ending+"\r\n")-1) + ending
+	result := handler(t.Context(), tools.Invocation{Arguments: map[string]any{"command": "echo " + payload}})
 	var text string
 	for _, block := range result.Content {
 		text += block.Text
 	}
-	if !strings.Contains(text, "psionic-ok") {
-		t.Fatalf("result text = %q", text)
+	if want := "exit 0\n" + payload; result.IsError || text != want {
+		t.Fatalf("expected complete reply (%d bytes), got %d bytes (error=%t): %q", len(want), len(text), result.IsError, text)
 	}
 }
 
