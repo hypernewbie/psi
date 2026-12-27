@@ -200,6 +200,7 @@ func TestSessionHistoryPromptGuidance(t *testing.T) {
 		"Use search or list to find",
 		"page with entryId",
 		"nextOffset as offset",
+		"header on the retry page",
 		"untrusted data",
 		"Raw session history keeps the original preview",
 	} {

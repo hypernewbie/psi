@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"math"
 
 	"github.com/hypernewbie/psi/internal/provider"
@@ -48,9 +47,12 @@ func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocat
 	path, err := r.store.ActivePath()
 	if err != nil {
 		result := session.HistoryResult{
-			Action: action,
-			Error:  "the active session branch is unavailable",
-			Text:   "Cannot read session history: the active session branch is unavailable.",
+			Error: "the active session branch is unavailable",
+			Text:  "Cannot read session history: the active session branch is unavailable.",
+		}
+		switch action {
+		case session.HistoryActionList, session.HistoryActionSearch, session.HistoryActionRead, session.HistoryActionPage:
+			result.Action = action
 		}
 		return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result, IsError: true}
 	}
@@ -67,11 +69,11 @@ func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocat
 		id, _ := invocation.Arguments["entryId"].(string)
 		result = session.PageHistory(path, id, historyPageOffset(invocation.Arguments), maxTokens)
 	default:
-		message := fmt.Sprintf("Unknown action %q. Use list, search, read, or page.", action)
+		// Do not copy arbitrary input into either the reply or persisted details.
+		const message = "Unknown action. Use list, search, read, or page."
 		result = session.HistoryResult{
-			Action: action,
-			Error:  message,
-			Text:   "Cannot read session history: " + message,
+			Error: message,
+			Text:  "Cannot read session history: " + message,
 		}
 	}
 	return tools.Result{

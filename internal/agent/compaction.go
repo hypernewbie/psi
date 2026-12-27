@@ -654,7 +654,7 @@ func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpo
 			continue
 		}
 		original := messages[0]
-		short := shortenOverflowText(original.ToolResult.Content)
+		short := shortenOverflowText(original.ToolResult)
 		if short == nil || losesShellSpillNotice(original.ToolResult, short) {
 			continue
 		}
@@ -710,7 +710,8 @@ const (
 
 // shortenOverflowText budgets the text of the whole result, not each block.
 // Non-text blocks stay in order and don't count toward the text budget.
-func shortenOverflowText(content []session.UserContentBlock) []session.UserContentBlock {
+func shortenOverflowText(result *session.ToolResultMessage) []session.UserContentBlock {
+	content := result.Content
 	total := 0
 	for _, block := range content {
 		if block.Text != nil {
@@ -719,6 +720,27 @@ func shortenOverflowText(content []session.UserContentBlock) []session.UserConte
 	}
 	if total <= overflowTextLimit {
 		return nil
+	}
+	// A gap would make a page's cursor skip text the model never received.
+	// Use only the projected payload: prior edits can hide recorded text.
+	if result.ToolName == "read_session" {
+		var details session.HistoryResult
+		if json.Unmarshal(result.Details, &details) != nil {
+			return nil
+		}
+		switch details.Action {
+		case session.HistoryActionPage:
+			if result.IsError || !details.OK || details.Page == nil || len(content) != 1 || content[0].Text == nil {
+				return nil
+			}
+			return shortenOverflowPage(*details.Page, content[0].Text.Text)
+		case session.HistoryActionRead, session.HistoryActionList, session.HistoryActionSearch:
+			if details.Page != nil {
+				return nil
+			}
+		default:
+			return nil
+		}
 	}
 	tailStart := total - overflowTailRunes
 	var short []session.UserContentBlock
@@ -747,6 +769,35 @@ func shortenOverflowText(content []session.UserContentBlock) []session.UserConte
 		start = end
 	}
 	return short
+}
+
+func shortenOverflowPage(page session.HistoryPage, text string) []session.UserContentBlock {
+	payload, ok := strings.CutPrefix(text, page.Header())
+	if !ok || strings.TrimSpace(page.EntryID) == "" || page.Offset < 0 || !utf8.ValidString(payload) {
+		return nil
+	}
+	end := page.Total
+	if page.NextOffset != nil {
+		end = *page.NextOffset
+		if end >= page.Total {
+			return nil
+		}
+	}
+	if end <= page.Offset || end-page.Offset != utf8.RuneCountInString(payload) {
+		return nil
+	}
+
+	// Even a final page needs a numeric cursor after the cut. Reserve enough
+	// digits for the largest possible offset before selecting the prefix.
+	page.NextOffset = &page.Total
+	keep := overflowHeadRunes + overflowTailRunes - utf8.RuneCountInString(page.Header())
+	if keep <= 0 || keep >= end-page.Offset {
+		return nil
+	}
+	next := page.Offset + keep
+	page.NextOffset = &next
+	prefix := page.Header() + payload[:runeByteIndex(payload, keep)]
+	return []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: prefix}}}
 }
 
 // runeByteIndex returns the byte boundary after at most n Unicode code points.

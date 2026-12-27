@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -77,10 +78,19 @@ func TestReadSessionToolReadsRawBranchThroughCompaction(t *testing.T) {
 	if list.IsError || !strings.Contains(list.Content[0].Text, "Session history index") {
 		t.Fatalf("list result = %+v", list)
 	}
+}
 
-	unknown := r.readSessionHandler(context.Background(), tools.Invocation{Name: readSessionToolName, Arguments: map[string]any{"action": "delete"}})
-	if !unknown.IsError || !strings.Contains(unknown.Content[0].Text, "Unknown action") {
-		t.Fatalf("unknown action result = %+v", unknown)
+func TestReadSessionUnknownActionIsBounded(t *testing.T) {
+	r := testRuntime(t)
+	invoke := func(action string) tools.Result {
+		return r.readSessionHandler(t.Context(), tools.Invocation{Name: readSessionToolName, Arguments: map[string]any{"action": action}})
+	}
+	result := invoke("delete")
+	if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, "Unknown action") {
+		t.Fatal("missing unknown action diagnostic")
+	}
+	if !reflect.DeepEqual(result, invoke(strings.Repeat("invalid\n", 4096))) {
+		t.Fatal("invalid action changed the diagnostic or persisted details")
 	}
 }
 

@@ -141,6 +141,10 @@ as `offset`. Stop at `null`. An offset equal to `total` returns an empty final
 page. After an interruption, repeat the same request. Psi does not store
 a cursor.
 
+After a context-limit error, psi can shorten a page for the retry. It keeps
+only the start of the text and updates `nextOffset` in the header. Use the
+header on the retry to continue. The original page stays in session history.
+
 An unavailable branch, unknown ID, unsupported entry, invalid offset or
 insufficient space for a page returns an error.
 

@@ -412,7 +412,8 @@ Inline search content requires selected and enabled fetch_content.
 Readable fetch_content may use a configured Crawl4AI fallback (crawl4aiBaseUrl) after a direct failure; raw mode is direct HTTP only.
 read_session remains available independently of tool-selection flags. It reads the raw active branch.
 Use list or search to find IDs, read for a range, or page with entryId for one entry.
-Pass nextOffset as offset until nextOffset is null. See psi --docs sessions for limits.
+Pass nextOffset as offset until nextOffset is null.
+After overflow, use the header on the retry page. See psi --docs sessions for limits.
 loop_next/loop_done/loop_approve and syncboard have separate availability checks.
 After a context-limit error, psi shortens retained tool text only after it saves an overflow checkpoint. See --docs compaction.
 Footer context caption: contextUsageDisplay is "percent" (default) or "tokens".

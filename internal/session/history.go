@@ -289,7 +289,8 @@ func historyPageSource(entry *Entry) (string, bool) {
 
 // The provider sees only Text, not Details. Include the same metadata in
 // both and charge the JSON header and separator against the byte budget.
-func (p HistoryPage) header() string {
+// Header includes the blank line between the model-visible cursor and payload.
+func (p HistoryPage) Header() string {
 	data, _ := json.Marshal(p) // Only strings and integers.
 	return string(data) + "\n\n"
 }
@@ -316,11 +317,11 @@ func historyPageText(id, text string, offset, budget int) HistoryResult {
 		remaining--
 	}
 	payload := text[start:]
-	header := page.header()
+	header := page.Header()
 	if len(payload) > budget-len(header) {
 		// Reserve the widest possible cursor, including null for short totals.
 		page.NextOffset = &page.Total
-		space := budget - max(len(header), len(page.header()))
+		space := budget - max(len(header), len(page.Header()))
 		if space <= 0 {
 			return historyFailure(HistoryActionPage, noSpace)
 		}
@@ -330,7 +331,7 @@ func historyPageText(id, text string, offset, budget int) HistoryResult {
 			return historyFailure(HistoryActionPage, noSpace)
 		}
 		page.NextOffset = &next
-		header = page.header()
+		header = page.Header()
 	}
 	if len(header)+len(payload) > budget {
 		return historyFailure(HistoryActionPage, noSpace)
