@@ -82,8 +82,18 @@ type Config struct {
 	ConcurrentTools func(string) (InternalToolHandler, bool)
 	InternalTools   map[string]InternalToolHandler
 	AfterToolCall   func(context.Context, tools.Invocation, tools.Result) error
-	ContinueOnEnd   func() (messageType, content string, ok bool, err error)
-	ACPolicy        *ac.Controller
+	// AfterResponse settles a successful response after its message and any
+	// tool results are saved, before delivering queued input or continuing.
+	// A true result ends the run.
+	AfterResponse func(context.Context, int) (stop bool, err error)
+	ContinueOnEnd func() (messageType, content string, ok bool, err error)
+	// UserAppended runs after the initial user message and provenance are
+	// saved. An error ends admission before any provider request.
+	UserAppended func() error
+	// DeferContinuation lets the host retain queued input after standalone
+	// compaction or at a late continuation boundary.
+	DeferContinuation func() bool
+	ACPolicy          *ac.Controller
 	// CompactionProvider optionally supplies a separate model/provider for the
 	// summary call. The normal provider remains active for resumed user work.
 	CompactionProvider func() (provider.Provider, provider.ModelMeta, func(), error)
@@ -539,6 +549,11 @@ func (l *Loop) submit(ctx context.Context, input UserInput, cfg Config) error {
 	if err := l.syncConfiguration(proj, cfg); err != nil {
 		return err
 	}
+	if cfg.UserAppended != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	uid, err := l.store.AppendMessage(userMsg(input.Content))
 	if err != nil {
 		return fmt.Errorf("storage failure, stopping: %w", err)
@@ -546,6 +561,11 @@ func (l *Loop) submit(ctx context.Context, input UserInput, cfg Config) error {
 	if input.Invocation != "" {
 		if _, err := l.store.AppendProvenance(uid, input.Invocation, input.Source); err != nil {
 			return fmt.Errorf("storage failure, stopping: %w", err)
+		}
+	}
+	if cfg.UserAppended != nil {
+		if err := cfg.UserAppended(); err != nil {
+			return err
 		}
 	}
 	return l.run(ctx, cfg, false)
@@ -997,6 +1017,11 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if cfg.AfterResponse != nil {
+				if stop, err := cfg.AfterResponse(ctx, 0); stop || err != nil {
+					return err
+				}
+			}
 			// Deliver steering before follow-ups. Follow-ups wait until the
 			// current run has no more tool calls or steering messages.
 			deliveredSteering, steerErr := l.deliverQueuedSteering()
@@ -1074,6 +1099,11 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 			return err
 		}
 		if len(resp.ToolCalls) > 0 {
+			if cfg.AfterResponse != nil {
+				if stop, err := cfg.AfterResponse(ctx, len(resp.ToolCalls)); stop || err != nil {
+					return err
+				}
+			}
 			if err := l.maybeAdaptiveCompact(ctx, cfg, true, len(l.PendingSteering()) > 0); err != nil {
 				return err
 			}

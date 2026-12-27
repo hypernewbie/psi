@@ -26,9 +26,10 @@ If extraction also fails, the tool returns the original direct error. There is
 no application retry. Caller cancellation or expiry overrides either attempt's
 result.
 
-Web tools are internal calls: they serialize with `loop_next`/`loop_done`/`loop_approve`,
-`read_session`, and `syncboard` calls in the same batch. File and shell built-ins can still overlap
-them.
+Web tools are internal calls. They serialize with `loop_next`, `loop_pause`,
+`loop_done`, `loop_approve`, `read_session`, and `syncboard` in the same batch.
+File and shell tools can still overlap them. A web tool in the same batch as a
+list control can run before psi pauses the list.
 
 Batches use at most three workers and return sections in input order, with a
 per-URL error for each failure. All URL targets are validated before any

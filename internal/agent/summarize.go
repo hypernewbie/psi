@@ -138,6 +138,9 @@ func (l *Loop) ContinuePending(ctx context.Context, cfg Config) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if cfg.DeferContinuation != nil && cfg.DeferContinuation() {
+		return nil
+	}
 	delivered, err := l.deliverQueuedSteering()
 	if err != nil {
 		return err
@@ -168,6 +171,9 @@ func (l *Loop) compactAndContinueWithReason(ctx context.Context, cfg Config, foc
 	// but do not consume queued input or inject a new continuation afterward.
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if cfg.DeferContinuation != nil && cfg.DeferContinuation() {
+		return nil
 	}
 	if resumePrompt != "" && cfg.LiveSettings != nil {
 		if err := cfg.LiveSettings().AuthErr; err != nil {

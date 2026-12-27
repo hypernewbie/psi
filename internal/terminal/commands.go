@@ -53,7 +53,7 @@ var commandSpecs = []CommandSpec{
 	// Embedded extensions requested for psi: adaptive compaction and the loop.
 	{Name: "ac", Description: "adaptive automatic compaction controls"},
 	{Name: "autocompact", Description: "alias for /ac"},
-	{Name: "loop", Description: "repeat work until the goal is confirmed, N passes, or the user stops"},
+	{Name: "loop", Description: "run a list of tasks, work toward a goal, repeat N passes, or run until stopped"},
 	{Name: "loop-stop", Description: "stop the active loop"},
 	// psi's own: OpenAI Fast mode has no Pi command.
 	{Name: "fast", Description: "toggle OpenAI Fast mode (faster replies, about twice the token price)", ArgumentHint: "[on|off|status]"},

@@ -25,11 +25,13 @@ import (
 
 	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/loop"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/providerregistry"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
 	"github.com/hypernewbie/psi/internal/testutil"
+	"github.com/hypernewbie/psi/internal/tools"
 )
 
 func TestParseBoundary(t *testing.T) {
@@ -1657,6 +1659,430 @@ func TestLateFollowUpPrecedesRemainingStartupMessages(t *testing.T) {
 	assertPrompts("STARTUP_FIRST", "LATE_FOLLOW_UP", "STARTUP_SECOND", "STARTUP_THIRD")
 	if p.CallCount() != 4 {
 		t.Fatalf("provider received %d requests, want exactly 4", p.CallCount())
+	}
+}
+
+type listReplyGate struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+type listReplyProvider struct {
+	*provider.Fake
+	gates map[int]listReplyGate
+}
+
+func (p *listReplyProvider) Send(ctx context.Context, req provider.Request, delta func(provider.Delta)) (*provider.Response, error) {
+	if gate, ok := p.gates[p.CallCount()+1]; ok {
+		close(gate.started)
+		select {
+		case <-gate.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return p.Fake.Send(ctx, req, delta)
+}
+
+func TestListLoopReplyBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		advance  bool
+		followUp bool
+	}{
+		{name: "advance_resets_budget", advance: true},
+		{name: "tenth_reply_stops_last_item", followUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRuntime(t)
+			r.state, r.authErr = StateIdle, nil
+			r.loops = loop.NewController(r.store)
+			args := "[alpha] Review {}"
+			if tc.advance {
+				args = "[alpha,beta] Review {}"
+			}
+			state, err := r.loops.Start(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.options.Messages = []string{loop.BuildPrompt(state)}
+			if !tc.advance {
+				r.options.Messages = append(r.options.Messages, "PENDING_STARTUP")
+			}
+			next := func(id string) *provider.Response {
+				return &provider.Response{StopReason: "toolUse", ToolCalls: []provider.Block{{ID: id, Name: "loop_next", Type: "toolCall"}}}
+			}
+			responses := []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{ID: "history", Name: "read_session", Type: "toolCall", Arguments: map[string]any{"action": "list"}}}}}
+			for reply := 1; reply <= 9; reply++ {
+				responses = append(responses, &provider.Response{Text: fmt.Sprintf("PLAIN_%02d", reply), StopReason: "stop"})
+			}
+			gates := map[int]listReplyGate{}
+			if tc.advance {
+				responses = append(responses, next("advance"), next("finish"))
+			} else {
+				gates[11] = listReplyGate{make(chan struct{}), make(chan struct{})}
+				responses = append(responses,
+					&provider.Response{Text: "PLAIN_10", StopReason: "stop"},
+					&provider.Response{Text: "ORDINARY_REPLY", StopReason: "stop"},
+					&provider.Response{Text: "STARTUP_REPLY", StopReason: "stop"},
+				)
+			}
+			if tc.followUp {
+				gates[2] = listReplyGate{make(chan struct{}), make(chan struct{})}
+			}
+			p := &listReplyProvider{Fake: &provider.Fake{Responses: responses}, gates: gates}
+			r.prov = p
+			_, out, send, finish := startBumpREPL(t, r)
+			if tc.followUp {
+				gate := gates[2]
+				waitBumpSettlement(t, gate.started)
+				send("EARLY_FOLLOW_UP\x1b\r")
+				waitBumpOutput(t, out, "Follow-up: EARLY_FOLLOW_UP")
+				close(gate.release)
+			}
+			if tc.advance {
+				waitBumpOutput(t, out, "Loop complete — all 2 items done.")
+			} else {
+				gate := gates[11]
+				waitBumpSettlement(t, gate.started)
+				send("RECOVER_STEERING\r")
+				waitBumpOutput(t, out, "Steering: RECOVER_STEERING")
+				close(gate.release)
+				waitBumpOutput(t, out, "List loop stopped after 10 replies")
+				send("\r") // Submit the restored draft as an ordinary prompt.
+				waitBumpOutput(t, out, "STARTUP_REPLY")
+			}
+			send("/quit\r")
+			finish()
+
+			requests := p.Requests()
+			if len(requests) != len(responses) {
+				t.Fatalf("requests = %d, want %d", len(requests), len(responses))
+			}
+			for index := 2; index < 11; index++ {
+				last := requests[index].Messages[len(requests[index].Messages)-1]
+				want := "Review alpha"
+				if tc.followUp && index == 2 {
+					want = "EARLY_FOLLOW_UP"
+				}
+				if len(last.Content) == 0 || !strings.Contains(last.Content[0].Text, want) || !strings.Contains(requests[index].System, "Review alpha") {
+					t.Fatalf("request %d missing %q or current system task: %+v", index+1, want, last)
+				}
+			}
+			if tc.advance {
+				if !strings.Contains(requests[11].System, "Review beta") {
+					t.Fatal("advance did not present the second item")
+				}
+			} else {
+				for index, want := range []string{"RECOVER_STEERING", "PENDING_STARTUP"} {
+					req := requests[11+index]
+					last := req.Messages[len(req.Messages)-1]
+					if len(last.Content) == 0 || last.Content[0].Text != want || strings.Contains(req.System, "<loop>") {
+						t.Fatalf("ordinary request %d = %+v", index+1, last)
+					}
+					for _, tool := range req.Tools {
+						if loop.IsTool(tool.Name) {
+							t.Fatalf("ordinary request exposed %s", tool.Name)
+						}
+					}
+				}
+				if strings.Contains(out.String(), "Loop complete") {
+					t.Fatal("safety stop announced completion")
+				}
+			}
+			entries, err := r.store.ActiveCustomEntries(loop.StateEntryType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got [][2]int
+			for _, entry := range entries[1:] {
+				var progress struct{ Step, Replies int }
+				if err := json.Unmarshal(entry.Custom.Data, &progress); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, [2]int{progress.Step, progress.Replies})
+			}
+			var want [][2]int
+			for count := 1; count <= 9; count++ {
+				want = append(want, [2]int{0, count})
+			}
+			if tc.advance {
+				want = append(want, [2]int{1, 0}, [2]int{2, 0})
+			} else {
+				want = append(want, [2]int{0, 10})
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("saved progress = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestListLoopCompletionIsNotAnUnfinishedTurn(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	r.loops = loop.NewController(r.store)
+	state, err := r.loops.Start("[alpha] Review {}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendBumpUser(t, r.store, loop.BuildPrompt(state))
+	if stop, _, err := r.loops.AdvanceList(t.Context(), state.ListTurn()); !stop || err != nil {
+		t.Fatalf("finish list: stop=%v, err=%v", stop, err)
+	}
+	if err := r.checkBump(false, true); !errors.Is(err, agent.ErrNotBumpable) {
+		t.Fatalf("empty Enter after list completion: %v", err)
+	}
+	if err := r.checkBump(false, false); err != nil {
+		t.Fatalf("explicit bump after list completion: %v", err)
+	}
+	appendBumpUser(t, r.store, "new task")
+	if err := r.checkBump(false, true); err != nil {
+		t.Fatalf("previous list prevented retry of a later task: %v", err)
+	}
+}
+
+func TestListLoopInvalidControlsPause(t *testing.T) {
+	call := func(id, name string, args map[string]any) provider.Block {
+		return provider.Block{ID: id, Type: "toolCall", Name: name, Arguments: args}
+	}
+	next := call("next", "loop_next", nil)
+	for _, tc := range []struct {
+		name  string
+		calls []provider.Block
+	}{
+		{"invalid_summary", []provider.Block{call("bad-summary", "loop_next", map[string]any{"summary": 1})}},
+		{"blank_reason", []provider.Block{call("pause", "loop_pause", map[string]any{"reason": " \t"})}},
+		{"disabled_control", []provider.Block{call("disabled", "loop_done", map[string]any{"reason": "not enough"})}},
+		{"duplicate", []provider.Block{next, call("next-repeat", "loop_next", nil)}},
+		{"mixed", []provider.Block{next, call("session", "read_session", map[string]any{"action": "list"})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRuntime(t)
+			r.state, r.authErr = StateIdle, nil
+			p := &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: tc.calls}}}
+			r.prov = p
+			_, out, send, finish := startBumpREPL(t, r)
+			send("/loop [alpha,beta] Review {}\r")
+			waitBumpOutput(t, out, "List loop paused: Invalid list control.")
+			send("/quit\r")
+			finish()
+			if got := p.CallCount(); got != 1 {
+				t.Fatalf("requests = %d, want 1", got)
+			}
+			if state := r.loops.Snapshot(); state.CurrentStep != 0 || !state.Active || state.Done || len(loop.ToolDefinitions(state)) != 0 {
+				t.Fatalf("not paused on the first item: %+v", state)
+			}
+		})
+	}
+}
+
+func TestListLoopStopRejectsInFlightControl(t *testing.T) {
+	for _, tc := range []struct{ name, stop string }{{"command", "/loop-stop\r"}, {"hotkey", "\x18"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRuntime(t)
+			r.state, r.authErr = StateIdle, nil
+			gate := listReplyGate{make(chan struct{}), make(chan struct{})}
+			p := &listReplyProvider{
+				Fake:  &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "late-next"}}}}},
+				gates: map[int]listReplyGate{1: gate},
+			}
+			settled := make(chan struct{}, 1)
+			r.prov = &settleNotifyProvider{Provider: p, notified: settled}
+			_, out, send, finish := startBumpREPL(t, r)
+			send("/loop [alpha,beta] Review {}\r")
+			waitBumpSettlement(t, gate.started)
+			send(tc.stop)
+			waitBumpOutput(t, out, "Loop stopped")
+			if tc.name == "command" {
+				close(gate.release)
+			}
+			waitBumpSettlement(t, settled)
+			send("/quit\r")
+			finish()
+			wantRequests := 1
+			if tc.name == "hotkey" {
+				wantRequests = 0 // The cancellable gate never released the response.
+			}
+			if state := r.loops.Snapshot(); p.CallCount() != wantRequests || state.Active || !state.Done || state.CurrentStep != 0 || strings.Contains(out.String(), "List loop paused") {
+				t.Fatalf("requests=%d state=%+v", p.CallCount(), state)
+			}
+		})
+	}
+}
+
+func TestListLoopUndeliveredClarificationStaysInEditor(t *testing.T) {
+	for _, cause := range []string{"running_shell", "invalid_request"} {
+		t.Run(cause, func(t *testing.T) {
+			r := testRuntime(t)
+			r.state, r.authErr = StateIdle, nil
+			r.loops = loop.NewController(r.store)
+			state, err := r.loops.Start("[alpha] Review {}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if paused, err := r.loops.PauseList(t.Context(), state.ListTurn(), "Which file?"); !paused || err != nil {
+				t.Fatalf("pause=%v err=%v", paused, err)
+			}
+			p := &provider.Fake{}
+			r.prov = p
+			started := make(chan struct{})
+			if cause == "running_shell" {
+				r.shellRunner = func(ctx context.Context, _ *tools.BashTool, _ string, _ func([]byte)) tools.BashRunResult {
+					close(started)
+					<-ctx.Done()
+					return tools.BashRunResult{Cancelled: true}
+				}
+			} else {
+				r.cfg.Model.API = "unsupported-api"
+			}
+			_, out, send, finish := startBumpREPL(t, r)
+			if cause == "running_shell" {
+				send("!hold\r")
+				waitBumpSettlement(t, started)
+			}
+			send("DRAFT_ANSWER\r")
+			if cause == "invalid_request" {
+				waitBumpOutput(t, out, "unsupported-api")
+			}
+			// Prefix the editor text to distinguish it from transcript output.
+			send("\x01#")
+			waitBumpOutput(t, out, "#DRAFT_ANSWER")
+			send("\x05\x15/quit\r")
+			finish()
+			if turn, _ := r.loops.Snapshot().ListPause(); turn != state.ListTurn() || p.CallCount() != 0 {
+				t.Fatalf("lost draft or resumed list: pause=%+v calls=%d", turn, p.CallCount())
+			}
+		})
+	}
+}
+
+func TestListLoopFailedClarificationAdmissionLeavesPause(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	p := &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{
+		Type: "toolCall", ID: "question", Name: "loop_pause", Arguments: map[string]any{"reason": "DETAIL_NEEDED"},
+	}}}}}
+	r.prov = p
+	_, out, send, finish := startBumpREPL(t, r)
+	send("/loop [alpha] Review {}\r")
+	waitBumpOutput(t, out, "List loop paused: DETAIL_NEEDED")
+	r.store.FailWritesForTest(errors.New("ADMIT_FAILURE"))
+	send("UNSAVED_ANSWER\r")
+	waitBumpOutput(t, out, "ADMIT_FAILURE")
+	send("/quit\r")
+	finish()
+	state := r.loops.Snapshot()
+	if token, reason := state.ListPause(); p.CallCount() != 1 || token.ID == "" || token.Step != 0 || reason != "DETAIL_NEEDED" {
+		t.Fatalf("requests=%d state=%+v", p.CallCount(), state)
+	}
+}
+
+func TestListLoopBadSavedStateWarnsAtStartup(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	c := loop.NewController(r.store)
+	if _, err := c.Start("[alpha,beta] Review {}"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.AppendCustomEntry(loop.StateEntryType, map[string]any{
+		"kind": "list-progress", "definitionId": "PRIVATE_BAD_REFERENCE", "step": 1, "outcome": "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := &provider.Fake{Responses: []*provider.Response{{Text: "ORDINARY_SAVED_STATE_REPLY", StopReason: "stop"}}}
+	r.prov = p
+	_, out, send, finish := startBumpREPL(t, r)
+	waitBumpOutput(t, out, "Ignored invalid saved list loop state.")
+	send("ordinary request\r")
+	waitBumpOutput(t, out, "ORDINARY_SAVED_STATE_REPLY")
+	send("/quit\r")
+	finish()
+	if requests := p.Requests(); len(requests) != 1 || strings.Contains(requests[0].System, "<loop>") || strings.Contains(out.String(), "PRIVATE_BAD_REFERENCE") {
+		t.Fatal("invalid list was not safely disabled")
+	}
+}
+
+func TestListLoopRetriesCurrentItemOnly(t *testing.T) {
+	for _, exhaust := range []bool{false, true} {
+		name := "recovery"
+		if exhaust {
+			name = "exhaustion"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := testRuntime(t)
+			r.state, r.authErr = StateIdle, nil
+			r.cfg.RetryAttempts, r.cfg.RetryBaseDelayMs = 2, 0
+			r.loops = loop.NewController(r.store)
+			state, err := r.loops.Start("[alpha,beta] Review {}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.options.Messages = []string{loop.BuildPrompt(state), "STARTUP_MUST_WAIT"}
+			call := func(id string) *provider.Response {
+				return &provider.Response{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: id}}}
+			}
+			transient := errors.New("overloaded_error")
+			p := &provider.Fake{Responses: []*provider.Response{call("first"), nil, call("second")}, Errors: []error{nil, transient}}
+			wantCalls, wantStep := 3, 2
+			notice := "Loop complete — all 2 items done."
+			if exhaust {
+				p.Errors = []error{nil, transient, transient, transient}
+				wantCalls, wantStep = 4, 1
+				notice = "Retry failed after 2 attempts"
+			}
+			r.prov = p
+			_, out, send, finish := startBumpREPL(t, r)
+			waitBumpOutput(t, out, notice)
+			send("/quit\r")
+			finish()
+			requests := p.Requests()
+			if len(requests) != wantCalls || r.loops.Snapshot().CurrentStep != wantStep {
+				t.Fatalf("requests=%d state=%+v", len(requests), r.loops.Snapshot())
+			}
+			for _, req := range requests[1:] {
+				if !strings.Contains(req.System, "Review beta") || strings.Contains(req.System, "Review alpha") {
+					t.Fatal("retry did not carry the saved current item")
+				}
+			}
+			entries, err := r.store.ActiveCustomEntries(loop.StateEntryType)
+			if err != nil || len(entries) != wantStep+1 {
+				t.Fatalf("list updates=%d, err=%v", len(entries), err)
+			}
+		})
+	}
+}
+
+func TestListLoopStorageFailureStopsWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		writesBeforeFailure int
+		wantStep            int
+	}{
+		{"progress", 2, 0},   // Save the response and tool result only.
+		{"completion", 3, 1}, // Also save list progress, but not the notice.
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRuntime(t)
+			r.state, r.authErr = StateIdle, nil
+			gate := listReplyGate{make(chan struct{}), make(chan struct{})}
+			p := &listReplyProvider{
+				Fake:  &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "next"}}}}},
+				gates: map[int]listReplyGate{1: gate},
+			}
+			r.prov = p
+			_, out, send, finish := startBumpREPL(t, r)
+			send("/loop [alpha] Review {}\r")
+			waitBumpSettlement(t, gate.started)
+			r.store.FailWritesAfterForTest(tc.writesBeforeFailure, errors.New("LIST_STORE_FAILURE"))
+			close(gate.release)
+			waitBumpOutput(t, out, "LIST_STORE_FAILURE")
+			send("/quit\r")
+			finish()
+			if state := r.loops.Snapshot(); p.CallCount() != 1 || state.CurrentStep != tc.wantStep || strings.Contains(out.String(), "Loop complete") {
+				t.Fatalf("sends=%d state=%+v", p.CallCount(), state)
+			}
+		})
 	}
 }
 

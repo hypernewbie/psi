@@ -1091,7 +1091,7 @@ func (c *Console) renderLoopRows(width int) {
 		return
 	}
 	width = max(1, width-1)
-	row := StyledRow{Spans: []StyledSpan{{Text: TruncateToWidth(Sanitize(c.loopText), width), Token: TokenAccent}}}
+	row := StyledRow{Spans: []StyledSpan{{Text: TruncateToWidth(SanitizeStatusRow(c.loopText), width), Token: TokenAccent}}}
 	c.loopRows = []string{FormatStyledRow(row, width, c.presentation.NoColor, c.presentation.Theme)}
 }
 

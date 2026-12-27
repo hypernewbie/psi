@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,6 +34,49 @@ func TestParseLoopModesAndCounts(t *testing.T) {
 		if _, err := Parse(input); err == nil {
 			t.Errorf("Parse(%q) accepted invalid input", input)
 		}
+	}
+}
+
+func TestListLoopSyntax(t *testing.T) {
+	state, err := Parse(`[ 001 , " timeouts, [retries] ", "escaped\" and \π", path\name, {}, 001] Compare {} to {}.`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"001", " timeouts, [retries] ", `escaped" and π`, `path\name`, "{}", "001"}
+	if !slices.Equal(state.list.items, want) {
+		t.Fatalf("items = %q, want %q", state.list.items, want)
+	}
+	state.CurrentStep = 4
+	if got := state.listTask(); got != "Compare {} to {}." {
+		t.Fatalf("literal placeholder item expanded a second time: %q", got)
+	}
+	for _, mode := range []string{"goal", "003", "forever"} {
+		state, err := Parse(mode + " \t first  words\n\tsecond line  ")
+		if err != nil || state.Goal != "first  words\n\tsecond line" {
+			t.Fatalf("legacy prompt for %s = %q, err=%v", mode, state.Goal, err)
+		}
+	}
+}
+
+func TestListLoopExpansionLimitAndRejectedStart(t *testing.T) {
+	store, controller := newTestController(t)
+	before := store.EntryCount()
+	atLimit := strings.Repeat("π", maxListTaskBytes/len("π")/2)
+	state, err := Parse("[" + atLimit + "] {}{}")
+	if err != nil || len(state.listTask()) != maxListTaskBytes {
+		t.Fatalf("exact byte limit rejected: %v", err)
+	}
+	for _, input := range []string{
+		"[] {}", "[a,,b] {}", "[a,] {}", "[[a],b] {}", `[" "] {}`, `["a" "b"] {}`,
+		`[a "b"] {}`, `["a"junk] {}`, `["a] {}`, `["a\`, `[a {}]`, `[a]x{}`, `[a]`,
+		"[" + atLimit + "x] {}{}", "[x] {}" + strings.Repeat("x", maxListTaskBytes+1),
+	} {
+		if _, err := controller.Start(input); err == nil || !strings.Contains(err.Error(), "byte") {
+			t.Errorf("invalid input of length %d: expected error with a position, got %v", len(input), err)
+		}
+	}
+	if store.EntryCount() != before || controller.Snapshot() != EmptyState() {
+		t.Fatal("rejected list changed the store or controller")
 	}
 }
 

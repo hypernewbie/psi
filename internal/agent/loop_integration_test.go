@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/event"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/tools"
@@ -88,4 +90,94 @@ func containsBlockText(blocks []provider.Block, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestListLoopResponseSettlementRequiresCompleteResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stopReason string
+		wantError  string
+		failures   int
+		sends      int
+		tool       bool
+		cancel     bool
+	}{
+		{name: "transient_then_tool", failures: 1, sends: 2, stopReason: "toolUse", tool: true},
+		{name: "transient_then_plain", failures: 1, sends: 2, stopReason: "stop"},
+		{name: "exhaustion", failures: 3, sends: 3, wantError: autoRetryTransientError},
+		{name: "nonretryable", sends: 1, wantError: "invalid request"},
+		{name: "cancel_backoff", failures: 1, sends: 1, cancel: true, wantError: "context canceled"},
+		{name: "aborted", stopReason: "aborted", tool: true, sends: 1, wantError: "provider stopped: aborted"},
+		{name: "output_limit", stopReason: "length", tool: true, sends: 1, wantError: "output limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sends, settled, handled int
+			fake := reviewProvider(func(context.Context, provider.Request, func(provider.Delta)) (*provider.Response, error) {
+				sends++
+				if sends > tc.sends {
+					t.Error("unexpected provider call")
+					return nil, errors.New("unexpected provider call")
+				}
+				if sends <= tc.failures {
+					return nil, errors.New(autoRetryTransientError)
+				}
+				if tc.stopReason == "" {
+					return nil, errors.New(tc.wantError)
+				}
+				resp := &provider.Response{StopReason: tc.stopReason}
+				if tc.tool {
+					resp.ToolCalls = []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "next"}}
+				} else {
+					resp.Text = "Successful plain reply"
+				}
+				return resp, nil
+			})
+			h := newAutoRetryHarness(t, fake, 2)
+			h.cfg.RetryBaseDelayMs = 0
+			if tc.cancel {
+				// Keep the timer out of the ready set when AutoRetryStart cancels.
+				h.cfg.RetryBaseDelayMs = 60000
+				h.loop.sink = func(e event.Event) {
+					h.rec.record(e)
+					if e.Type == event.AutoRetryStart {
+						h.cancel()
+					}
+				}
+			}
+			h.cfg.Tools = []provider.ToolDef{{Name: "loop_next", Schema: map[string]any{"type": "object"}}}
+			h.cfg.InternalTools = map[string]InternalToolHandler{"loop_next": func(context.Context, tools.Invocation) tools.Result {
+				handled++
+				return tools.Result{Content: []tools.Block{{Type: "text", Text: "received"}}}
+			}}
+			h.cfg.AfterResponse = func(_ context.Context, calls int) (bool, error) {
+				settled++
+				if calls != handled {
+					t.Errorf("settlement ran before all calls: callback=%d handled=%d", calls, handled)
+				}
+				proj, err := h.store.Projection()
+				if err != nil {
+					return true, err
+				}
+				last := proj.Flat[len(proj.Flat)-1]
+				if calls > 0 && last.Role != "toolResult" || calls == 0 && last.Role != "assistant" {
+					t.Errorf("settlement preceded persistence: last role %q", last.Role)
+				}
+				return true, nil
+			}
+			err := h.loop.Submit(h.ctx, "start", h.cfg)
+			if tc.wantError == "" {
+				if err != nil || settled != 1 || tc.tool != (handled == 1) {
+					t.Fatalf("successful settlement: err=%v callbacks=%d tool runs=%d", err, settled, handled)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) || settled != 0 || handled != 0 {
+				t.Fatalf("failed response: err=%v callbacks=%d tool runs=%d", err, settled, handled)
+			}
+			if sends != tc.sends {
+				t.Fatalf("sends = %d, want %d", sends, tc.sends)
+			}
+			if tc.cancel {
+				h.rec.wantCancelledEnd(t, 1)
+			}
+		})
+	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/hypernewbie/psi/internal/ac"
 	"github.com/hypernewbie/psi/internal/attachments"
+	"github.com/hypernewbie/psi/internal/loop"
 	pibridgepb "github.com/hypernewbie/psi/internal/pibridge/pb"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
@@ -146,18 +147,32 @@ type summaryReloadProvider struct {
 	*reloadProvider
 	requests       atomic.Int32
 	summaryStarted chan struct{}
+	firstResponse  *provider.Response
+	saveSummary    bool
 }
 
 func (p *summaryReloadProvider) Send(ctx context.Context, req provider.Request, sink func(provider.Delta)) (*provider.Response, error) {
-	if p.requests.Add(1) == 1 {
+	requestNumber := p.requests.Add(1)
+	if requestNumber == 1 {
+		if p.firstResponse != nil {
+			return p.firstResponse, nil
+		}
 		return &provider.Response{Text: "SAVED_BEFORE_SUMMARY", StopReason: "stop", Usage: provider.Usage{Input: 21000, Output: 10}}, nil
 	}
-	if p.requests.Load() == 2 {
+	if requestNumber == 2 {
 		close(p.summaryStarted)
+		if p.saveSummary {
+			return &provider.Response{Text: "SAVED_LIST_SUMMARY", StopReason: "stop"}, nil
+		}
 		<-ctx.Done()
 		close(p.cancelled)
 		<-p.settle
 		return nil, ctx.Err()
+	}
+	if p.saveSummary && requestNumber == 3 {
+		// The retained iteration splits the active turn; compaction also
+		// summarizes the prefix before continuing to the next model turn.
+		return &provider.Response{Text: "SAVED_LIST_TURN_PREFIX", StopReason: "stop"}, nil
 	}
 	return p.later.Send(ctx, req, sink)
 }
@@ -531,6 +546,249 @@ func TestReloadInputRecovery(t *testing.T) {
 			reqs := p.later.Requests()
 			if len(reqs) != 1 || len(r.recovery) != 0 || !reflect.DeepEqual(lastUserBlocks(p.original), lastUserBlocks(reqs[0])) {
 				t.Fatal("retry did not resend the verified blocks exactly once")
+			}
+		})
+	}
+}
+
+func TestListLoopReloadDuringAutomaticSummary(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		name := "committed_summary"
+		if reload {
+			name = "cancelled_summary"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := &summaryReloadProvider{
+				reloadProvider: newReloadProvider(), summaryStarted: make(chan struct{}), saveSummary: !reload,
+				firstResponse: &provider.Response{StopReason: "toolUse", Usage: provider.Usage{Input: 21000, Output: 10},
+					ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "advance-before-summary"}}},
+			}
+			p.later.Responses = []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "finish-after-summary"}}}}
+			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+			r.cfg.AutoCompact = true
+			r.settings.Compaction.Enabled = true
+			r.cfg.ReserveTokens = 2000
+			if reload {
+				p.onDone = func() { r.cfg.Model.ContextWindow = 100000 }
+			}
+			_, out, send, finish := startBumpREPL(t, r)
+			release := sync.OnceFunc(func() { close(p.settle) })
+			t.Cleanup(release)
+			send("/loop [alpha,beta] Review {}\r")
+			waitBumpSettlement(t, p.summaryStarted)
+			if reload {
+				send("/reload\r")
+				waitBumpSettlement(t, p.cancelled)
+				release()
+			}
+			waitBumpOutput(t, out, "Loop complete — all 2 items done.")
+			send("/quit\r")
+			finish()
+			requests := p.later.Requests()
+			wantCalls := int32(4) // Work, history summary, turn-prefix summary, work.
+			if reload {
+				wantCalls = 3
+			}
+			if p.requests.Load() != wantCalls || len(requests) != 1 || !strings.Contains(requests[0].System, "Review beta") || strings.Contains(requests[0].System, "Review alpha") {
+				t.Fatalf("after summary: calls=%d continuation requests=%d", p.requests.Load(), len(requests))
+			}
+			wantCheckpoints := 1
+			if reload {
+				wantCheckpoints = 0
+			}
+			if _, _, checkpoints := compactTranscript(t, store.File()); checkpoints != wantCheckpoints {
+				t.Fatalf("checkpoints=%d, want %d", checkpoints, wantCheckpoints)
+			}
+			entries, err := store.ActiveCustomEntries(loop.StateEntryType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 3 {
+				t.Fatalf("list updates=%d, want definition and two advances", len(entries))
+			}
+		})
+	}
+}
+
+func TestListLoopReloadClarification(t *testing.T) {
+	for _, phase := range []string{"idle_pause", "before_admission", "saved_answer"} {
+		t.Run(phase, func(t *testing.T) {
+			p := newReloadProvider()
+			p.later.Responses = []*provider.Response{{Text: "SAVED_ANSWER_RETRIED", StopReason: "stop"}}
+			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+			r.loops = loop.NewController(store)
+			state, err := r.loops.Start("[alpha,beta] Review {}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			for i := 0; i < 9; i++ {
+				if stop, _, err := r.loops.RecordListReply(ctx, state.ListTurn()); stop || err != nil {
+					t.Fatalf("preparing pause: stop=%v err=%v", stop, err)
+				}
+			}
+			if paused, err := r.loops.PauseList(ctx, state.ListTurn(), "DETAIL_NEEDED"); !paused || err != nil {
+				t.Fatalf("pause=%v err=%v", paused, err)
+			}
+			atAdmission, allowAdmission := make(chan struct{}), make(chan struct{})
+			if phase == "before_admission" {
+				// Here the initial synchronization is the admission barrier.
+				r.modelSyncHook = sync.OnceFunc(func() { close(atAdmission); <-allowAdmission })
+			}
+			_, out, send, finish := startBumpREPL(t, r)
+			releaseAdmission := sync.OnceFunc(func() { close(allowAdmission) })
+			releaseProvider := sync.OnceFunc(func() { close(p.settle) })
+			t.Cleanup(releaseAdmission)
+			t.Cleanup(releaseProvider)
+			waitBumpOutput(t, out, "List loop paused: DETAIL_NEEDED")
+			const answer = "NATIVE_CLARIFICATION"
+			switch phase {
+			case "idle_pause":
+				send("/reload\r")
+				waitBumpOutput(t, out, "Reloaded themes")
+				send("\r/bump\r")
+			case "before_admission":
+				send(answer + "\r")
+				waitBumpSettlement(t, atAdmission)
+				send("/reload\r")
+				waitBumpOutput(t, out, "Cancelling the run for reload.")
+				releaseAdmission()
+				waitBumpOutput(t, out, "Reloaded themes")
+				send("\x1b[1;5H#")
+				waitBumpOutput(t, out, "#"+answer)
+				send("\x03")
+			case "saved_answer":
+				send(answer + "\r")
+				waitBumpOutput(t, out, quitPartial)
+				send("/reload\r")
+				waitBumpSettlement(t, p.cancelled)
+				releaseProvider()
+				waitBumpOutput(t, out, "List loop stopped after 10 replies")
+			}
+			send("/quit\r")
+			finish()
+			users := rpcStoredUserTexts(store)
+			if phase == "saved_answer" {
+				requests := p.later.Requests()
+				if p.calls.Load() != 2 || !slices.Equal(users, []string{"seed", answer}) || len(requests) != 1 ||
+					rpcLastUserText(t, requests[0]) != answer || !strings.Contains(requests[0].System, "Review alpha") {
+					t.Fatalf("saved reply duplicated or not resumed: calls=%d users=%q", p.calls.Load(), users)
+				}
+				if state := r.loops.Snapshot(); state.Active || state.CurrentStep != 0 || !state.Done {
+					t.Fatalf("did not stop unfinished after the next plain reply: %+v", state)
+				}
+			} else if _, reason := r.loops.Snapshot().ListPause(); reason != "DETAIL_NEEDED" || p.calls.Load() != 0 || !slices.Equal(users, []string{"seed"}) {
+				t.Fatalf("reload consumed a paused answer: calls=%d users=%q pause=%q", p.calls.Load(), users, reason)
+			}
+		})
+	}
+}
+
+func TestListLoopReloadKeepsSettledOutcome(t *testing.T) {
+	for _, outcome := range []string{"pause", "completion", "safety"} {
+		t.Run(outcome, func(t *testing.T) {
+			response := &provider.Response{StopReason: "toolUse"}
+			var notice string
+			switch outcome {
+			case "pause":
+				response.ToolCalls = []provider.Block{{Type: "toolCall", Name: "loop_pause", ID: "pause", Arguments: map[string]any{"reason": "CLARIFICATION_PENDING"}}}
+				notice = "List loop paused: CLARIFICATION_PENDING"
+			case "completion":
+				response.ToolCalls = []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "finish"}}
+				notice = "Loop complete — all 1 items done."
+			case "safety":
+				response = &provider.Response{Text: "TENTH_REPLY", StopReason: "stop"}
+				notice = "List loop stopped after 10 replies"
+			}
+			gate := listReplyGate{make(chan struct{}), make(chan struct{})}
+			p := &listReplyProvider{Fake: &provider.Fake{Responses: []*provider.Response{response}}, gates: map[int]listReplyGate{1: gate}}
+			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+			r.loops = loop.NewController(store)
+			state, err := r.loops.Start("[alpha] Review {}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "safety" {
+				for reply := 1; reply <= 9; reply++ {
+					if _, _, err := r.loops.RecordListReply(t.Context(), state.ListTurn()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			r.options.Messages = []string{loop.BuildPrompt(state), "KEEP_STARTUP_QUEUED"}
+			var armed atomic.Bool
+			atSync, allowSync := make(chan struct{}), make(chan struct{})
+			r.modelSyncHook = func() {
+				if armed.CompareAndSwap(true, false) {
+					close(atSync)
+					<-allowSync
+				}
+			}
+			_, out, send, finish := startBumpREPL(t, r)
+			release := sync.OnceFunc(func() { close(allowSync) })
+			t.Cleanup(release)
+			waitBumpSettlement(t, gate.started)
+			armed.Store(true)
+			close(gate.release)
+			waitBumpSettlement(t, atSync)
+			send("AFTER_SETTLEMENT\r")
+			waitBumpOutput(t, out, "Steering: AFTER_SETTLEMENT")
+			send("/reload\r")
+			waitBumpOutput(t, out, "Cancelling the run for reload.")
+			release()
+			waitBumpOutput(t, out, "Reloaded themes")
+			waitBumpOutput(t, out, notice)
+			send("\x1b[1;5H#")
+			waitBumpOutput(t, out, "#AFTER_SETTLEMENT")
+			send("\x03/quit\r")
+			finish()
+			if p.CallCount() != 1 || strings.Count(out.String(), notice) != 1 || len(rpcStoredUserTexts(store)) != 2 {
+				t.Fatalf("outcome retried or notice duplicated: calls=%d notices=%d", p.CallCount(), strings.Count(out.String(), notice))
+			}
+		})
+	}
+}
+
+func TestListLoopReloadDoesNotFallBackToSavedPrompt(t *testing.T) {
+	for _, tc := range []struct{ name, notice string }{
+		{"stop", "Reloaded themes"}, {"bump refusal", "TEST_BUMP_REFUSED"},
+		{"resource failure", "Resource reload failed"}, {"storage failure", "Storage is blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newReloadProvider()
+			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+			if tc.name == "bump refusal" {
+				p.onDone = func() { r.authErr = errors.New("TEST_BUMP_REFUSED") }
+			}
+			_, out, send, finish := startBumpREPL(t, r)
+			release := sync.OnceFunc(func() { close(p.settle) })
+			t.Cleanup(release)
+			send("/loop [alpha,beta] Review {}\r")
+			waitBumpOutput(t, out, quitPartial)
+			send("/reload\r")
+			waitBumpSettlement(t, p.cancelled)
+			const steering = "KEEP_DRAFT_ONLY"
+			send(steering + "\r")
+			waitBumpOutput(t, out, "Steering: "+steering)
+			switch tc.name {
+			case "stop":
+				send("/loop-stop\r")
+				waitBumpOutput(t, out, "Loop stopped")
+			case "resource failure":
+				if err := os.Mkdir(filepath.Join(store.Cwd(), "AGENTS.md"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "storage failure":
+				store.FailWritesForTest(errors.New("TEST_WRITE_BLOCKED"))
+			}
+			release()
+			waitBumpOutput(t, out, tc.notice)
+			send("\x1b[1;5H#")
+			waitBumpOutput(t, out, "#"+steering)
+			send("\x03/quit\r")
+			finish()
+			if users := rpcStoredUserTexts(store); p.calls.Load() != 1 || len(users) != 2 || !strings.Contains(users[1], "Review alpha") {
+				t.Fatalf("saved prompt was resubmitted: calls=%d users=%q", p.calls.Load(), users)
 			}
 		})
 	}

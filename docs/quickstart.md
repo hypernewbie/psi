@@ -100,7 +100,44 @@ Inline commands: `/login /logout /model /thinking /name /session /usage /context
 `/resume` opens the searchable workspace picker; use arrows or PageUp/PageDown, Enter to select, Escape to cancel.
 `/help`, `/version`, and `/history` are not commands. Use `./psi --help` and `./psi --version` for CLI information. Unknown slash commands are sent as ordinary prompts, like Pi.
 A bare `quit` or `exit` in the editor asks for confirmation; submit either word again to exit. Any other submission cancels, and `/quit` exits immediately.
-`/ac status` shows adaptive compaction state, leading with paused when a summary failure latches; `/ac threshold`, `/ac end-turn`, and `/ac end-turn-delay` change session-local policy. By default, `/ac` targets the lower of 50% of context or 230K tokens, with growth forecasting, and checks completed runs at max(200K, 40%) after ten minutes. `/autocompact` is an alias. `/ac compact` cancels an active run, waits for settlement, then compacts and resumes once if the task is unfinished; an idle unfinished session can resume too. A completed tip is not restarted, and a failed or cancelled summary never resumes. `/loop goal <description>` repeats work until the model's completion claim is confirmed, `/loop <N> <task>` runs exactly N iterations, and `/loop forever <task>` repeats until you stop it. A goal loop ends each iteration when the model ends its turn; a count loop also lets the model call `loop_next` to end a pass without ending the turn, and a turn end right after `loop_next` is not counted twice. `/loop-stop` ends the active loop. Ctrl+X stops the loop and aborts its active turn.
+`/ac status` shows adaptive compaction state, leading with paused when a summary failure latches; `/ac threshold`, `/ac end-turn`, and `/ac end-turn-delay` change session-local policy. By default, `/ac` targets the lower of 50% of context or 230K tokens, with growth forecasting, and checks completed runs at max(200K, 40%) after ten minutes. `/autocompact` is an alias. `/ac compact` cancels an active run, waits for settlement, then compacts and resumes once if the task is unfinished; an idle unfinished session can resume too. A completed tip is not restarted, and a failed or cancelled summary never resumes.
+
+### List loops
+
+Enter this command in the idle editor:
+
+```text
+/loop [correctness, "timeouts, retries", tests] Review {} in the current diff.
+```
+
+Put a space after `/loop` and after the closing bracket. Use commas to separate items.
+Do not leave items blank or add a trailing comma. Psi keeps duplicates in order.
+Use double quotes around an item that contains commas or brackets.
+Inside quotes, a backslash makes the next character literal. Outside quotes, a backslash is literal.
+Psi trims bare items and the outer prompt whitespace. It keeps quoted spaces and line breaks inside the prompt.
+The prompt must contain `{}`. Psi replaces each `{}` with the current item. Each expanded task must be at most 256 KiB.
+
+The model receives the current task in the same conversation and can see prior history. Psi does not send future tasks in advance.
+This sequence does not verify task quality or isolate tasks from one another.
+Only a successful `loop_next` call by itself advances the list. There is no extra refinement pass.
+
+A successful reply without tools stays on the current item. Psi sends a reminder after replies 1 through 9 unless a queued follow-up takes its place.
+Reply 10 stops the list unfinished. Tool batches, retries, and summaries do not count as replies.
+A list that stops at this limit cannot resume. Start a new `/loop` to run the remaining tasks.
+
+If the model calls `loop_pause` for clarification, psi shows the reason. Invalid or mixed list controls also pause the list.
+To resume the same item, submit a nonempty ordinary reply from the idle editor. The reply budget does not reset.
+Empty `Enter`, `/bump`, and queued input do not resume the pause.
+
+Use `/loop-stop` to stop the active loop, including a paused list. Use `Ctrl+X` to also abort its active turn.
+See [Keyboard](keyboard.md#reload-during-a-run) for reload and recovery.
+
+`/loop goal <description>` repeats work until the model's completion claim passes a check.
+`/loop <N> <task>` runs N passes, and `/loop forever <task>` repeats until you stop it.
+A goal loop advances when the model ends its turn. A count loop also accepts `loop_next` to end a pass.
+A turn end immediately after that tool call does not count the same pass twice.
+
+### Other controls
 
 `/fast` toggles OpenAI Fast mode for the session: GPT models on OpenAI Responses and Codex, compaction summaries
 included, ask for the fast tier, which answers faster at about twice the token price. It applies at the next

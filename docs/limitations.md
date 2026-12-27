@@ -66,7 +66,7 @@ Results settle in assistant-call order behind a barrier the next model request c
 
 Two psi deviations from Pi stay explicit:
 
-1. Internal calls (`loop_next`/`loop_done`/`loop_approve`, `read_session`, `syncboard`, and the web tools) serialize with each other in call order, because loop state transitions and continuation messages are order-sensitive. Unrelated built-in calls in the same batch still overlap. A web call may still run up to three fetches internally.
+1. Internal calls (`loop_next`, `loop_pause`, `loop_done`, `loop_approve`, `read_session`, `syncboard`, and the web tools) serialize in call order. List controls settle after all results in the batch. Unrelated built-in calls in the same batch still overlap. A web call can run up to three fetches internally.
 2. Terminal success rows commit only after the corresponding result is durable. Pi emits tool completion events when a worker finishes, before result messages join the context.
 
 Cancellation during a batch admits nothing new, joins every started worker, records unstarted calls as `not_started`, and never labels a started call unstarted.
@@ -170,7 +170,9 @@ Bare `quit` and `exit` are local main-editor keywords: the first shows a confirm
 Unknown slash text queues as ordinary prompt text. Recognized commands without
 busy-run handling and a bare `/` return to the draft.
 
-During an interactive run, `/reload` waits for cancellation and session writes before it reloads resources. An interrupted prompt can restart once as a new turn. An interrupted bump or a turn that already received queued input resumes without another user record. This does not undo tool effects. A second abort cancels the pending restart. A write failure blocks reload and retry. Reload cannot interrupt an active shell command or a compaction that has not started.
+During an interactive run, `/reload` waits for cancellation and session writes before it reloads resources. An interrupted ordinary prompt can restart once as a new turn. An interrupted bump, saved list task, or turn that received queued input resumes without another user record. A second abort cancels the pending restart. A write failure blocks reload and retry. Reload cannot interrupt an active shell command or a compaction that has not started.
+
+List loops share the conversation and can repeat tool effects. If a response mixes a list control with other tools, those tools can run before psi pauses the list. A pause or reload does not undo their effects. The ten-reply limit does not bound the number of tool calls. Psi ignores invalid saved list progress and does not restore an earlier item from it.
 
 The editor limit is 256 KiB per draft. Undelivered text that does not fit stays in memory for repeated `/dequeue`. Psi keeps whole messages in order, does not send them automatically, and discards them at session replacement or exit.
 
