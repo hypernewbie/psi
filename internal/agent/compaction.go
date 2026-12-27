@@ -13,6 +13,7 @@ import (
 
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/tools"
 )
 
 // Compaction estimates, boundaries, and compatible entries (Phase 9).
@@ -654,7 +655,7 @@ func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpo
 		}
 		original := messages[0]
 		short := shortenOverflowText(original.ToolResult.Content)
-		if short == nil {
+		if short == nil || losesShellSpillNotice(original.ToolResult, short) {
 			continue
 		}
 		updated := *original.ToolResult
@@ -674,6 +675,30 @@ func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpo
 		}
 	}
 	return nil
+}
+
+// A context edit can remove a notice without changing Details. Keep only
+// links still present in the projected result; never restore a removed link.
+func losesShellSpillNotice(result *session.ToolResultMessage, shortened []session.UserContentBlock) bool {
+	if result.ToolName != tools.Bash && result.ToolName != tools.PowerShell {
+		return false
+	}
+	var details struct {
+		FullOutputPath string `json:"fullOutputPath"`
+	}
+	if json.Unmarshal(result.Details, &details) != nil || details.FullOutputPath == "" {
+		return false
+	}
+	notice := strings.TrimPrefix(tools.ShellSpillNotice(details.FullOutputPath), "\n\n")
+	containsNotice := func(blocks []session.UserContentBlock) bool {
+		for _, b := range blocks {
+			if b.Text != nil && strings.Contains(b.Text.Text, notice) {
+				return true
+			}
+		}
+		return false
+	}
+	return containsNotice(result.Content) && !containsNotice(shortened)
 }
 
 const (

@@ -177,6 +177,70 @@ func overflowEditFixture(t *testing.T, bodies ...string) (store *session.Store, 
 	return store, assistant, firstKept, targets
 }
 
+func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
+	const shortPath = "/synthetic/capture"
+	for _, tc := range []struct {
+		name, path string
+		advertised bool
+		wantEdit   bool
+	}{
+		{"notice crosses tail boundary", strings.Repeat("/component", 110) + shortPath, true, false},
+		{"notice fits in tail", shortPath, true, true},
+		{"metadata without notice", shortPath, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, _, _, _, _ := testSetup(t)
+			defer store.Unlock()
+			firstKept, err := store.AppendMessage(userMsg("current request"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := provider.Block{Type: "toolCall", ID: "shell-call", Name: "bash", Arguments: map[string]any{"command": "fixture"}}
+			if _, err := store.AppendMessage(toSessionAssistant(batchResponse(call), Config{Model: modelMeta()})); err != nil {
+				t.Fatal(err)
+			}
+			notice := "\n\n[Output truncated. Full output: " + tc.path + "]"
+			body := strings.Repeat("x", 9000)
+			if tc.advertised {
+				body += notice
+			}
+			id, err := store.AppendMessage(session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+				Role: "toolResult", ToolCallID: call.ID, ToolName: call.Name,
+				Details: json.RawMessage(`{"fullOutputPath":"` + tc.path + `"}`),
+				Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: body}}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpoint, err := store.AppendCompaction("checkpoint", firstKept, 100, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil {
+				t.Fatal(err)
+			}
+			proj, err := store.Projection()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if edited := proj.EditOutcome(id) == session.ContextEditReplaced; edited != tc.wantEdit {
+				t.Fatalf("edited=%t, want %t", edited, tc.wantEdit)
+			}
+			for _, msg := range proj.Flat {
+				if msg.ToolResult == nil || msg.ToolResult.ToolCallID != call.ID {
+					continue
+				}
+				text := msg.ToolResult.Content[0].Text.Text
+				if strings.Contains(text, notice) != tc.advertised || (!tc.wantEdit && text != body) {
+					t.Fatal("pruning lost or restored a recovery notice")
+				}
+				return
+			}
+			t.Fatal("missing retained shell result")
+		})
+	}
+}
+
 func TestPruneOverflowToolResultsUsesProjectedBlocks(t *testing.T) {
 	const notice = "[Output truncated. Full output: /synthetic/spill]"
 	unchanged := strings.Repeat("界", 8192)

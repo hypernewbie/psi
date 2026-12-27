@@ -416,7 +416,8 @@ func runShellCommand(
 
 const shellPreviewGap = "\n[... output omitted ...]\n"
 
-func shellSpillNotice(path string) string {
+// ShellSpillNotice is the model-visible notice for a retained shell capture.
+func ShellSpillNotice(path string) string {
 	return "\n\n[Output truncated. Full output: " + path + "]"
 }
 
@@ -460,12 +461,12 @@ func formatModelShellResult(run BashRunResult, prefix, path string) (result Resu
 		if len(lineLimited) == len(output) {
 			return status.render(output, ""), false
 		}
-		notice := shellSpillNotice(path)
+		notice := ShellSpillNotice(path)
 		if utf8.ValidString(notice) && len(lineLimited)+len(notice)+status.overhead() <= ModelResultMaxBytes {
 			return status.render(lineLimited+notice, path), true
 		}
 	}
-	notice := shellSpillNotice(path)
+	notice := ShellSpillNotice(path)
 	available := ModelResultMaxBytes - len(notice) - status.overhead()
 	if !partial || prefix != "" {
 		available -= len(shellPreviewGap)
@@ -543,7 +544,7 @@ func formatShellResult(_ string, run BashRunResult) Result {
 	}
 	output := lastShellLines(run.Output, DefaultMaxLines)
 	if run.FullOutputPath != "" {
-		output += shellSpillNotice(run.FullOutputPath)
+		output += ShellSpillNotice(run.FullOutputPath)
 	}
 	return shellStatusFor(run).render(output, run.FullOutputPath)
 }

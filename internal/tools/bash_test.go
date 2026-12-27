@@ -68,7 +68,7 @@ func TestBashModelPreview(t *testing.T) {
 			details := res.Details.(map[string]any)
 			path, _ := details["fullOutputPath"].(string)
 			if tc.spill {
-				preview, _, ok := strings.Cut(text, shellSpillNotice(path))
+				preview, _, ok := strings.Cut(text, ShellSpillNotice(path))
 				if !ok || path == "" || filepath.Dir(path) != tmp {
 					t.Fatal("preview lacks its fixture-owned recovery path")
 				}
@@ -125,7 +125,7 @@ func TestModelShellPreviewStatus(t *testing.T) {
 	}
 	partial := BashRunResult{Output: body + "tail", TotalBytes: int64(len(body)) * 2}
 	fallback, keep := formatModelShellResult(partial, "", "synthetic-spill")
-	if text := fallback.Content[0].Text; fallback.IsError || !keep || len(text)/4+5 > 12500 || !strings.HasSuffix(text, "tail"+shellSpillNotice("synthetic-spill")) {
+	if text := fallback.Content[0].Text; fallback.IsError || !keep || len(text)/4+5 > 12500 || !strings.HasSuffix(text, "tail"+ShellSpillNotice("synthetic-spill")) {
 		t.Fatal("failed prefix read did not leave a bounded tail with a recovery notice")
 	}
 	diskErr := errors.New(strings.Repeat("e", ModelResultMaxBytes+1))

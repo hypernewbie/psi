@@ -23,11 +23,12 @@ and hidden entries without changing policy; see
 
 If automatic compaction is enabled and the provider reports a context-limit
 error before any text streams, psi attempts one overflow checkpoint. After
-psi saves the checkpoint, it shortens each retained tool result with more than
-8,192 Unicode code points of text. It keeps the first 4,096 and last 1,024 code
-points, a gap marker, and the non-text blocks. A result changes only if its
-estimated token count decreases. Manual, threshold, and adaptive compaction do
-not shorten retained tool results.
+psi saves the checkpoint, it attempts to shorten each retained tool result with
+more than 8,192 Unicode code points of text. It keeps the first 4,096 and last
+1,024 code points, a gap marker, and the non-text blocks. Psi leaves a result unchanged
+if the cut would remove or split its shell full-output notice, or if the
+estimated token count would not decrease. Manual, threshold, and adaptive
+compaction do not shorten retained tool results.
 
 Psi saves the checkpoint and each replacement separately. A failed checkpoint
 leaves the retained text unchanged. If a replacement fails or cancellation
