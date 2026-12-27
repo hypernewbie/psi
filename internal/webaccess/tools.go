@@ -58,7 +58,7 @@ func (c *Client) fetchDefinition() provider.ToolDef {
 	return provider.ToolDef{
 		Name: ToolFetch,
 		Description: "Fetch one URL or up to 20 URLs. `readable` returns Markdown and `raw` returns decoded text. " +
-			"Output is limited to 2000 lines or 50 KiB; stored content is paged with get_search_content.",
+			"Output includes at most 2000 lines and 49,983 bytes. If get_search_content is available, use the responseId to page retained content.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

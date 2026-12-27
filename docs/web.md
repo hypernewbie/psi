@@ -84,23 +84,27 @@ and simple table rows. It skips scripts, styles, navigation, footers, and
 sidebars. Relative links resolve against the final page URL; non-HTTP,
 credential-bearing, malformed, and overlong links are dropped.
 
-The model-facing result is limited to 2000 lines or 50 KiB, including metadata.
+Model-facing web results include at most 2,000 lines and 49,983 bytes,
+including metadata.
 A direct response body is capped at 5 MiB of decompressed bytes; a larger body
 is fetched only up to the cap and marked `source-truncated: true`. A Crawl4AI
 response envelope is also capped at 5 MiB, but an oversized envelope or
 oversized redacted Markdown is rejected as an invalid response instead of
 returning partial success. A result cut by the output limit ends with
 `[truncated]`; a batch or search result that drops whole numbered sections ends
-with `[truncated; N section(s) omitted]`.
+with `[truncated; N section(s) omitted]`. If a fetch result gives a `responseId`,
+`get_search_content` can retrieve an omitted page by its zero-based `urlIndex`
+without another HTTP request.
 
 Fetched content is retained in memory and `fetch_content` returns a
 `responseId`. `get_search_content` pages that text with `offset` and `limit`, or
 jumps to a match with `findText`. Retrieval metadata repeats `incomplete` and
 `source-truncated` flags. The store is bounded (default 64 entries and 64 MiB,
-LRU); an oversized entry is not retained. IDs are process-local: a restart or
-eviction loses them, and nothing is written to disk. The byte limit counts
-retained string bytes, not object overhead, total process memory, or in-flight
-batches. The session file keeps only the bounded tool-result preview that was
+LRU). If the store cannot retain an entry, the preview shows
+`content-not-retained: true` instead of a `responseId`. IDs are process-local:
+a restart or eviction loses them, and nothing is written to disk. The byte limit
+counts retained string bytes, not object overhead, total process memory, or
+in-flight batches. The session file keeps only the bounded tool-result preview that was
 shown to the model plus a small bounded card payload (title, counts, range,
 and at most 500 UTF-16 units of preview), not the retained text behind a
 `responseId`.

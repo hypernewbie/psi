@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	resultMaxBytes = tools.DefaultMaxBytes
+	resultMaxBytes = tools.ModelResultMaxBytes
 	resultMaxLines = tools.DefaultMaxLines
 
 	truncatedNotice = "\n\n[truncated]"

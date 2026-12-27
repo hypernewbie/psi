@@ -21,10 +21,23 @@ projected total, reserve, threshold, room, latest compaction summary estimate,
 and hidden entries without changing policy; see
 [Use psi in the terminal](usage.md#inspect-context-composition).
 
-If a provider reports a context-limit error and the run has not streamed any
-text yet, psi compacts once and retries. A second limit error ends the run. A
-failed automatic threshold or adaptive summary is reported, and the session
-continues without changing context.
+If automatic compaction is enabled and the provider reports a context-limit
+error before any text streams, psi attempts one overflow checkpoint. After
+psi saves the checkpoint, it attempts to shorten each retained tool result with
+more than 8,192 Unicode code points of text. It keeps the first 4,096 and last
+1,024 code points, a gap marker, and the non-text blocks. Psi leaves a result unchanged
+if the cut would remove or split its shell full-output notice, or if the
+estimated token count would not decrease. Manual, threshold, and adaptive
+compaction do not shorten retained tool results.
+
+Psi saves the checkpoint and each replacement separately. A failed checkpoint
+leaves the retained text unchanged. If a replacement fails or cancellation
+occurs, psi stops before the retry and keeps the checkpoint and replacements
+that it already saved. Otherwise psi retries once without rerunning any tool.
+A second limit error ends the run.
+
+A failed automatic threshold or adaptive summary leaves the active context
+unchanged. Psi reports the failure and continues the run when it can.
 
 **Adaptive compaction** (`/ac`) watches growth with the same projected value.
 By default it targets the lower of 50% of the context window or 230,000
@@ -141,9 +154,9 @@ for the model only; it is not written to the session. See
 
 ## After compaction
 
-Later requests use the summary, the retained tail, and every entry after the
-compaction record. The transcript still shows the original messages, so the
-visible scrollback does not change.
+Later requests use the summary and the retained tail, with any context edits
+applied. The transcript still shows the original messages, so the visible
+scrollback does not change.
 
 Compaction never rewrites the session format. Pi can read a compacted psi
 session, and psi can read a compacted Pi session, as long as both are session

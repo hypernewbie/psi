@@ -791,6 +791,65 @@ func TestBatchFetchReportsOmittedSections(t *testing.T) {
 	}
 }
 
+func TestBatchFetchBoundedPartialRecovery(t *testing.T) {
+	const last = "RECOVER_LAST_PAGE"
+	var hits atomic.Int32
+	server := batchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		switch r.URL.Path {
+		case "/bad":
+			http.Error(w, "fixture error", http.StatusInternalServerError)
+		case "/one", "/two":
+			io.WriteString(w, strings.Repeat("x", 30000))
+		case "/last":
+			io.WriteString(w, last)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	args := map[string]any{"mode": "raw", "urls": []string{server.URL + "/bad", server.URL + "/one", server.URL + "/two", server.URL + "/last"}}
+	for _, retained := range []bool{true, false} {
+		t.Run(fmt.Sprintf("retained=%t", retained), func(t *testing.T) {
+			cfg := testConfig()
+			cfg.MaxInlineChars = 30000
+			client := testClient(cfg)
+			defer client.CloseIdle()
+			if !retained {
+				client.store = newStore(1, 1)
+			}
+			before := hits.Load()
+			res := client.Dispatch(t.Context(), toolsInvocation(ToolFetch, args))
+			text := res.Content[0].Text
+			details := batchDetails(t, res)
+			if res.IsError || len(text)/4+5 > 12500 || details["omitted"] != 1 || !strings.Contains(text, "[truncated; 1 section(s) omitted]") {
+				t.Fatalf("partial result: error=%t bytes=%d details=%v", res.IsError, len(text), details)
+			}
+			if details["urls"] != 4 || details["ok"] != 3 || details["failed"] != 1 || details["incomplete"] != true || details["stored"] != retained {
+				t.Fatalf("wrong batch status: %v", details)
+			}
+			a, b, c := strings.Index(text, "1. url: "+server.URL+"/bad"), strings.Index(text, "2. url: "+server.URL+"/one"), strings.Index(text, "3. url: "+server.URL+"/two")
+			if a < 0 || b <= a || c <= b || !strings.Contains(text[a:b], "error: "+classStatus+": 500") || strings.Contains(text, last) || hits.Load() != before+4 {
+				t.Fatal("expected an ordered partial batch with four requests and the last page omitted")
+			}
+			if !retained {
+				if _, ok := details["responseId"]; ok || strings.Contains(text, "responseId:") || !strings.Contains(text, "content-not-retained: true") || strings.Contains(text, "continue:") {
+					t.Fatal("unretained result advertised recovery or omitted the retention notice")
+				}
+				return
+			}
+			id := extractResponseID(t, text)
+			if details["responseId"] != id {
+				t.Fatal("response ID differs between text and details")
+			}
+			page := getContent(t, client, map[string]any{"responseId": id, "urlIndex": 3})
+			if page.IsError || !strings.HasSuffix(page.Content[0].Text, "\ncontent:\n"+last) || hits.Load() != before+4 {
+				t.Fatal("retrieval did not recover the last cached page without refetching")
+			}
+		})
+	}
+}
+
 func TestBatchFetchMarksPreviewTruncation(t *testing.T) {
 	server := batchServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
