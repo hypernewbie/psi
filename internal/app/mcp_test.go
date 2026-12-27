@@ -49,17 +49,17 @@ func TestMCPCommandStatusIsSnapshotOnly(t *testing.T) {
 
 func TestMCPSectionsSuppressedForCustomPrompt(t *testing.T) {
 	toolsAtRequest := []mcp.Tool{{Name: "mcp__s__t"}}
-	r := &runtime{sections: []config.PromptSection{{Name: "docs", Body: "docs"}}}
-	sections := r.mcpSections(r.sections, toolsAtRequest)
-	if len(sections) != 2 || sections[1].Name != "mcp" {
+	base := []config.PromptSection{{Name: "docs", Body: "docs"}}
+	sections := mcpSections(base, toolsAtRequest, config.LanguageChinese)
+	if len(sections) != 2 || sections[1].Name != "mcp" || !strings.Contains(sections[1].Body, "不要自动再次调用") {
 		t.Fatalf("automatic prompt sections = %+v", sections)
 	}
-	r = &runtime{sections: []config.PromptSection{{Name: "preamble", Body: "custom"}}}
-	sections = r.mcpSections(r.sections, toolsAtRequest)
-	if len(sections) != 1 {
+	custom := []config.PromptSection{{Name: "preamble", Body: "custom"}}
+	sections = mcpSections(custom, toolsAtRequest, config.LanguageChinese)
+	if len(sections) != 1 || sections[0] != custom[0] {
 		t.Fatalf("custom prompt gained MCP guidance: %+v", sections)
 	}
-	sections = r.mcpSections(r.sections, nil)
+	sections = mcpSections(base, nil, config.LanguageChinese)
 	if len(sections) != 1 {
 		t.Fatalf("unavailable MCP gained guidance: %+v", sections)
 	}

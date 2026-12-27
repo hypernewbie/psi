@@ -35,6 +35,8 @@ func (r *runtime) reloadResources() error {
 	r.settings.MCPOAuthTimeouts = candidate.MCPOAuthTimeouts
 	r.cfg.System = prepared.prompt
 	r.cfg.Sections = prepared.sections
+	r.cfg.Language = effectivePromptLanguage(r.options, r.settings)
+	r.cfg.Tools = r.selectedToolDefinitions(r.cfg.Language)
 	r.syncBridge()
 	r.reloadMCP()
 	return nil

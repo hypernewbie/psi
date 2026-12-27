@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/agent"
@@ -20,27 +19,31 @@ func loadWebAccess() (*webaccess.Client, []string) {
 
 // webDiagnosticsLines keeps the startup summary bounded. Messages are already
 // value-free; this only caps count and line length.
-func webDiagnosticsLines(diagnostics []string) []string {
+func webDiagnosticsLines(language string, diagnostics []string) []string {
 	const maxLines = 5
 	const maxWidth = 200
 	var out []string
 	for i, message := range diagnostics {
 		if i == maxLines {
-			out = append(out, fmt.Sprintf("note: web access: %d more configuration problem(s)", len(diagnostics)-maxLines))
+			out = append(out, startupText(language, "web.more", len(diagnostics)-maxLines))
 			break
 		}
 		message = strings.TrimSpace(strings.ReplaceAll(message, "\n", " "))
 		if len(message) > maxWidth {
 			message = message[:maxWidth]
 		}
-		out = append(out, "note: "+message)
+		out = append(out, startupText(language, "web.note", message))
 	}
 	return out
 }
 
+func (r *runtime) selectedToolDefinitions(language string) []provider.ToolDef {
+	return append(tools.DefinitionsForLanguage(r.settings.DefaultTools, language), r.webDefinitions(language)...)
+}
+
 // webDefinitions returns web tools that are both selected by psi and enabled by
 // the plugin configuration. CLI selection always wins.
-func (r *runtime) webDefinitions() []provider.ToolDef {
+func (r *runtime) webDefinitions(language string) []provider.ToolDef {
 	if r.web == nil {
 		return nil
 	}
@@ -49,7 +52,7 @@ func (r *runtime) webDefinitions() []provider.ToolDef {
 		selected[name] = true
 	}
 	var out []provider.ToolDef
-	for _, def := range r.web.Definitions() {
+	for _, def := range r.web.DefinitionsForLanguage(language) {
 		if selected[def.Name] {
 			out = append(out, def)
 		}
@@ -63,7 +66,9 @@ func (r *runtime) webHandlers() map[string]agent.InternalToolHandler {
 		return nil
 	}
 	client := r.web
-	definitions := r.webDefinitions()
+	language := effectivePromptLanguage(r.options, r.settings)
+	definitions := r.webDefinitions(language)
+	fetchExcludedText := requestText(language, "web-search.fetch-excluded")
 	fetchEnabled := false
 	retrievalAdvertised := false
 	for _, def := range definitions {
@@ -81,7 +86,7 @@ func (r *runtime) webHandlers() map[string]agent.InternalToolHandler {
 			// also apply to page requests made indirectly through web_search.
 			if invocation.Name == webaccess.ToolSearch && invocation.Arguments["includeContent"] == true && !fetchEnabled {
 				return tools.Result{IsError: true, Content: []tools.Block{{
-					Type: "text", Text: "web_search failed: validation: includeContent requires fetch_content to be enabled",
+					Type: "text", Text: fetchExcludedText,
 				}}}
 			}
 			// The advertised retrieval tool is a display fact for this request;

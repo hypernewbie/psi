@@ -7,12 +7,6 @@ import (
 	"github.com/hypernewbie/psi/internal/secretmem"
 )
 
-const (
-	secretPasteTooLarge = "Paste exceeds 256 KiB. Draft unchanged."
-	secretPasteNewline  = "Paste must be on one line. Draft unchanged."
-	secretInputTooLarge = "Input exceeds 256 KiB. Draft unchanged."
-)
-
 type displayEditor interface {
 	DisplayBuffer() []rune
 	DisplayPos() int
@@ -140,18 +134,18 @@ func (c *Console) HandleSecret(input Input) (submitted, cancelled bool, err erro
 		content := c.secretPaste
 		if wasRejected {
 			c.resetSecretPaste()
-			return false, false, errors.New(secretPasteTooLarge)
+			return false, false, errors.New(chromeText(c.presentation.Language, "editor.paste-too-large"))
 		}
 		hasNewline := bytes.IndexByte(content, '\r') >= 0 || bytes.IndexByte(content, '\n') >= 0
 		if hasNewline {
 			c.resetSecretPaste()
-			return false, false, errors.New(secretPasteNewline)
+			return false, false, errors.New(chromeText(c.presentation.Language, "editor.paste-newline"))
 		}
 		beforeLen, beforePos := len(c.secret.buf), c.secret.pos
 		inserted := c.secret.insert(content)
 		c.resetSecretPaste()
 		if !inserted {
-			return false, false, errors.New(secretInputTooLarge)
+			return false, false, errors.New(chromeText(c.presentation.Language, "editor.input-too-large"))
 		}
 		if beforeLen != len(c.secret.buf) || beforePos != c.secret.pos {
 			c.drawIfChanged(false)
@@ -180,7 +174,7 @@ func (c *Console) HandleSecret(input Input) (submitted, cancelled bool, err erro
 	beforeLen, beforePos := len(c.secret.buf), c.secret.pos
 	c.secret.handleKey(key)
 	if c.secret.rejectedInsert {
-		return false, false, errors.New(secretInputTooLarge)
+		return false, false, errors.New(chromeText(c.presentation.Language, "editor.input-too-large"))
 	}
 	if beforeLen != len(c.secret.buf) || beforePos != c.secret.pos {
 		c.drawIfChanged(false)

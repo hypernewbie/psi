@@ -63,8 +63,8 @@ var settingsCatalog = i18n.Catalog{
 	},
 	"settings.language.label": {English: "Language", Chinese: "语言"},
 	"settings.language.description": {
-		English: "Built-in prompt language.",
-		Chinese: "内置提示词语言。",
+		English: "Language for built-in prompts and supported interface text.",
+		Chinese: "内置提示词和受支持界面文本的语言。",
 	},
 	"settings.language.cli-override": {
 		English: "--language remains active for this session.",

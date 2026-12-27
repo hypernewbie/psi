@@ -204,7 +204,7 @@ var loginCatalog = i18n.Catalog{
 	},
 	"logout.failed": {
 		English: "Failed to remove stored %s for %s: %s",
-		Chinese: "移除 %s 的已存 %s 失败：%s",
+		Chinese: "无法移除已存的 %s（提供方：%s）：%s",
 	},
 	"logout.no-oauth": {
 		English: "No stored OAuth credential for %s was found.",

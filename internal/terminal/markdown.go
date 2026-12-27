@@ -77,11 +77,15 @@ func FormatUserMessage(source string, width int, noColor bool, palette ...*pithe
 // FormatUserMessageWithDisplay renders Pi's skill invocation group when the
 // complete message is a skill block, and the ordinary user surface otherwise.
 func FormatUserMessageWithDisplay(source string, width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) []string {
+	return formatUserMessage(source, width, noColor, display, "", palette...)
+}
+
+func formatUserMessage(source string, width int, noColor bool, display DisplaySettings, language string, palette ...*pitheme.Theme) []string {
 	if strings.TrimSpace(source) == "" {
 		return nil
 	}
 	if block, ok := skills.ParseBlock(source); ok {
-		return formatSkillInvocation(block, width, noColor, display, palette...)
+		return formatSkillInvocation(block, width, noColor, display, language, palette...)
 	}
 	return formatPlainUserMessage(source, width, noColor, display, palette...)
 }
@@ -182,23 +186,23 @@ func RenderThinkingMarkdown(source string, width int, noColor bool, display Disp
 // FormatNotice renders one Pi-style semantic status notice. User/provider text
 // stays untrusted; only the fixed semantic style is serialized as SGR.
 func FormatNotice(kind NoticeKind, text string, width int, noColor bool, palette ...*pitheme.Theme) []string {
-	return formatNoticeWithDisplay(kind, text, width, noColor, DefaultDisplaySettings(), palette...)
+	return formatNoticeWithDisplay(kind, text, width, noColor, DefaultDisplaySettings(), "en", palette...)
 }
 
 // formatNoticeWithDisplay renders a notice for one display setting. Notices
 // are plain text, not Markdown: every source newline is a row boundary.
-func formatNoticeWithDisplay(kind NoticeKind, text string, width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) []string {
+func formatNoticeWithDisplay(kind NoticeKind, text string, width int, noColor bool, display DisplaySettings, language string, palette ...*pitheme.Theme) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	prefix, token := "", TokenMuted
 	switch kind {
 	case NoticeSuccess:
-		prefix, token = "Success: ", TokenSuccess
+		prefix, token = chromeText(language, "notice.success"), TokenSuccess
 	case NoticeWarning:
-		prefix, token = "Warning: ", TokenWarning
+		prefix, token = chromeText(language, "notice.warning"), TokenWarning
 	case NoticeError:
-		prefix, token = "Error: ", TokenError
+		prefix, token = chromeText(language, "notice.error"), TokenError
 	}
 	display = display.normalized()
 	noticePrefix := []StyledSpan{{Text: " ", Token: TokenMuted}}

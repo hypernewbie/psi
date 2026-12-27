@@ -107,7 +107,7 @@ func TestBuildPromptSectionsBoundaries(t *testing.T) {
 }
 
 func TestMCPPromptSectionIsDataOnly(t *testing.T) {
-	section := MCPPromptSection()
+	section := MCPPromptSection(LanguageEnglish)
 	if section.Name != "mcp" {
 		t.Fatalf("section name = %q", section.Name)
 	}

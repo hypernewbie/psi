@@ -96,10 +96,9 @@ Contributor procedures that are not `psi --docs` topics are indexed in [dev/READ
 
 Supported languages are English (`en`) and Simplified Chinese (`zh`). Do not add another language, aliases such as `zh-CN`, or automatic locale detection without explicit approval.
 
-- New documentation topics, built-in skills, prompt sections, CLI help entries, settings labels and descriptions, notices, errors, and UI text must include both English and Simplified Chinese versions in the same change.
+- Add or update English and Simplified Chinese in the same change for all Psi-owned user-facing and model-facing prose, even a one-line edit. This includes help, user documentation, prompts, built-in skills, tool descriptions and results, UI labels, and error messages. Update the affected docs, fixtures, and regression tests. Verify both languages.
 - Route user-facing UI text through a shared i18n layer with stable keys and `en`/`zh` catalogs. Do not add new hard-coded user-facing strings to individual screens, commands, or prompt builders.
 - Keep identifiers stable. Tool names, command names, paths, XML tag names, topic IDs, JSON keys, and code identifiers are not translated.
-- Do not translate user-owned content such as repository `AGENTS.md` files, `SYSTEM.md`, custom skills, or imported documentation unless the user explicitly asks.
-- Update language-specific fixtures and regression tests for both languages whenever behavior or text differs.
-- If a surface is not localized yet, document the gap and do not claim full i18n support. Current localization covers built-in prompt text, the skills wrapper, the `/settings` labels, descriptions, prose value labels, and key hint, app-authored terminal notices, command usage errors, the `error:` prefix, and login, logout, and OAuth sign-in text. Terminal chrome (including notice kind labels), replay and offline banners, embedded documentation bodies, user files, skill metadata and bodies, compaction prompts, tool schemas, theme names, config literals, CLI help text, and error details propagated from lower layers still need migration.
+- Preserve user files, custom skills, stored history, external data, and protocol values. Do not translate Psionic, QA reports, or developer-only material as part of a Psi localization change.
+- Document any remaining localization gap. Do not claim full coverage when a surface still contains untranslated Psi prose.
 - When adding a language later, update the supported-language list, the `language` setting validation, CLI help, documentation, prompt fixtures, and tests together.

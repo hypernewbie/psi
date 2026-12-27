@@ -55,7 +55,7 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 	noColor, display, theme := presentation.NoColor, presentation.Display, presentation.Theme
 	switch block.Kind {
 	case DocumentUser:
-		return FormatUserMessageWithDisplay(block.Text, width, noColor, display, theme)
+		return formatUserMessage(block.Text, width, noColor, display, presentation.Language, theme)
 	case DocumentAssistant:
 		if block.Streaming {
 			return RenderMarkdownWithDisplay(block.Text, width, noColor, display, theme)
@@ -66,11 +66,11 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 			// A live run exists only after non-whitespace reasoning arrived.
 			// Hidden mode has no fragment tail, so the ledger owns the label.
 			if display.HideThinking {
-				return FormatThinkingLabel(width, noColor, display, theme)
+				return formatThinkingLabel(width, noColor, display, presentation.Language, theme)
 			}
 			return RenderThinkingMarkdown(block.Text, width, noColor, display, theme)
 		}
-		return FormatThinkingBlock(block.Text, width, noColor, display, theme)
+		return formatThinkingBlock(block.Text, width, noColor, display, presentation.Language, theme)
 	case DocumentTool:
 		name, state := block.ToolName, block.ToolState
 		if name == "" {
@@ -80,13 +80,13 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 		if summary.Kind == "" {
 			summary.Kind = name
 		}
-		return FormatToolRowsWithDisplay(summary, name, state, width, noColor, display, theme)
+		return formatToolRows(summary, name, state, width, noColor, display, presentation.Language, theme)
 	case DocumentMetadata:
 		return FormatMetadataMessage(block.Label, block.Text, width, noColor, display, theme)
 	case DocumentBoundary:
 		return []string{"--- " + Sanitize(block.Text) + " ---", ""}
 	case DocumentNotice:
-		return formatNoticeWithDisplay(block.NoticeKind, block.Text, width, noColor, display, theme)
+		return formatNoticeWithDisplay(block.NoticeKind, block.Text, width, noColor, display, presentation.Language, theme)
 	case DocumentGap:
 		return []string{""}
 	case DocumentStatus:
@@ -100,6 +100,7 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 			return nil
 		}
 		shell := *block.Shell
+		shell.Language = presentation.Language
 		shell.Expanded = display.ExpandShell
 		return FormatShellBlock(shell, width, noColor, theme)
 	case DocumentRaw:
@@ -111,7 +112,11 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 
 // FormatThinkingLabel renders Pi's collapsed reasoning label.
 func FormatThinkingLabel(width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) []string {
-	row := StyledRow{Spans: []StyledSpan{{Text: display.transcriptIndent() + "Thinking...", Token: TokenThinkingText, Italic: true}}}
+	return formatThinkingLabel(width, noColor, display, "en", palette...)
+}
+
+func formatThinkingLabel(width int, noColor bool, display DisplaySettings, language string, palette ...*pitheme.Theme) []string {
+	row := StyledRow{Spans: []StyledSpan{{Text: display.transcriptIndent() + chromeText(language, "thinking.label"), Token: TokenThinkingText, Italic: true}}}
 	var selected *pitheme.Theme
 	if len(palette) > 0 {
 		selected = palette[0]
@@ -122,11 +127,15 @@ func FormatThinkingLabel(width int, noColor bool, display DisplaySettings, palet
 // FormatThinkingBlock renders one reasoning run. An empty run renders
 // nothing, like Pi. A hidden run collapses to the label.
 func FormatThinkingBlock(source string, width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) []string {
+	return formatThinkingBlock(source, width, noColor, display, "en", palette...)
+}
+
+func formatThinkingBlock(source string, width int, noColor bool, display DisplaySettings, language string, palette ...*pitheme.Theme) []string {
 	if strings.TrimSpace(source) == "" {
 		return nil
 	}
 	if display.HideThinking {
-		return FormatThinkingLabel(width, noColor, display, palette...)
+		return formatThinkingLabel(width, noColor, display, language, palette...)
 	}
 	stream := NewMarkdownStream(max(1, width), noColor)
 	stream.SetDisplay(display)

@@ -1,5 +1,7 @@
 # How psi works
 
+[简体中文](zh/how-psi-works.md)
+
 psi coordinates model requests, tool execution, context assembly, and session
 storage. A session records everything that happened: messages, tool calls and
 results, model changes, compactions, and state entries.
@@ -75,7 +77,13 @@ Simplified Chinese reply rule, localizes the `/settings` picker labels,
 descriptions, prose value labels, and key hint, app-authored terminal notices,
 command usage errors, the `error:` prefix, and login, logout, and OAuth sign-in
 text; theme names and config literals stay unchanged. Section names, tool
-names, XML tags, paths, and user-authored text stay unchanged. Terminal chrome
+names, argument names, XML tags, paths, and user-authored text stay unchanged.
+Psi localizes tool descriptions as listed in [Configuration](config.md);
+MCP tool declarations from servers are not translated. Active loop guidance,
+continuation prompts, and loop tool responses use the captured run language.
+RPC does not expose loop tools. Psi's MCP guidance
+uses the request language, and a custom preamble suppresses that guidance.
+Terminal chrome
 (including notice kind labels), replay and offline banners, and error details
 from lower layers remain English. A custom preamble is not translated and does
 not receive the Chinese reply rule. The interactive

@@ -163,6 +163,7 @@ func (c *Client) contentCallDisplay(args map[string]any) event.WebCall {
 		call.Title += fmt.Sprintf(" offset=%d", parsed.offset)
 	}
 	if parsed.hasFind {
+		call.HasFind = true
 		call.Title += " · find 1"
 	}
 	return call
@@ -227,13 +228,9 @@ func safeDisplayURL(redacted string, limit int) (string, bool) {
 // and the terminal width helpers. A measured duration is stored only for a
 // call that actually executed.
 func (c *Client) pageResultDisplay(page pageData, truncated bool, duration time.Duration) *event.WebResult {
-	title := clipMeta(page.Title, 300)
-	if title == "" {
-		title = "Untitled"
-	}
 	return &event.WebResult{
 		Kind:        event.WebResultPage,
-		Title:       title,
+		Title:       clipMeta(page.Title, 300),
 		Chars:       int64(utf16Units(page.Text)),
 		HasChars:    true,
 		Truncated:   truncated,
@@ -355,13 +352,9 @@ func firstLineText(text string) string {
 // the producer returned. The end is the real next offset, never a requested
 // offset plus limit. Expanded rows are the actually returned slice.
 func contentResultDisplay(title string, length, start, next int, truncated bool, expanded []string) *event.WebResult {
-	title = clipMeta(title, 300)
-	if title == "" {
-		title = "Content"
-	}
 	result := &event.WebResult{
 		Kind:      event.WebResultContent,
-		Title:     title,
+		Title:     clipMeta(title, 300),
 		Chars:     int64(length),
 		HasChars:  true,
 		Truncated: truncated,

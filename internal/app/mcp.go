@@ -225,12 +225,12 @@ func concurrentMCPTool(manager *mcp.Manager, toolsAtRequest []mcp.Tool, name str
 // mcpSections appends availability guidance without mutating shared slices.
 // A custom system prompt suppresses automatic guidance, so the MCP section is
 // omitted there even when MCP declarations remain in the request.
-func (r *runtime) mcpSections(sections []config.PromptSection, toolsAtRequest []mcp.Tool) []config.PromptSection {
+func mcpSections(sections []config.PromptSection, toolsAtRequest []mcp.Tool, language string) []config.PromptSection {
 	if len(toolsAtRequest) == 0 {
 		return sections
 	}
 	automatic := false
-	for _, section := range r.sections {
+	for _, section := range sections {
 		if section.Name == "docs" {
 			automatic = true
 			break
@@ -240,13 +240,13 @@ func (r *runtime) mcpSections(sections []config.PromptSection, toolsAtRequest []
 		return sections
 	}
 	out := append([]config.PromptSection(nil), sections...)
-	out = append(out, config.MCPPromptSection())
+	out = append(out, config.MCPPromptSection(language))
 	return out
 }
 
 func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 	if r.options.NoMCP {
-		fmt.Fprintln(out, terminal.Sanitize("mcp: disabled by --no-mcp"))
+		fmt.Fprintln(out, terminal.Sanitize(r.mcpUI("panel.disabled")))
 		return false, nil
 	}
 	parts := strings.Fields(arg)
@@ -254,7 +254,7 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 		switch parts[0] {
 		case "status":
 			if len(parts) != 1 {
-				fmt.Fprintln(out, mcpSlashUsage)
+				fmt.Fprintln(out, r.mcpUI("panel.usage"))
 				return false, nil
 			}
 			r.printMCPStatus(out)
@@ -267,11 +267,11 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 			return quit, err
 		case "enable", "disable":
 			if len(parts) != 2 {
-				fmt.Fprintln(out, mcpSlashUsage)
+				fmt.Fprintln(out, r.mcpUI("panel.usage"))
 				return false, nil
 			}
 			if mcpReservedTargetName(parts[1]) {
-				fmt.Fprintln(out, "MCP server name is reserved for an /mcp subcommand.")
+				fmt.Fprintln(out, r.mcpUI("panel.reserved-name"))
 				return false, nil
 			}
 			notice := r.setMCPProjectDisabled(parts[1], parts[0] == "disable")
@@ -279,7 +279,7 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 			return false, nil
 		case "reconnect":
 			if len(parts) != 2 {
-				fmt.Fprintln(out, mcpSlashUsage)
+				fmt.Fprintln(out, r.mcpUI("panel.usage"))
 				return false, nil
 			}
 			if parts[1] == "all" {
@@ -287,13 +287,13 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 				return false, nil
 			}
 			if mcpReservedTargetName(parts[1]) {
-				fmt.Fprintln(out, "MCP server name is reserved for an /mcp subcommand.")
+				fmt.Fprintln(out, r.mcpUI("panel.reserved-name"))
 				return false, nil
 			}
 			fmt.Fprintln(out, terminal.Sanitize(r.reconnectMCPTarget(parts[1])))
 			return false, nil
 		default:
-			fmt.Fprintln(out, mcpSlashUsage)
+			fmt.Fprintln(out, r.mcpUI("panel.usage"))
 			return false, nil
 		}
 	}
@@ -308,7 +308,7 @@ func (r *runtime) handleMCPCommand(arg string, out io.Writer) (bool, error) {
 		return false, nil
 	}
 	if r.mcpEditPending {
-		fmt.Fprintln(out, mcpPendingEditNotice)
+		fmt.Fprintln(out, r.mcpUI("panel.edit-pending"))
 		return false, nil
 	}
 	if err := r.runMCPListPanel(out); err != nil {

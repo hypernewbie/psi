@@ -22,6 +22,9 @@ import (
 const codexTokenURL = "https://auth.openai.com/oauth/token"
 const codexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
+// ErrCodexLoginRequired means no usable OAuth login is saved for Codex.
+var ErrCodexLoginRequired = errors.New("no Codex OAuth login; run /login openai-codex (no API-key fallback)")
+
 // CodexAuth reads the subscription credential created by
 // /login openai-codex. Refresh updates only that provider and uses the shared
 // lease in internal/lockfile. There is deliberately no API-key fallback; the
@@ -75,7 +78,7 @@ func (a *CodexAuth) loadTarget(target authTarget) (map[string]json.RawMessage, c
 	var entry codexCredential
 	if json.Unmarshal(all["openai-codex"], &entry) != nil || entry.Type != "oauth" || (entry.Access == "" && entry.Refresh == "") {
 		ReleaseAuthEntries(all)
-		return nil, entry, fmt.Errorf("no Codex OAuth login; run /login openai-codex (no API-key fallback)")
+		return nil, entry, ErrCodexLoginRequired
 	}
 	return all, entry, nil
 }
@@ -134,7 +137,7 @@ func (a *CodexAuth) Check() error {
 func codexCredentialCheck(entries map[string]json.RawMessage) error {
 	var entry codexCredential
 	if json.Unmarshal(entries["openai-codex"], &entry) != nil || entry.Type != "oauth" || (entry.Access == "" && entry.Refresh == "") {
-		return fmt.Errorf("no Codex OAuth login; run /login openai-codex (no API-key fallback)")
+		return ErrCodexLoginRequired
 	}
 	if entry.Expires <= time.Now().UnixMilli() {
 		if entry.Refresh == "" {

@@ -330,6 +330,7 @@ func (s DisplaySettings) transcriptIndent() string {
 }
 
 type PresentationSnapshot struct {
+	Language           string // Empty uses English.
 	Display            DisplaySettings
 	WorkingDirectory   string
 	HomeDirectory      string
@@ -524,7 +525,7 @@ func footerStatsRow(snapshot PresentationSnapshot, width, barStatsWidth int) Sty
 	usage := SanitizeStatusRow(snapshot.Usage)
 	auto := ""
 	if snapshot.AutoCompact && snapshot.ContextEstimate != "" {
-		auto = " (auto)"
+		auto = chromeText(snapshot.Language, "footer.auto")
 	}
 	if snapshot.ContextUsageLabel != "" && snapshot.ContextWindowLabel != "" {
 		label := SanitizeStatusRow(snapshot.ContextUsageLabel) + "/" + SanitizeStatusRow(snapshot.ContextWindowLabel)

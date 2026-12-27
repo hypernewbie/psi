@@ -80,6 +80,8 @@ type WebCall struct {
 	NoURL bool `json:"noUrl,omitempty"`
 	// NoQuery marks a search call that supplied no query.
 	NoQuery bool `json:"noQuery,omitempty"`
+	// HasFind marks the producer's fixed count suffix without retaining findText.
+	HasFind bool `json:"hasFind,omitempty"`
 }
 
 // WebResultKind selects the collapsed result row shape. It is display data
@@ -103,8 +105,10 @@ type WebResult struct {
 	// Kind selects the result row shape. An empty kind is treated as
 	// WebPage for records written before the kind field existed.
 	Kind WebResultKind `json:"kind,omitempty"`
-	// Title is the producer title or a fixed fallback such as "Untitled".
+	// Title is the producer title. The renderer supplies a label if empty.
 	Title string `json:"title,omitempty"`
+	// SearchOverview distinguishes a generated title from a page with that title.
+	SearchOverview bool `json:"searchOverview,omitempty"`
 	// Chars is the displayed character count. HasChars distinguishes a real
 	// zero from a result that has no defined count.
 	Chars    int64 `json:"chars,omitempty"`
@@ -143,15 +147,23 @@ type WebResult struct {
 	HasRange   bool  `json:"rangeKnown,omitempty"`
 }
 
+// WebProgressPhase identifies the operation separately from its display language.
+type WebProgressPhase string
+
+const (
+	WebProgressSearch     WebProgressPhase = "searching"
+	WebProgressFetchPage  WebProgressPhase = "fetching page"
+	WebProgressFetchPages WebProgressPhase = "fetching pages"
+	WebProgressFetchURLs  WebProgressPhase = "fetching URLs"
+)
+
 // WebProgress is a bounded, transient progress snapshot for one running web
 // tool. It carries completed attempts, never assumed successes or byte
 // estimates, and is never written to the session.
 type WebProgress struct {
 	// ToolCallID identifies the call that owns this snapshot.
 	ToolCallID string
-	// Phase names the active operation boundary, for example "searching" or
-	// "fetching pages".
-	Phase string
+	Phase      WebProgressPhase
 	// Label is a redacted query or fixed phase detail. It never carries a
 	// findText term or raw URL query.
 	Label string

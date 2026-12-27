@@ -314,6 +314,11 @@ func TestLogoutActiveProviderWithoutFallbackGoesOffline(t *testing.T) {
 	if !strings.Contains(out.String(), "Removed stored API key for DeepSeek") {
 		t.Fatalf("logout status missing: %q", out.String())
 	}
+	r.options.Language = "zh"
+	const want = "缺少 DeepSeek 凭据：请设置 DEEPSEEK_API_KEY、在 auth.json 中添加 API 密钥条目，或在 models.json 中配置 providers.deepseek.apiKey"
+	if got := r.authFailureText(); got != want || !missingAPIKey(r.authErr) {
+		t.Fatalf("missing-key notice = %q, typed absence = %v", got, missingAPIKey(r.authErr))
+	}
 }
 
 func TestLogoutKeepsEligibleAnthropicOverrideOnlineWithoutKey(t *testing.T) {

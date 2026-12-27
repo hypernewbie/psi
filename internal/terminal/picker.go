@@ -44,6 +44,7 @@ func FitHint(width int, candidates ...string) string {
 // ChoicePicker is used for startup trust and confirmation decisions. It shares
 // psi's bordered editor tail and keyboard precedence without opening an overlay.
 type ChoicePicker struct {
+	Language string
 	Title    string
 	Context  string
 	Hint     string // empty uses the startup save/cancel hint
@@ -69,7 +70,7 @@ func (p *ChoicePicker) SelectedOption() (ChoiceOption, bool) {
 // option is visible. Keep its row even when the footer hint does not fit.
 func (p *ChoicePicker) RowsWithin(width, budget int, noColor bool, palette ...*pitheme.Theme) ([]string, bool) {
 	if _, ok := p.SelectedOption(); !ok || budget < 2 || width-1 <= CellWidth("→   ") {
-		return []string{"Enlarge terminal to select · Esc cancels"}, false
+		return []string{pickerText(p.Language, "choice.too-small")}, false
 	}
 	view := *p
 	contextRows := 0
@@ -130,7 +131,7 @@ func (p *ChoicePicker) Rows(width int, noColor bool, palette ...*pitheme.Theme) 
 	}
 	hint := p.Hint
 	if hint == "" {
-		hint = "↑↓ navigate · Enter save · Esc cancel"
+		hint = pickerText(p.Language, "choice.hint")
 	}
 	appendRow([]StyledSpan{{Text: FitHint(width, hint, "↑↓ · Enter · Esc", "Enter Esc"), Token: TokenMuted}})
 	return rows

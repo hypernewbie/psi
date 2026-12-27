@@ -52,11 +52,17 @@ func TestChoicePickerIsBoundedAndHonorsNoColor(t *testing.T) {
 // The choice picker hint stays on one row at narrow widths.
 func TestChoicePickerHintFitsNarrowWidths(t *testing.T) {
 	picker := &ChoicePicker{Title: "Project trust", Options: []ChoiceOption{{Label: "Deny"}}}
-	for _, width := range []int{16, 20, 30, 40, 80} {
-		rows := picker.Rows(width, true)
-		hint := rows[len(rows)-1]
-		if CellWidth(hint) > width-1 {
-			t.Fatalf("choice hint does not fit width %d: %q", width, hint)
+	for _, language := range []string{"en", "zh"} {
+		picker.Language = language
+		for _, width := range []int{16, 20, 30, 40, 80} {
+			rows := picker.Rows(width, true)
+			hint := rows[len(rows)-1]
+			if CellWidth(hint) > width-1 {
+				t.Fatalf("%s choice hint does not fit width %d: %q", language, width, hint)
+			}
+			if language == "zh" && width == 80 && !strings.Contains(hint, "Enter 保存") {
+				t.Fatalf("missing Chinese save hint: %q", hint)
+			}
 		}
 	}
 }

@@ -11,6 +11,17 @@ Open the skill file directly or use `/skill:add-slash-command` when project
 skills are allowed. The skill is not advertised in the model prompt. This
 contributor guidance is not a `psi --docs` topic.
 
+## Localization
+
+- Write English and Simplified Chinese in the same change for all new or edited
+  Psi-owned prose that users or models see. This rule applies to one-line edits.
+- Update the affected help, docs, prompt fixtures, and regression tests. Check
+  both languages before review. Check catalog entries before English fallback.
+- Keep identifiers, command syntax, protocol values, and stored history intact.
+  Do not translate user files, custom skills, external data, Psionic, QA reports,
+  or developer-only material as part of Psi localization.
+- Record any remaining gap. Do not add contributor procedures to `psi --docs`.
+
 ## Performance and resource use
 
 1. **Keep the binary small.** Get user approval before adding any external

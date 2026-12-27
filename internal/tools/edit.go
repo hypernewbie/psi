@@ -3,7 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"os"
 	"strings"
 )
@@ -45,11 +45,11 @@ type editItem struct {
 func (t *EditTool) Prepare(inv Invocation) func(context.Context) Result {
 	path, _ := argString(inv.Arguments, "path")
 	if path == "" {
-		return func(ctx context.Context) Result { return errResult("edit: path is required") }
+		return func(ctx context.Context) Result { return errResult(resultText(inv.Language, "edit.path-required")) }
 	}
-	edits, err := normalizeEdits(inv.Arguments)
+	edits, err := normalizeEdits(inv.Arguments, inv.Language)
 	if err != nil {
-		return func(ctx context.Context) Result { return errResult(fmt.Sprintf("edit: %v", err)) }
+		return func(ctx context.Context) Result { return errResult(err.Error()) }
 	}
 	slot, err := t.Mutations.register(t.Cwd, path)
 	if err != nil {
@@ -58,11 +58,11 @@ func (t *EditTool) Prepare(inv Invocation) func(context.Context) Result {
 	return func(ctx context.Context) Result {
 		if err := ctx.Err(); err != nil {
 			return slot.run(func() Result {
-				return errResult(fmt.Sprintf("edit: cancelled before start: %v", err))
+				return errResult(resultText(inv.Language, "mutation.before-start", Edit, cancellationText(inv.Language, err)))
 			})
 		}
 		return slot.run(func() Result {
-			return t.editChecked(ctx, path, edits)
+			return t.editChecked(ctx, path, edits, inv.Language)
 		})
 	}
 }
@@ -76,23 +76,23 @@ func (t *EditTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 	return t.Prepare(inv)(ctx)
 }
 
-func (t *EditTool) editChecked(ctx context.Context, path string, edits []editItem) Result {
+func (t *EditTool) editChecked(ctx context.Context, path string, edits []editItem, language string) Result {
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("edit: cancelled while waiting, before read: %v", err))
+		return errResult(resultText(language, "edit.wait-cancelled", cancellationText(language, err)))
 	}
 	abs := resolvePath(t.Cwd, path)
 	data, err := t.doRead(abs)
 	if err != nil {
-		return errResult(fmt.Sprintf("edit: %v", err))
+		return errResult(resultText(language, "file.io", Edit, err))
 	}
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("edit: cancelled after read, before write (no file change by this call): %v", err))
+		return errResult(resultText(language, "edit.after-read-cancelled", cancellationText(language, err)))
 	}
 	if t.AfterRead != nil {
 		t.AfterRead()
 	}
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("edit: cancelled before write (no file change by this call): %v", err))
+		return errResult(resultText(language, "mutation.before-write", Edit, cancellationText(language, err)))
 	}
 	orig := string(data)
 	bom := strings.HasPrefix(orig, "\xef\xbb\xbf")
@@ -102,16 +102,16 @@ func (t *EditTool) editChecked(ctx context.Context, path string, edits []editIte
 	matches := make([]matchPos, 0, len(edits))
 	for i, e := range edits {
 		if e.Old == "" {
-			return errResult("edit: edits[].oldText must be non-empty")
+			return errResult(resultText(language, "edit.empty-old"))
 		}
 		nOld := normalizeLF(e.Old)
 		idx := strings.Index(norm, nOld)
 		if idx < 0 {
-			return errResult(fmt.Sprintf("edit: oldText not found (edit %d)", i))
+			return errResult(resultText(language, "edit.no-match", i))
 		}
 		if strings.Contains(norm[idx+1:], nOld) {
 			// Overlapping occurrences count as ambiguous matches too (aaa/aa).
-			return errResult(fmt.Sprintf("edit: oldText matches multiple locations (edit %d); make it unique", i))
+			return errResult(resultText(language, "edit.multiple-matches", i))
 		}
 		matches = append(matches, matchPos{start: idx, end: idx + len(nOld), edit: e})
 	}
@@ -120,7 +120,7 @@ func (t *EditTool) editChecked(ctx context.Context, path string, edits []editIte
 		for j := i + 1; j < len(matches); j++ {
 			a, b := matches[i], matches[j]
 			if a.start < b.end && b.start < a.end {
-				return errResult("edit: overlapping edits; merge them into one edit")
+				return errResult(resultText(language, "edit.overlap"))
 			}
 			// Nested is a subset of overlap (same check covers it).
 		}
@@ -153,15 +153,15 @@ func (t *EditTool) editChecked(ctx context.Context, path string, edits []editIte
 		out = "\xef\xbb\xbf" + out
 	}
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("edit: cancelled after transform, before write (no file change by this call): %v", err))
+		return errResult(resultText(language, "edit.after-transform-cancelled", cancellationText(language, err)))
 	}
 	if err := t.doWrite(abs, []byte(out)); err != nil {
-		return errResult(fmt.Sprintf("edit: failed to write: %v", err))
+		return errResult(resultText(language, "edit.write-failed", err))
 	}
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("edit: cancelled after write completed (file was modified): %v", err))
+		return errResult(resultText(language, "mutation.after-write", Edit, cancellationText(language, err)))
 	}
-	return textResult(fmt.Sprintf("Successfully edited %s (%d edit(s))", path, len(edits)))
+	return textResult(resultText(language, "edit.success", path, len(edits)))
 }
 
 type matchPos struct {
@@ -169,7 +169,7 @@ type matchPos struct {
 	edit       editItem
 }
 
-func normalizeEdits(args map[string]any) ([]editItem, error) {
+func normalizeEdits(args map[string]any, language string) ([]editItem, error) {
 	var raw any
 	if v, ok := args["edits"]; ok {
 		raw = v
@@ -198,7 +198,7 @@ func normalizeEdits(args map[string]any) ([]editItem, error) {
 	case nil:
 		// A legacy top-level replacement can form the entire list.
 	default:
-		return nil, fmt.Errorf("edits must contain an array of replacements")
+		return nil, errors.New(resultText(language, "edit.array"))
 	}
 	// Pi appends a legacy top-level replacement to a current edits[] list.
 	if oldT, ok := args["oldText"].(string); ok {
@@ -207,18 +207,18 @@ func normalizeEdits(args map[string]any) ([]editItem, error) {
 		}
 	}
 	if len(list) == 0 {
-		return nil, fmt.Errorf("edits must contain at least one replacement")
+		return nil, errors.New(resultText(language, "edit.array-empty"))
 	}
 	var out []editItem
 	for i, e := range list {
 		m, ok := e.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("edit %d must be an object", i)
+			return nil, errors.New(resultText(language, "edit.object", i))
 		}
 		o, _ := m["oldText"].(string)
 		n, hasNew := m["newText"].(string)
 		if o == "" || !hasNew {
-			return nil, fmt.Errorf("edit %d requires oldText and newText strings", i)
+			return nil, errors.New(resultText(language, "edit.text-pair", i))
 		}
 		out = append(out, editItem{Old: o, New: n})
 	}

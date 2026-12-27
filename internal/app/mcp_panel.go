@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -33,7 +32,7 @@ func (r *runtime) mcpListContext(snapshot *mcp.Snapshot, notice string, projectP
 		for _, note := range notes[:maxMCPListNotes-1] {
 			lines = append(lines, terminal.SanitizeStatusRow(note))
 		}
-		lines = append(lines, "more diagnostics: use /mcp status")
+		lines = append(lines, r.mcpUI("panel.more-diagnostics"))
 	} else {
 		for _, note := range notes {
 			lines = append(lines, terminal.SanitizeStatusRow(note))
@@ -50,12 +49,13 @@ func (r *runtime) mcpListPicker(snapshot *mcp.Snapshot, selectedName, selectedAc
 	choices := make([]mcpPanelChoice, 0, serverCount+2)
 	options := make([]terminal.ChoiceOption, 0, serverCount+2)
 	selected := -1
+	language := r.mcpLanguage()
 	if snapshot != nil {
 		for _, status := range snapshot.Servers {
 			choices = append(choices, mcpPanelChoice{name: status.Name, status: status})
 			options = append(options, terminal.ChoiceOption{
-				Label:       mcpServerRowLabel(status),
-				Description: mcpServerRowDescription(status),
+				Label:       mcpServerRowLabel(language, status),
+				Description: mcpServerRowDescription(language, status),
 			})
 			if selectedName != "" && status.Name == selectedName {
 				selected = len(choices) - 1
@@ -67,8 +67,8 @@ func (r *runtime) mcpListPicker(snapshot *mcp.Snapshot, selectedName, selectedAc
 		label       string
 		description string
 	}{
-		{action: "reload", label: "Reload configuration", description: "rereads both scopes; can rerun !command"},
-		{action: "back", label: "Back"},
+		{action: "reload", label: r.mcpUI("panel.reload"), description: r.mcpUI("panel.reload-detail")},
+		{action: "back", label: r.mcpUI("panel.back")},
 	}
 	for _, action := range actionLabels {
 		choices = append(choices, mcpPanelChoice{action: action.action})
@@ -82,7 +82,8 @@ func (r *runtime) mcpListPicker(snapshot *mcp.Snapshot, selectedName, selectedAc
 	}
 	selected = min(max(selected, 0), len(choices)-1)
 	picker := &terminal.ChoicePicker{
-		Title:    mcpPanelTitle,
+		Language: language,
+		Title:    r.mcpUI("panel.title"),
 		Context:  r.mcpListContext(snapshot, notice, projectPresent),
 		Options:  options,
 		Selected: selected,
@@ -100,46 +101,47 @@ func (r *runtime) mcpActionPicker(detail mcp.ServerDetail) (*terminal.ChoicePick
 	if status.ConfigEnabled {
 		if status.ProjectDisabled {
 			actions = append(actions, "enable")
-			options = append(options, terminal.ChoiceOption{Label: "Enable for this project"})
+			options = append(options, terminal.ChoiceOption{Label: r.mcpUI("panel.enable")})
 		} else {
 			actions = append(actions, "disable")
-			options = append(options, terminal.ChoiceOption{Label: "Disable for this project"})
+			options = append(options, terminal.ChoiceOption{Label: r.mcpUI("panel.disable")})
 		}
 	}
 	if detail.CanRetry {
 		actions = append(actions, "retry")
-		options = append(options, terminal.ChoiceOption{Label: "Retry connection", Description: "can rerun !command"})
+		options = append(options, terminal.ChoiceOption{Label: r.mcpUI("panel.retry"), Description: r.mcpUI("panel.retry-detail")})
 	}
 	if len(detail.Tools) > 0 {
 		actions = append(actions, "tools")
-		options = append(options, terminal.ChoiceOption{Label: "Tools"})
+		options = append(options, terminal.ChoiceOption{Label: r.mcpUI("panel.tools")})
 	}
 	if mcpRemovalScopeValid(status.Source) {
 		actions = append(actions, "remove")
-		options = append(options, terminal.ChoiceOption{Label: "Remove", Description: "from " + status.Source + " mcp.json"})
+		options = append(options, terminal.ChoiceOption{Label: r.mcpUI("panel.remove"), Description: r.mcpUI("panel.remove-source", status.Source)})
 	}
 	actions = append(actions, "back")
-	options = append(options, terminal.ChoiceOption{Label: "Back"})
+	options = append(options, terminal.ChoiceOption{Label: r.mcpUI("panel.back")})
 
 	picker := &terminal.ChoicePicker{
-		Title:    "MCP server " + terminal.SanitizeStatusRow(status.Name),
-		Context:  strings.Join(mcpServerDetailLines(detail), "\n"),
+		Language: r.mcpLanguage(),
+		Title:    r.mcpUI("panel.server-title", terminal.SanitizeStatusRow(status.Name)),
+		Context:  strings.Join(mcpServerDetailLines(r.mcpLanguage(), detail), "\n"),
 		Options:  options,
 		Selected: 0,
 	}
 	return picker, actions
 }
 
-func mcpToolDisplayName(raw string) string {
+func mcpToolDisplayName(language, raw string) string {
 	if len(raw) == 0 || len(raw) > 128 {
-		return "[invalid tool name]"
+		return mcpText(language, "panel.invalid-tool-name")
 	}
 	for i := 0; i < len(raw); i++ {
 		b := raw[i]
 		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' {
 			continue
 		}
-		return "[invalid tool name]"
+		return mcpText(language, "panel.invalid-tool-name")
 	}
 	return terminal.SanitizeStatusRow(raw)
 }
@@ -148,18 +150,19 @@ func (r *runtime) runMCPToolsPicker(name string, detail mcp.ServerDetail) error 
 	options := make([]terminal.ChoiceOption, 0, len(detail.Tools)+1)
 	for _, tool := range detail.Tools {
 		options = append(options, terminal.ChoiceOption{
-			Label:       mcpToolDisplayName(tool.Name),
+			Label:       mcpToolDisplayName(r.mcpLanguage(), tool.Name),
 			Description: terminal.SanitizeStatusRow(string(tool.Exposure)),
 		})
 	}
-	options = append(options, terminal.ChoiceOption{Label: "Back"})
-	context := fmt.Sprintf("showing %d tools", len(detail.Tools))
+	options = append(options, terminal.ChoiceOption{Label: r.mcpUI("panel.back")})
+	context := r.mcpUI("panel.tools-count", len(detail.Tools))
 	if detail.Remaining > 0 {
-		context = fmt.Sprintf("showing %d of %d tools; %d more not shown",
+		context = r.mcpUI("panel.tools-truncated",
 			len(detail.Tools), len(detail.Tools)+detail.Remaining, detail.Remaining)
 	}
 	picker := &terminal.ChoicePicker{
-		Title:    "Tools for " + terminal.SanitizeStatusRow(name),
+		Language: r.mcpLanguage(),
+		Title:    r.mcpUI("panel.tools-title", terminal.SanitizeStatusRow(name)),
 		Context:  terminal.SanitizeStatusRow(context),
 		Options:  options,
 		Selected: 0,
@@ -274,16 +277,16 @@ listLoop:
 		if chosen.action == "reload" {
 			selectedName, selectedAction = "", "reload"
 			if r.mcpEditPending {
-				notice = mcpPendingEditNotice
+				notice = r.mcpUI("panel.edit-pending")
 				continue listLoop
 			}
 			if r.store == nil {
-				notice = "mcp: not started"
+				notice = r.mcpUI("status.not-started")
 				continue listLoop
 			}
 			currentManager.Reload(r.mcpInput())
 			projectPresent = r.mcpProjectConfigPresent()
-			notice = mcpReloadScheduledNotice
+			notice = r.mcpUI("status.reload-scheduled")
 			continue listLoop
 		}
 		currentSnapshot := currentManager.Snapshot()
@@ -294,7 +297,7 @@ listLoop:
 		selectedName = chosen.name
 		selectedAction = ""
 		if r.mcpEditPending {
-			notice = mcpPendingEditNotice
+			notice = r.mcpUI("panel.edit-pending")
 			continue listLoop
 		}
 
@@ -315,7 +318,7 @@ listLoop:
 				break actionLoop
 			}
 			if r.mcpEditPending {
-				notice = mcpPendingEditNotice
+				notice = r.mcpUI("panel.edit-pending")
 				break actionLoop
 			}
 			detail, ok := currentManager.ServerDetail(chosen.name)
@@ -352,18 +355,18 @@ listLoop:
 				break actionLoop
 			case "retry":
 				if r.mcpEditPending {
-					notice = mcpPendingEditNotice
+					notice = r.mcpUI("panel.edit-pending")
 					break actionLoop
 				}
 				if r.store == nil {
-					notice = "mcp: not started"
+					notice = r.mcpUI("status.not-started")
 					break actionLoop
 				}
 				if !freshManager.RetryFailed(chosen.name, detail.Epoch, r.mcpInput()) {
 					notice = ""
 					break actionLoop
 				}
-				notice = terminal.SanitizeStatusRow(chosen.name) + ": " + mcpRetryScheduledNotice
+				notice = terminal.SanitizeStatusRow(chosen.name) + ": " + r.mcpUI("status.retry-scheduled")
 				break actionLoop
 			case "tools":
 				detail, ok := freshManager.ServerDetail(chosen.name)
@@ -379,7 +382,7 @@ listLoop:
 			case "remove":
 				freshStatus, ok := mcpPanelStatusMatches(freshSnapshot, chosen)
 				if !ok || !mcpRemovalScopeValid(freshStatus.Source) {
-					notice = mcpRemovalStaleNotice
+					notice = r.mcpUI("panel.remove-stale")
 					break actionLoop
 				}
 				confirmed, confirmNotice, err := r.confirmMCPRemoval(freshStatus.Source, chosen.name)
@@ -395,22 +398,22 @@ listLoop:
 					break actionLoop
 				}
 				if r.mcpEditPending {
-					notice = mcpPendingEditNotice
+					notice = r.mcpUI("panel.edit-pending")
 					break actionLoop
 				}
 				latestManager := r.mcpManager()
 				if latestManager == nil || latestManager != freshManager || r.store == nil {
-					notice = mcpRemovalStaleNotice
+					notice = r.mcpUI("panel.remove-stale")
 					break actionLoop
 				}
 				latestSnapshot := latestManager.Snapshot()
 				latestStatus, ok := mcpPanelStatusMatches(latestSnapshot, chosen)
 				if !ok || latestStatus.Source != freshStatus.Source || !mcpRemovalScopeValid(latestStatus.Source) {
-					notice = mcpRemovalStaleNotice
+					notice = r.mcpUI("panel.remove-stale")
 					break actionLoop
 				}
 				if err := r.startMCPManagementEdit(latestStatus.Source, chosen.name, mcp.Server{}, true); err != nil {
-					notice = mcpRemovalStartError
+					notice = r.mcpUI("panel.remove-failed")
 					break actionLoop
 				}
 				notice = ""

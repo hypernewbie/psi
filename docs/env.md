@@ -1,5 +1,7 @@
 # Environment variables
 
+[简体中文](zh/env.md)
+
 This page covers provider credentials, directories, shell selection, and display.
 For the private Phi bridge variables, see [Bridge](bridge.md).
 

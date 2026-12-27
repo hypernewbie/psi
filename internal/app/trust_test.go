@@ -111,7 +111,7 @@ func TestProjectTrustParentFolderDecision(t *testing.T) {
 	agentDir := filepath.Join(t.TempDir(), "agent")
 	store := newProjectTrustStore(agentDir)
 	work := t.TempDir()
-	options := projectTrustOptions(work)
+	options := projectTrustOptions(work, "en")
 	if len(options) != 5 {
 		t.Fatalf("trust options = %+v", options)
 	}

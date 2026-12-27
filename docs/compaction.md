@@ -1,9 +1,15 @@
 # Compaction
 
+[简体中文](zh/compaction.md)
+
 Compaction replaces older conversation entries with a summary so a long session
 can continue inside the model's context window. Original entries stay in the
 session file. A compaction record tells later requests to use the summary plus
 the retained tail.
+
+The summary instructions use the effective request language (`en` or `zh`).
+Required headings and tags stay the same, and the transcript, previous summary,
+and any text supplied with `/compact` are passed through without translation.
 
 ## When it runs
 

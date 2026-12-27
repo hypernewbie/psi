@@ -48,6 +48,10 @@ type LiveSettings struct {
 // an empty submission has no unfinished turn. It is not a provider failure.
 var ErrNotBumpable = errors.New("nothing to retry")
 
+// ErrOutputLimit reports that the partial response was saved without executing
+// any of its unfinished tool calls.
+var ErrOutputLimit = errors.New("model reached its output limit; response saved, tool calls were not executed")
+
 type Config struct {
 	Model            provider.ModelMeta
 	Thinking         string
@@ -55,6 +59,7 @@ type Config struct {
 	MaxTokens        int
 	System           string
 	Sections         []config.PromptSection
+	Language         string // Captured with the prompt and tools for this run.
 	AutoCompact      bool
 	ReserveTokens    int
 	KeepRecentTokens int
@@ -972,7 +977,7 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		// A length-limited response can contain unfinished tool requests. Never
 		// execute them as if the provider completed a tool-use turn.
 		if resp.StopReason == "length" {
-			return fmt.Errorf("model reached its output limit; response saved, tool calls were not executed")
+			return ErrOutputLimit
 		}
 		if len(resp.ToolCalls) == 0 {
 			// A provider can complete its reply after cancellation. Keep that

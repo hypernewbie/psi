@@ -13,6 +13,10 @@ import (
 // tools own a multi-row card; every other tool keeps the existing one-row
 // layout unchanged.
 func FormatToolRowsWithDisplay(summary event.ToolSummary, name, state string, width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) []string {
+	return formatToolRows(summary, name, state, width, noColor, display, "", palette...)
+}
+
+func formatToolRows(summary event.ToolSummary, name, state string, width int, noColor bool, display DisplaySettings, language string, palette ...*pitheme.Theme) []string {
 	kind := summary.Kind
 	if kind == "" {
 		kind = name
@@ -28,23 +32,23 @@ func FormatToolRowsWithDisplay(summary event.ToolSummary, name, state string, wi
 		if titleName == "" {
 			titleName = kind
 		}
-		return formatWebCardRows(call, result, titleName, state, nil, width, noColor, display, palette...)
+		return formatWebCardRows(call, result, titleName, state, nil, width, noColor, display, language, palette...)
 	}
-	return []string{FormatToolRowWithDisplay(summary, name, state, width, noColor, display, palette...)}
+	return []string{formatToolRow(summary, name, state, width, noColor, display, language, palette...)}
 }
 
 // FormatWebCardRows renders a live web card from structured data. The caller
 // keeps the source data, so a resize reflows the card instead of a string that
 // was truncated at an older width. progress is transient and never persisted.
 func FormatWebCardRows(name, state string, web event.WebDisplay, progress *event.WebProgress, width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) []string {
-	return formatWebCardRows(web.Call, web.Result, name, state, progress, width, noColor, display, palette...)
+	return formatWebCardRows(web.Call, web.Result, name, state, progress, width, noColor, display, "", palette...)
 }
 
 // formatWebCardRows lays out Pi's call-above-result card. The card owns its
 // leading spacer and one-cell box padding; the shared gutter stays outside the
 // surface like the one-row tool layout. Every field is folded to a single row
 // before styling, so untrusted data cannot add a row or a control sequence.
-func formatWebCardRows(call event.WebCall, result *event.WebResult, name, state string, progress *event.WebProgress, width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) []string {
+func formatWebCardRows(call event.WebCall, result *event.WebResult, name, state string, progress *event.WebProgress, width int, noColor bool, display DisplaySettings, language string, palette ...*pitheme.Theme) []string {
 	display = display.normalized()
 	width = max(1, width)
 	gutter := TruncateToWidth(display.transcriptIndent(), max(0, width-1))
@@ -122,35 +126,35 @@ func formatWebCardRows(call event.WebCall, result *event.WebResult, name, state 
 		return count
 	}
 
-	add(webCallTitle(call, name), TokenToolTitle, true)
+	add(webCallTitle(language, call, name), TokenToolTitle, true)
 	for _, entry := range call.Entries {
 		add("  "+entry, TokenToolTitle, false)
 	}
 	if call.Overflow > 0 {
-		add(fmt.Sprintf("  ... and %d more", call.Overflow), TokenMuted, false)
+		add(chromeText(language, "web.more-entries", call.Overflow), TokenMuted, false)
 	}
 	if call.Mode != "" {
-		add("  mode: "+call.Mode, TokenMuted, false)
+		add(chromeText(language, "web.mode", call.Mode), TokenMuted, false)
 	}
 	if state == "running" && progress != nil {
-		add(webProgressLine(*progress), TokenMuted, false)
+		add(webProgressLine(language, *progress), TokenMuted, false)
 	}
 	switch state {
 	case "failed":
 		// A failed request never shows success data. The diagnostic stays a
 		// fixed label; producers may extend it with safe structured facts.
-		add("Error: request failed", TokenError, false)
+		add(chromeText(language, "web.failed"), TokenError, false)
 	case "cancelled", "canceled":
-		add("Cancelled", TokenWarning, false)
+		add(chromeText(language, "web.cancelled"), TokenWarning, false)
 	case "not started":
-		add("Not started", TokenWarning, false)
+		add(chromeText(language, "web.not-started"), TokenWarning, false)
 	case "interrupted":
-		add("Outcome unknown", TokenWarning, false)
+		add(chromeText(language, "web.unknown-outcome"), TokenWarning, false)
 	}
 	if result != nil && state == "done" {
-		title := webResultTitle(*result)
+		title := webResultTitle(language, *result)
 		if result.HasDuration {
-			title += " · " + webDuration(result.DurationMs) + " total"
+			title = chromeText(language, "web.total-time", title, webDuration(result.DurationMs))
 		}
 		add(title, TokenToolTitle, false)
 		if result.PagePreview != "" {
@@ -182,7 +186,7 @@ func formatWebCardRows(call event.WebCall, result *event.WebResult, name, state 
 				total := countPreview(full, webExpandedPreviewUnits)
 				shown := countPreview(result.Preview, collapsedUnits)
 				if total > shown {
-					add(fmt.Sprintf("... (%d more lines, %d total, ctrl+o to expand)", total-shown, total), TokenMuted, false)
+					add(chromeText(language, "web.more-lines", total-shown, total), TokenMuted, false)
 				}
 			}
 		}
@@ -201,7 +205,7 @@ func webExpandedPreview(result event.WebResult) []string {
 // webProgressLine renders Pi's ten-cell bar from completed attempts, never
 // from elapsed time or byte estimates. The ratio is clamped, and a zero total
 // leaves the bar empty.
-func webProgressLine(progress event.WebProgress) string {
+func webProgressLine(language string, progress event.WebProgress) string {
 	filled := 0
 	if progress.Total > 0 {
 		ratio := float64(progress.Completed) / float64(progress.Total)
@@ -210,8 +214,19 @@ func webProgressLine(progress event.WebProgress) string {
 	}
 	filled = max(0, min(10, filled))
 	parts := []string{"[" + strings.Repeat("█", filled) + strings.Repeat("░", 10-filled) + "]"}
-	if progress.Phase != "" {
-		parts = append(parts, progress.Phase)
+	phase := string(progress.Phase)
+	switch progress.Phase {
+	case event.WebProgressSearch:
+		phase = chromeText(language, "web.progress-search")
+	case event.WebProgressFetchPage:
+		phase = chromeText(language, "web.progress-fetch-page")
+	case event.WebProgressFetchPages:
+		phase = chromeText(language, "web.progress-fetch-pages")
+	case event.WebProgressFetchURLs:
+		phase = chromeText(language, "web.progress-fetch-urls")
+	}
+	if phase != "" {
+		parts = append(parts, phase)
 	}
 	if progress.Label != "" {
 		parts = append(parts, progress.Label)
@@ -268,77 +283,114 @@ func utf16UnitsIn(s string) int {
 	return units
 }
 
-func webCallTitle(call event.WebCall, name string) string {
-	title := event.WebTitle(name)
+func webCallTitle(language string, call event.WebCall, name string) string {
+	identifier := event.WebTitle(name)
+	title := identifier
+	switch name {
+	case event.ToolNameFetch:
+		title = chromeText(language, "web.call-fetch")
+	case event.ToolNameSearch:
+		title = chromeText(language, "web.call-search")
+	case event.ToolNameContent:
+		title = chromeText(language, "web.call-content")
+	}
 	if title == "" {
-		title = "tool"
+		title = chromeText(language, "tool.name")
 	}
 	switch {
 	case call.Invalid:
-		return title + " (invalid parameters)"
+		return chromeText(language, "web.invalid", title)
 	case call.NoURL:
-		return title + " (no URL)"
+		return chromeText(language, "web.no-url", title)
 	case call.NoQuery:
-		return title + " (no query)"
-	case call.Title != "":
-		return call.Title
+		return chromeText(language, "web.no-query", title)
 	}
-	return title
+	if language != "zh" {
+		if call.Title != "" {
+			return call.Title
+		}
+		return title
+	}
+	// The continuation entries and overflow form the producer's batch count.
+	// Do not extract a number from a stored title or translate its payload.
+	count := len(call.Entries) + call.Overflow
+	if count > 1 {
+		switch name {
+		case event.ToolNameFetch:
+			return chromeText(language, "web.call-batch-fetch", count)
+		case event.ToolNameSearch:
+			return chromeText(language, "web.call-batch-search", count)
+		}
+	}
+	if call.Title == "" || call.Title == identifier {
+		return title
+	}
+	if payload, ok := strings.CutPrefix(call.Title, identifier+" "); ok && identifier != "" && title != identifier {
+		// Replace only the producer's alias and marked suffix. The middle
+		// is bounded/redacted data, which can itself contain English.
+		if call.HasFind {
+			if target, ok := strings.CutSuffix(payload, " · find 1"); ok {
+				return chromeText(language, "web.call-find", title+" "+target)
+			}
+		}
+		return title + " " + payload
+	}
+	return call.Title
 }
 
 // webResultTitle composes the collapsed status row for each supported result
 // shape. Every value is a settled producer fact; the renderer never derives
 // counts or ranges from result prose.
-func webResultTitle(result event.WebResult) string {
+func webResultTitle(language string, result event.WebResult) string {
 	switch result.Kind {
 	case event.WebResultBatch:
-		label := fmt.Sprintf("%d/%d URLs", result.OK, result.Total)
 		if result.Stored {
-			return label + " (content stored)"
+			return chromeText(language, "web.batch-stored", result.OK, result.Total)
 		}
-		return label + " (content fetched)"
+		return chromeText(language, "web.batch-fetched", result.OK, result.Total)
 	case event.WebResultSearch:
 		var parts []string
 		if result.Total > 1 {
-			parts = append(parts, fmt.Sprintf("%d/%d queries", result.OK, result.Total))
+			parts = append(parts, chromeText(language, "web.queries", result.OK, result.Total))
 		}
 		if result.HasSources {
-			parts = append(parts, fmt.Sprintf("%d sources", result.Sources))
+			parts = append(parts, chromeText(language, "web.sources", result.Sources))
 		}
 		line := strings.Join(parts, ", ")
 		if line == "" {
-			line = "search"
+			line = chromeText(language, "web.search")
 		}
 		if result.Stored {
-			line += " (content ready)"
+			line = chromeText(language, "web.search-ready", line)
 		}
 		return line
 	case event.WebResultContent:
 		title := strings.TrimSpace(result.Title)
-		if title == "" {
-			title = "Content"
+		if result.SearchOverview {
+			title = chromeText(language, "web.search-overview")
+		} else if title == "" {
+			title = chromeText(language, "web.content")
 		}
-		if result.HasChars {
-			title = fmt.Sprintf("%s (%d chars", title, result.Chars)
-			if result.HasRange {
-				title += fmt.Sprintf(", showing %d-%d", result.RangeStart, result.RangeEnd)
-			}
-			return title + ")"
+		switch {
+		case result.HasChars && result.HasRange:
+			return chromeText(language, "web.chars-range", title, result.Chars, result.RangeStart, result.RangeEnd)
+		case result.HasChars:
+			return chromeText(language, "web.chars", title, result.Chars)
+		case result.HasRange:
+			return chromeText(language, "web.range", title, result.RangeStart, result.RangeEnd)
+		default:
+			return title
 		}
-		if result.HasRange {
-			return fmt.Sprintf("%s (showing %d-%d)", title, result.RangeStart, result.RangeEnd)
-		}
-		return title
 	}
 	title := strings.TrimSpace(result.Title)
 	if title == "" {
-		title = "Untitled"
+		title = chromeText(language, "web.untitled")
 	}
 	if result.HasChars {
-		title = fmt.Sprintf("%s (%d chars)", title, result.Chars)
+		title = chromeText(language, "web.chars", title, result.Chars)
 	}
 	if result.Truncated {
-		title += " [truncated]"
+		title = chromeText(language, "web.truncated", title)
 	}
 	return title
 }

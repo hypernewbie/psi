@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/event"
-	pitheme "github.com/hypernewbie/psi/internal/theme"
 )
 
 type ToolState string
@@ -66,7 +65,7 @@ func NewStatusWriter(w io.Writer) *StatusWriter {
 	return &StatusWriter{w: w, last: map[string]ToolState{}}
 }
 
-func (s *StatusWriter) UpdateSummary(name, callID string, summary event.ToolSummary, state string, display DisplaySettings, palette *pitheme.Theme, noColor bool) {
+func (s *StatusWriter) UpdateSummary(name, callID string, summary event.ToolSummary, state string, presentation PresentationSnapshot) {
 	st := toolOutcomeState(state)
 	key := name + "\x00" + callID
 	if s.last[key] == st {
@@ -88,8 +87,7 @@ func (s *StatusWriter) UpdateSummary(name, callID string, summary event.ToolSumm
 	if sized, ok := s.w.(interface{ StatusWidth() int }); ok {
 		width = sized.StatusWidth()
 	}
-	line := FormatToolRowsWithDisplay(summary, name, state, width, noColor, display, palette)
-	for _, row := range line {
+	for _, row := range FormatDocumentBlock(block, width, presentation) {
 		if row != "" {
 			fmt.Fprintln(s.w, row)
 		}

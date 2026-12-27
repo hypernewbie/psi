@@ -180,13 +180,14 @@ func overflowEditFixture(t *testing.T, bodies ...string) (store *session.Store, 
 func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 	const shortPath = "/synthetic/capture"
 	for _, tc := range []struct {
-		name, path string
-		advertised bool
-		wantEdit   bool
+		name, path, language string
+		advertised           bool
+		wantEdit             bool
 	}{
-		{"notice crosses tail boundary", strings.Repeat("/component", 110) + shortPath, true, false},
-		{"notice fits in tail", shortPath, true, true},
-		{"metadata without notice", shortPath, false, true},
+		{"notice crosses tail boundary", strings.Repeat("/component", 110) + shortPath, "en", true, false},
+		{"Chinese notice crosses tail boundary", strings.Repeat("/component", 110) + shortPath, "zh", true, false},
+		{"notice fits in tail", shortPath, "en", true, true},
+		{"metadata without notice", shortPath, "en", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, _, _, _, _ := testSetup(t)
@@ -199,7 +200,7 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 			if _, err := store.AppendMessage(toSessionAssistant(batchResponse(call), Config{Model: modelMeta()})); err != nil {
 				t.Fatal(err)
 			}
-			notice := "\n\n[Output truncated. Full output: " + tc.path + "]"
+			notice := tools.ShellSpillNotice(tc.path, tc.language)
 			body := strings.Repeat("x", 9000)
 			if tc.advertised {
 				body += notice

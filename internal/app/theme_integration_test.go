@@ -203,9 +203,17 @@ func TestThemeDiagnosticsDoNotPrintThemeContents(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalog := pitheme.LoadCatalog(pitheme.CatalogOptions{CLIPaths: []string{path}, Mode: pitheme.ColorMode256})
-	var out strings.Builder
-	writeThemeDiagnostics(&out, catalog.Diagnostics(), "theme \"missing\" not found")
-	if strings.Contains(out.String(), canary) {
-		t.Fatalf("theme diagnostic included source contents: %s", out.String())
+	for language, labels := range map[string][]string{
+		"en": {"theme warning: ", "theme fallback: "},
+		"zh": {"主题警告：", "主题回退："},
+	} {
+		var out strings.Builder
+		const fallback = `theme "missing" not found`
+		writeThemeDiagnostics(&out, language, catalog.Diagnostics(), fallback)
+		text := out.String()
+		if strings.Contains(text, canary) || !strings.Contains(text, labels[0]) ||
+			!strings.Contains(text, path) || !strings.Contains(text, labels[1]+fallback) {
+			t.Errorf("%s theme diagnostics lost labels or safe details, or included source contents: %q", language, text)
+		}
 	}
 }

@@ -40,7 +40,7 @@ func TestFetchDefinitionMatchesAcceptedModes(t *testing.T) {
 		{name: "stale default", cfg: Config{FetchModes: []string{"raw"}, FetchMode: "readable"}, want: "raw"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			def := testClient(tc.cfg).fetchDefinition()
+			def := testClient(tc.cfg).fetchDefinition("en")
 			mode := def.Schema["properties"].(map[string]any)["mode"].(map[string]any)
 			enum := mode["enum"].([]string)
 			if len(enum) == 0 || enum[0] != tc.want {
@@ -54,6 +54,35 @@ func TestFetchDefinitionMatchesAcceptedModes(t *testing.T) {
 				t.Fatalf("default mode = %q, want %q", args.mode, tc.want)
 			}
 		})
+	}
+}
+
+func TestDispatchDiagnosticsUseRequestLanguage(t *testing.T) {
+	client := testClient(testConfig())
+	for _, tc := range []struct {
+		name    string
+		args    map[string]any
+		chinese string
+		english string
+	}{
+		{ToolFetch, nil, "url 和 urls 必须且只能提供一个", "provide exactly one of url or urls"},
+		{ToolFetch, map[string]any{"url": "file:///fixture"}, "url 必须使用 http 或 https", "url must use http or https"},
+		{ToolSearch, map[string]any{"query": "fixture", "numResults": "two"}, "numResults 必须是整数", "numResults must be an integer"},
+		{ToolContent, nil, "必须提供 responseId", "responseId is required"},
+	} {
+		inv := toolsInvocation(tc.name, tc.args)
+		inv.Language = "zh"
+		result := client.Dispatch(context.Background(), inv)
+		want := tc.name + " 失败：" + classValidation + ": " + tc.chinese
+		if !result.IsError || len(result.Content) != 1 || result.Content[0].Text != want {
+			t.Errorf("%s Chinese diagnostic = %+v, want %q", tc.name, result, want)
+		}
+		inv.Language = "en"
+		result = client.Dispatch(context.Background(), inv)
+		want = tc.name + " failed: " + classValidation + ": " + tc.english
+		if !result.IsError || len(result.Content) != 1 || result.Content[0].Text != want {
+			t.Errorf("%s English diagnostic = %+v, want %q", tc.name, result, want)
+		}
 	}
 }
 

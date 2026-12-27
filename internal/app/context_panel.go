@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/agent"
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/terminal"
 	"github.com/hypernewbie/psi/internal/theme"
 )
@@ -42,6 +43,7 @@ type contextDisplayLine struct {
 // offset. Parents stay on the view stack so Back restores both. Offsets and
 // limits count physical display lines, so narrow wrapping stays reachable.
 type contextScreen struct {
+	chinese        bool
 	path           []string
 	rows           []contextPanelRow
 	selectableRows []int
@@ -67,65 +69,68 @@ func (s *contextScreen) add(row contextPanelRow) {
 // breakdown and a navigation stack only. Child screens are built on demand
 // from accounting data, never from the store or messages.
 type contextView struct {
+	chinese   bool
 	breakdown agent.ContextBreakdownResult
 	stack     []*contextScreen
 	current   *contextScreen
 }
 
-func newContextView(breakdown agent.ContextBreakdownResult) *contextView {
-	v := &contextView{breakdown: breakdown}
+func newLocalizedContextView(breakdown agent.ContextBreakdownResult, chinese bool) *contextView {
+	v := &contextView{breakdown: breakdown, chinese: chinese}
 	v.current = v.buildRoot()
 	return v
 }
 
-func contextLabel(value string) string {
+func (v *contextView) screen(path ...string) *contextScreen {
+	return &contextScreen{chinese: v.chinese, path: path}
+}
+
+func (v *contextView) label(value string) string {
 	value = terminal.SanitizeStatusRow(value)
 	if value == "" {
-		return "(unknown)"
+		return v.text("unknown")
 	}
 	return value
 }
 
-func contextEntryFlags(entry agent.ContextEntryCost) string {
+func (v *contextView) entryFlags(entry agent.ContextEntryCost) string {
 	var flags []string
 	if entry.Edited {
-		flags = append(flags, "edited")
+		flags = append(flags, v.text("flag.edited"))
 	}
 	if entry.Checkpoint {
-		flags = append(flags, "checkpoint")
+		flags = append(flags, v.text("flag.checkpoint"))
 	}
 	if entry.Error {
-		flags = append(flags, "error")
+		flags = append(flags, v.text("flag.error"))
 	}
 	if entry.Repair {
-		flags = append(flags, "repair")
+		flags = append(flags, v.text("flag.repair"))
 	}
 	if entry.Anchor {
-		flags = append(flags, "anchor")
+		flags = append(flags, v.text("flag.anchor"))
 	}
-	return strings.Join(flags, ", ")
+	return strings.Join(flags, v.text("flag.separator"))
 }
 
-func contextEntryTypeTool(entry agent.ContextEntryCost) string {
+func (v *contextView) entryTypeTool(entry agent.ContextEntryCost) string {
 	if entry.Tool == "" {
-		return contextLabel(entry.Type)
+		return v.label(entry.Type)
 	}
 	if entry.Type == "" {
-		return contextLabel(entry.Tool)
+		return v.label(entry.Tool)
 	}
-	return contextLabel(entry.Type + ":" + entry.Tool)
+	return v.label(entry.Type + ":" + entry.Tool)
 }
 
-func contextEntryRowText(entry agent.ContextEntryCost) string {
+func (v *contextView) entryRowText(entry agent.ContextEntryCost) string {
+	var text string
 	if entry.Repair {
-		text := fmt.Sprintf("repair (no entry ID)  %s  %d tokens", contextLabel(entry.Tool), entry.Tokens)
-		if flags := contextEntryFlags(entry); flags != "" {
-			text += " · " + flags
-		}
-		return text
+		text = v.text("entry.repair-row", v.label(entry.Tool), entry.Tokens)
+	} else {
+		text = v.text("entry.row", v.label(entry.EntryID), v.entryTypeTool(entry), entry.Tokens)
 	}
-	text := fmt.Sprintf("%s  %s  %d tokens", contextLabel(entry.EntryID), contextEntryTypeTool(entry), entry.Tokens)
-	if flags := contextEntryFlags(entry); flags != "" {
+	if flags := v.entryFlags(entry); flags != "" {
 		text += " · " + flags
 	}
 	return text
@@ -168,20 +173,20 @@ func contextCategoryHasRecords(b agent.ContextBreakdownResult, item agent.Contex
 
 func (v *contextView) buildRoot() *contextScreen {
 	b := v.breakdown
-	root := &contextScreen{path: []string{"Context"}}
+	root := v.screen(v.text("title"))
 	root.add(contextPanelRow{text: v.headlineLabel(), token: terminal.TokenText})
 	root.add(contextPanelRow{text: v.autoLabel(), token: terminal.TokenMuted})
 	if b.ThresholdExceeded {
-		root.add(contextPanelRow{text: "Native auto-compaction threshold exceeded", token: terminal.TokenWarning})
+		root.add(contextPanelRow{text: v.text("threshold-exceeded"), token: terminal.TokenWarning})
 	}
 	root.add(contextPanelRow{text: v.basisLabel(), token: terminal.TokenMuted})
-	root.add(contextPanelRow{text: fmt.Sprintf("Composition total %d (estimated) · delta %s vs headline", b.CompositionTotal, signedInt(b.CompositionDelta)), token: terminal.TokenText, bold: true})
+	root.add(contextPanelRow{text: v.text("composition", b.CompositionTotal, signedInt(b.CompositionDelta)), token: terminal.TokenText, bold: true})
 	for _, item := range b.Categories {
 		if !contextCategoryHasRecords(b, item) {
 			continue
 		}
 		category := &contextCategoryDisplay{
-			label:  string(item.Category),
+			label:  v.typedLabel(i18n.Key(item.Category)),
 			tokens: item.Tokens,
 			share:  contextCategoryShare(item.Tokens, b.CompositionTotal),
 		}
@@ -199,31 +204,31 @@ func (v *contextView) buildRoot() *contextScreen {
 		root.add(row)
 		switch item.Category {
 		case agent.ContextCategoryToolDefinitions:
-			root.add(contextPanelRow{text: contextSubtotalRow("built-in / other", b.ToolDefinitionsBuiltIn), token: terminal.TokenMuted})
+			root.add(contextPanelRow{text: contextSubtotalRow(v.text("tool.builtin"), b.ToolDefinitionsBuiltIn), token: terminal.TokenMuted})
 			root.add(contextPanelRow{text: contextSubtotalRow("MCP", b.ToolDefinitionsMCP), token: terminal.TokenMuted})
 			if b.ToolDefinitionOverhead > 0 {
-				root.add(contextPanelRow{text: contextSubtotalRow("encoding overhead", b.ToolDefinitionOverhead), token: terminal.TokenMuted})
+				root.add(contextPanelRow{text: contextSubtotalRow(v.text("tool.overhead"), b.ToolDefinitionOverhead), token: terminal.TokenMuted})
 			}
 		case agent.ContextCategoryToolResults:
-			root.add(contextPanelRow{text: contextSubtotalRow("built-in / other", b.ToolResultsBuiltIn), token: terminal.TokenMuted})
+			root.add(contextPanelRow{text: contextSubtotalRow(v.text("tool.builtin"), b.ToolResultsBuiltIn), token: terminal.TokenMuted})
 			root.add(contextPanelRow{text: contextSubtotalRow("MCP", b.ToolResultsMCP), token: terminal.TokenMuted})
 		}
 	}
-	toolBasis := "Tool basis: " + string(b.ToolSource)
+	toolBasis := v.text("tool.basis", v.typedLabel(i18n.Key(b.ToolSource)))
 	if b.Incomplete {
-		toolBasis += " · estimate incomplete"
+		toolBasis += v.text("estimate-incomplete")
 	}
 	root.add(contextPanelRow{text: toolBasis, token: terminal.TokenMuted})
 
-	compaction := "Compaction: none"
+	compaction := v.text("compaction.none")
 	if b.CompactionID != "" {
-		compaction = fmt.Sprintf("Compaction: %s before · summary %d tokens", strconv.FormatFloat(b.CompactionTokensBefore, 'f', -1, 64), b.CompactionSummaryTokens)
+		compaction = v.text("compaction.present", strconv.FormatFloat(b.CompactionTokensBefore, 'f', -1, 64), b.CompactionSummaryTokens)
 	}
 	root.add(contextPanelRow{text: compaction, token: terminal.TokenMuted})
 
-	edits := "Edits: none"
+	edits := v.text("edits.none")
 	if b.EditRecords > 0 {
-		edits = fmt.Sprintf("Edits: %d omitted · %d replaced · %d records on %d targets",
+		edits = v.text("edits.counts",
 			b.OmittedByEdit, b.ReplacedByEdit, b.EditRecords, b.EditTargets)
 	}
 	editRow := contextPanelRow{text: edits, token: terminal.TokenMuted}
@@ -232,23 +237,23 @@ func (v *contextView) buildRoot() *contextScreen {
 	}
 	root.add(editRow)
 	if b.EditRecords > 0 {
-		sizes := fmt.Sprintf("  omitted %d tokens · replaced %d → %d tokens", b.OmittedByEditTokens, b.ReplacedOriginalTokens, b.ReplacedCurrentTokens)
+		sizes := v.text("edits.sizes", b.OmittedByEditTokens, b.ReplacedOriginalTokens, b.ReplacedCurrentTokens)
 		if b.IgnoredEdits > 0 {
-			sizes += fmt.Sprintf(" · %d ignored", b.IgnoredEdits)
+			sizes += v.text("edits.ignored", b.IgnoredEdits)
 		}
 		root.add(contextPanelRow{text: sizes, token: terminal.TokenMuted})
 	}
 
-	root.add(contextPanelRow{text: fmt.Sprintf("Repairs: %d synthetic results", b.RepairCount), token: terminal.TokenMuted})
+	root.add(contextPanelRow{text: v.text("repairs", b.RepairCount), token: terminal.TokenMuted})
 
-	hiddenRow := contextPanelRow{text: fmt.Sprintf("Hidden / not sent  %d entries", b.HiddenCounts.Total), token: terminal.TokenText, child: v.buildHiddenScreen}
+	hiddenRow := contextPanelRow{text: v.text("hidden.count", v.text("hidden"), b.HiddenCounts.Total), token: terminal.TokenText, child: v.buildHiddenScreen}
 	root.add(hiddenRow)
-	root.add(contextPanelRow{text: fmt.Sprintf("  inactive %d · compacted %d · omitted by edit %d",
+	root.add(contextPanelRow{text: v.text("hidden.first-row",
 		b.HiddenCounts.Inactive, b.HiddenCounts.Compacted, b.HiddenCounts.OmittedByEdit), token: terminal.TokenMuted})
-	root.add(contextPanelRow{text: fmt.Sprintf("  excluded !! %d · dropped assistant %d · state/other %d",
+	root.add(contextPanelRow{text: v.text("hidden.second-row",
 		b.HiddenCounts.ExcludedShell, b.HiddenCounts.DroppedAssistant, b.HiddenCounts.StateOther), token: terminal.TokenMuted})
 
-	root.add(contextPanelRow{text: "Accounting details", token: terminal.TokenText, child: v.buildAccountingScreen})
+	root.add(contextPanelRow{text: v.text("accounting.link"), token: terminal.TokenText, child: v.buildAccountingScreen})
 	return root
 }
 
@@ -260,29 +265,31 @@ func (v *contextView) buildSectionsScreen() *contextScreen {
 		}
 		return sections[i].Name < sections[j].Name
 	})
-	screen := &contextScreen{path: []string{"Context", "System prompt"}}
+	sectionLabel := v.typedLabel(i18n.Key(agent.ContextCategorySystemPrompt))
+	screen := v.screen(v.text("title"), sectionLabel)
 	for _, section := range sections {
-		text := fmt.Sprintf("%s  %d tokens", contextLabel(section.Name), section.Tokens)
+		name := v.label(section.Name)
+		text := v.text("row.cost", name, section.Tokens)
 		if section.Checkpoint {
-			text += " · checkpoint"
+			text += v.text("checkpoint.suffix")
 		}
-		detail := &contextScreen{path: []string{"Context", "System prompt", contextLabel(section.Name)}}
+		detail := v.screen(v.text("title"), sectionLabel, name)
 		switch {
 		case section.EntryID != "":
-			detail.add(contextPanelRow{text: "Writer entry: " + contextLabel(section.EntryID), token: terminal.TokenText})
+			detail.add(contextPanelRow{text: v.text("writer.entry", v.label(section.EntryID)), token: terminal.TokenText})
 		case section.Fallback:
-			detail.add(contextPanelRow{text: "Source: current configuration baseline", token: terminal.TokenMuted})
+			detail.add(contextPanelRow{text: v.text("writer.baseline"), token: terminal.TokenMuted})
 		default:
-			detail.add(contextPanelRow{text: "Writer entry: not recorded", token: terminal.TokenMuted})
+			detail.add(contextPanelRow{text: v.text("writer.unrecorded"), token: terminal.TokenMuted})
 		}
 		if section.Checkpoint {
-			detail.add(contextPanelRow{text: "Writer: compaction checkpoint", token: terminal.TokenMuted})
+			detail.add(contextPanelRow{text: v.text("writer.checkpoint"), token: terminal.TokenMuted})
 		}
-		detail.add(contextPanelRow{text: fmt.Sprintf("Tokens: %d", section.Tokens), token: terminal.TokenText})
+		detail.add(contextPanelRow{text: v.text("tokens.label", section.Tokens), token: terminal.TokenText})
 		screen.add(contextPanelRow{text: text, token: terminal.TokenText, child: detailScreen(detail)})
 	}
 	if len(screen.rows) == 0 {
-		screen.add(contextPanelRow{text: "No system prompt sections.", token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("sections.empty"), token: terminal.TokenMuted})
 	}
 	return screen
 }
@@ -298,30 +305,35 @@ func (v *contextView) buildToolGroupsScreen() *contextScreen {
 			builtIn = append(builtIn, tool)
 		}
 	}
-	screen := &contextScreen{path: []string{"Context", "Tool definitions"}}
+	title := v.text("title")
+	definitions := v.typedLabel(i18n.Key(agent.ContextCategoryToolDefinitions))
+	builtin := v.text("tool.builtin")
+	screen := v.screen(title, definitions)
 	var openBuiltIn, openMCP func() *contextScreen
 	if len(builtIn) > 0 {
 		openBuiltIn = func() *contextScreen {
-			return v.buildToolsScreen([]string{"Context", "Tool definitions", "built-in / other"}, builtIn)
+			return v.buildToolsScreen([]string{title, definitions, builtin}, builtIn)
 		}
 	}
 	if len(byServer) > 0 {
 		openMCP = func() *contextScreen { return v.buildToolServersScreen(byServer) }
 	}
 	// Empty groups are not selectable choices; their token totals still show.
-	screen.add(contextToolGroupRow("built-in / other", b.ToolDefinitionsBuiltIn, openBuiltIn))
-	screen.add(contextToolGroupRow("MCP", b.ToolDefinitionsMCP, openMCP))
+	screen.add(v.toolGroupRow(builtin, b.ToolDefinitionsBuiltIn, openBuiltIn))
+	screen.add(v.toolGroupRow("MCP", b.ToolDefinitionsMCP, openMCP))
 	if b.ToolDefinitionOverhead > 0 {
-		screen.add(contextPanelRow{text: fmt.Sprintf("encoding overhead  %d tokens", b.ToolDefinitionOverhead), token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("row.cost", v.text("tool.overhead"), b.ToolDefinitionOverhead), token: terminal.TokenMuted})
 	}
 	if b.Incomplete {
-		screen.add(contextPanelRow{text: "Tool cost omitted: estimate incomplete.", token: terminal.TokenWarning})
+		screen.add(contextPanelRow{text: v.text("tool.cost-omitted"), token: terminal.TokenWarning})
 	}
 	return screen
 }
 
 func (v *contextView) buildToolServersScreen(byServer map[string][]agent.ContextToolCost) *contextScreen {
-	screen := &contextScreen{path: []string{"Context", "Tool definitions", "MCP"}}
+	title := v.text("title")
+	definitions := v.typedLabel(i18n.Key(agent.ContextCategoryToolDefinitions))
+	screen := v.screen(title, definitions, "MCP")
 	servers := make([]string, 0, len(byServer))
 	for server := range byServer {
 		if server != "" {
@@ -338,30 +350,30 @@ func (v *contextView) buildToolServersScreen(byServer map[string][]agent.Context
 		for _, tool := range tools {
 			tokens += tool.Tokens
 		}
-		label := contextMCPServerLabel(server)
+		label := v.mcpServerLabel(server)
 		screen.add(contextPanelRow{
-			text: fmt.Sprintf("%s  %d tokens · tools: %d", label, tokens, len(tools)), token: terminal.TokenText,
+			text: v.text("server.counts", label, tokens, len(tools)), token: terminal.TokenText,
 			child: func() *contextScreen {
-				return v.buildToolsScreen([]string{"Context", "Tool definitions", "MCP", label}, tools)
+				return v.buildToolsScreen([]string{title, definitions, "MCP", label}, tools)
 			},
 		})
 	}
 	return screen
 }
 
-func contextMCPServerLabel(server string) string {
+func (v *contextView) mcpServerLabel(server string) string {
 	if server == "" {
-		return "Server not recorded"
+		return v.text("server.unrecorded")
 	}
-	return "Server: " + contextLabel(server)
+	return v.text("server.label", v.label(server))
 }
 
 func (v *contextView) buildToolsScreen(path []string, tools []agent.ContextToolCost) *contextScreen {
-	screen := &contextScreen{path: path}
+	screen := v.screen(path...)
 	for _, tool := range tools {
-		name := contextLabel(tool.Name)
+		name := v.label(tool.Name)
 		screen.add(contextPanelRow{
-			text: fmt.Sprintf("%s  %d tokens", name, tool.Tokens), token: terminal.TokenText,
+			text: v.text("row.cost", name, tool.Tokens), token: terminal.TokenText,
 			child: func() *contextScreen {
 				return v.buildToolDetailScreen(append(append([]string(nil), path...), name), tool)
 			},
@@ -371,34 +383,34 @@ func (v *contextView) buildToolsScreen(path []string, tools []agent.ContextToolC
 }
 
 func (v *contextView) buildToolDetailScreen(path []string, tool agent.ContextToolCost) *contextScreen {
-	detail := &contextScreen{path: path}
-	detail.add(contextPanelRow{text: "Tool: " + contextLabel(tool.Name), token: terminal.TokenText})
+	detail := v.screen(path...)
+	detail.add(contextPanelRow{text: v.text("tool.label", v.label(tool.Name)), token: terminal.TokenText})
 	if tool.MCP {
-		detail.add(contextPanelRow{text: contextMCPServerLabel(tool.MCPServer), token: terminal.TokenMuted})
+		detail.add(contextPanelRow{text: v.mcpServerLabel(tool.MCPServer), token: terminal.TokenMuted})
 	} else {
-		detail.add(contextPanelRow{text: "Group: built-in / other", token: terminal.TokenMuted})
+		detail.add(contextPanelRow{text: v.text("tool.builtin-group"), token: terminal.TokenMuted})
 	}
 	switch {
 	case tool.EntryID != "":
-		detail.add(contextPanelRow{text: "Declaration entry: " + contextLabel(tool.EntryID), token: terminal.TokenText})
+		detail.add(contextPanelRow{text: v.text("tool.declaration", v.label(tool.EntryID)), token: terminal.TokenText})
 	case v.breakdown.ToolSource == agent.ContextToolSourceBaseline:
-		detail.add(contextPanelRow{text: "Source: current configuration baseline", token: terminal.TokenMuted})
+		detail.add(contextPanelRow{text: v.text("writer.baseline"), token: terminal.TokenMuted})
 	default:
-		detail.add(contextPanelRow{text: "Declaration entry: not recorded", token: terminal.TokenMuted})
+		detail.add(contextPanelRow{text: v.text("tool.declaration-unrecorded"), token: terminal.TokenMuted})
 	}
 	if tool.Checkpoint {
-		detail.add(contextPanelRow{text: "Writer: compaction checkpoint", token: terminal.TokenMuted})
+		detail.add(contextPanelRow{text: v.text("writer.checkpoint"), token: terminal.TokenMuted})
 	}
-	detail.add(contextPanelRow{text: fmt.Sprintf("Tokens: %d", tool.Tokens), token: terminal.TokenText})
+	detail.add(contextPanelRow{text: v.text("tokens.label", tool.Tokens), token: terminal.TokenText})
 	return detail
 }
 
-func contextToolGroupRow(label string, tokens int, open func() *contextScreen) contextPanelRow {
+func (v *contextView) toolGroupRow(label string, tokens int, open func() *contextScreen) contextPanelRow {
 	token := terminal.TokenMuted
 	if open != nil {
 		token = terminal.TokenText
 	}
-	return contextPanelRow{text: fmt.Sprintf("%s  %d tokens", label, tokens), token: token, child: open}
+	return contextPanelRow{text: v.text("row.cost", label, tokens), token: token, child: open}
 }
 
 // detailScreen wraps a section detail built with its list.
@@ -407,98 +419,99 @@ func detailScreen(screen *contextScreen) func() *contextScreen {
 }
 
 func (v *contextView) buildToolResultsScreen() *contextScreen {
-	screen := &contextScreen{path: []string{"Context", "Tool results"}}
+	screen := v.screen(v.text("title"), v.typedLabel(i18n.Key(agent.ContextCategoryToolResults)))
 	for _, group := range v.breakdown.ToolResultGroups {
-		text := fmt.Sprintf("%s  %d tokens · %d results", contextLabel(group.Name), group.Tokens, group.Results)
+		text := v.text("results.counts", v.label(group.Name), group.Tokens, group.Results)
 		if group.Errors > 0 {
-			text += fmt.Sprintf(" · %d errors", group.Errors)
+			text += v.text("results.errors", group.Errors)
 		}
 		if group.Repairs > 0 {
-			text += fmt.Sprintf(" · %d repairs", group.Repairs)
+			text += v.text("results.repairs", group.Repairs)
 		}
 		screen.add(contextPanelRow{text: text, token: terminal.TokenText,
 			child: func() *contextScreen { return v.buildResultGroupScreen(group.Name) }})
 	}
 	if len(screen.rows) == 0 {
-		screen.add(contextPanelRow{text: "No tool results.", token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("results.empty"), token: terminal.TokenMuted})
 	}
 	return screen
 }
 
 func (v *contextView) buildResultGroupScreen(toolName string) *contextScreen {
-	screen := &contextScreen{path: []string{"Context", "Tool results", contextLabel(toolName)}}
+	screen := v.screen(v.text("title"), v.typedLabel(i18n.Key(agent.ContextCategoryToolResults)), v.label(toolName))
 	for _, entry := range v.breakdown.Entries {
 		if entry.Category == agent.ContextCategoryToolResults && entry.Tool == toolName {
 			v.addEntryRow(screen, entry)
 		}
 	}
 	if len(screen.rows) == 0 {
-		screen.add(contextPanelRow{text: "No live entries.", token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("entries.live-empty"), token: terminal.TokenMuted})
 	}
 	return screen
 }
 
 func (v *contextView) buildCategoryScreen(category agent.ContextCategory) *contextScreen {
-	screen := &contextScreen{path: []string{"Context", string(category)}}
+	screen := v.screen(v.text("title"), v.typedLabel(i18n.Key(category)))
 	for _, entry := range v.breakdown.Entries {
 		if entry.Category == category {
 			v.addEntryRow(screen, entry)
 		}
 	}
 	if len(screen.rows) == 0 {
-		screen.add(contextPanelRow{text: "No live entries in this category.", token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("entries.category-empty"), token: terminal.TokenMuted})
 	}
 	return screen
 }
 
 func (v *contextView) addEntryRow(screen *contextScreen, entry agent.ContextEntryCost) {
-	screen.add(contextPanelRow{text: contextEntryRowText(entry), token: terminal.TokenText,
+	screen.add(contextPanelRow{text: v.entryRowText(entry), token: terminal.TokenText,
 		child: func() *contextScreen { return v.buildEntryDetailScreen(entry) }})
 }
 
 func (v *contextView) buildEntryDetailScreen(entry agent.ContextEntryCost) *contextScreen {
-	last := contextLabel(entry.EntryID)
+	last := v.label(entry.EntryID)
 	if entry.Repair {
-		last = "repair"
+		last = v.text("flag.repair")
 	}
-	screen := &contextScreen{path: []string{"Context", string(entry.Category), last}}
+	category := v.typedLabel(i18n.Key(entry.Category))
+	screen := v.screen(v.text("title"), category, last)
 	if entry.Repair {
-		screen.add(contextPanelRow{text: "Repair: synthetic result (no entry ID)", token: terminal.TokenText})
-		screen.add(contextPanelRow{text: "Tool: " + contextLabel(entry.Tool), token: terminal.TokenText})
+		screen.add(contextPanelRow{text: v.text("entry.repair-detail"), token: terminal.TokenText})
+		screen.add(contextPanelRow{text: v.text("tool.label", v.label(entry.Tool)), token: terminal.TokenText})
 	} else {
-		screen.add(contextPanelRow{text: "Entry ID: " + contextLabel(entry.EntryID), token: terminal.TokenText})
-		screen.add(contextPanelRow{text: "Type: " + contextEntryTypeTool(entry), token: terminal.TokenText})
+		screen.add(contextPanelRow{text: v.text("entry.id", v.label(entry.EntryID)), token: terminal.TokenText})
+		screen.add(contextPanelRow{text: v.text("entry.type", v.entryTypeTool(entry)), token: terminal.TokenText})
 	}
-	screen.add(contextPanelRow{text: fmt.Sprintf("Category: %s · %d tokens", entry.Category, entry.Tokens), token: terminal.TokenText})
-	flags := contextEntryFlags(entry)
+	screen.add(contextPanelRow{text: v.text("entry.category", category, entry.Tokens), token: terminal.TokenText})
+	flags := v.entryFlags(entry)
 	if flags == "" {
-		flags = "none"
+		flags = v.text("flag.none")
 	}
-	screen.add(contextPanelRow{text: "Flags: " + flags, token: terminal.TokenMuted})
+	screen.add(contextPanelRow{text: v.text("entry.flags", flags), token: terminal.TokenMuted})
 	if entry.Anchor && entry.EntryID != "" {
-		screen.add(contextPanelRow{text: "Usage anchor entry: " + contextLabel(entry.EntryID), token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("entry.anchor", v.label(entry.EntryID)), token: terminal.TokenMuted})
 	}
 	if entry.Checkpoint && entry.EntryID != "" {
-		screen.add(contextPanelRow{text: "Checkpoint entry: " + contextLabel(entry.EntryID), token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("entry.checkpoint", v.label(entry.EntryID)), token: terminal.TokenMuted})
 	}
 	if entry.EntryID != "" {
 		for _, record := range v.breakdown.Edits {
 			if record.TargetID != entry.EntryID {
 				continue
 			}
-			screen.add(contextPanelRow{text: fmt.Sprintf("Edit %s → target %s · %s · %d → %d tokens",
-				contextLabel(record.EditID), contextLabel(record.TargetID), contextEditOutcome(record), record.OriginalTokens, record.CurrentTokens), token: terminal.TokenMuted})
+			screen.add(contextPanelRow{text: v.text("edit.entry",
+				v.label(record.EditID), v.label(record.TargetID), v.editOutcome(record), record.OriginalTokens, record.CurrentTokens), token: terminal.TokenMuted})
 		}
 	}
 	return screen
 }
 
 func (v *contextView) buildHiddenScreen() *contextScreen {
-	screen := &contextScreen{path: []string{"Context", "Hidden / not sent"}}
+	screen := v.screen(v.text("title"), v.text("hidden"))
 	for _, reason := range agent.ContextHiddenReasonOrder {
 		count := v.breakdown.HiddenCounts.Count(reason)
 		screen.add(contextPanelRow{
-			text: fmt.Sprintf("%s  %d entries", reason, count), token: terminal.TokenText,
+			text: v.text("hidden.count", v.typedLabel(i18n.Key(reason)), count), token: terminal.TokenText,
 			child: func() *contextScreen { return v.buildHiddenReasonScreen(reason) },
 		})
 	}
@@ -506,7 +519,7 @@ func (v *contextView) buildHiddenScreen() *contextScreen {
 }
 
 func (v *contextView) buildHiddenReasonScreen(reason agent.ContextHiddenReason) *contextScreen {
-	screen := &contextScreen{path: []string{"Context", "Hidden / not sent", string(reason)}}
+	screen := v.screen(v.text("title"), v.text("hidden"), v.typedLabel(i18n.Key(reason)))
 	var entries []agent.ContextHiddenEntry
 	for _, entry := range v.breakdown.HiddenEntries {
 		if entry.Reason == reason {
@@ -516,83 +529,83 @@ func (v *contextView) buildHiddenReasonScreen(reason agent.ContextHiddenReason) 
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].EntryID < entries[j].EntryID })
 	for _, entry := range entries {
 		screen.add(contextPanelRow{
-			text:  fmt.Sprintf("%s  %s", contextLabel(entry.EntryID), contextLabel(entry.Kind)),
+			text:  fmt.Sprintf("%s  %s", v.label(entry.EntryID), v.label(entry.Kind)),
 			token: terminal.TokenText,
 		})
 	}
 	if len(entries) == 0 {
-		screen.add(contextPanelRow{text: "No entries.", token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("entries.empty"), token: terminal.TokenMuted})
 	}
 	return screen
 }
 
 func (v *contextView) buildEditsScreen() *contextScreen {
-	screen := &contextScreen{path: []string{"Context", "Edits"}}
+	screen := v.screen(v.text("title"), v.text("edits"))
 	for _, record := range v.breakdown.Edits {
-		outcome := contextEditOutcome(record)
+		outcome := v.editOutcome(record)
 		if record.TargetUnavailable {
 			screen.add(contextPanelRow{
-				text:  fmt.Sprintf("Target unavailable · %s → %s · %s", contextLabel(record.EditID), contextLabel(record.TargetID), outcome),
+				text:  v.text("edit.no-target", v.label(record.EditID), v.label(record.TargetID), outcome),
 				token: terminal.TokenMuted,
 			})
 			continue
 		}
 		screen.add(contextPanelRow{
-			text: fmt.Sprintf("%s → target %s · %s · %d → %d tokens",
-				contextLabel(record.EditID), contextLabel(record.TargetID), outcome, record.OriginalTokens, record.CurrentTokens),
+			text: v.text("edit.row",
+				v.label(record.EditID), v.label(record.TargetID), outcome, record.OriginalTokens, record.CurrentTokens),
 			token: terminal.TokenText,
 		})
 	}
 	if len(screen.rows) == 0 {
-		screen.add(contextPanelRow{text: "No edit records.", token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("edit.empty"), token: terminal.TokenMuted})
 	}
 	return screen
 }
 
-func contextEditOutcome(record agent.ContextEditRecord) string {
+func (v *contextView) editOutcome(record agent.ContextEditRecord) string {
 	switch {
 	case !record.Latest:
-		return "superseded"
+		return v.text("edit.superseded")
 	case record.Omitted:
-		return "omitted"
+		return v.text("edit.omitted")
 	case record.Replaced:
-		return "replaced"
+		return v.text("edit.replaced")
 	case record.Ignored:
-		return "ignored"
+		return v.text("edit.ignored")
 	default:
-		return "latest"
+		return v.text("edit.latest")
 	}
 }
 
 func (v *contextView) buildAccountingScreen() *contextScreen {
 	b := v.breakdown
-	screen := &contextScreen{path: []string{"Context", "Accounting"}}
+	screen := v.screen(v.text("title"), v.text("accounting"))
 	if b.HasUsage {
 		if b.AnchorEntryID != "" {
-			screen.add(contextPanelRow{text: "Anchor entry: " + contextLabel(b.AnchorEntryID), token: terminal.TokenText})
+			screen.add(contextPanelRow{text: v.text("accounting.anchor", v.label(b.AnchorEntryID)), token: terminal.TokenText})
 		} else {
-			screen.add(contextPanelRow{text: "Anchor entry: not recorded", token: terminal.TokenMuted})
+			screen.add(contextPanelRow{text: v.text("accounting.anchor-unrecorded"), token: terminal.TokenMuted})
 		}
-		screen.add(contextPanelRow{text: fmt.Sprintf("Reported usage: %d tokens", b.UsageTokens), token: terminal.TokenText})
-		screen.add(contextPanelRow{text: fmt.Sprintf("Estimated tail: %d tokens", b.TailTokens), token: terminal.TokenText})
+		screen.add(contextPanelRow{text: v.text("accounting.reported", b.UsageTokens), token: terminal.TokenText})
+		screen.add(contextPanelRow{text: v.text("accounting.tail", b.TailTokens), token: terminal.TokenText})
 	} else {
-		screen.add(contextPanelRow{text: "Anchor entry: none (no usable provider usage)", token: terminal.TokenMuted})
+		screen.add(contextPanelRow{text: v.text("accounting.no-anchor"), token: terminal.TokenMuted})
 	}
-	screen.add(contextPanelRow{text: fmt.Sprintf("Headline: %d tokens · composition: %d tokens · delta: %s", b.Headline, b.CompositionTotal, signedInt(b.CompositionDelta)), token: terminal.TokenText})
+	screen.add(contextPanelRow{text: v.text("accounting.summary", b.Headline, b.CompositionTotal, signedInt(b.CompositionDelta)), token: terminal.TokenText})
 	return screen
 }
 
 func (v *contextView) headlineLabel() string {
 	b := v.breakdown
 	if !b.HasWindow {
-		return fmt.Sprintf("Headline %d tokens · window unknown", b.Headline)
+		return v.text("headline.no-window", b.Headline)
 	}
 	usedPercent := 100 * float64(b.Headline) / float64(b.Window)
 	freePercent := 100 * float64(b.Free) / float64(b.Window)
-	text := fmt.Sprintf("Headline %d / %d tokens (%s) · free %d (%s)", b.Headline, b.Window,
+	text := v.text("headline.window", b.Headline, b.Window,
 		formatFooterFixedOneDecimal(usedPercent, "%"), b.Free, formatFooterFixedOneDecimal(freePercent, "%"))
 	if b.FreeExceeded {
-		text += " · window exceeded"
+		text += v.text("headline.exceeded")
 	}
 	return text
 }
@@ -600,21 +613,21 @@ func (v *contextView) headlineLabel() string {
 func (v *contextView) autoLabel() string {
 	b := v.breakdown
 	if !b.AutoCompact {
-		return "Native auto-compaction: off"
+		return v.text("auto.off")
 	}
 	if !b.HasThreshold {
-		return fmt.Sprintf("Native auto-compaction: on · reserve %d · window unknown", b.Reserve)
+		return v.text("auto.no-window", b.Reserve)
 	}
-	return fmt.Sprintf("Native auto-compaction: on · reserve %d · threshold %d · room %d", b.Reserve, b.Threshold, b.Room)
+	return v.text("auto.on", b.Reserve, b.Threshold, b.Room)
 }
 
 // basisLabel distinguishes provider-reported usage from the local estimate
 // without presenting one as the other.
 func (v *contextView) basisLabel() string {
 	if v.breakdown.HasUsage {
-		return fmt.Sprintf("Basis: reported %d + estimated %d since", v.breakdown.UsageTokens, v.breakdown.TailTokens)
+		return v.text("basis.reported", v.breakdown.UsageTokens, v.breakdown.TailTokens)
 	}
-	return "Basis: estimated (no usable provider usage)"
+	return v.text("basis.estimated")
 }
 
 func contextSubtotalRow(label string, tokens int) string {
@@ -638,36 +651,39 @@ type contextCategoryColumns struct {
 
 // layoutContextCategories aligns the root table when the arrow gutter and
 // columns fit; narrower terminals stack each category's values below its name.
-func layoutContextCategories(rows []contextPanelRow, width int) contextCategoryColumns {
-	labelWidth, tokenWidth, shareWidth := len("Category"), len("Tokens"), len("Share")
+func (s *contextScreen) categoryColumns(width int) contextCategoryColumns {
+	category := contextText(s.chinese, "column.category")
+	tokens := contextText(s.chinese, "column.tokens")
+	share := contextText(s.chinese, "column.share")
+	columns := contextCategoryColumns{
+		labelWidth: terminal.CellWidth(category),
+		tokenWidth: terminal.CellWidth(tokens),
+		shareWidth: terminal.CellWidth(share),
+	}
 	found := false
-	for _, row := range rows {
+	for _, row := range s.rows {
 		if row.category == nil {
 			continue
 		}
 		found = true
-		labelWidth = max(labelWidth, len(row.category.label))
-		tokenWidth = max(tokenWidth, len(strconv.Itoa(row.category.tokens)))
-		shareWidth = max(shareWidth, len(row.category.share))
+		columns.labelWidth = max(columns.labelWidth, terminal.CellWidth(row.category.label))
+		columns.tokenWidth = max(columns.tokenWidth, len(strconv.Itoa(row.category.tokens)))
+		columns.shareWidth = max(columns.shareWidth, len(row.category.share))
 	}
 	if !found {
 		return contextCategoryColumns{}
 	}
-	header := fmt.Sprintf("%-*s  %*s  %*s", labelWidth, "Category", tokenWidth, "Tokens", shareWidth, "Share")
+	columns.header = columns.align(category, tokens, share)
 	// Keep one cell spare against terminal autowrap and two cells for the
 	// selection arrow gutter shared by table header and category rows.
-	available := width - 3
-	return contextCategoryColumns{
-		labelWidth: labelWidth,
-		tokenWidth: tokenWidth,
-		shareWidth: shareWidth,
-		header:     header,
-		fits:       available > 0 && terminal.CellWidth(header) <= available,
-	}
+	columns.fits = terminal.CellWidth(columns.header) <= width-3
+	return columns
 }
 
-func (c contextCategoryColumns) format(category *contextCategoryDisplay) string {
-	return fmt.Sprintf("%-*s  %*d  %*s", c.labelWidth, category.label, c.tokenWidth, category.tokens, c.shareWidth, category.share)
+func (c contextCategoryColumns) align(label, tokens, share string) string {
+	return label + strings.Repeat(" ", c.labelWidth-terminal.CellWidth(label)) + "  " +
+		strings.Repeat(" ", c.tokenWidth-terminal.CellWidth(tokens)) + tokens + "  " +
+		strings.Repeat(" ", c.shareWidth-terminal.CellWidth(share)) + share
 }
 
 // wrapContextText soft-wraps one logical line to maxCells using the terminal's
@@ -694,7 +710,7 @@ func (s *contextScreen) ensureLines(width int) {
 	if s.lines != nil && s.displayWidth == width {
 		return
 	}
-	columns := layoutContextCategories(s.rows, width)
+	columns := s.categoryColumns(width)
 	lines := make([]contextDisplayLine, 0, len(s.rows))
 	s.selectableLines = make([]int, len(s.selectableRows))
 	s.rowLastLine = make([]int, len(s.rows))
@@ -716,7 +732,9 @@ func (s *contextScreen) ensureLines(width int) {
 		}
 		switch {
 		case row.category != nil && columns.fits:
-			lines = append(lines, contextDisplayLine{text: columns.format(row.category), token: row.token, bold: row.bold, row: i, first: true})
+			category := row.category
+			text := columns.align(category.label, strconv.Itoa(category.tokens), category.share)
+			lines = append(lines, contextDisplayLine{text: text, token: row.token, bold: row.bold, row: i, first: true})
 		case row.category != nil:
 			first := true
 			appendPart := func(part string) {
@@ -726,7 +744,7 @@ func (s *contextScreen) ensureLines(width int) {
 				}
 			}
 			appendPart(row.category.label)
-			values := fmt.Sprintf("%d tokens", row.category.tokens)
+			values := contextText(s.chinese, "tokens", row.category.tokens)
 			if row.category.share != "" {
 				values += " · " + row.category.share
 			}
@@ -747,7 +765,7 @@ func (s *contextScreen) ensureLines(width int) {
 }
 
 func (v *contextView) title() string {
-	title := "Context"
+	title := v.text("title")
 	if model := terminal.SanitizeStatusRow(v.breakdown.Model); model != "" {
 		title += " · " + model
 	}
@@ -755,16 +773,17 @@ func (v *contextView) title() string {
 		title += " · " + provider
 	}
 	if v.breakdown.HasWindow {
-		title += " · " + strconv.Itoa(v.breakdown.Window) + " window"
+		title += v.text("title.window", v.breakdown.Window)
 	} else {
-		title += " · window unknown"
+		title += v.text("title.unknown-window")
 	}
 	return title
 }
 
 func (v *contextView) headerText(screen *contextScreen, width int) string {
+	title := v.text("title")
 	if len(v.stack) == 0 {
-		return terminal.FitHint(width, v.title(), "Context", "Context")
+		return terminal.FitHint(width, v.title(), title)
 	}
 	segments := make([]string, len(screen.path))
 	for i, segment := range screen.path {
@@ -772,14 +791,14 @@ func (v *contextView) headerText(screen *contextScreen, width int) string {
 	}
 	full := strings.Join(segments, " › ")
 	last := segments[len(segments)-1]
-	return terminal.FitHint(width, full, "Context › "+last, last, "Context")
+	return terminal.FitHint(width, full, title+" › "+last, last, title)
 }
 
 func (v *contextView) hintText(width int) string {
 	if len(v.stack) == 0 {
-		return terminal.FitHint(width, "↑↓ select · Enter open · PgUp/PgDn page · Esc close", "↑↓ select · Enter · Esc close", "Esc close")
+		return terminal.FitHint(width, v.text("hint.root"), v.text("hint.root.short"), v.text("hint.close"))
 	}
-	return terminal.FitHint(width, "↑↓ select · Enter open · ← back · PgUp/PgDn page · Esc close", "↑↓ select · Enter · ← back · Esc close", "← back · Esc close", "Esc close")
+	return terminal.FitHint(width, v.text("hint.child"), v.text("hint.child.short"), v.text("hint.back-close"), v.text("hint.close"))
 }
 
 // view renders at most budget rows: a breadcrumb or title header, the visible

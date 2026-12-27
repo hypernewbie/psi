@@ -8,6 +8,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -24,7 +25,7 @@ func TestSummaryRequestRetriesTransientStreamFailure(t *testing.T) {
 		nil,
 	}
 	fake.Responses = []*provider.Response{nil, {Text: "checkpoint", StopReason: "stop"}}
-	cfg := Config{Model: modelMeta(), RetryAttempts: 2, RetryBaseDelayMs: 0, RetryMaxAgentDelayMs: 60_000}
+	cfg := Config{Model: modelMeta(), Language: "zh", RetryAttempts: 2, RetryBaseDelayMs: 0, RetryMaxAgentDelayMs: 60_000}
 
 	resp, err := loop.requestSummary(t.Context(), fake, cfg, "", "conversation", "", false)
 	if err != nil {
@@ -33,8 +34,12 @@ func TestSummaryRequestRetriesTransientStreamFailure(t *testing.T) {
 	if resp == nil || resp.Text != "checkpoint" {
 		t.Fatalf("summary response = %+v", resp)
 	}
-	if len(fake.Calls) != 2 {
-		t.Fatalf("summary calls = %d, want 2", len(fake.Calls))
+	requests := fake.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("summary calls = %d, want 2", len(requests))
+	}
+	if !strings.Contains(requests[0].System, "只用简体中文输出结构化摘要") || !reflect.DeepEqual(requests[0], requests[1]) {
+		t.Fatal("summary retry did not send the same Chinese request")
 	}
 	for i, call := range fake.Calls {
 		if !call.CompactionSummary {

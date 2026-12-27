@@ -1,5 +1,7 @@
 # Keyboard and commands (matches binary)
 
+[简体中文](zh/keyboard.md)
+
 Fixed map (no Kitty, no Shift+Enter detection; portable newline is Ctrl+J):
 
 - `Enter` submit outside bracketed paste; pasted newlines are literal, never submit. When psi is idle, one empty `Enter` retries an unfinished turn (failed, interrupted, or recovered from a crash). Otherwise the empty submission is ignored silently.

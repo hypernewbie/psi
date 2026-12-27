@@ -1,5 +1,7 @@
 # Providers
 
+[简体中文](zh/providers.md)
+
 psi supports nineteen built-in providers. Each has a fixed protocol list and its
 own credential. There is no automatic provider discovery, routing, or virtual
 model layer. `models.json` can add providers of its own; see

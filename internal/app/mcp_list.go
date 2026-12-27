@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/signal"
@@ -17,49 +18,49 @@ import (
 // shorter configured timeout still applies.
 const mcpCheckSetupBudget = 30 * time.Second
 
-func printMCPList(print func(string), input mcp.Input, snapshot *mcp.Snapshot) {
+func printMCPList(print func(string), input mcp.Input, snapshot *mcp.Snapshot, language string) {
 	rows, warnings, err := mcp.DisplayRows(input, snapshot)
 	if err != nil {
-		print("mcp: configuration error (" + mcp.ErrorClass(err) + ")")
+		print(mcpText(language, "list.configuration-error", mcp.ErrorClass(err)))
 		return
 	}
 	if len(rows) != 0 {
 		print("mcp:")
 	} else if len(warnings) == 0 && snapshot.ReloadError == "" {
-		print("mcp: no servers configured")
+		print(mcpText(language, "list.empty"))
 	}
 	for _, row := range rows {
 		state := row.State
 		if state == mcp.StateUntrusted {
-			state += " (not checked)"
+			state += mcpText(language, "list.not-checked")
 		} else if row.ErrorClass != "" {
 			state += " (" + row.ErrorClass + ")"
 		}
 		line := fmt.Sprintf("  %-8s %-20s %-6s ", row.Source, row.Name, row.Transport)
 		if snapshot.ConfigLoaded && row.State != mcp.StateUntrusted {
-			line += fmt.Sprintf("%-21s %d discovered, %d exposed", state, row.Discovered, row.Exposed)
+			line += mcpText(language, "list.counts", state, row.Discovered, row.Exposed)
 		} else {
 			line += state
 		}
 		if row.Auth != "" {
-			line += " [auth: " + row.Auth + "]"
+			line += mcpText(language, "list.auth", row.Auth)
 		}
 		if row.RefreshWarning != "" {
-			line += " [refresh: " + row.RefreshWarning + "]"
+			line += mcpText(language, "list.refresh", row.RefreshWarning)
 		}
 		if row.NotificationsUnavailable {
-			line += " [notifications unavailable]"
+			line += mcpText(language, "list.no-notifications")
 		}
 		print(line)
 		if row.State == "disabled" {
-			print("    reason: " + mcpServerReason(row))
+			print(mcpText(language, "list.reason", mcpServerReason(language, row)))
 		}
 	}
 	for _, warning := range warnings {
-		print("mcp: " + warning)
+		print(mcpText(language, "status.prefix", warning))
 	}
 	if snapshot.ReloadError != "" {
-		print("mcp: reload error (" + snapshot.ReloadError + ")")
+		print(mcpText(language, "list.reload-error", snapshot.ReloadError))
 	}
 }
 
@@ -76,13 +77,14 @@ func runMCPListCLIContext(ctx context.Context, cwd, agentDir, version string, ou
 			_, writeErr = fmt.Fprintln(out, terminal.Sanitize(s))
 		}
 	}
-	interrupted := func() error {
-		print("mcp: health check incomplete")
-		return fmt.Errorf("mcp: check interrupted")
-	}
 	settings, err := config.LoadSettings(filepath.Join(agentDir, "settings.json"), "", false)
 	if err != nil {
-		return fmt.Errorf("mcp: cannot load user settings")
+		return errors.New(mcpText(config.LanguageEnglish, "list.settings-error"))
+	}
+	language := settings.Settings.Language
+	interrupted := func() error {
+		print(mcpText(language, "list.health-incomplete"))
+		return errors.New(mcpText(language, "list.check-interrupted"))
 	}
 	trust, err := resolveProjectTrust(Options{}, cwd, agentDir, settings.Settings.DefaultProjectTrust, nil, nil)
 	if err != nil {
@@ -92,13 +94,13 @@ func runMCPListCLIContext(ctx context.Context, cwd, agentDir, version string, ou
 	if ctx.Err() != nil {
 		return interrupted()
 	}
-	print("mcp: checking server health...")
+	print(mcpText(language, "list.checking"))
 	if writeErr != nil {
 		return writeErr
 	}
 	disabled, err := newMCPDisabledStore(agentDir).list(cwd)
 	if err != nil {
-		print("mcp: " + mcpPreferenceReadWarning)
+		print(mcpText(language, "status.prefix", mcpText(language, "status.preference-read")))
 		if writeErr != nil {
 			return writeErr
 		}
@@ -114,8 +116,8 @@ func runMCPListCLIContext(ctx context.Context, cwd, agentDir, version string, ou
 		return interrupted()
 	}
 	if snapshot.ReloadError != "" {
-		return fmt.Errorf("mcp: configuration error (%s)", snapshot.ReloadError)
+		return errors.New(mcpText(language, "list.configuration-error", snapshot.ReloadError))
 	}
-	printMCPList(print, input, snapshot)
+	printMCPList(print, input, snapshot, language)
 	return writeErr
 }
