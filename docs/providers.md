@@ -291,11 +291,38 @@ calling. The bundled catalog sets all three on every Gemini model. A
 classify an ID that has no version, such as `gemini-helium`. MiniMax and
 OpenCode Go `anthropic-messages` models also refuse a known feature that
 adapter cannot replay, so such a model stays unavailable instead of running
-without it. The first-party Anthropic adapter ignores compatibility fields.
+without it. The first-party Anthropic adapter also uses
+`supportsCacheControlOnTools` to control the tool cache marker.
 
-An `openai-completions` model whose `compat.cacheControlFormat` is `anthropic`
-receives Anthropic-style prompt-cache markers on the instruction message, the
-last tool, and the last conversation text part. psi also detects this for
+## Prompt-cache markers
+
+For `anthropic-messages`, psi sends up to three explicit cache markers:
+
+- On the system prompt, if present. psi sends the unchanged text in a single
+  system text block rather than as a string.
+- On the last tool definition, if the request has tools and the tool marker
+  is enabled.
+- On the final block of the final converted message, if it is a user message.
+  The block must be an image, an outer tool result, or nonblank text. psi does
+  not search earlier blocks. The trailing managed-effort message is not a
+  cache target.
+
+The tool marker is enabled by default. To disable only that marker for a
+provider, set `providers.<provider>.compat.supportsCacheControlOnTools` to
+`false` in `models.json`. Model `compat` takes precedence over provider
+`compat`, and `modelOverrides` takes precedence over both. A `null` value at
+higher precedence restores the adapter default. Later markers can still
+cache a prefix that includes the tools.
+
+Each marker is `{"type":"ephemeral"}`. psi sends no `ttl` or cache-specific
+beta header. An endpoint can reject the system array, reject the markers, or
+ignore them. psi does not retry with the markers removed. The markers do not
+guarantee cache hits or lower input charges.
+
+On the separate Completions route, an `openai-completions` model receives
+Anthropic-style prompt-cache markers if `compat.cacheControlFormat` is
+`anthropic`. The markers go on the instruction message, the last tool, and
+the last conversation text part. psi also detects this for
 `openrouter` models whose id starts with `anthropic/`, as Pi does. No cache
 retention (`ttl`) is sent.
 

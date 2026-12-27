@@ -428,15 +428,16 @@ func TestActualBumpExplicitCommandsAfterCompletion(t *testing.T) {
 	if len(captured) != 3 {
 		t.Fatalf("HTTP requests=%d; want 3", len(captured))
 	}
-	firstUsers := bumpRequestUsers(captured[0])
-	for i, body := range captured[1:] {
-		users := bumpRequestUsers(body)
-		if !reflect.DeepEqual(firstUsers, users) {
-			t.Fatalf("request %d changed user content: %#v -> %#v", i+2, firstUsers, users)
+	for i, body := range captured {
+		wantBlock := map[string]any{"type": "text", "text": "hello"}
+		// After the first answer, the history ends with an assistant message.
+		if i == 0 {
+			wantBlock["cache_control"] = map[string]any{"type": "ephemeral"}
 		}
-	}
-	if len(firstUsers) != 1 {
-		t.Fatalf("user messages=%d; want 1", len(firstUsers))
+		wantUsers := []any{[]any{wantBlock}}
+		if users := bumpRequestUsers(body); !reflect.DeepEqual(users, wantUsers) {
+			t.Fatalf("request %d user content = %#v, want %#v", i+1, users, wantUsers)
+		}
 	}
 	secondBody, err := json.Marshal(captured[1])
 	if err != nil {

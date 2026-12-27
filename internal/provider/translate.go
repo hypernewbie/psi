@@ -152,6 +152,9 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 			errorImages = nil
 		}
 	}
+	cacheControl := map[string]any{"type": "ephemeral"}
+	// Mark the converted history before the trailing effort message.
+	markAnthropicCacheTail(messages, cacheControl)
 	if managed {
 		messages = append(messages, effortMarker(effort))
 	}
@@ -162,7 +165,7 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		"stream":     true,
 	}
 	if req.System != "" {
-		out["system"] = req.System
+		out["system"] = []map[string]any{{"type": "text", "text": req.System, "cache_control": cacheControl}}
 	}
 	if len(req.Tools) > 0 {
 		var tools []map[string]any
@@ -177,6 +180,9 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 				tool["eager_input_streaming"] = true
 			}
 			tools = append(tools, tool)
+		}
+		if boolCompat(req.Model, "supportsCacheControlOnTools", true) {
+			tools[len(tools)-1]["cache_control"] = cacheControl
 		}
 		out["tools"] = tools
 	}
@@ -207,6 +213,36 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		out["fallbacks"] = fallbacks
 	}
 	return out, nil
+}
+
+// markAnthropicCacheTail places a breakpoint only at the end of user history.
+func markAnthropicCacheTail(messages []map[string]any, cacheControl map[string]any) {
+	if len(messages) == 0 {
+		return
+	}
+	last := messages[len(messages)-1]
+	if last["role"] != "user" {
+		return
+	}
+	content, ok := last["content"].([]any)
+	if !ok || len(content) == 0 {
+		return
+	}
+	block, ok := content[len(content)-1].(map[string]any)
+	if !ok {
+		return
+	}
+	switch block["type"] {
+	case "text":
+		text, _ := block["text"].(string)
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+	case "image", "tool_result":
+	default:
+		return
+	}
+	block["cache_control"] = cacheControl
 }
 
 func effortMarker(effort string) map[string]any {

@@ -1,10 +1,13 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,9 +53,19 @@ func TestRetryObserverDoesNotReportFinalOrNonRetryableErrors(t *testing.T) {
 }
 
 func TestAnthropicHTTPRetryReportsRealDelayAndAttempt(t *testing.T) {
-	var calls atomic.Int32
+	type capturedBody struct {
+		raw []byte
+		err error
+	}
+	var mu sync.Mutex
+	var requests []capturedBody
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
+		raw, err := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, capturedBody{raw, err})
+		first := len(requests) == 1
+		mu.Unlock()
+		if first {
 			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(http.StatusTooManyRequests)
 			io.WriteString(w, `{"error":{"type":"rate_limit_error"}}`)
@@ -67,8 +80,22 @@ func TestAnthropicHTTPRetryReportsRealDelayAndAttempt(t *testing.T) {
 	observed := make(chan RetryInfo, 2)
 	client.SetRetryObserver(func(info RetryInfo) { observed <- info })
 	response, err := client.Send(context.Background(), Request{Model: ModelMeta{ID: "m", Provider: "anthropic", API: "anthropic-messages", MaxTokens: 8}, MaxTokens: 8, Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: "synthetic"}}}}}, nil)
-	if err != nil || response == nil || response.Text != "ok" || calls.Load() != 2 {
-		t.Fatalf("response=%+v calls=%d err=%v", response, calls.Load(), err)
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || response == nil || response.Text != "ok" || len(requests) != 2 {
+		t.Fatalf("response=%+v calls=%d err=%v", response, len(requests), err)
+	}
+	if requests[0].err != nil || requests[1].err != nil {
+		t.Fatalf("request read errors = %v, %v", requests[0].err, requests[1].err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(requests[0].raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	message := cacheTestObjects(t, body, "messages", 1)[0]
+	assertShortCacheMarker(t, cacheTestObjects(t, message, "content", 1)[0])
+	if !bytes.Equal(requests[0].raw, requests[1].raw) {
+		t.Fatal("Anthropic retry changed the request bytes")
 	}
 	info := <-observed
 	if info.Attempt != 1 || info.Maximum != 1 || info.Delay != 500*time.Millisecond || info.Class != string(ErrRateLimit) {
