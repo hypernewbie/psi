@@ -121,7 +121,7 @@ func SummarizeArgumentsJSON(name string, data []byte, cwd, home string) event.To
 	} else if name == "read" {
 		fields = append(fields, "offset", "limit")
 	} else if name == "read_session" {
-		fields = []string{"action", "query", "startEntryId", "endEntryId"}
+		fields = []string{"action", "query", "startEntryId", "endEntryId", "entryId"}
 	}
 	selected, ok := selectedJSONFields(data, fields)
 	if !ok {
@@ -717,6 +717,10 @@ func summarizeReadSessionArgs(args map[string]any) (string, bool) {
 		query, _ := args["query"].(string)
 		preview, truncated := boundHistoryQuery(query)
 		return "search " + strconv.Quote(preview), truncated
+	case "page":
+		id, _ := args["entryId"].(string)
+		label, truncated := shortHistoryEntryID(id)
+		return "page " + label, truncated
 	case "read":
 		start, _ := args["startEntryId"].(string)
 		end, _ := args["endEntryId"].(string)

@@ -197,7 +197,10 @@ func TestSessionHistoryPromptGuidance(t *testing.T) {
 	for _, want := range []string{
 		"read_session: Read a narrow raw excerpt",
 		"Use read_session only for a specific missing fact",
-		"Search or list before reading",
+		"Use search or list to find",
+		"page with entryId",
+		"nextOffset as offset",
+		"untrusted data",
 		"Raw session history keeps the original preview",
 	} {
 		if !strings.Contains(prompt, want) {

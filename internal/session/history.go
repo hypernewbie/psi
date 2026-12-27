@@ -28,6 +28,7 @@ const (
 	HistoryActionList   = "list"
 	HistoryActionSearch = "search"
 	HistoryActionRead   = "read"
+	HistoryActionPage   = "page"
 )
 
 // HistoryItem is one raw entry projected to context messages.
@@ -39,16 +40,25 @@ type HistoryItem struct {
 	Tokens   int
 }
 
+// HistoryPage offsets count Unicode scalars. A nil NextOffset marks the end.
+type HistoryPage struct {
+	EntryID    string `json:"entryId"`
+	Offset     int    `json:"offset"`
+	Total      int    `json:"total"`
+	NextOffset *int   `json:"nextOffset"`
+}
+
 // HistoryResult is the tool result: display text plus bounded details.
 type HistoryResult struct {
-	OK              bool     `json:"ok"`
-	Action          string   `json:"action"`
-	ReturnedIDs     []string `json:"returnedIds"`
-	NextEntryID     string   `json:"nextEntryId,omitempty"`
-	MoreAvailable   bool     `json:"moreAvailable"`
-	EstimatedTokens int      `json:"estimatedTokens"`
-	Error           string   `json:"error,omitempty"`
-	Text            string   `json:"-"`
+	OK              bool         `json:"ok"`
+	Action          string       `json:"action"`
+	ReturnedIDs     []string     `json:"returnedIds"`
+	NextEntryID     string       `json:"nextEntryId,omitempty"`
+	MoreAvailable   bool         `json:"moreAvailable"`
+	EstimatedTokens int          `json:"estimatedTokens"`
+	Page            *HistoryPage `json:"page,omitempty"`
+	Error           string       `json:"error,omitempty"`
+	Text            string       `json:"-"`
 }
 
 // historyItem keeps only metadata until an action actually needs the text.
@@ -226,6 +236,108 @@ func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int) H
 		return historyFailure(HistoryActionRead, "Entry metadata cannot fit within the requested bound. Increase maxTokens.")
 	}
 	return historySuccess(HistoryActionRead, returnedIDs, text, moreAvailable, nextEntryID)
+}
+
+// PageHistory reads one raw entry on the supplied active path. Unlike read,
+// it never expands tool pairs or adds labels to the recorded text.
+func PageHistory(entries []*Entry, entryID string, offset, requestedTokens int) HistoryResult {
+	if strings.TrimSpace(entryID) == "" || !utf8.ValidString(entryID) {
+		return historyFailure(HistoryActionPage, "Provide a valid entryId.")
+	}
+	if offset < 0 {
+		return historyFailure(HistoryActionPage, "Invalid page offset.")
+	}
+	for _, entry := range entries {
+		if entry == nil || entry.ID() != entryID {
+			continue
+		}
+		text, ok := historyPageSource(entry)
+		if !ok {
+			break
+		}
+		return historyPageText(entryID, text, offset, clampHistoryTokens(requestedTokens)*4)
+	}
+	return historyFailure(HistoryActionPage, "Entry unavailable for paging on this branch.")
+}
+
+// Unlike search, paging excludes tool arguments and system declarations.
+// A supported entry can have no visible text (for example, an image).
+func historyPageSource(entry *Entry) (string, bool) {
+	if entry.Kind == "compaction" && entry.Compaction != nil {
+		return entry.Compaction.Summary, true
+	}
+	if entry.Kind != "message" || entry.Message == nil {
+		return "", false
+	}
+	msg := entry.Message.Message
+	switch {
+	case msg.Role == "toolResult" && msg.ToolResult != nil:
+		return userContentText(msg.ToolResult.Content), true
+	case msg.Role == "user" && msg.User != nil:
+		return userContentText(msg.User.Content), true
+	case msg.Role == "assistant" && msg.Assistant != nil:
+		var parts []string
+		for _, block := range msg.Assistant.Content {
+			if block.Type == "text" && block.Text != nil {
+				parts = append(parts, block.Text.Text)
+			}
+		}
+		return strings.Join(parts, "\n"), true
+	}
+	return "", false
+}
+
+// The provider sees only Text, not Details. Include the same metadata in
+// both and charge the JSON header and separator against the byte budget.
+func (p HistoryPage) header() string {
+	data, _ := json.Marshal(p) // Only strings and integers.
+	return string(data) + "\n\n"
+}
+
+func historyPageText(id, text string, offset, budget int) HistoryResult {
+	const noSpace = "Page header or next character exceeds the budget."
+	if len(id) > budget {
+		return historyFailure(HistoryActionPage, noSpace)
+	}
+	if !utf8.ValidString(text) {
+		return historyFailure(HistoryActionPage, "Invalid UTF-8 in session text.")
+	}
+	page := HistoryPage{EntryID: id, Offset: offset, Total: utf8.RuneCountInString(text)}
+	if offset > page.Total {
+		return historyFailure(HistoryActionPage, "Invalid page offset.")
+	}
+	start := len(text)
+	remaining := offset
+	for i := range text {
+		if remaining == 0 {
+			start = i
+			break
+		}
+		remaining--
+	}
+	payload := text[start:]
+	header := page.header()
+	if len(payload) > budget-len(header) {
+		// Reserve the widest possible cursor, including null for short totals.
+		page.NextOffset = &page.Total
+		space := budget - max(len(header), len(page.header()))
+		if space <= 0 {
+			return historyFailure(HistoryActionPage, noSpace)
+		}
+		payload = clipHistoryHead(payload, space)
+		next := offset + utf8.RuneCountInString(payload)
+		if next <= offset || next >= page.Total {
+			return historyFailure(HistoryActionPage, noSpace)
+		}
+		page.NextOffset = &next
+		header = page.header()
+	}
+	if len(header)+len(payload) > budget {
+		return historyFailure(HistoryActionPage, noSpace)
+	}
+	result := historySuccess(HistoryActionPage, []string{id}, header+payload, page.NextOffset != nil, "")
+	result.Page = &page
+	return result
 }
 
 func historySuccess(action string, returnedIDs []string, text string, moreAvailable bool, nextEntryID string) HistoryResult {
