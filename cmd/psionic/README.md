@@ -214,7 +214,7 @@ ignores the event. Mention gating does not apply inside a group direct message.
 | --- | --- |
 | `/new` | Retire the current conversation and start a new session. |
 | `/reset` | Same effect as `/new`; the reply differs. |
-| `/stop` | Cancel the running turn. |
+| `/stop` | Cancel the active turn, including Discord reads and the wait for a model slot. Queued turns stay in the queue. |
 | `/status` | Report the effective model and the conversation status. |
 | `/model` | With no argument, list the models Psi can resolve for the route's provider. With `provider/model`, switch the route to that model. |
 | `/compact` | Run Psi's compaction on the current conversation. |
@@ -345,9 +345,13 @@ Only people admitted by the route policy reach an agent run. At group DM
 admission, every recipient other than the connected bot must match the
 shared `channels.discord.allowFrom` list. Owner-only controls, private memory, and
 the exec tool require an owner from `commands.ownerAllowFrom`; `allowFrom`
-never grants ownership. History and quoted context follow
-`channels.discord.contextVisibility`. By default, unauthorized authors do not
-enter prompts; `allowlist_quote` also keeps an explicitly quoted message.
+never grants ownership.
+
+`channels.discord.contextVisibility` applies to new Discord reads, not to
+saved transcripts. After a role or policy change, earlier messages and quotes
+can still appear in model requests. To start a fresh session, an owner can
+use `/reset` in each affected conversation. This does not erase old transcripts.
+
 Do not publish a bot token in a workspace file or a settings example. Token
 settings and JSON-backed sources
 pass through immutable Go strings; decoders, the runtime, Discord's SDK, and the

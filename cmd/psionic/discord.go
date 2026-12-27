@@ -390,7 +390,7 @@ func resolveDiscordDestination(ctx context.Context, s *discordgo.Session, msg *i
 		ctx, cancel := context.WithTimeout(ctx, discordAdmissionTimeout)
 		defer cancel()
 		endpoint := discordgo.EndpointChannel(msg.ChannelID)
-		body, err := s.RequestWithBucketID(http.MethodGet, endpoint, nil, endpoint, discordReadOptions(ctx)...)
+		body, err := s.RequestWithBucketID(http.MethodGet, endpoint, nil, endpoint, discordRequestOptions(ctx)...)
 		if err != nil || ctx.Err() != nil {
 			return false
 		}
@@ -542,7 +542,7 @@ func checkAttachmentHost(raw string) error {
 	return nil
 }
 
-func discordReadOptions(ctx context.Context) []discordgo.RequestOption {
+func discordRequestOptions(ctx context.Context) []discordgo.RequestOption {
 	// The SDK's retry-after sleep cannot be interrupted by the request context.
 	return []discordgo.RequestOption{discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false)}
 }
@@ -574,7 +574,7 @@ func (d *discordTransport) contextRoles(ctx context.Context, guildID, userID str
 	// Use the SDK's member bucket but decode here. In v0.29.0 GuildMember
 	// dereferences a nil result on malformed or null JSON responses.
 	body, err := d.session.RequestWithBucketID(http.MethodGet, discordgo.EndpointGuildMember(guildID, userID), nil,
-		discordgo.EndpointGuildMember(guildID, ""), discordReadOptions(ctx)...)
+		discordgo.EndpointGuildMember(guildID, ""), discordRequestOptions(ctx)...)
 	if err != nil || ctx.Err() != nil {
 		return nil
 	}
@@ -589,7 +589,7 @@ func (d *discordTransport) message(ctx context.Context, channelID, messageID str
 	if err := ctx.Err(); err != nil {
 		return historyMessage{}, err
 	}
-	message, err := d.session.ChannelMessage(channelID, messageID, discordReadOptions(ctx)...)
+	message, err := d.session.ChannelMessage(channelID, messageID, discordRequestOptions(ctx)...)
 	if err != nil {
 		return historyMessage{}, err
 	}
@@ -620,7 +620,7 @@ func (d *discordTransport) readMessages(ctx context.Context, channelID string, l
 			return nil, err
 		}
 		pageSize := min(remaining, 100)
-		page, err := d.session.ChannelMessages(channelID, pageSize, before, after, "", discordReadOptions(ctx)...)
+		page, err := d.session.ChannelMessages(channelID, pageSize, before, after, "", discordRequestOptions(ctx)...)
 		if err != nil {
 			return nil, err
 		}
@@ -826,15 +826,12 @@ func (r *runtime) turnReference(ctx context.Context, msg inboundMessage) *histor
 // startTyping shows Discord's typing indicator in a channel and keeps it
 // alive while the turn runs.
 func (d *discordTransport) startTyping(ctx context.Context, channelID string) func() {
-	return startTyping(ctx, channelID, typingRefresh, typingMaxDuration, d.sendTyping, d.logger)
-}
-
-// sendTyping sends one typing request for a channel.
-func (d *discordTransport) sendTyping(channelID string) error {
-	if d.session == nil {
-		return fmt.Errorf("discord session is unavailable")
-	}
-	return d.session.ChannelTyping(channelID)
+	return startTyping(ctx, channelID, typingRefresh, typingMaxDuration, func(id string) error {
+		if d.session == nil {
+			return fmt.Errorf("discord session is unavailable")
+		}
+		return d.session.ChannelTyping(id, discordRequestOptions(ctx)...)
+	}, d.logger)
 }
 
 // applyPresence sets the bot's presence: its online state and the custom

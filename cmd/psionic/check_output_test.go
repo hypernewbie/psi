@@ -104,6 +104,7 @@ func TestHelpDescribesCommandsAndGates(t *testing.T) {
 		"channels.discord.dm.enabled",
 		"channels.discord.dm.groupEnabled",
 		"channels.discord.contextVisibility",
+		"new Discord reads, not saved transcripts",
 		"Unverified destinations are ignored.",
 		"tools.exec.enabled",
 	} {

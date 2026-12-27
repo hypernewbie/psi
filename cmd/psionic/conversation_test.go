@@ -16,19 +16,23 @@ import (
 )
 
 type recordingTransport struct {
-	mu        sync.Mutex
-	sent      []string
-	history   []historyMessage
-	reference *historyMessage
-	roles     map[string][]string
-	typing    []string
+	mu           sync.Mutex
+	sent         []string
+	history      []historyMessage
+	reference    *historyMessage
+	roles        map[string][]string
+	onRoleLookup func(context.Context)
+	typing       []string
 }
 
 func (r *recordingTransport) readMessages(context.Context, string, int, string, string) ([]historyMessage, error) {
 	return r.history, nil
 }
 
-func (r *recordingTransport) contextRoles(_ context.Context, _ string, userID string) []string {
+func (r *recordingTransport) contextRoles(ctx context.Context, _ string, userID string) []string {
+	if r.onRoleLookup != nil {
+		r.onRoleLookup(ctx)
+	}
 	return append([]string(nil), r.roles[userID]...)
 }
 
@@ -331,6 +335,41 @@ func TestGroupReplyModeDoesNotChangeDirectMessages(t *testing.T) {
 	room.handle(sourceTurn{message: group, text: "hello room"})
 	if got := tr.messages(); len(got) != 1 {
 		t.Fatalf("group reply mode sent the private answer: %v", got)
+	}
+}
+
+func TestStopDuringHistoryRoleLookup(t *testing.T) {
+	state, err := openState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.close()
+	const owner = "123456789012345678"
+	tr := &recordingTransport{history: []historyMessage{{AuthorID: "223456789012345678", Text: "history"}}}
+	factory := &fakeFactory{}
+	rt := testRuntime(t, writeWorkspace(t, nil), state, tr, factory, owner)
+	rt.setDiscordHistory(1)
+	msg := inboundMessage{GuildID: "323456789012345678", ChannelID: "423456789012345678", AuthorID: owner}
+	rt.policy.guilds = map[string]*guildSettings{msg.GuildID: {Users: []string{owner}, Roles: []string{"523456789012345678"}}}
+	chat := &conversation{key: rt.routeKey(msg), rt: rt}
+	chat.ctx, chat.cancel = context.WithCancel(t.Context())
+	defer chat.close()
+
+	// Issue /stop inside the lookup so the turn cannot advance before cancellation.
+	tr.onRoleLookup = func(ctx context.Context) {
+		if !chat.stop() || ctx.Err() != context.Canceled {
+			t.Fatal("stop did not cancel the pending role lookup")
+		}
+	}
+	chat.handle(sourceTurn{message: msg, text: "cancel this"})
+	if len(factory.last().Requests()) != 0 || len(tr.messages()) != 0 || chat.busy() {
+		t.Fatal("stopped turn reached the model, sent a reply, or remained active")
+	}
+
+	tr.history = nil
+	chat.handle(sourceTurn{message: msg, text: "next turn"})
+	if got := tr.messages(); len(got) != 1 || got[0] != "reply" {
+		t.Fatalf("next turn replies = %v", got)
 	}
 }
 
