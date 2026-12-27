@@ -7,13 +7,13 @@ No extension is loaded and no extra process runs.
 
 Phi sets these variables when it spawns psi:
 
-| variable | meaning |
-| --- | --- |
-| `PHI_PI_BRIDGE_ENDPOINT` | `unix:<absolute socket path>` |
-| `PHI_PI_BRIDGE_PANE_ID` | pane identity, sent in metadata |
-| `PHI_PI_BRIDGE_PROCESS_ID` | process identity, sent in metadata |
-| `PHI_PI_BRIDGE_TOKEN` | per-process token, sent in metadata only |
-| `PHI_PI_ATTACHMENT_ROOT` | absolute handoff directory for staged attachments |
+| variable                   | meaning                                           |
+| -------------------------- | ------------------------------------------------- |
+| `PHI_PI_BRIDGE_ENDPOINT`   | `unix:<absolute socket path>`                     |
+| `PHI_PI_BRIDGE_PANE_ID`    | pane identity, sent in metadata                   |
+| `PHI_PI_BRIDGE_PROCESS_ID` | process identity, sent in metadata                |
+| `PHI_PI_BRIDGE_TOKEN`      | per-process token, sent in metadata only          |
+| `PHI_PI_ATTACHMENT_ROOT`   | absolute handoff directory for staged attachments |
 
 psi reads them once, clears all five from the process environment, and starts
 the client after the first runtime generation. Absent or partial environment
@@ -54,7 +54,13 @@ eleven otherwise.
 - `pi.reload.v1`: reload instructions, skills, and theme/display resources
   through the native reload path, with session and context checks.
 - `pi.syncboard.v1`: coordinator requests through the negotiated bridge
-  capability; the tool is available only while that capability is connected.
+  capability; the legacy `syncboard` tool is available only while that
+  capability is connected.
+- `pi.syncboard.topics.v1`: explicit `syncboard_subscribe(topic)` binds the
+  session, and `syncboard_publish(topic, value)` writes the key. Later posts
+  arrive as complete model-visible messages without a receiver fetch or poll.
+  A subscribe creates no row and replays no history. Delivery and unacknowledged
+  batches are RAM-only; after a coordinator epoch change, subscribe again.
 - `pi.attachments.v3`: verified image and file references, advertised only
   with a usable handoff root.
 

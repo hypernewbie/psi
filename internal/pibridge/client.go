@@ -39,19 +39,20 @@ const (
 )
 
 const (
-	protocolVersion = 1
-	capLifecycle    = "pi.lifecycle.v1"
-	capState        = "pi.state.v2"
-	capModels       = "pi.models.v1"
-	capThinking     = "pi.thinking.v1"
-	capHistory      = "pi.history.v1"
-	capContext      = "pi.context.v1"
-	capSkills       = "pi.skills.v1"
-	capTranscript   = "pi.transcript-search.v2"
-	capCompact      = "pi.compact.v1"
-	capReload       = "pi.reload.v1"
-	capSyncboard    = "pi.syncboard.v1"
-	capAttachments  = "pi.attachments.v3"
+	protocolVersion    = 1
+	capLifecycle       = "pi.lifecycle.v1"
+	capState           = "pi.state.v2"
+	capModels          = "pi.models.v1"
+	capThinking        = "pi.thinking.v1"
+	capHistory         = "pi.history.v1"
+	capContext         = "pi.context.v1"
+	capSkills          = "pi.skills.v1"
+	capTranscript      = "pi.transcript-search.v2"
+	capCompact         = "pi.compact.v1"
+	capReload          = "pi.reload.v1"
+	capSyncboard       = "pi.syncboard.v1"
+	capSyncboardTopics = "pi.syncboard.topics.v1"
+	capAttachments     = "pi.attachments.v3"
 
 	// attachDeadline must stay below Phi's own 5s hello deadline: that status
 	// is terminal, so the local timeout has to fire first for the retry to
@@ -77,7 +78,7 @@ const (
 // baseCapabilities is advertised by every bridge client. Attachments are added
 // per client only when Phi's handoff root opens safely; a capability is listed
 // only once its handler answers every host path.
-var baseCapabilities = []string{capLifecycle, capState, capModels, capThinking, capHistory, capContext, capSkills, capTranscript, capCompact, capSyncboard, capReload}
+var baseCapabilities = []string{capLifecycle, capState, capModels, capThinking, capHistory, capContext, capSkills, capTranscript, capCompact, capSyncboard, capSyncboardTopics, capReload}
 
 var (
 	errAcceptTimeout = errors.New("pibridge: attach not accepted")
@@ -212,6 +213,18 @@ type Client struct {
 	sbSeq     uint64
 	sbWaiters map[string]chan sbDelivery
 	sbQueue   []sbQueued
+	sbAcks    []*pibridgepb.SyncboardPushAck
+
+	// Topic binding state is process-owned. The host loop validates a
+	// delivery before injection and marks it only after admission.
+	topicMu         sync.Mutex
+	topicEpoch      string
+	topicHighest    uint64
+	topicRetired    uint64
+	topicLastSeq    uint64
+	topicSeen       map[string]struct{}
+	topicSeenOrder  []string
+	topicDeliveries chan SyncboardTopicDelivery
 }
 
 // FromEnv builds a client when Phi provisioned this process. It returns nil
@@ -241,15 +254,17 @@ func FromEnv(initial Snapshot) *Client {
 		return nil
 	}
 	c := &Client{
-		endpoint:  endpoint,
-		paneID:    paneID,
-		processID: processID,
-		token:     token,
-		runtimeID: newRuntimeID(),
-		snap:      initial,
-		wake:      make(chan struct{}, 1),
-		requests:  make(chan Request, requestQueue),
-		offered:   append([]string(nil), baseCapabilities...),
+		endpoint:        endpoint,
+		paneID:          paneID,
+		processID:       processID,
+		token:           token,
+		runtimeID:       newRuntimeID(),
+		snap:            initial,
+		wake:            make(chan struct{}, 1),
+		requests:        make(chan Request, requestQueue),
+		offered:         append([]string(nil), baseCapabilities...),
+		topicDeliveries: make(chan SyncboardTopicDelivery, 16),
+		topicSeen:       make(map[string]struct{}),
 	}
 	if attachmentRoot != "" {
 		if root, err := attachments.Open(attachmentRoot); err == nil {
@@ -561,6 +576,14 @@ func (c *Client) runOnce(parent context.Context) (served bool, err error) {
 				c.resolveSyncboard(res.SyncboardResponse)
 				continue
 			}
+			if note := msg.GetSyncboardNotification(); note != nil && note.GetTopic() != "" {
+				c.enqueueTopic(note, gen)
+				continue
+			}
+			if marker := msg.GetSyncboardTopicRetired(); marker != nil {
+				c.retireTopic(marker)
+				continue
+			}
 			req, ok := c.dispatch(msg, ctx, out, gen)
 			if !ok {
 				continue
@@ -849,6 +872,11 @@ func (c *Client) dropReplayed(last uint64) {
 // stops early when the host's generation moved on.
 func (c *Client) flush(stream pibridgepb.Integration_ConnectClient, gen uint64) error {
 	for {
+		for _, ack := range c.takeSyncboardAcks() {
+			if err := stream.Send(c.syncboardAckMessage(ack, gen)); err != nil {
+				return err
+			}
+		}
 		c.mu.Lock()
 		if len(c.pending) == 0 && !c.dirty {
 			c.mu.Unlock()

@@ -1940,6 +1940,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if r.syncboardAvailable() {
 				definitions = append(definitions, syncboardToolDefinition())
 			}
+			if r.syncboardTopicsAvailable() {
+				definitions = append(definitions, syncboardPublishToolDefinition(), syncboardSubscribeToolDefinition())
+			}
 			sections := r.sections
 			if addition := strings.TrimSpace(loop.SystemPromptAddition(state)); addition != "" {
 				sections = append(append([]config.PromptSection(nil), sections...), config.PromptSection{Name: "loop", Body: "<loop>\n" + addition + "\n</loop>"})
@@ -1951,7 +1954,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 				result := r.loops.HandleControl(invocation.Arguments)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
-			syncboardToolName: r.syncboardInternalHandler,
+			syncboardToolName:          r.syncboardInternalHandler,
+			syncboardPublishToolName:   r.syncboardPublishInternalHandler,
+			syncboardSubscribeToolName: r.syncboardSubscribeInternalHandler,
 		}
 		cfg.AfterToolCall = func(_ context.Context, invocation tools.Invocation, result tools.Result) error {
 			if invocation.Name != loop.ControlToolName || result.IsError {
@@ -2252,6 +2257,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.draw(console)
 		case <-bridge.timeout():
 			bridge.expireAttachment()
+			r.draw(console)
+		case delivery := <-bridge.topicDeliveries():
+			bridge.start, bridge.startInput, bridge.activeLoop = start, startInput, activeLoop
+			bridge.handleTopic(delivery, busy)
 			r.draw(console)
 		case job := <-bridge.searchResults():
 			bridge.finishSearch(job)

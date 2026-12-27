@@ -22,9 +22,11 @@ import (
 // result mapping translate the reference extension's syncboard tool; the
 // uncertainty rule is load-bearing, so it is kept verbatim.
 const (
-	syncboardToolName       = "syncboard"
-	syncboardMaxValueBytes  = 64 * 1024
-	syncboardUncertaintyMsg = "Outcome unknown. Do not retry automatically. Read the key after reconnection before deciding what to do."
+	syncboardToolName          = "syncboard"
+	syncboardPublishToolName   = "syncboard_publish"
+	syncboardSubscribeToolName = "syncboard_subscribe"
+	syncboardMaxValueBytes     = 64 * 1024
+	syncboardUncertaintyMsg    = "Outcome unknown. Do not retry automatically. Read the key after reconnection before deciding what to do."
 )
 
 type syncboardCall struct {
@@ -250,7 +252,7 @@ func syncboardCallErrorText(err error) string {
 func syncboardSafeReason(reason string) string {
 	switch reason {
 	case "unavailable", "invalid-request", "invalid-config", "not-ready", "busy",
-		"timeout", "cancelled", "too-large", "invalid-response", "http-error", "transport-error":
+		"timeout", "cancelled", "too-large", "capacity", "invalid-response", "http-error", "transport-error":
 		return reason
 	default:
 		return "invalid-response"
@@ -262,6 +264,10 @@ func syncboardSafeReason(reason string) string {
 // without a coordinator handler): both hide the tool.
 func (r *runtime) syncboardAvailable() bool {
 	return r != nil && r.bridge != nil && r.bridge.SyncboardAccepted()
+}
+
+func (r *runtime) syncboardTopicsAvailable() bool {
+	return r != nil && r.bridge != nil && r.bridge.SyncboardTopicsAccepted()
 }
 
 // runSyncboard executes one validated tool call. Validation runs before the
@@ -292,8 +298,123 @@ func (r *runtime) runSyncboard(ctx context.Context, args map[string]any) tools.R
 	}
 }
 
+func syncboardPublishToolDefinition() provider.ToolDef {
+	return provider.ToolDef{
+		Name:        syncboardPublishToolName,
+		Description: "Write a value to one Phi Syncboard topic. Every subscriber receives the complete stored value without calling another tool.",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"topic": map[string]any{"type": "string", "description": "Existing board key to publish"},
+				"value": map[string]any{"description": "JSON value to store and deliver"},
+			},
+			"required":             []string{"topic", "value"},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func syncboardSubscribeToolDefinition() provider.ToolDef {
+	return provider.ToolDef{
+		Name:        syncboardSubscribeToolName,
+		Description: "Subscribe this session to one Phi Syncboard topic. Later posts arrive as complete model-visible messages without another tool call.",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"topic": map[string]any{"type": "string", "description": "Existing board key to subscribe"},
+			},
+			"required":             []string{"topic"},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func validateSyncboardTopic(args map[string]any) (string, error) {
+	if _, ok := args["topic"]; !ok {
+		return "", fmt.Errorf("Topic is required.")
+	}
+	topic, ok := args["topic"].(string)
+	if !ok {
+		return "", fmt.Errorf("Topic is required.")
+	}
+	topic = strings.TrimSpace(topic)
+	if !validSyncboardKey(topic) {
+		return "", fmt.Errorf("Invalid Syncboard topic.")
+	}
+	return topic, nil
+}
+
+func (r *runtime) runSyncboardPublish(ctx context.Context, args map[string]any) tools.Result {
+	topic, err := validateSyncboardTopic(args)
+	if err != nil {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}}
+	}
+	value, ok := args["value"]
+	if !ok {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Publish requires a JSON value."}}}
+	}
+	if !isSyncboardJSONValue(value) {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Value must be valid JSON."}}}
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil || len(encoded) == 0 || len(encoded) > syncboardMaxValueBytes {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard value exceeds the 64 KiB limit."}}}
+	}
+	if r.bridge == nil {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard is unavailable because the Phi bridge is not connected."}}}
+	}
+	res, err := r.bridge.CallSyncboard(ctx, pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_UPSERT, topic, encoded)
+	if err != nil {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardCallErrorText(err)}}}
+	}
+	parsed, err := parseSyncboardResult(res, syncboardCall{opName: "upsert", op: pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_UPSERT, key: topic})
+	if err != nil {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}}
+	}
+	text, _ := json.MarshalIndent(parsed, "", "  ")
+	return tools.Result{Content: []tools.Block{{Type: "text", Text: string(text)}}, Details: map[string]any{"topic": topic, "result": parsed}}
+}
+
+func (r *runtime) runSyncboardSubscribe(ctx context.Context, args map[string]any) tools.Result {
+	topic, err := validateSyncboardTopic(args)
+	if err != nil {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}}
+	}
+	if r.bridge == nil {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard is unavailable because the Phi bridge is not connected."}}}
+	}
+	res, err := r.bridge.CallSyncboard(ctx, pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_SUBSCRIBE, topic, nil)
+	if err != nil {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardCallErrorText(err)}}}
+	}
+	if res.Outcome != pibridgepb.SyncboardOutcome_SYNCBOARD_OUTCOME_HTTP_RESPONSE ||
+		res.HTTPStatus != 200 || res.Reason != "" || res.Refusal != pibridgepb.SyncboardRefusal_SYNCBOARD_REFUSAL_UNSPECIFIED ||
+		res.CoordinatorEpoch == "" || res.TopicBindingSeq == 0 {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: fmt.Sprintf("Syncboard subscribe refused (%s).", syncboardSafeReason(res.Reason))}}}
+	}
+	var body struct {
+		Topic string `json:"topic"`
+	}
+	if json.Unmarshal(res.Body, &body) != nil || body.Topic != topic {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard subscribe response was invalid."}}}
+	}
+	if !r.bridge.ActivateSyncboardTopic(res.CoordinatorEpoch, res.TopicBindingSeq) {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard subscription was superseded by a newer binding."}}}
+	}
+	text, _ := json.MarshalIndent(map[string]any{"subscribed": topic, "epoch": res.CoordinatorEpoch}, "", "  ")
+	return tools.Result{Content: []tools.Block{{Type: "text", Text: string(text)}}, Details: map[string]any{"topic": topic, "epoch": res.CoordinatorEpoch}}
+}
+
 // syncboardInternalHandler adapts the tool to the agent's internal-tool
 // table. The error text distinguishes a failed call from a failed bridge.
 func (r *runtime) syncboardInternalHandler(ctx context.Context, invocation tools.Invocation) tools.Result {
 	return r.runSyncboard(ctx, invocation.Arguments)
+}
+
+func (r *runtime) syncboardPublishInternalHandler(ctx context.Context, invocation tools.Invocation) tools.Result {
+	return r.runSyncboardPublish(ctx, invocation.Arguments)
+}
+
+func (r *runtime) syncboardSubscribeInternalHandler(ctx context.Context, invocation tools.Invocation) tools.Result {
+	return r.runSyncboardSubscribe(ctx, invocation.Arguments)
 }

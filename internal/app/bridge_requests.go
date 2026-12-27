@@ -138,6 +138,15 @@ func (h *bridgeHandler) searchResults() <-chan *bridgeSearch {
 	return h.searchDone
 }
 
+// topicDeliveries yields the bounded topic queue, or nil when no bridge
+// was provisioned.
+func (h *bridgeHandler) topicDeliveries() <-chan pibridge.SyncboardTopicDelivery {
+	if h == nil || h.r == nil || h.r.bridge == nil {
+		return nil
+	}
+	return h.r.bridge.TopicDeliveries()
+}
+
 // requests yields the client channel, or nil when no bridge was provisioned.
 func (h *bridgeHandler) requests() <-chan pibridge.Request {
 	if h == nil || h.r == nil {

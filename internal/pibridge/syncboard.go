@@ -38,10 +38,13 @@ func (e *SyncboardError) Error() string {
 // CallSyncboard does not mean success: the outcome still needs parsing,
 // because HTTP errors arrive as results, not transport faults.
 type SyncboardResult struct {
-	Outcome    pibridgepb.SyncboardOutcome
-	HTTPStatus uint32
-	Body       []byte
-	Reason     string
+	Outcome          pibridgepb.SyncboardOutcome
+	HTTPStatus       uint32
+	Body             []byte
+	Reason           string
+	CoordinatorEpoch string
+	Refusal          pibridgepb.SyncboardRefusal
+	TopicBindingSeq  uint64
 }
 
 type sbQueued struct {
@@ -71,6 +74,12 @@ func (c *Client) Accepted(name string) bool {
 // Syncboard capability. The tool is advertised only while this holds.
 func (c *Client) SyncboardAccepted() bool {
 	return c.Accepted(capSyncboard)
+}
+
+// SyncboardTopicsAccepted reports whether topic subscription delivery was
+// negotiated on the live stream.
+func (c *Client) SyncboardTopicsAccepted() bool {
+	return c.Accepted(capSyncboardTopics)
 }
 
 func (c *Client) setCaps(caps map[string]bool) {
@@ -199,10 +208,13 @@ func (c *Client) resolveSyncboard(res *pibridgepb.SyncboardResponse) {
 	}
 	select {
 	case ch <- sbDelivery{result: SyncboardResult{
-		Outcome:    res.GetOutcome(),
-		HTTPStatus: res.GetHttpStatus(),
-		Body:       res.GetBodyJson(),
-		Reason:     res.GetReason(),
+		Outcome:          res.GetOutcome(),
+		HTTPStatus:       res.GetHttpStatus(),
+		Body:             append([]byte(nil), res.GetBodyJson()...),
+		Reason:           res.GetReason(),
+		CoordinatorEpoch: res.GetCoordinatorEpoch(),
+		Refusal:          res.GetRefusal(),
+		TopicBindingSeq:  res.GetTopicBindingSeq(),
 	}}:
 	default:
 	}
