@@ -368,11 +368,24 @@ shell without cancelling the model. `abort` remains model-only. Successful
 storage settlement before an immediate response is required; infrastructure
 and append failures return an error in place of success.
 
-The `bash` tool uses the same shell selection and runs in the workspace. It
-returns the last 2000 lines or 50 KiB. If a timeout occurs after the shell has
-exited while a background process keeps writing output, the timeout message
-includes the shell's exit code and elapsed time. See [Environment](env.md) for
-the exact shell precedence.
+The `bash` tool uses the same shell selection and runs in the workspace. See
+[Environment](env.md) for the shell precedence. The optional `powershell` tool
+runs on Windows. These tools return up to 49,983 bytes including status and
+notices. The tools keep the last 2,000 output lines for line-only truncation.
+For byte truncation the preview normally shows both ends, with up to 1,000
+output lines at each end. If psi cannot read the start of the capture, the
+preview shows only the end. Direct shell commands and `read` keep their
+existing limits.
+
+A full-output notice identifies a temporary file with all captured bytes. The
+path remains in the session even if system cleanup removes the file. If the
+file still exists and `read` is available, use `offset` and `limit` to read the
+needed lines without rerunning the command. A line larger than the `read` byte
+limit cannot be paged within the line. A capture failure gives no recovery
+path.
+
+If the shell exits before the timeout but a background process keeps writing,
+the timeout message includes the shell's exit code and elapsed time.
 
 Streamed RPC updates are not a terminal preview. The local capture can hold raw
 bytes, unlike Pi's sanitized spill, so psi never displays the capture file

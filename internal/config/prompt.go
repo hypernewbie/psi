@@ -59,6 +59,7 @@ var toolGuidelines = map[string][]string{
 	},
 	"read_session": {
 		"Use read_session only for a specific missing fact from earlier raw session history. Search or list before reading and never request the whole session.",
+		"Raw session history keeps the original preview, not the bytes that shell or web tools left out of it.",
 	},
 }
 
@@ -155,13 +156,19 @@ func rulesSection(tools []string) string {
 		seen[rule] = true
 		rules = append(rules, rule)
 	}
-	var hasBash, hasPowerShell bool
+	var hasBash, hasPowerShell, hasRead, hasFetch, hasWebContent bool
 	for _, name := range tools {
 		switch name {
 		case "bash":
 			hasBash = true
 		case "powershell":
 			hasPowerShell = true
+		case "read":
+			hasRead = true
+		case "fetch_content":
+			hasFetch = true
+		case "get_search_content":
+			hasWebContent = true
 		}
 	}
 	switch {
@@ -176,6 +183,12 @@ func rulesSection(tools []string) string {
 		for _, rule := range toolGuidelines[name] {
 			add(rule)
 		}
+	}
+	if hasRead && (hasBash || hasPowerShell) {
+		add("If a shell preview shows a full-output path, use read with offset and limit instead of rerunning the command. Temporary files can expire.")
+	}
+	if hasFetch && hasWebContent {
+		add("If a fetch preview omits a section and gives a responseId, use get_search_content with that ID and the zero-based urlIndex.")
 	}
 	for _, rule := range fixedRules {
 		add(rule)

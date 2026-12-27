@@ -405,9 +405,12 @@ Interactive /context opens a local read-only snapshot of the context: headline a
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
 The optional powershell tool is off by default and available on Windows only; enable it with --tools or defaultTools (for example ["-bash", "+powershell"]).
+Model shell previews and web results have a 49,983-byte limit. Direct shell limits and read are unchanged.
+For omitted output, use an advertised shell capture path or a retained web responseId while it is available.
 Inline search content requires selected and enabled fetch_content.
 Readable fetch_content may use a configured Crawl4AI fallback (crawl4aiBaseUrl) after a direct failure; raw mode is direct HTTP only.
 read_session remains available independently of tool-selection flags. loop_next/loop_done/loop_approve and syncboard have separate availability checks.
+After a context-limit error, psi shortens retained tool text only after it saves an overflow checkpoint. See --docs compaction.
 Footer context caption: contextUsageDisplay is "percent" (default) or "tokens".
 Change it in /settings, or edit settings.json and run /reload. It is a settings key, not a CLI flag.
 OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API key, or OPENAI_API_KEY. OpenAI Codex uses /login openai-codex and never falls back to an API key.

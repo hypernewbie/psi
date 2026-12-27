@@ -255,7 +255,7 @@ func TestContentByteAndLineCaps(t *testing.T) {
 					t.Fatalf("content: %s", result.Content[0].Text)
 				}
 				text := result.Content[0].Text
-				if len(text) > resultMaxBytes || lineCount(text) > resultMaxLines {
+				if len(text)/4+5 > 12500 || len(text) > resultMaxBytes || lineCount(text) > resultMaxLines {
 					t.Fatalf("page exceeds output cap: bytes=%d lines=%d", len(text), lineCount(text))
 				}
 				metadata, payload, ok := strings.Cut(text, "\ncontent:\n")

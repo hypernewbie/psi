@@ -65,6 +65,247 @@ func TestPrepareCompactionReportsNoWorkOutcomes(t *testing.T) {
 	}
 }
 
+func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name, edit string
+		want       CompactionDisposition
+	}{
+		{"multiple valid replacements", "valid", CompactionAlreadyDone},
+		{"wrong checkpoint", "wrong", CompactionWithinBudget},
+		{"missing checkpoint", "missing", CompactionWithinBudget},
+		{"omission", "omit", CompactionWithinBudget},
+		{"wrong content", "invalid", CompactionWithinBudget},
+		{"unrelated target", "unrelated", CompactionWithinBudget},
+		{"later turn", "later", CompactionWithinBudget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, pair, firstKept, targets := overflowEditFixture(t, "old first result", "old second result")
+			checkpoint, err := store.AppendCompaction("synthetic checkpoint", firstKept, 100, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacement := func(tag, content string) json.RawMessage {
+				raw := map[string]any{"content": json.RawMessage(content)}
+				if tag != "" {
+					raw["psiOverflowCheckpoint"] = tag
+				}
+				b, err := json.Marshal(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			const short = `[{"type":"text","text":"shortened"}]`
+			if _, err := store.AppendContextEdit(targets[0], replacement(checkpoint, short)); err != nil {
+				t.Fatal(err)
+			}
+			target, raw := targets[1], replacement(checkpoint, short)
+			switch tc.edit {
+			case "wrong":
+				raw = replacement("different-checkpoint", short)
+			case "missing":
+				raw = replacement("", short)
+			case "omit":
+				raw = nil
+			case "invalid":
+				raw = replacement(checkpoint, `42`)
+			case "unrelated":
+				target = pair
+			}
+			if _, err := store.AppendContextEdit(target, raw); err != nil {
+				t.Fatal(err)
+			}
+			if tc.edit == "later" {
+				if _, err := store.AppendMessage(userMsg("another turn")); err != nil {
+					t.Fatal(err)
+				}
+				appendAssistantText(t, store, "another answer")
+			}
+			if got := prepareFromStore(t, store, 20000).Disposition; got != tc.want {
+				t.Errorf("live disposition = %s, want %s", got, tc.want)
+			}
+			store.Unlock()
+			reopened, err := session.OpenFile(store.File(), store.Cwd(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Unlock()
+			if got := prepareFromStore(t, reopened, 20000).Disposition; got != tc.want {
+				t.Errorf("reopened disposition = %s, want %s", got, tc.want)
+			}
+			if tc.edit == "valid" {
+				proj, err := reopened.Projection()
+				if err != nil {
+					t.Fatal(err)
+				}
+				messages, err := json.Marshal(session.ConvertToLLM(proj.Flat))
+				if err != nil || strings.Contains(string(messages), "psiOverflowCheckpoint") {
+					t.Fatalf("tag leaked into model messages: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func overflowEditFixture(t *testing.T, bodies ...string) (store *session.Store, assistant, firstKept string, targets []string) {
+	t.Helper()
+	store, _, _, _, _ = testSetup(t)
+	t.Cleanup(store.Unlock)
+	appendMessage := func(m session.AgentMessage) string {
+		t.Helper()
+		id, err := store.AppendMessage(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	appendMessage(userMsg("older request"))
+	appendAssistantText(t, store, "older answer")
+	firstKept = appendMessage(userMsg("current request"))
+	calls := make([]provider.Block, len(bodies))
+	for i := range bodies {
+		calls[i] = readCall(fmt.Sprintf("fixture-%d", i), "synthetic.txt")
+	}
+	assistant = appendMessage(toSessionAssistant(batchResponse(calls...), Config{Model: modelMeta()}))
+	for i, body := range bodies {
+		targets = append(targets, appendMessage(session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+			Role: "toolResult", ToolName: "read", ToolCallID: calls[i].ID, IsError: i == 1, Timestamp: 42,
+			Details: json.RawMessage(`{"synthetic":true}`),
+			Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: body}}},
+		}}))
+	}
+	return store, assistant, firstKept, targets
+}
+
+func TestPruneOverflowToolResultsUsesProjectedBlocks(t *testing.T) {
+	const notice = "[Output truncated. Full output: /synthetic/spill]"
+	unchanged := strings.Repeat("界", 8192)
+	front, boundary := strings.Repeat("前", 4090), strings.Repeat("頭", 6)
+	tail := strings.Repeat("尾", 1024-len(notice)) + notice
+	store, _, firstKept, targets := overflowEditFixture(t, unchanged, "raw result", strings.Repeat("hidden", 3000))
+	text := func(value string) map[string]string { return map[string]string{"type": "text", "text": value} }
+	prior, err := json.Marshal(map[string]any{"content": []any{
+		text(front),
+		map[string]string{"type": "text", "text": boundary + strings.Repeat("a", 450), "textSignature": "stale-signature", "extra": "stale-raw"},
+		map[string]string{"type": "image", "data": "c3ludGhldGlj", "mimeType": "image/png"},
+		text(strings.Repeat("b", 2600)),
+		map[string]string{"type": "unknown-test-block", "extra": "preserved"},
+		text(strings.Repeat("c", 23) + tail),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendContextEdit(targets[1], prior); err != nil {
+		t.Fatal(err)
+	}
+	beforeOmit := store.LeafID()
+	if _, err := store.AppendContextEdit(targets[2], nil); err != nil {
+		t.Fatal(err)
+	}
+	activeLeaf := store.LeafID()
+	if err := store.Branch(beforeOmit); err != nil {
+		t.Fatal(err)
+	}
+	sibling := appendAssistantText(t, store, "sibling answer")
+	if err := store.Branch(activeLeaf); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := store.AppendCompaction("synthetic checkpoint", firstKept, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := func(s *session.Store) *session.Projection {
+		t.Helper()
+		proj, err := s.Projection()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proj
+	}
+	resultAt := func(proj *session.Projection, id string) *session.ToolResultMessage {
+		for i, e := range proj.Entries {
+			if e.ID() == id && len(proj.Messages[i]) == 1 {
+				return proj.Messages[i][0].ToolResult
+			}
+		}
+		return nil
+	}
+	blocksJSON := func(result *session.ToolResultMessage) string {
+		t.Helper()
+		if result == nil {
+			t.Fatal("missing projected tool result")
+		}
+		b, err := json.Marshal(result.Content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	before := view(store)
+	old := blocksJSON(resultAt(before, targets[1]))
+	count := len(store.Entries())
+	if err := pruneOverflowToolResults(t.Context(), store, "wrong-checkpoint"); err == nil || len(store.Entries()) != count {
+		t.Fatal("accepted mismatched checkpoint")
+	}
+	if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil || len(store.Entries()) != count+1 {
+		t.Fatalf("expected exactly one edit, even on reapplication: entries added=%d, err=%v", len(store.Entries())-count, err)
+	}
+	check := func(s *session.Store) {
+		t.Helper()
+		p := view(s)
+		if r := resultAt(p, targets[0]); r == nil || len(r.Content) != 1 || r.Content[0].Text.Text != unchanged || p.EditOutcome(targets[0]) != session.ContextEditNone {
+			t.Fatal("8192 code points should be unchanged")
+		}
+		if resultAt(p, targets[2]) != nil || p.EditOutcome(targets[2]) != session.ContextEditOmitted {
+			t.Fatal("omitted tool result was resurrected")
+		}
+		r := resultAt(p, targets[1])
+		if r == nil || r.ToolCallID != "fixture-1" || r.ToolName != "read" || r.Timestamp != 42 || !r.IsError || string(r.Details) != `{"synthetic":true}` {
+			t.Fatal("tool identity or metadata changed")
+		}
+		b := r.Content
+		if len(b) != 5 {
+			t.Fatalf("projected block count = %d, want 5", len(b))
+		}
+		if b[0].Text == nil || b[0].Text.Text != front || b[1].Text == nil || b[1].Text.Text != boundary+overflowTextGap || b[4].Text == nil || b[4].Text.Text != tail {
+			t.Error("replacement did not keep the exact rune ends and one gap")
+		}
+		if b[1].Text != nil && b[1].Text.TextSignature != nil || strings.Contains(string(b[1].Raw), "stale-raw") {
+			t.Error("edited text kept stale block metadata")
+		}
+		if b[2].Image == nil || b[2].Image.Data != "c3ludGhldGlj" || b[3].Type != "unknown-test-block" || !strings.Contains(string(b[3].Raw), `"preserved"`) {
+			t.Error("replacement did not keep the interleaved non-text blocks in order")
+		}
+		if raw := s.GetEntry(targets[1]).Message.Message.ToolResult.Content[0].Text.Text; raw != "raw result" {
+			t.Fatal("raw result was rewritten")
+		}
+		if got := prepareFromStore(t, s, 1).Disposition; got != CompactionAlreadyDone {
+			t.Fatalf("overflow suffix caused another compaction: %s", got)
+		}
+		siblingPath, err := session.BuildPath(s.Entries(), sibling)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := blocksJSON(resultAt(session.BuildProjection(siblingPath), targets[1])); got != old {
+			t.Fatal("replacement escaped its branch")
+		}
+	}
+	if blocksJSON(resultAt(before, targets[1])) != old {
+		t.Fatal("shared projection was mutated")
+	}
+	check(store)
+	store.Unlock()
+	reopened, err := session.OpenFile(store.File(), store.Cwd(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Unlock()
+	check(reopened)
+}
+
 func TestCompactNoWorkIsTypedAndHasNoSideEffects(t *testing.T) {
 	store, _, fake, loop, _ := testSetup(t)
 	before := len(store.Entries())
