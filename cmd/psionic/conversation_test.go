@@ -16,14 +16,31 @@ import (
 )
 
 type recordingTransport struct {
-	mu      sync.Mutex
-	sent    []string
-	history []historyMessage
-	typing  []string
+	mu           sync.Mutex
+	sent         []string
+	history      []historyMessage
+	reference    *historyMessage
+	roles        map[string][]string
+	onRoleLookup func(context.Context)
+	typing       []string
 }
 
 func (r *recordingTransport) readMessages(context.Context, string, int, string, string) ([]historyMessage, error) {
 	return r.history, nil
+}
+
+func (r *recordingTransport) contextRoles(ctx context.Context, _ string, userID string) []string {
+	if r.onRoleLookup != nil {
+		r.onRoleLookup(ctx)
+	}
+	return append([]string(nil), r.roles[userID]...)
+}
+
+func (r *recordingTransport) message(context.Context, string, string) (historyMessage, error) {
+	if r.reference == nil {
+		return historyMessage{}, fmt.Errorf("no referenced message")
+	}
+	return *r.reference, nil
 }
 
 func (r *recordingTransport) sendMessage(_ context.Context, _, _, text string) (string, error) {
@@ -318,6 +335,114 @@ func TestGroupReplyModeDoesNotChangeDirectMessages(t *testing.T) {
 	room.handle(sourceTurn{message: group, text: "hello room"})
 	if got := tr.messages(); len(got) != 1 {
 		t.Fatalf("group reply mode sent the private answer: %v", got)
+	}
+}
+
+func TestStopDuringHistoryRoleLookup(t *testing.T) {
+	state, err := openState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.close()
+	const owner = "123456789012345678"
+	tr := &recordingTransport{history: []historyMessage{{AuthorID: "223456789012345678", Text: "history"}}}
+	factory := &fakeFactory{}
+	rt := testRuntime(t, writeWorkspace(t, nil), state, tr, factory, owner)
+	rt.setDiscordHistory(1)
+	msg := inboundMessage{GuildID: "323456789012345678", ChannelID: "423456789012345678", AuthorID: owner}
+	rt.policy.guilds = map[string]*guildSettings{msg.GuildID: {Users: []string{owner}, Roles: []string{"523456789012345678"}}}
+	chat := &conversation{key: rt.routeKey(msg), rt: rt}
+	chat.ctx, chat.cancel = context.WithCancel(t.Context())
+	defer chat.close()
+
+	// Issue /stop inside the lookup so the turn cannot advance before cancellation.
+	tr.onRoleLookup = func(ctx context.Context) {
+		if !chat.stop() || ctx.Err() != context.Canceled {
+			t.Fatal("stop did not cancel the pending role lookup")
+		}
+	}
+	chat.handle(sourceTurn{message: msg, text: "cancel this"})
+	if len(factory.last().Requests()) != 0 || len(tr.messages()) != 0 || chat.busy() {
+		t.Fatal("stopped turn reached the model, sent a reply, or remained active")
+	}
+
+	tr.history = nil
+	chat.handle(sourceTurn{message: msg, text: "next turn"})
+	if got := tr.messages(); len(got) != 1 || got[0] != "reply" {
+		t.Fatalf("next turn replies = %v", got)
+	}
+}
+
+func TestReferenceContextRespectsContextVisibility(t *testing.T) {
+	owner := "123456789012345678"
+	outsider := "555555555555555555"
+	cases := []struct {
+		name          string
+		visibility    string
+		refAuthor     string
+		wantReference bool
+	}{
+		{name: "default allowlist rejects outsider quote", refAuthor: outsider},
+		{name: "allowlist keeps trusted quote", refAuthor: owner, wantReference: true},
+		{name: "allowlist_quote keeps outsider quote", visibility: contextVisibilityAllowlistQuote, refAuthor: outsider, wantReference: true},
+		{name: "all keeps outsider quote", visibility: contextVisibilityAll, refAuthor: outsider, wantReference: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := writeWorkspace(t, map[string]string{"AGENTS.md": "rules"})
+			state, err := openState(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.close()
+			visibility := ""
+			if tc.visibility != "" {
+				visibility = fmt.Sprintf("contextVisibility: %q,", tc.visibility)
+			}
+			body := fmt.Sprintf(`{
+  agents: { defaults: { workspace: %s, model: "demo/large-model" } },
+  channels: { discord: {
+    token: "test-token", dmPolicy: "allowlist", allowFrom: ["123456789012345678"],
+    %s
+    groupPolicy: "open", historyLimit: 0,
+  } },
+  commands: { ownerAllowFrom: ["123456789012345678"] },
+  session: { reset: { mode: "none" } },
+}`, quoteJSON(workspace), visibility)
+			settings := mustSettings(t, body)
+			agentDir := t.TempDir()
+			tr := &recordingTransport{reference: &historyMessage{
+				ID: "ref-message", Author: "Quoted", AuthorID: tc.refAuthor, Text: "QUOTED_REFERENCE_TOKEN",
+			}}
+			factory := &fakeFactory{replies: []string{"answer"}}
+			rt := newRuntime(settings, selectedAgent{Workspace: workspace, Model: "demo/large-model"}, nil, agentDir, filepath.Join(agentDir, "auth.json"), state, configDefaults(), tr, log.New(io.Discard, "", 0))
+			rt.clients = factory.build
+			dm := inboundMessage{
+				MessageID: "223456789012345678", ChannelID: "323456789012345678", AuthorID: owner,
+				IsDM: true, ReferenceID: "ref-message",
+			}
+			chat := &conversation{key: "dm:reference", rt: rt}
+			chat.ctx, chat.cancel = context.WithCancel(context.Background())
+			chat.handle(sourceTurn{message: dm, text: "question"})
+			chat.close()
+			requests := factory.last().Requests()
+			if len(requests) == 0 {
+				t.Fatal("no model request")
+			}
+			var transcript strings.Builder
+			for _, message := range requests[0].Messages {
+				for _, block := range message.Content {
+					transcript.WriteString(block.Text)
+				}
+			}
+			if !strings.Contains(transcript.String(), "question") {
+				t.Fatalf("user message missing from transcript: %q", transcript.String())
+			}
+			hasReference := strings.Contains(transcript.String(), "QUOTED_REFERENCE_TOKEN")
+			if hasReference != tc.wantReference {
+				t.Fatalf("reference included = %v, want %v: %q", hasReference, tc.wantReference, transcript.String())
+			}
+		})
 	}
 }
 

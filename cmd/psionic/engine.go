@@ -31,10 +31,12 @@ const (
 )
 
 type historyMessage struct {
-	ID       string
-	Author   string
-	AuthorID string
-	Text     string
+	ID        string
+	Author    string
+	AuthorID  string
+	IsBot     bool
+	IsWebhook bool
+	Text      string
 }
 
 // inboundAttachment is one bounded attachment reference from an admitted
@@ -316,13 +318,13 @@ func (c *conversation) enqueue(turn sourceTurn) bool {
 	}
 }
 
-// stop cancels the active run only. Queued turns remain for the worker.
 func (c *conversation) busy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.running || c.runStop != nil
 }
 
+// stop cancels only the active turn. Queued turns remain for the worker.
 func (c *conversation) stop() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -520,7 +522,11 @@ func (c *conversation) buildTurnConfig(msg inboundMessage) (agent.Config, *activ
 	if !effectiveTools.allows("skill") {
 		availableSkills = nil
 	}
-	toolsForTurn, err := buildTools(c.rt.agent.Workspace, includeMemory, replyMode == "message_tool", effectiveTools, availableSkills, active, c.rt.transport, execConfigFor(c.rt.settings, includeMemory))
+	var io conversationIO
+	if c.rt.transport != nil {
+		io = routeConversationIO{rt: c.rt, msg: msg, next: c.rt.transport}
+	}
+	toolsForTurn, err := buildTools(c.rt.agent.Workspace, includeMemory, replyMode == "message_tool", effectiveTools, availableSkills, active, io, execConfigFor(c.rt.settings, includeMemory))
 	if err != nil {
 		return agent.Config{}, nil, err
 	}
@@ -549,15 +555,20 @@ func (c *conversation) handle(turn sourceTurn) {
 		c.handleCommand(turn, command, arg)
 		return
 	}
-	// Show the working indicator for the whole turn. It stops when the reply
-	// is delivered, when the turn fails, or when the turn is cancelled.
-	stopTyping := c.rt.transport.startTyping(c.ctx, turn.message.ChannelID)
-	defer stopTyping()
+	// /stop also covers Discord reads and the wait for a model slot. The
+	// configured model timeout starts only after the slot is available.
+	turnCtx, stop := context.WithCancel(c.ctx)
 	c.mu.Lock()
 	c.running = true
+	c.runStop = stop
 	c.mu.Unlock()
+	stopTyping := c.rt.transport.startTyping(turnCtx, turn.message.ChannelID)
 	defer func() {
+		// Cancel any in-flight typing request before waiting for it to finish.
+		stop()
+		stopTyping()
 		c.mu.Lock()
+		c.runStop = nil
 		c.running = false
 		c.mu.Unlock()
 	}()
@@ -571,7 +582,10 @@ func (c *conversation) handle(turn sourceTurn) {
 	var imageBytes uint64
 	if len(turn.attachments) > 0 {
 		var usable bool
-		blocks, imageBytes, usable = c.attachmentBlocks(turn)
+		blocks, imageBytes, usable = c.attachmentBlocks(turnCtx, turn)
+		if turnCtx.Err() != nil {
+			return
+		}
 		if !usable && turn.text == "" {
 			// Attachment-only turn with nothing usable for this model: report
 			// the short notice instead of submitting an empty turn.
@@ -579,13 +593,13 @@ func (c *conversation) handle(turn sourceTurn) {
 			return
 		}
 	}
-	turn.history = c.rt.turnHistory(c.ctx, turn)
-	if msg.ReferenceID != "" && msg.ReferenceID != msg.MessageID {
-		if reader, ok := c.rt.transport.(referenceReader); ok {
-			if referenced, err := reader.message(c.ctx, msg.ChannelID, msg.ReferenceID); err == nil {
-				turn.reference = &referenced
-			}
-		}
+	turn.history = c.rt.turnHistory(turnCtx, turn)
+	if turnCtx.Err() != nil {
+		return
+	}
+	turn.reference = c.rt.turnReference(turnCtx, msg)
+	if turnCtx.Err() != nil {
+		return
 	}
 	cfg, active, err := c.buildTurnConfig(msg)
 	if err != nil {
@@ -604,16 +618,15 @@ func (c *conversation) handle(turn sourceTurn) {
 	select {
 	case c.rt.runs <- struct{}{}:
 		defer func() { <-c.rt.runs }()
-	case <-c.ctx.Done():
+	case <-turnCtx.Done():
 		return
 	}
-	runCtx, cancel := context.WithCancel(c.ctx)
+	runCtx := turnCtx
 	if c.rt.runTimeout > 0 {
-		runCtx, cancel = context.WithTimeout(c.ctx, c.rt.runTimeout)
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(turnCtx, c.rt.runTimeout)
+		defer cancel()
 	}
-	c.mu.Lock()
-	c.runStop = cancel
-	c.mu.Unlock()
 	var content any = turnContent(turn)
 	if len(blocks) > 0 {
 		text := turnContent(turn)
@@ -630,7 +643,6 @@ func (c *conversation) handle(turn sourceTurn) {
 	c.runStop = nil
 	c.last = time.Now()
 	c.mu.Unlock()
-	cancel()
 	if err != nil {
 		c.persistActivity()
 		if errors.Is(err, context.Canceled) {
@@ -843,14 +855,14 @@ func assistantTextAfter(store *session.Store, boundary int) string {
 // included only when the current model accepts image input; text attachments
 // are inlined bounded as untrusted data. It reports false when nothing usable
 // exists, leaving the ordinary text path in place.
-func (c *conversation) attachmentBlocks(turn sourceTurn) ([]session.UserContentBlock, uint64, bool) {
+func (c *conversation) attachmentBlocks(ctx context.Context, turn sourceTurn) ([]session.UserContentBlock, uint64, bool) {
 	if len(turn.attachments) == 0 {
 		return nil, 0, false
 	}
 	c.mu.Lock()
 	model := c.clients.model
 	c.mu.Unlock()
-	fetchCtx, cancel := context.WithTimeout(c.ctx, attachmentFetchWait)
+	fetchCtx, cancel := context.WithTimeout(ctx, attachmentFetchWait)
 	defer cancel()
 	var blocks []session.UserContentBlock
 	var imageBytes uint64

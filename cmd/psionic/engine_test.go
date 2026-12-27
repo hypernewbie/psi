@@ -127,18 +127,6 @@ func TestConversationQueueIsBoundedAndSerialized(t *testing.T) {
 	<-chat.turns
 }
 
-func TestConversationStopCallsTheActiveCancel(t *testing.T) {
-	canceled := false
-	chat := &conversation{}
-	chat.runStop = func() { canceled = true }
-	if !chat.stop() {
-		t.Fatal("active run was not stopped")
-	}
-	if !canceled {
-		t.Fatal("cancel function was not called")
-	}
-}
-
 func TestCommandTextRequiresExactTrigger(t *testing.T) {
 	for _, text := range []string{"/new", " /RESET ", "/stop", "/status", "/compact", "/model", "/model demo/large-model"} {
 		if _, ok := commandText(text); !ok {
