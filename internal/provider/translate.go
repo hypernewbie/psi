@@ -152,9 +152,8 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 			errorImages = nil
 		}
 	}
-	cacheControl := map[string]any{"type": "ephemeral"}
 	// Mark the converted history before the trailing effort message.
-	markAnthropicCacheTail(messages, cacheControl)
+	markAnthropicCacheTail(messages)
 	if managed {
 		messages = append(messages, effortMarker(effort))
 	}
@@ -165,7 +164,7 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		"stream":     true,
 	}
 	if req.System != "" {
-		out["system"] = []map[string]any{{"type": "text", "text": req.System, "cache_control": cacheControl}}
+		out["system"] = []map[string]any{{"type": "text", "text": req.System, "cache_control": newAnthropicCacheControl()}}
 	}
 	if len(req.Tools) > 0 {
 		var tools []map[string]any
@@ -182,7 +181,7 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 			tools = append(tools, tool)
 		}
 		if boolCompat(req.Model, "supportsCacheControlOnTools", true) {
-			tools[len(tools)-1]["cache_control"] = cacheControl
+			tools[len(tools)-1]["cache_control"] = newAnthropicCacheControl()
 		}
 		out["tools"] = tools
 	}
@@ -215,8 +214,12 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 	return out, nil
 }
 
+func newAnthropicCacheControl() map[string]any {
+	return map[string]any{"type": "ephemeral"}
+}
+
 // markAnthropicCacheTail places a breakpoint only at the end of user history.
-func markAnthropicCacheTail(messages []map[string]any, cacheControl map[string]any) {
+func markAnthropicCacheTail(messages []map[string]any) {
 	if len(messages) == 0 {
 		return
 	}
@@ -242,7 +245,7 @@ func markAnthropicCacheTail(messages []map[string]any, cacheControl map[string]a
 	default:
 		return
 	}
-	block["cache_control"] = cacheControl
+	block["cache_control"] = newAnthropicCacheControl()
 }
 
 func effortMarker(effort string) map[string]any {
