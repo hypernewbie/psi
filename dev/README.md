@@ -9,3 +9,26 @@
 Open the skill file directly or use `/skill:add-slash-command` when project
 skills are allowed. The skill is not advertised in the model prompt. This
 contributor guidance is not a `psi --docs` topic.
+
+## Performance and resource use
+
+1. **Keep the binary small.** Get user approval before adding any external
+   dependency. Explain why the standard library or existing code is not enough.
+   Account for transitive dependencies. Compare the size of the uncompressed
+   executable before and after with the same target, toolchain, and build flags.
+2. **Avoid repeated allocations on hot paths.** Reuse storage when the data
+   lifetime permits it. The [terminal input loop](../internal/terminal/console.go#L559)
+   reuses one read buffer. The [MCP stdio reader](../internal/mcp/stdio.go#L197)
+   decodes each borrowed frame before the next read can overwrite it.
+
+## CI stability and speed
+
+- **Keep routine tests deterministic.** Use explicit events or fakes instead of
+  sleeps. Keep host-sensitive checks in the [stress workflow](../.github/workflows/stress.yml),
+  not in per-push CI.
+- **Keep feedback fast.** Add focused regression tests. Before adding a CI step,
+  look for an existing step that covers it. Remove duplicate work without
+  dropping Linux, Windows, or macOS coverage.
+- **Make failures easy to reproduce.** Run the affected package or test first.
+  To reproduce the main [CI check](../.github/workflows/ci.yml) locally, run
+  `go tool dev check` on Linux or `go tool dev check --skip-race` on macOS or Windows.
