@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -189,6 +190,53 @@ func TestMarkdownStrictStrikeMarksFollowPiRules(t *testing.T) {
 			t.Errorf("markdownStrictStrikeMarks(%q) strikes = %d, want %d", tc.text, strikes, tc.strikes)
 		}
 	}
+}
+
+func TestMarkdownMarksAcrossStyledSpans(t *testing.T) {
+	t.Run("marks", func(t *testing.T) {
+		spans := []StyledSpan{
+			{Text: "~", Token: TokenText, Italic: true},
+			{Text: "~α", Token: TokenAccent},
+			{Text: "TokenCode~~", Token: TokenCode},
+			{Text: "~~TokenLinkURL", Token: TokenLinkURL},
+			{Text: "β~~ end", Token: TokenText, Bold: true},
+			{Text: "", Token: TokenMuted},
+			{Text: "~~", Token: TokenSuccess},
+			{Text: "second~~", Token: TokenWarning},
+		}
+		snapshot := slices.Clone(spans)
+		got := applyMarkdownMarks(spans)
+		if !slices.Equal(spans, snapshot) {
+			t.Fatalf("applyMarkdownMarks mutated its input\n got: %#v\nwant: %#v", spans, snapshot)
+		}
+		want := []StyledSpan{
+			{Text: "α", Token: TokenAccent, Strikethrough: true},
+			{Text: "TokenCode~~", Token: TokenCode},
+			{Text: "~~TokenLinkURL", Token: TokenLinkURL},
+			{Text: "β", Token: TokenText, Bold: true, Strikethrough: true},
+			{Text: " end", Token: TokenText, Bold: true},
+			{Text: "second", Token: TokenWarning, Strikethrough: true},
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("applyMarkdownMarks marked spans\n got: %#v\nwant: %#v", got, want)
+		}
+	})
+	t.Run("no match", func(t *testing.T) {
+		spans := []StyledSpan{
+			{Text: "~~open", Token: TokenText, Italic: true},
+			{Text: " across", Token: TokenAccent},
+			{Text: "~~code~~", Token: TokenCode},
+			{Text: "", Token: TokenMuted},
+		}
+		snapshot := slices.Clone(spans)
+		got := applyMarkdownMarks(spans)
+		if !slices.Equal(spans, snapshot) {
+			t.Fatalf("applyMarkdownMarks mutated its input\n got: %#v\nwant: %#v", spans, snapshot)
+		}
+		if !slices.Equal(got, snapshot) {
+			t.Fatalf("applyMarkdownMarks without marks changed spans\n got: %#v\nwant: %#v", got, snapshot)
+		}
+	})
 }
 
 func TestMarkdownTableColumnWidthsStayInsideTheBudget(t *testing.T) {
