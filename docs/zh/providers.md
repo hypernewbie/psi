@@ -135,7 +135,21 @@ psi --model anthropic/claude-sonnet-4-6:high
 }
 ```
 
-psi 读取的每模型键：`id`、`api`、`baseUrl`、`contextWindow`、`maxTokens`、`reasoning`、`input`、`headers`、`thinkingLevelMap`、`compat`，以及提供商的 `modelOverrides`。采用与 Pi 相同的架构。通常忽略 psi 未实现的键，不拒绝；但 `openai-completions`、`openai-responses`、`google-generative-ai` 和 `mistral-conversations` 模型会拒绝未知的 `compat` 字段，不会忽略。`google-generative-ai` 模型接受 `compat.thinkingConfig`（`level` 或 `budget`）、`requiresToolCallId` 和 `supportsStrictMode`。最后一项会接受但不使用，因为 psi 的 Gemini 请求不要求严格函数调用。内置目录为每个 Gemini 模型设置这三项。`models.json` 条目缺少这些字段时按模型 ID 推断，但不能给 `gemini-helium` 这类无版本号的 ID 分类。MiniMax 和 OpenCode Go 的 `anthropic-messages` 模型也会拒绝其适配器无法回放的已知功能。因此此类模型会保持不可用，而不是在缺少该功能时运行。Anthropic 官方适配器忽略兼容性字段。
+psi 读取的每模型键：`id`、`api`、`baseUrl`、`contextWindow`、`maxTokens`、`reasoning`、`input`、`headers`、`thinkingLevelMap`、`compat`，以及提供商的 `modelOverrides`。采用与 Pi 相同的架构。通常忽略 psi 未实现的键，不拒绝；但 `openai-completions`、`openai-responses`、`google-generative-ai` 和 `mistral-conversations` 模型会拒绝未知的 `compat` 字段，不会忽略。`google-generative-ai` 模型接受 `compat.thinkingConfig`（`level` 或 `budget`）、`requiresToolCallId` 和 `supportsStrictMode`。最后一项会接受但不使用，因为 psi 的 Gemini 请求不要求严格函数调用。内置目录为每个 Gemini 模型设置这三项。`models.json` 条目缺少这些字段时按模型 ID 推断，但不能给 `gemini-helium` 这类无版本号的 ID 分类。MiniMax 和 OpenCode Go 的 `anthropic-messages` 模型也会拒绝其适配器无法回放的已知功能。因此此类模型会保持不可用，而不是在缺少该功能时运行。Anthropic 官方适配器也使用 `supportsCacheControlOnTools` 控制工具缓存标记。
+
+## 提示词缓存标记
+
+`anthropic-messages` 的普通对话最多发送三个显式标记：
+
+- 有系统提示词时，标记系统提示词。原文作为数组中的单个文本块发送，不再作为字符串发送。
+- 有工具且启用工具标记时，标记最后一个工具定义。
+- 转换后的最后一条消息为用户消息时，仅检查它的最后一块。若为图像、外层工具结果或非空白文本，则加标记。不回溯查找其他块。末尾的托管推理强度消息不是缓存目标。
+
+压缩总结仍使用系统文本块，但不发送显式标记。端点仍可能自动缓存输入。
+
+工具标记默认启用。可在 `models.json` 将 `providers.<provider>.compat.supportsCacheControlOnTools` 设为 `false`，只禁用该提供商的工具标记。模型 `compat` 优先于提供商设置，`modelOverrides` 优先于两者。优先级更高的 `null` 恢复适配器默认值。后续标记仍可缓存包含工具的前缀。
+
+每个标记为 `{"type":"ephemeral"}`。不发送 `ttl` 或缓存专用测试版请求头。端点可能拒绝系统数组或标记，也可能忽略标记。psi 不会删掉标记后重试，也不保证命中缓存或降低费用。
 
 如果 `openai-completions` 模型的 `compat.cacheControlFormat` 为 `anthropic`，则在说明消息、最后一个工具以及最后一个对话文本部分加入 Anthropic 风格的提示词缓存标记。与 Pi 一样，也为 ID 以 `anthropic/` 开头的 `openrouter` 模型识别此模式。不发送缓存保留时长 `ttl`。
 

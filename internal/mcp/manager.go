@@ -2047,11 +2047,11 @@ func (c *connection) admissionFailure(language string, tool Tool, parent context
 	if parent.Err() == nil && c.ctx.Err() != nil {
 		return callError(language, "stale", tool)
 	}
-	return timeoutResult(language, tool, resultText(language, "call.admission"))
+	return failedCallResult(timeoutMessage(language, tool, resultText(language, "call.admission")))
 }
 
-func timeoutResult(language string, tool Tool, phase string) tools.Result {
-	return failedCallResult(resultText(language, "call.timeout", tool.Server, tool.RawName, phase))
+func timeoutMessage(language string, tool Tool, phase string) string {
+	return resultText(language, "call.timeout", tool.Server, tool.RawName, phase)
 }
 
 func (c *connection) callFailure(language string, tool Tool, err error, state *callState, ctx, parent context.Context) tools.Result {
@@ -2070,11 +2070,15 @@ func (c *connection) callFailure(language string, tool Tool, err error, state *c
 		}
 		return failedCallResult(text)
 	}
-	if state.idle.Load() {
-		return timeoutResult(language, tool, resultText(language, "call.progress"))
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return timeoutResult(language, tool, resultText(language, "call.deadline"))
+	// Unlike an admission timeout, a timeout after dispatch does not
+	// establish whether the server applied the operation.
+	idle := state.idle.Load()
+	if idle || errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		phase := resultText(language, "call.deadline")
+		if idle {
+			phase = resultText(language, "call.progress")
+		}
+		return failedCallResult(timeoutMessage(language, tool, phase) + resultText(language, "call.uncertain"))
 	}
 	// Connection loss also cancels ctx. Only cancellation of the calling
 	// turn means the user or run cancelled this tool rather than losing it.

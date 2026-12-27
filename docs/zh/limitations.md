@@ -69,12 +69,16 @@ Linux、WSL2 和 SSH 会话仍需完整的平台矩阵验证。历史查看隐�
 
 智能体核对权威最终文本，保留可见的中断文本。拒绝互相矛盾的最终结果，不执行其工具。取消时记录已知未开始的调用，不执行。存储失败会拦截后续写入，直到操作员打开另一个已检查的会话或创建新会话。
 
-运行中 `Enter` 提交引导，`Alt+Enter` 排到运行结束。`steeringMode` 和 `followUpMode` 支持默认 `one-at-a-time`（每轮一条）和 `all`；请编辑 `settings.json`，`/settings` 不列这两项。`/ac`、`/autocompact`、`/fast`、`/compact`、`/dequeue`、`/loop-stop` 和 `/skill:<name>` 有运行中处理。`/model`、`/thinking` 和 `/settings` 也能在运行中使用，请求设置从下一请求生效。`/session`、`/hotkeys` 和 `/name` 立即执行，不取消运行。`/quit` 先释放终端，再结算退出。单独的 `quit` 和 `exit` 在主编辑器先要求确认，再走忙碌时的 `/quit` 路径；`quit now` 等仍是提示词。选择器、秘密输入、桥接和 RPC 不受影响。未知斜杠文本按普通提示词排队；无运行中处理的已识别命令和单个 `/` 返回草稿。未知、不可读或超限的 `/skill:` 不作为提示词发送。
+运行中 `Enter` 提交引导，`Alt+Enter` 排到运行结束。`steeringMode` 和 `followUpMode` 支持默认 `one-at-a-time`（每轮一条）和 `all`；请编辑 `settings.json`，`/settings` 不列这两项。`/ac`、`/autocompact`、`/fast`、`/compact`、`/minicompact`、`/dequeue`、`/reload`、`/loop-stop` 和 `/skill:<name>` 有运行中处理。`/model`、`/thinking` 和 `/settings` 也能在运行中使用，请求设置从下一请求生效。`/session`、`/hotkeys` 和 `/name` 立即执行，不取消运行。`/quit` 先释放终端，再结算退出。单独的 `quit` 和 `exit` 在主编辑器先要求确认，再走忙碌时的 `/quit` 路径；`quit now` 等仍是提示词。选择器、秘密输入、桥接和 RPC 不受影响。未知斜杠文本按普通提示词排队；无运行中处理的已识别命令和单个 `/` 返回草稿。未知、不可读或超限的 `/skill:` 不作为提示词发送。
 
 Phi 也能在运行中切换模型或思考级别。桥接重载仍要求空闲；`pi.compact.v2` 可以压缩活跃运行或有排队输入的会话，v1 只允许空闲时压缩。RPC 模型和思考切换仍要求空闲；RPC `compact` 可中断活跃运行。
 
 上下文超限只允许在出现可见部分输出之前压缩并重试一次。自动重试省略每条失败响应的模型上下文。重载后显示 `[session] Context edited (model context updated, transcript preserved).`；Pi 显示原失败响应和错误，不加标记。取消重试时 Pi 显示 `Aborted after N retry attempt(s)`，psi 显示 `Retry failed after n attempts: Retry cancelled`。Phi 只显示忙碌，没有重试指示。
 
-`anthropic-messages` 不发送提示词缓存标记。Pi 在说明提示词、最后一个工具和最近的对话消息上标记，让端点缓存前缀。psi 只在 OpenRouter 的 Anthropic 风格 Completions 路线上发送这些标记。Anthropic Messages 路线按完整前缀输入计价。
+运行期间，`/reload` 等待取消和会话写入完成后才重新加载资源。中断的提示词最多作为新一轮重试一次。中断的 `/bump` 或已收到排队输入的轮次从历史继续，不新增用户记录。此操作不会撤销工具的影响。再次取消会阻止重启。写入失败会阻止重新加载和重试。无法中断运行中的 shell 命令或尚未开始的压缩。
+
+单份草稿上限为 256 KiB。未交付且放不下的完整消息按顺序保留在内存中，可多次使用 `/dequeue` 取回。psi 不自动发送这些消息，切换会话或退出时丢弃。
+
+`anthropic-messages` 的普通对话可包含[提示词缓存标记](providers.md#提示词缓存标记)。压缩总结不带显式标记，但仍使用系统消息数组。端点可能拒绝数组或标记，也可能忽略标记。psi 不会移除标记后重试。缓存命中和输入费用取决于端点，不保证节省费用。
 
 Anthropic 思考预算使用 psi 自己的级别表。`minimal` 和 `low` 与 Pi 相同，`medium` 和 `high` 为 Pi 的一半，另设 `xhigh` 及 `max`；Pi 将后两级限到 `high`。目录中使用预算的每个模型都为最高一级留出空间。

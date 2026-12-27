@@ -185,7 +185,11 @@ func rulesSection(tools []string, language string) string {
 	}
 	bashOrPowerShellRule := "Use bash or PowerShell for file operations like listing, searching, and finding files"
 	powerShellRule := "Use PowerShell for file operations like listing, searching, and finding files"
+	shellPreviewRule := "If a shell preview shows a full-output path, use read with offset and limit instead of rerunning the command. Temporary files can expire."
+	fetchPreviewRule := "If a fetch preview omits a section and gives a responseId, use get_search_content with that ID and the zero-based urlIndex."
 	if language == LanguageChinese {
+		shellPreviewRule = chineseShellPreviewRule
+		fetchPreviewRule = chineseFetchPreviewRule
 		bashOrPowerShellRule = chineseBashOrPowerShellRule
 		powerShellRule = chinesePowerShellRule
 	}
@@ -203,18 +207,10 @@ func rulesSection(tools []string, language string) string {
 		}
 	}
 	if hasRead && (hasBash || hasPowerShell) {
-		if language == LanguageChinese {
-			add("如果 shell 预览提供了完整输出路径，请用 read 配合 offset 和 limit 读取，不要重新执行命令。临时文件可能过期。")
-		} else {
-			add("If a shell preview shows a full-output path, use read with offset and limit instead of rerunning the command. Temporary files can expire.")
-		}
+		add(shellPreviewRule)
 	}
 	if hasFetch && hasWebContent {
-		if language == LanguageChinese {
-			add("如果抓取预览省略了某个分段并提供了 responseId，请用此 ID 和从零开始的 urlIndex 调用 get_search_content。")
-		} else {
-			add("If a fetch preview omits a section and gives a responseId, use get_search_content with that ID and the zero-based urlIndex.")
-		}
+		add(fetchPreviewRule)
 	}
 	for _, rule := range fixed {
 		add(rule)

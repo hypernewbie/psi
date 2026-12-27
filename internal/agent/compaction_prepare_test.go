@@ -186,6 +186,7 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 	}{
 		{"notice crosses tail boundary", strings.Repeat("/component", 110) + shortPath, "en", true, false},
 		{"Chinese notice crosses tail boundary", strings.Repeat("/component", 110) + shortPath, "zh", true, false},
+		{"Chinese notice fits in tail", shortPath, "zh", true, true},
 		{"notice fits in tail", shortPath, "en", true, true},
 		{"metadata without notice", shortPath, "en", false, true},
 	} {
@@ -217,7 +218,7 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil {
+			if err := pruneOverflowToolResults(t.Context(), store, checkpoint, tc.language); err != nil {
 				t.Fatal(err)
 			}
 			proj, err := store.Projection()
@@ -232,6 +233,9 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 					continue
 				}
 				text := msg.ToolResult.Content[0].Text.Text
+				if tc.wantEdit && tc.language == "zh" && !strings.Contains(text, "上下文超限，已省略部分工具输出") {
+					t.Fatal("overflow replacement lost the Chinese gap marker")
+				}
 				if strings.Contains(text, notice) != tc.advertised || (!tc.wantEdit && text != body) {
 					t.Fatal("pruning lost or restored a recovery notice")
 				}
@@ -309,13 +313,13 @@ func TestPruneOverflowToolResultsUsesProjectedBlocks(t *testing.T) {
 	before := view(store)
 	old := blocksJSON(resultAt(before, targets[1]))
 	count := len(store.Entries())
-	if err := pruneOverflowToolResults(t.Context(), store, "wrong-checkpoint"); err == nil || len(store.Entries()) != count {
+	if err := pruneOverflowToolResults(t.Context(), store, "wrong-checkpoint", "en"); err == nil || len(store.Entries()) != count {
 		t.Fatal("accepted mismatched checkpoint")
 	}
-	if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil {
+	if err := pruneOverflowToolResults(t.Context(), store, checkpoint, "en"); err != nil {
 		t.Fatal(err)
 	}
-	if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil || len(store.Entries()) != count+1 {
+	if err := pruneOverflowToolResults(t.Context(), store, checkpoint, "zh"); err != nil || len(store.Entries()) != count+1 {
 		t.Fatalf("expected exactly one edit, even on reapplication: entries added=%d, err=%v", len(store.Entries())-count, err)
 	}
 	check := func(s *session.Store) {

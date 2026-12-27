@@ -102,6 +102,8 @@ psi --session ~/.pi/agent/sessions/--work-proj--/0193f2b1-7c4a-7d1e-9f0a-3b6c8d2
 
 ## 工具
 
+shell 工具和网页工具每次最多返回 49,983 字节的文本，包括状态和提示。直接运行 shell 命令和 `read` 的上限不变。如何读取省略的内容，见[执行 shell 命令](usage.md#执行-shell-命令)和[网页访问](web.md)。
+
 ```sh
 psi --tools read,bash
 psi --exclude-tools bash

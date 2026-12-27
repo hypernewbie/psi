@@ -379,7 +379,7 @@ func (c *Client) handleSearch(ctx context.Context, inv tools.Invocation) tools.R
 		for i, ref := range refs {
 			select {
 			case <-searchCtx.Done():
-				childErrs[i] = fmt.Errorf("%s: cancelled", classCancelled)
+				childErrs[i] = classifiedError(classCancelled, "cancelled")
 				incomplete = true
 				continue
 			case fetchSem <- struct{}{}:
@@ -402,7 +402,7 @@ func (c *Client) handleSearch(ctx context.Context, inv tools.Invocation) tools.R
 		fetchWG.Wait()
 		for i, ref := range refs {
 			if childErrs[i] != nil {
-				outcomes[ref.q].results[ref.r].Error = childErrs[i].Error()
+				outcomes[ref.q].results[ref.r].Error = diagnosticText(inv.Language, childErrs[i])
 				incomplete = true
 				continue
 			}

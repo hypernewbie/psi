@@ -255,7 +255,11 @@ func TestPreviewRecoveryGuidanceRequiresAvailableTools(t *testing.T) {
 		{"retrieval only", []string{"get_search_content"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prompt := RenderSections(BuildPromptSections("/workspace", nil, nil, tc.tools, "", false, nil))
+			prompt := RenderSections(BuildPromptSections("/workspace", nil, nil, tc.tools, "", false, nil, LanguageEnglish))
+			zh := RenderSections(BuildPromptSections("/workspace", nil, nil, tc.tools, "", false, nil, LanguageChinese))
+			if strings.Contains(zh, shell) || strings.Contains(zh, web) || strings.Contains(zh, "不要重新执行命令") != tc.shell || strings.Contains(zh, "从零开始的 urlIndex") != tc.web {
+				t.Fatalf("incorrect Chinese preview recovery guidance for %v", tc.tools)
+			}
 			if strings.Contains(prompt, shell) != tc.shell || strings.Contains(prompt, web) != tc.web {
 				t.Fatalf("incorrect preview recovery guidance for %v", tc.tools)
 			}

@@ -38,9 +38,9 @@ SearXNG 接收 `site:` 和 `-site:` 运算符及 `time_range`。Exa 直接 API �
 
 `readable` 输出标题、段落、列表、链接、代码块、引用和简单表格行，跳过脚本、样式、导航、页脚和侧栏。按页面最终 URL 解析相对链接。跳过非 HTTP、含凭据、格式无效或过长的链接。
 
-发送给模型的结果（含元数据）最多 2000 行或 50 KiB。直接响应的正文最多读取解压后的 5 MiB；正文更大时只读取到上限，并标记 `source-truncated: true`。Crawl4AI 响应封装也有 5 MiB 上限；封装过大，或脱敏后的 Markdown 过大时，视为无效响应，不返回部分结果。输出达到上限时以 `[truncated]` 结尾。批量抓取或搜索省略完整的编号分段时，以 `[truncated; N section(s) omitted]` 结尾。
+发送给模型的结果（含元数据）最多 2,000 行且不超过 49,983 字节。直接响应的正文最多读取解压后的 5 MiB；正文更大时只读取到上限，并标记 `source-truncated: true`。Crawl4AI 响应封装也有 5 MiB 上限；封装过大，或脱敏后的 Markdown 过大时，视为无效响应，不返回部分结果。输出达到上限时以 `[truncated]` 结尾。批量抓取或搜索省略完整的编号分段时，以 `[truncated; N section(s) omitted]` 结尾。抓取结果提供 `responseId` 时，可用 `get_search_content` 和从零开始的 `urlIndex` 读取被省略的页面，无需再次发出 HTTP 请求。
 
-抓取的内容保留在内存中，`fetch_content` 返回 `responseId`。`get_search_content` 使用 `offset` 和 `limit` 分页，也可以使用 `findText` 跳到匹配项。读取元数据会重复显示 `incomplete` 和 `source-truncated`。内存存储有限，默认 64 个条目和 64 MiB，按最近最少使用淘汰。单条内容过大时不保留。ID 仅在当前进程内有效，重启或条目被淘汰后丢失，不写入磁盘。字节上限只计算保留的字符串，不包含对象开销、进程总内存或进行中的批次。会话文件只保存模型看到的受限工具结果预览，以及小型限长卡片数据（标题、计数、范围和最多 500 个 UTF-16 单元的预览），不包含 `responseId` 对应的完整保留文本。
+抓取的内容保留在内存中，`fetch_content` 返回 `responseId`。`get_search_content` 使用 `offset` 和 `limit` 分页，也可以使用 `findText` 跳到匹配项。读取元数据会重复显示 `incomplete` 和 `source-truncated`。内存存储有限，默认 64 个条目和 64 MiB，按最近最少使用淘汰。无法保留条目时，预览显示 `content-not-retained: true`，不返回 `responseId`。ID 仅在当前进程内有效，重启或条目被淘汰后丢失，不写入磁盘。字节上限只计算保留的字符串，不包含对象开销、进程总内存或进行中的批次。会话文件只保存模型看到的受限工具结果预览，以及小型限长卡片数据（标题、计数、范围和最多 500 个 UTF-16 单元的预览），不包含 `responseId` 对应的完整保留文本。
 
 `get_search_content` 先返回元数据，最后一行元数据为 `content:`，后面按原样返回已保存文本的前缀。工具不会在正文中添加空白。`offset` 和 `length` 按 Unicode 标量值计数，不是 UTF-16 单元。有剩余文本时，使用返回的 `next-offset` 继续；该值以行数和字节上限之后实际返回的正文为准，不按请求的分页长度计算。
 

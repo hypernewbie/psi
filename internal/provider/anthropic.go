@@ -191,7 +191,7 @@ func (c *Client) doOnce(ctx context.Context, raw []byte, onDelta func(Delta), re
 		serr := errors.New(interrupted + detail)
 		// Only the fixed incomplete-stream sentinel may cross this boundary
 		// as a cause. Keep the redacted text if it changed even that detail.
-		if errors.Is(err, ErrIncompleteAnthropicStream) && detail == err.Error() {
+		if err == ErrIncompleteAnthropicStream && detail == err.Error() {
 			serr = fmt.Errorf(interrupted+"%w", err)
 		}
 		if result != nil {

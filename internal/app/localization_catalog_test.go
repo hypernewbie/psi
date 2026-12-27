@@ -13,11 +13,13 @@ func TestAppCatalogsHaveBothLanguagesBeforeFallback(t *testing.T) {
 	for name, catalog := range map[string]i18n.Catalog{
 		"ac": acCatalog, "cli": cliCatalog, "context": contextCatalog, "mcp": mcpCatalog,
 		"request": requestCatalog, "settings": settingsCatalog, "startup": startupCatalog,
-		"usage": usageCatalog,
+		"usage": usageCatalog, "login": loginCatalog, "notices": noticesCatalog,
 	} {
 		for key, entry := range catalog {
 			if strings.TrimSpace(entry.English) == "" || strings.TrimSpace(entry.Chinese) == "" {
 				t.Errorf("%s/%s lacks English or Simplified Chinese text", name, key)
+			} else if entry.English == entry.Chinese {
+				t.Errorf("%s/%s is not translated", name, key)
 			}
 		}
 	}
