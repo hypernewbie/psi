@@ -1,6 +1,8 @@
 package app
 
 import (
+	"strings"
+
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
 )
@@ -45,6 +47,12 @@ func transcriptDocumentBlock(it session.TranscriptItem) terminal.DocumentBlock {
 	return block
 }
 
+// invisibleTranscriptItem reports whether a reply or reasoning run carries
+// only whitespace, so its block renders no row.
+func invisibleTranscriptItem(it session.TranscriptItem) bool {
+	return (it.Kind == session.KindAssistant || it.Kind == session.KindThinking) && strings.TrimSpace(it.Text) == ""
+}
+
 // replayActivationDocument retains only occurrences that reach the event-loop
 // callback. A resize rebuild cannot expose entries from an interrupted walk.
 func replayActivationDocument(add func(terminal.DocumentBlock) bool, act *Activation, isNew bool, activeID string) bool {
@@ -64,6 +72,11 @@ func replayActivationDocument(add func(terminal.DocumentBlock) bool, act *Activa
 	visible := map[string]bool{}
 	toolPending := false
 	complete, err := act.Store.Timeline(false, 0, func(it session.TranscriptItem) bool {
+		if invisibleTranscriptItem(it) {
+			// A whitespace-only reply shows nothing live and must not split
+			// the tool batch around it on replay either.
+			return true
+		}
 		visible[it.SourceID] = true
 		if it.Kind != session.KindTool && toolPending {
 			toolPending = false

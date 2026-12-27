@@ -23,8 +23,9 @@ func TestFastCommandSetsSessionTierAndPublishesIt(t *testing.T) {
 	var out strings.Builder
 
 	r.handleFastCommand("", &out)
-	if !strings.Contains(out.String(), "Fast mode on:") || r.currentServiceTier() != provider.ServiceTierFast {
-		t.Fatalf("toggle on = %q, tier %q", out.String(), r.currentServiceTier())
+	onGPT := out.String()
+	if !strings.Contains(onGPT, "Fast mode on: openai/gpt-6.3-astra") || r.currentServiceTier() != provider.ServiceTierFast {
+		t.Fatalf("toggle on = %q, tier %q", onGPT, r.currentServiceTier())
 	}
 	if live := r.requestSettings(); live.ServiceTier != provider.ServiceTierFast {
 		t.Fatalf("published tier = %q", live.ServiceTier)
@@ -59,8 +60,17 @@ func TestFastCommandSetsSessionTierAndPublishesIt(t *testing.T) {
 	r.cfg.Model, r.ov = candidate.cfg.Model, candidate.ov
 	out.Reset()
 	r.handleFastCommand("status", &out)
-	if status := out.String(); !strings.Contains(status, "Fast mode: on") || !strings.Contains(status, "does not take a service tier") {
+	if status := out.String(); !strings.Contains(status, "Fast mode: on") || !strings.Contains(status, "No service tier for anthropic/claude-sonnet-4-6") {
 		t.Fatalf("status on a model without a tier = %q", status)
+	}
+	// Replies are compact: no blank lines, no padding, and no column
+	// alignment with runs of spaces, which the pane-width wrap would rag.
+	for _, message := range []string{onGPT, out.String()} {
+		for _, line := range strings.Split(strings.TrimSuffix(message, "\n"), "\n") {
+			if line == "" || line != strings.TrimSpace(line) || strings.Contains(line, "  ") {
+				t.Fatalf("reply line wastes blank space: %q", message)
+			}
+		}
 	}
 
 	out.Reset()

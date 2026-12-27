@@ -158,20 +158,23 @@ func TestWhitespaceOnlyMarkdownDoesNotAddTranscriptGaps(t *testing.T) {
 			c := &Console{Editor: NewEditor(), Out: vtFeed{vt}, writer: NewWriter(vtFeed{vt}), SizeFunc: func() (int, int) { return 60, 20 }}
 			c.SetPresentation(PresentationSnapshot{NoColor: true})
 			c.Draw()
-			c.Write([]byte("tool one\r\n"))
+			// Tool rows, not raw command output: raw text has its own rule,
+			// which opens a gap before content (see
+			// TestCommandReplyOpensGapBeforeContentOnly).
+			_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentTool, ToolName: "one", ToolState: "done"})
 			stream := NewStreamer(StreamOutput{Console: c}, true)
 			stream.Delta(text)
 			stream.Flush()
 			stream.Close()
 			stream.Close()
-			c.Write([]byte("tool two\r\n"))
+			_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentTool, ToolName: "two", ToolState: "done"})
 			rows := append(append([]string{}, vt.Scrollback...), strings.Split(vt.Text(), "\n")...)
 			one, two := -1, -1
 			for i, row := range rows {
-				if strings.Contains(row, "tool one") {
+				if strings.Contains(row, "one") {
 					one = i
 				}
-				if strings.Contains(row, "tool two") {
+				if strings.Contains(row, "two") {
 					two = i
 				}
 			}
@@ -180,6 +183,85 @@ func TestWhitespaceOnlyMarkdownDoesNotAddTranscriptGaps(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A command's reply (raw output or a status message) opens one blank row
+// before the conversation content that follows it, so a reply streaming after
+// /fast output never sticks to it. Raw output, boundaries, and notices stay
+// tight with it, so the banner and startup diagnostics keep their layout.
+func TestCommandReplyOpensGapBeforeContentOnly(t *testing.T) {
+	rows := func(c *Console, vt *testutil.VTModel) []string {
+		return append(append([]string{}, vt.Scrollback...), strings.Split(vt.Text(), "\n")...)
+	}
+	find := func(t *testing.T, rows []string, want ...string) []int {
+		t.Helper()
+		indexes := make([]int, len(want))
+		for i, needle := range want {
+			indexes[i] = -1
+			for n, row := range rows {
+				if strings.Contains(row, needle) {
+					indexes[i] = n
+					break
+				}
+			}
+			if indexes[i] < 0 {
+				t.Fatalf("row %q missing: %q", needle, rows)
+			}
+		}
+		return indexes
+	}
+	newConsole := func() (*Console, *testutil.VTModel) {
+		vt := testutil.NewVTModel(60, 20)
+		c := &Console{Editor: NewEditor(), Out: vtFeed{vt}, writer: NewWriter(vtFeed{vt}), SizeFunc: func() (int, int) { return 60, 20 }}
+		c.SetPresentation(PresentationSnapshot{NoColor: true})
+		c.Draw()
+		return c, vt
+	}
+	t.Run("streamed reply after a status line", func(t *testing.T) {
+		c, vt := newConsole()
+		c.Write([]byte("Fast mode off.\r\n"))
+		stream := NewStreamer(StreamOutput{Console: c}, true)
+		stream.Delta("answer")
+		stream.Close()
+		all := rows(c, vt)
+		at := find(t, all, "Fast mode off.", "answer")
+		if strings.TrimSpace(all[at[0]+1]) != "" || at[1] != at[0]+2 {
+			t.Fatalf("reply stuck to the status line: %q", all)
+		}
+	})
+	t.Run("tool row after a status message", func(t *testing.T) {
+		c, vt := newConsole()
+		_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentStatus, Text: "Model: gpt-6.3-astra"})
+		_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentTool, ToolName: "read", ToolState: "done"})
+		all := rows(c, vt)
+		at := find(t, all, "Model: gpt-6.3-astra", "read")
+		if strings.TrimSpace(all[at[0]+1]) != "" || at[1] != at[0]+2 {
+			t.Fatalf("tool row stuck to the status message: %q", all)
+		}
+	})
+	t.Run("raw output and boundaries stay tight", func(t *testing.T) {
+		c, vt := newConsole()
+		c.Write([]byte("banner line\r\n"))
+		c.Write([]byte("hint line\r\n"))
+		_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentBoundary, Text: "session"})
+		all := rows(c, vt)
+		at := find(t, all, "banner line", "hint line", "--- session ---")
+		if at[1] != at[0]+1 || at[2] != at[1]+1 {
+			t.Fatalf("startup output gained blank rows: %q", all)
+		}
+	})
+	t.Run("a gap block settles the pending blank", func(t *testing.T) {
+		c, vt := newConsole()
+		c.Write([]byte("Fast mode off.\r\n"))
+		// A prompt submission calls EnsureTranscriptGap before its block.
+		_ = c.EnsureTranscriptGap()
+		_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentUser, Text: "hello"})
+		all := rows(c, vt)
+		at := find(t, all, "Fast mode off.", "hello")
+		if at[1] != at[0]+2 || strings.TrimSpace(all[at[0]+1]) != "" {
+			t.Fatalf("prompt after a status line = %q", all)
+		}
+	})
 }
 
 func TestLiveMarkdownFirstFrameUsesReplayDisplay(t *testing.T) {
