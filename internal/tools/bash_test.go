@@ -157,8 +157,10 @@ func TestBashTimeoutRacingNormalExit(t *testing.T) {
 // outputting more than the truncation limit. Each full-output temp file must have
 // distinct content, and fullOutputPath points at its own file.
 func TestBash16ConcurrentTruncatedOutputs(t *testing.T) {
-	dir := t.TempDir()
-	reg := NewRegistry(dir)
+	reg := NewRegistry(t.TempDir())
+	// Require shell built-ins even on hosts with seq installed. A failed
+	// command substitution can leave an empty loop that exits successfully.
+	reg.Bash.ShellPrefix = "PATH="
 
 	const lines = 3000 // Exceed both the line and byte limits for every worker.
 	var results [16]Result
@@ -167,7 +169,6 @@ func TestBash16ConcurrentTruncatedOutputs(t *testing.T) {
 	for i := range results {
 		go func() {
 			defer wg.Done()
-			// A failed seq in a command substitution can leave an empty loop that exits successfully.
 			cmd := fmt.Sprintf(`j=1; while [ "$j" -le %d ]; do echo worker-%02d-line-$j; j=$((j + 1)); done`, lines, i)
 			results[i] = reg.Dispatch(Invocation{
 				ID:        fmt.Sprintf("worker-%02d", i),
@@ -182,6 +183,9 @@ func TestBash16ConcurrentTruncatedOutputs(t *testing.T) {
 	for i, res := range results {
 		details, _ := res.Details.(map[string]any)
 		path, _ := details["fullOutputPath"].(string)
+		if path != "" {
+			defer os.Remove(path)
+		}
 		if res.IsError || path == "" {
 			var text string
 			if len(res.Content) > 0 {
@@ -196,7 +200,6 @@ func TestBash16ConcurrentTruncatedOutputs(t *testing.T) {
 			continue
 		}
 		seenPaths[path] = i
-		defer os.Remove(path)
 
 		data, err := os.ReadFile(path)
 		if err != nil {
