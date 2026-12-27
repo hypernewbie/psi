@@ -12,8 +12,9 @@ review. A first reference is not a regression pass.
 
 ## Prerequisites
 
-- Run commands from the root of a normal Git clone. Sign-in and module
-  dependencies must already be available offline.
+- Run commands from the checkout root. Cache the Go toolchain and module
+  dependencies first. The provider workloads use synthetic responses and
+  require no sign-in.
 - Use the Go toolchain selected by `go.mod` (Go 1.27 or later). The tool
   preserves `PATH`, selected Go cache locations, and offline settings, and it
   gives children a private home and temporary directory.
@@ -34,11 +35,15 @@ headers, child errors, or Git status filenames.
 
 ## Runtime suites and saved reports
 
+For diagnostics, use the ignored `temp/` directory in a development checkout.
+Keep the separate release clone clean, including ignored files.
+
 ```sh
-go tool perf                      # all five suites
-go tool perf markdown             # one suite
-go tool perf -smoke -out out/all  # one smoke sample per case
-go tool perf -out out/run         # all suites, five samples per case
+mkdir -p temp
+go tool perf                       # all five suites
+go tool perf markdown              # one suite
+go tool perf -smoke -out temp/all  # one smoke sample per case
+go tool perf -out temp/run         # all suites, five samples per case
 ```
 
 Runtime suites are `markdown`, `terminal`, `context`, `provider`, and
@@ -46,7 +51,9 @@ Runtime suites are `markdown`, `terminal`, `context`, `provider`, and
 `-out NEW_DIR`, it creates a new directory, saves child stdout under `raw/`,
 and publishes `report.json` last. The directory must not exist, its parent must
 exist, and an output inside the checkout must be ignored by Git first. The tool
-never overwrites earlier evidence.
+publishes the completed report with a hard link so it cannot replace an
+existing report. If the filesystem does not support hard links, publication
+fails. Keep the raw output and retry on a filesystem that supports hard links.
 
 Normal runs use five samples. Fixed-iteration cases use ten iterations per
 sample, and adaptive cases use a one-second benchmark target. `-smoke` uses one
@@ -56,7 +63,7 @@ For any failure, use a fresh output directory and keep existing evidence.
 Compare two saved reports from the same host:
 
 ```sh
-go tool perf compare out/old/report.json out/new/report.json
+go tool perf compare temp/old/report.json temp/new/report.json
 ```
 
 The comparison recomputes medians, ranges, signed differences, and
@@ -109,10 +116,11 @@ proof. In a dirty development worktree, use diagnostic runs without `-assets`.
 Capture CPU and heap profiles for one runtime benchmark leaf:
 
 ```sh
-go tool perf profile markdown -case BenchmarkRenderMarkdownPlain1MiB -out out/profile
-go tool pprof -top out/profile/cpu.test out/profile/cpu.pprof
-go tool pprof -top -alloc_space out/profile/heap.test out/profile/heap.pprof
-go tool pprof -top -inuse_space out/profile/heap.test out/profile/heap.pprof
+mkdir -p temp
+go tool perf profile markdown -case BenchmarkRenderMarkdownPlain1MiB -out temp/profile
+go tool pprof -top temp/profile/cpu.test temp/profile/cpu.pprof
+go tool pprof -top -alloc_space temp/profile/heap.test temp/profile/heap.pprof
+go tool pprof -top -inuse_space temp/profile/heap.test temp/profile/heap.pprof
 ```
 
 The `-case` value must resolve to one benchmark leaf in the suite registry.

@@ -14,15 +14,14 @@ import (
 )
 
 type profileOptions struct {
-	suite    string
-	caseName string
 	out      string
 	selected benchmarkCase
 }
 
 func resolveProfileCase(suite, requested string) (benchmarkCase, error) {
+	cases := casesForSuite(suite)
 	var exact []benchmarkCase
-	for _, c := range casesForSuite(suite) {
+	for _, c := range cases {
 		if c.leaf == requested {
 			exact = append(exact, c)
 		}
@@ -35,7 +34,7 @@ func resolveProfileCase(suite, requested string) (benchmarkCase, error) {
 	}
 	var match benchmarkCase
 	matches := 0
-	for _, c := range casesForSuite(suite) {
+	for _, c := range cases {
 		if strings.HasPrefix(c.leaf, requested) {
 			match = c
 			matches++
@@ -74,26 +73,17 @@ func parseProfileArguments(args []string) (profileOptions, bool, error) {
 	if flags.NArg() != 0 {
 		return profileOptions{}, false, errors.New("unexpected argument")
 	}
-	caseSet, outSet := false, false
-	flags.Visit(func(changed *flag.Flag) {
-		switch changed.Name {
-		case "case":
-			caseSet = true
-		case "out":
-			outSet = true
-		}
-	})
-	if !caseSet || *caseName == "" {
+	if *caseName == "" {
 		return profileOptions{}, false, errors.New("-case requires a benchmark name")
 	}
-	if !outSet || *out == "" {
+	if *out == "" {
 		return profileOptions{}, false, errors.New("-out requires a directory")
 	}
 	selected, err := resolveProfileCase(suite, *caseName)
 	if err != nil {
 		return profileOptions{}, false, err
 	}
-	return profileOptions{suite: suite, caseName: *caseName, out: *out, selected: selected}, false, nil
+	return profileOptions{out: *out, selected: selected}, false, nil
 }
 
 func exactProfileSelector(leaf string) string {
@@ -112,28 +102,9 @@ func profileBinaryName(base string) string {
 	return base
 }
 
-func profileBenchtime(policy iterationPolicy) string {
-	if policy == fixedPolicy {
-		return fmt.Sprintf("%dx", fixedIterations)
-	}
-	return "1s"
-}
-
 func profileArguments(selected benchmarkCase, profileFlag, profilePath, binaryPath string) []string {
-	return []string{
-		"test", "-mod=readonly",
-		"-tags=" + strings.Join(benchmarkTags, ","),
-		"-run", "^$",
-		"-bench", exactProfileSelector(selected.leaf),
-		"-benchmem",
-		fmt.Sprintf("-cpu=%d", expectedParallelism),
-		"-benchtime", profileBenchtime(selected.policy),
-		"-count", "1",
-		"-timeout=90s",
-		"-o", binaryPath,
-		profileFlag, profilePath,
-		packageArgument(selected.pkg),
-	}
+	args := benchmarkArguments(exactProfileSelector(selected.leaf), selected.policy, 1, false)
+	return append(args, "-o", binaryPath, profileFlag, profilePath, packageArgument(selected.pkg))
 }
 
 func requireProfileFile(path, label string) error {
@@ -145,13 +116,7 @@ func requireProfileFile(path, label string) error {
 }
 
 func runProfileCommand(ctx context.Context, options profileOptions, root string, deps commandDeps, stdout io.Writer) error {
-	if !isRuntimeSuite(options.suite) {
-		return fmt.Errorf("unknown suite %q", options.suite)
-	}
-	selected, err := resolveProfileCase(options.suite, options.caseName)
-	if err != nil {
-		return err
-	}
+	selected := options.selected
 	scratch, err := os.MkdirTemp("", "psi-perf-")
 	if err != nil {
 		return errors.New("cannot create private scratch directory")

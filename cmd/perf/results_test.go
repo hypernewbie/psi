@@ -168,9 +168,6 @@ func TestParseBenchmarkOutputAcceptsMetricsAndThroughput(t *testing.T) {
 	if units["ns/op"] != 123456 || units["MB/s"] != 84.9 || units["B/op"] != 100 || units["allocs/op"] != 2 {
 		t.Fatalf("metrics = %+v", row.metrics)
 	}
-	if got := formatBenchmarkRow(row); got != "BenchmarkRenderMarkdownPlain1MiB: iterations=1 ns/op=123456 MB/s=84.9 B/op=100 allocs/op=2" {
-		t.Fatalf("formatted result = %q", got)
-	}
 }
 
 func TestParseBenchmarkOutputAcceptsMissingCPUSuffix(t *testing.T) {
@@ -616,17 +613,5 @@ func TestRunChildBoundsCapturedOutput(t *testing.T) {
 				t.Fatalf("stdout length = %d, want %d", len(out.stdout), tc.size)
 			}
 		})
-	}
-}
-
-func TestDefaultLimitsMatchContract(t *testing.T) {
-	if outputLimit != 4<<20 {
-		t.Fatalf("outputLimit = %d, want 4 MiB", outputLimit)
-	}
-	if childDeadline != 105*time.Second {
-		t.Fatalf("childDeadline = %s, want 105s", childDeadline)
-	}
-	if maxReportBytes != 4<<20 {
-		t.Fatalf("maxReportBytes = %d, want 4 MiB", maxReportBytes)
 	}
 }

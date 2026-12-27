@@ -263,12 +263,3 @@ func validateMetrics(metrics []metricValue, want caseExpectation) error {
 func formatMetricValue(value float64) string {
 	return strconv.FormatFloat(value, 'f', -1, 64)
 }
-
-func formatBenchmarkRow(row benchmarkRow) string {
-	var builder strings.Builder
-	fmt.Fprintf(&builder, "%s: iterations=%d", row.leaf, row.iterations)
-	for _, m := range row.metrics {
-		fmt.Fprintf(&builder, " %s=%s", m.unit, formatMetricValue(m.value))
-	}
-	return builder.String()
-}

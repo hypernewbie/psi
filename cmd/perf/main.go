@@ -150,7 +150,7 @@ func runWithDeps(ctx context.Context, args []string, stdout, stderr io.Writer, d
 		return runRuntime(ctx, []string{command}, options, stdout, stderr, deps)
 	}
 	if strings.HasPrefix(command, "-") {
-		options, showHelp, err := parseRunOptions(args)
+		options, showHelp, err := parseSuiteOptions("perf", args)
 		if err != nil {
 			fmt.Fprintf(stderr, "perf: %s\n", err)
 			printRunUsage(stderr)
@@ -196,8 +196,12 @@ func isRuntimeSuite(name string) bool {
 func parseSuiteOptions(name string, args []string) (suiteOptions, bool, error) {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	smoke := flags.Bool("smoke", false, "run one smoke sample per case")
-	out := flags.String("out", "", "write raw output and report.json to a new directory")
+	var options suiteOptions
+	flags.BoolVar(&options.smoke, "smoke", false, "run one smoke sample per case")
+	flags.StringVar(&options.out, "out", "", "write raw output and report.json to a new directory")
+	if name == "perf" {
+		flags.StringVar(&options.assets, "assets", "", "read a completed local release proof from this assets directory")
+	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return suiteOptions{}, true, nil
@@ -207,34 +211,6 @@ func parseSuiteOptions(name string, args []string) (suiteOptions, bool, error) {
 	if flags.NArg() != 0 {
 		return suiteOptions{}, false, errors.New("unexpected argument")
 	}
-	options := suiteOptions{smoke: *smoke, out: *out}
-	flags.Visit(func(changed *flag.Flag) {
-		if changed.Name == "out" {
-			options.outSet = true
-		}
-	})
-	if options.outSet && options.out == "" {
-		return suiteOptions{}, false, errors.New("-out requires a directory")
-	}
-	return options, false, nil
-}
-
-func parseRunOptions(args []string) (suiteOptions, bool, error) {
-	flags := flag.NewFlagSet("perf", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	smoke := flags.Bool("smoke", false, "run one smoke sample per case")
-	out := flags.String("out", "", "write raw output and report.json to a new directory")
-	assets := flags.String("assets", "", "read a completed local release proof from this assets directory")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return suiteOptions{}, true, nil
-		}
-		return suiteOptions{}, false, err
-	}
-	if flags.NArg() != 0 {
-		return suiteOptions{}, false, errors.New("unexpected argument")
-	}
-	options := suiteOptions{smoke: *smoke, out: *out, assets: *assets}
 	flags.Visit(func(changed *flag.Flag) {
 		switch changed.Name {
 		case "out":
@@ -389,7 +365,6 @@ func executeSuite(ctx context.Context, suites []string, options suiteOptions, ro
 
 	groups := buildChildGroups(cases)
 	samplesByLeaf := make(map[string][]reportSample, len(cases))
-	nextPosition := make(map[string]int, len(cases))
 	cpuClass := ""
 	cpuMissing := false
 	rawIndex := 0
@@ -424,10 +399,9 @@ func executeSuite(ctx context.Context, suites []string, options suiteOptions, ro
 			byLeaf[c.leaf] = c
 		}
 		for _, row := range parsed.rows {
-			position := nextPosition[row.leaf]
-			nextPosition[row.leaf] = position + 1
-			samplesByLeaf[row.leaf] = append(samplesByLeaf[row.leaf], reportSample{
-				Index:      position,
+			samples := samplesByLeaf[row.leaf]
+			samplesByLeaf[row.leaf] = append(samples, reportSample{
+				Index:      len(samples),
 				Iterations: row.iterations,
 				Metrics:    canonicalMetrics(row, byLeaf[row.leaf].units),
 			})
@@ -557,13 +531,14 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  -smoke          Run one smoke sample per case with one iteration.")
 	fmt.Fprintln(writer, "  -out NEW_DIR    Save raw child output and report.json in a new directory.")
 	fmt.Fprintln(writer, "  -assets DIR     With -out, run a complete release candidate from proof assets.")
+	fmt.Fprintln(writer, "Saving a report requires a filesystem that supports hard links.")
 	fmt.Fprintln(writer, "Run commands from the psi checkout root. Compare reads only saved reports; size never builds or runs assets.")
 	fmt.Fprintln(writer, "Measurements are disabled when CI or GITHUB_ACTIONS is 1 or true.")
 }
 
 func printRunUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "Usage: go tool perf [options]")
-	fmt.Fprintln(writer, "Run all runtime suites and print a diagnostic summary without -out.")
+	fmt.Fprintln(writer, "Run all runtime suites. Without -out, print a diagnostic summary. Saved reports require hard links.")
 	fmt.Fprintln(writer, "  -smoke          Run one smoke sample per case with one iteration.")
 	fmt.Fprintln(writer, "  -out NEW_DIR    Save raw child output and report.json in a new directory.")
 	fmt.Fprintln(writer, "  -assets DIR     With -out, run a complete release candidate from proof assets.")
@@ -572,7 +547,7 @@ func printRunUsage(writer io.Writer) {
 
 func printSuiteUsage(writer io.Writer, suite string) {
 	fmt.Fprintf(writer, "Usage: go tool perf %s [-smoke] [-out NEW_DIR]\n", suite)
-	fmt.Fprintln(writer, "Run the benchmark suite and print a diagnostic summary without -out.")
+	fmt.Fprintln(writer, "Run the benchmark suite. Without -out, print a diagnostic summary. Saved reports require hard links.")
 	fmt.Fprintln(writer, "  -smoke          Run one smoke sample per case with one iteration.")
 	fmt.Fprintln(writer, "  -out NEW_DIR    Save raw child output and report.json in a new directory.")
 	fmt.Fprintln(writer, "Measurements are disabled when CI or GITHUB_ACTIONS is 1 or true.")

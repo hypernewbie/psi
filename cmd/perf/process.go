@@ -353,8 +353,6 @@ func gitEnvironment(lookup envLookup, home, tmp string) []string {
 
 // goTools holds the resolved Go configuration for benchmark and Git children.
 type goTools struct {
-	cache        string
-	modCache     string
 	version      string
 	benchmarkEnv []string
 	gitEnv       []string
@@ -392,8 +390,6 @@ func (r *runner) resolveGoTools(ctx context.Context, root string) (goTools, erro
 		return goTools{}, stepError("go env", "version", "selected Go version does not match this tool")
 	}
 	return goTools{
-		cache:        cache,
-		modCache:     modCache,
 		version:      version,
 		benchmarkEnv: benchmarkEnvironment(r.lookup, r.home, r.tmp, cache, modCache),
 		gitEnv:       gitEnvironment(r.lookup, r.home, r.tmp),
