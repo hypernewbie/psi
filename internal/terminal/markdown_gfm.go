@@ -692,14 +692,25 @@ func applyMarkdownMarks(spans []StyledSpan) []StyledSpan {
 	if len(spans) == 0 {
 		return spans
 	}
+	// A plain paragraph is already one string. Only copy it if another span contributes text.
+	var joined string
 	var text strings.Builder
 	for _, span := range spans {
-		if span.Token == TokenCode || span.Token == TokenLinkURL {
+		if span.Text == "" || span.Token == TokenCode || span.Token == TokenLinkURL {
 			continue
+		}
+		if joined == "" {
+			joined = span.Text
+			continue
+		}
+		if text.Len() == 0 {
+			text.WriteString(joined)
 		}
 		text.WriteString(span.Text)
 	}
-	joined := text.String()
+	if text.Len() > 0 {
+		joined = text.String()
+	}
 	marks := markdownStrictStrikeMarks(joined)
 	if len(marks) == 0 {
 		return spans

@@ -239,6 +239,15 @@ func TestMarkdownMarksAcrossStyledSpans(t *testing.T) {
 	})
 }
 
+// A plain paragraph merges into one span. Scanning it should not copy the text.
+func BenchmarkMarkdownMarksPlainParagraph(b *testing.B) {
+	spans := []StyledSpan{{Text: strings.Repeat("A plain paragraph. ", 256), Token: TokenText}}
+	b.ReportAllocs()
+	for b.Loop() {
+		applyMarkdownMarks(spans)
+	}
+}
+
 func TestMarkdownTableColumnWidthsStayInsideTheBudget(t *testing.T) {
 	widths := markdownTableColumnWidths([]int{40, 12, 7}, []int{6, 4, 3}, 30)
 	total := 0
