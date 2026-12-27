@@ -545,6 +545,10 @@ Psi 专用选项：
 内联搜索内容要求选择并启用 fetch_content。
 可读模式的 fetch_content 在直接抓取失败后可使用配置的 Crawl4AI 作为备用（crawl4aiBaseUrl）；原始模式仅使用直接 HTTP。
 read_session 不受工具选择选项限制。loop_next、loop_done、loop_approve 和 syncboard 分别检查是否可用。
+/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已交付排队输入，则从历史记录继续。桥接重新加载要求窗格空闲。详见 --docs keyboard。
+模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
+如需查看省略的输出，请在有效期内使用提示中的 shell 输出文件路径或网页 responseId。
+
 页脚上下文说明：contextUsageDisplay 可设为 "percent"（默认）或 "tokens"。
 在 /settings 中更改，或者编辑 settings.json 后运行 /reload。这是设置键，不是命令行选项。
 OpenAI 可使用 /login openai（在 psi 中登录 ChatGPT 订阅）、已保存的 API 密钥或 OPENAI_API_KEY。OpenAI Codex 使用 /login openai-codex，不会改用 API 密钥。

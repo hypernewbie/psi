@@ -6,6 +6,11 @@ import (
 	"github.com/hypernewbie/psi/internal/provider"
 )
 
+const (
+	englishShellOutput = "Returns up to 49,983 bytes including notices and status, with up to 2000 lines of output. A full-output notice points to a temporary capture file. No default timeout."
+	chineseShellOutput = "输出最多 2000 行，含提示和状态共不超过 49,983 字节。完整输出提示指向临时文件。没有默认超时。"
+)
+
 var definitionText = i18n.Catalog{
 	"read": {
 		English: "Read a file. Text is limited to 2000 lines or 50 KiB. Use offset and limit to continue large reads.",
@@ -20,12 +25,12 @@ var definitionText = i18n.Catalog{
 		Chinese: "精确替换唯一且不重叠的文本。每项编辑都匹配原始文件。保留行尾格式。",
 	},
 	"bash": {
-		English: "Run a command in the selected shell. Returns up to 49,983 bytes including notices and status, with up to 2000 lines of output. A full-output notice points to a temporary capture file. No default timeout. The tool name does not guarantee Bash syntax; use the selected shell's syntax and explicitly invoke an available sh or bash when needed.",
-		Chinese: "在选定的 shell 中执行命令。输出最多 2000 行，含提示和状态共不超过 49,983 字节。完整输出提示指向临时文件。没有默认超时。工具名不保证使用 Bash 语法；请使用选定 shell 的语法，必要时显式调用可用的 sh 或 bash。",
+		English: "Run a command in the selected shell. " + englishShellOutput + " The tool name does not guarantee Bash syntax; use the selected shell's syntax and explicitly invoke an available sh or bash when needed.",
+		Chinese: "在选定的 shell 中执行命令。" + chineseShellOutput + "工具名不保证使用 Bash 语法；请使用选定 shell 的语法，必要时显式调用可用的 sh 或 bash。",
 	},
 	"powershell": {
-		English: "Run a PowerShell command in the workspace. Returns up to 49,983 bytes including notices and status, with up to 2000 lines of output. A full-output notice points to a temporary capture file. No default timeout.",
-		Chinese: "在工作区运行 PowerShell 命令。输出最多 2000 行，含提示和状态共不超过 49,983 字节。完整输出提示指向临时文件。没有默认超时。",
+		English: "Run a PowerShell command in the workspace. " + englishShellOutput,
+		Chinese: "在工作区运行 PowerShell 命令。" + chineseShellOutput,
 	},
 	"read.path":   {English: "File path, relative to the workspace or absolute", Chinese: "相对于工作区的路径或绝对路径"},
 	"read.offset": {English: "First line to read (1-indexed)", Chinese: "起始行号（从 1 开始）"},

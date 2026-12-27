@@ -35,8 +35,9 @@ const (
 )
 
 var batchResultCatalog = i18n.Catalog{
-	"disabled":    {English: "Tool is not enabled in this session", Chinese: "本会话未启用此工具"},
-	"not-started": {English: "Tool was not started because the run was cancelled.", Chinese: "运行已取消，未启动此工具。"},
+	"overflow-gap": {English: overflowTextGap, Chinese: "\n[…… 上下文超限，已省略部分工具输出 ……]\n"},
+	"disabled":     {English: "Tool is not enabled in this session", Chinese: "本会话未启用此工具"},
+	"not-started":  {English: "Tool was not started because the run was cancelled.", Chinese: "运行已取消，未启动此工具。"},
 }
 
 type batchKind int

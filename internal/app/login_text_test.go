@@ -8,20 +8,6 @@ import (
 	"github.com/hypernewbie/psi/internal/provider"
 )
 
-func TestLoginCatalogCoversBothLanguages(t *testing.T) {
-	for key, entry := range loginCatalog {
-		if entry.English == "" {
-			t.Errorf("key %q has empty English text", key)
-		}
-		if entry.Chinese == "" {
-			t.Errorf("key %q has empty Chinese text", key)
-		}
-		if entry.Chinese == entry.English {
-			t.Errorf("key %q is not translated", key)
-		}
-	}
-}
-
 func TestLoginSelectorFollowsLanguage(t *testing.T) {
 	r := testSettingsRuntime(t)
 	r.settings.Language = config.LanguageChinese

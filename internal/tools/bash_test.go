@@ -106,6 +106,17 @@ func TestBashModelPreview(t *testing.T) {
 	}
 }
 
+func TestChineseShellPreviewReservesNoticeAndTimeoutBytes(t *testing.T) {
+	const path = "目录/完整输出"
+	run := BashRunResult{Output: strings.Repeat("界", ModelResultMaxBytes/3+1), TimedOut: true, Timeout: 2 * time.Second}
+	result, keep := formatModelShellResult(run, "", path, "zh")
+	text := result.Content[0].Text
+	if !result.IsError || !keep || !utf8.ValidString(text) || len(text) > ModelResultMaxBytes ||
+		!strings.Contains(text, "已省略部分输出") || !strings.HasSuffix(text, "[输出已截断。完整输出："+path+"]\n\n命令在 2 秒后超时") {
+		t.Fatalf("invalid Chinese timeout preview: bytes=%d, error=%v, retained=%v", len(text), result.IsError, keep)
+	}
+}
+
 func TestModelShellPreviewStatus(t *testing.T) {
 	body := strings.Repeat("x", 50080)
 	for _, tc := range []struct {

@@ -61,6 +61,8 @@ var chineseToolGuidelines = map[string][]string{
 const chineseBashRule = "使用 bash 执行 ls、rg、find 等文件操作。"
 
 const (
+	chineseShellPreviewRule     = "如果 shell 预览提供了完整输出路径，请用 read 配合 offset 和 limit 读取，不要重新执行命令。临时文件可能过期。"
+	chineseFetchPreviewRule     = "如果抓取预览省略了某个分段并提供了 responseId，请用此 ID 和从零开始的 urlIndex 调用 get_search_content。"
 	chineseBashOrPowerShellRule = "使用 bash 或 PowerShell 执行列目录、搜索和查找文件等文件操作。"
 	chinesePowerShellRule       = "使用 PowerShell 执行列目录、搜索和查找文件等文件操作。"
 )

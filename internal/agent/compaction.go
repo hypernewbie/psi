@@ -11,6 +11,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/tools"
@@ -637,7 +638,7 @@ func projectedToolResult(messages []session.AgentMessage) bool {
 
 // pruneOverflowToolResults shortens only retained tool results by appending
 // branch-local replacements after the committed overflow checkpoint.
-func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpoint string) error {
+func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpoint, language string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -654,7 +655,7 @@ func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpo
 			continue
 		}
 		original := messages[0]
-		short := shortenOverflowText(original.ToolResult.Content)
+		short := shortenOverflowText(original.ToolResult.Content, language)
 		if short == nil || losesShellSpillNotice(original.ToolResult, short) {
 			continue
 		}
@@ -698,7 +699,7 @@ func losesShellSpillNotice(result *session.ToolResultMessage, shortened []sessio
 		return false
 	}
 	// Retained output may predate a change of request language.
-	for _, language := range []string{"en", "zh"} {
+	for _, language := range []string{config.LanguageEnglish, config.LanguageChinese} {
 		notice := strings.TrimPrefix(tools.ShellSpillNotice(details.FullOutputPath, language), "\n\n")
 		if containsNotice(result.Content, notice) && !containsNotice(shortened, notice) {
 			return true
@@ -716,7 +717,7 @@ const (
 
 // shortenOverflowText budgets the text of the whole result, not each block.
 // Non-text blocks stay in order and don't count toward the text budget.
-func shortenOverflowText(content []session.UserContentBlock) []session.UserContentBlock {
+func shortenOverflowText(content []session.UserContentBlock, language string) []session.UserContentBlock {
 	total := 0
 	for _, block := range content {
 		if block.Text != nil {
@@ -744,7 +745,8 @@ func shortenOverflowText(content []session.UserContentBlock) []session.UserConte
 			tail := text[runeByteIndex(text, tailStart-start):]
 			gap := ""
 			if !gapAdded {
-				gap, gapAdded = overflowTextGap, true
+				gap = batchResultCatalog.Text(language == config.LanguageChinese, "overflow-gap")
+				gapAdded = true
 			}
 			if kept := head + gap + tail; kept != "" {
 				short = append(short, session.UserContentBlock{Type: "text", Text: &session.TextContent{Type: "text", Text: kept}})

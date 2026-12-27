@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/session"
@@ -50,6 +49,9 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	}
 
 	out, _ := run(0, "--approve", "--help")
+	if !strings.Contains(out, "49,983 字节") || !strings.Contains(out, "/reload 会中断") {
+		t.Fatal("Chinese help lacks preview limits or active reload guidance")
+	}
 	if !strings.Contains(out, "用法：psi [options] [messages...]") || !strings.Contains(out, "--docs [topic]             输出 psi 文档") {
 		t.Fatalf("help omitted Chinese usage or changed flag syntax: %q", out)
 	}
@@ -132,87 +134,17 @@ bridge - Phi 桥接协议和功能
 
 func waitLanguageScreenMatch(t *testing.T, q *reviewPTY, pattern *regexp.Regexp) {
 	t.Helper()
-	timer := time.NewTimer(8 * time.Second)
-	defer timer.Stop()
-	for {
-		if pattern.MatchString(q.screen.Text()) {
-			return
-		}
-		select {
-		case chunk, ok := <-q.chunks:
-			if !ok {
-				t.Fatalf("process exited waiting for screen %q: %q", pattern, q.screen.Text())
-			}
-			q.pending += string(chunk)
-			q.raw.Write(chunk)
-			q.screen.Feed(chunk)
-		case <-timer.C:
-			t.Fatalf("timeout waiting for screen %q: %q", pattern, q.screen.Text())
-		}
-	}
-}
-
-func waitLanguageScreenAbsent(t *testing.T, q *reviewPTY, text string) {
-	t.Helper()
-	timer := time.NewTimer(8 * time.Second)
-	defer timer.Stop()
-	for {
-		if !strings.Contains(q.screen.Text(), text) {
-			return
-		}
-		select {
-		case chunk, ok := <-q.chunks:
-			if !ok {
-				t.Fatalf("process exited waiting for %q to disappear: %q", text, q.screen.Text())
-			}
-			q.pending += string(chunk)
-			q.raw.Write(chunk)
-			q.screen.Feed(chunk)
-		case <-timer.C:
-			t.Fatalf("timeout waiting for %q to disappear: %q", text, q.screen.Text())
-		}
-	}
+	q.waitScreenMatch(pattern.String(), pattern.MatchString)
 }
 
 func waitLanguageScreenGone(t *testing.T, q *reviewPTY, pattern *regexp.Regexp) {
 	t.Helper()
-	timer := time.NewTimer(8 * time.Second)
-	defer timer.Stop()
-	for {
-		if !pattern.MatchString(q.screen.Text()) {
-			return
-		}
-		select {
-		case chunk, ok := <-q.chunks:
-			if !ok {
-				t.Fatalf("process exited waiting for %q to disappear: %q", pattern, q.screen.Text())
-			}
-			q.pending += string(chunk)
-			q.raw.Write(chunk)
-			q.screen.Feed(chunk)
-		case <-timer.C:
-			t.Fatalf("timeout waiting for %q to disappear: %q", pattern, q.screen.Text())
-		}
-	}
+	q.waitScreenMatch("without "+pattern.String(), func(text string) bool { return !pattern.MatchString(text) })
 }
 
 func waitLanguageEditorReady(t *testing.T, q *reviewPTY) {
 	t.Helper()
-	timer := time.NewTimer(8 * time.Second)
-	defer timer.Stop()
-	for !semanticEditorReady(q.screen) {
-		select {
-		case chunk, ok := <-q.chunks:
-			if !ok {
-				t.Fatalf("process exited before editor became ready: %q", q.raw.String())
-			}
-			q.pending += string(chunk)
-			q.raw.Write(chunk)
-			q.screen.Feed(chunk)
-		case <-timer.C:
-			t.Fatalf("timeout waiting for editor: %q", q.raw.String())
-		}
-	}
+	waitScreenState(q, "editor ready", semanticEditorReady)
 }
 
 // TestActualAppLanguageMVP proves the shipped app sends the Chinese built-in
@@ -263,10 +195,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 	if err := json.Unmarshal(first, &request); err != nil {
 		t.Fatal(err)
 	}
-	system, _ := request["system"].(string)
-	if system == "" {
-		t.Fatalf("request has no system prompt: %s", first)
-	}
+	system := anthropicSystemText(t, request)
 	var shellTool struct {
 		Tools []struct {
 			Name        string `json:"name"`
@@ -398,11 +327,7 @@ func (l *languageRequestLog) system(t *testing.T, index int) string {
 	if err := json.Unmarshal(l.bodies[index], &request); err != nil {
 		t.Fatal(err)
 	}
-	system, _ := request["system"].(string)
-	if system == "" {
-		t.Fatalf("provider request %d has no system prompt", index+1)
-	}
-	return system
+	return anthropicSystemText(t, request)
 }
 
 func newLanguageProvider(t *testing.T) (*httptest.Server, *languageRequestLog) {

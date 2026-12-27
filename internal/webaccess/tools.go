@@ -256,7 +256,7 @@ func (c *Client) handleFetchBatch(ctx context.Context, urls []string, mode, lang
 	entry := &storedEntry{Kind: "fetch", Incomplete: okCount < len(urls)}
 	for i := range urls {
 		if errs[i] != nil {
-			entry.Pages = append(entry.Pages, storedPage{URL: clipMeta(c.redact(urls[i], maxURLBytes), maxURLBytes), Error: errs[i].Error()})
+			entry.Pages = append(entry.Pages, storedPage{URL: clipMeta(c.redact(urls[i], maxURLBytes), maxURLBytes), Error: diagnosticText(language, errs[i])})
 			continue
 		}
 		page := pages[i]

@@ -808,7 +808,7 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 				}
 				// Successful compaction leaves its checkpoint at the active leaf.
 				// Keep it and any committed edits even if a later edit fails.
-				if err := pruneOverflowToolResults(ctx, l.store, l.store.LeafID()); err != nil {
+				if err := pruneOverflowToolResults(ctx, l.store, l.store.LeafID(), cfg.Language); err != nil {
 					return fmt.Errorf("context-limit recovery: shorten retained tool results: %w", err)
 				}
 				if err := ctx.Err(); err != nil {

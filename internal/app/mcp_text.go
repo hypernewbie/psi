@@ -41,7 +41,7 @@ var mcpCatalog = i18n.Catalog{
 	"panel.arg-add":                   {English: "Add one argument", Chinese: "添加一个参数"},
 	"panel.arg-input":                 {English: "One literal argument", Chinese: "一个原样传递的参数"},
 	"panel.arg-save":                  {English: "Finish and save", Chinese: "完成并保存"},
-	"panel.http-url":                  {English: "Streamable HTTP URL", Chinese: "Streamable HTTP URL"},
+	"panel.http-url":                  {English: "Streamable HTTP URL", Chinese: "Streamable HTTP 端点 URL"},
 	"panel.auth":                      {English: "MCP authentication", Chinese: "MCP 身份验证"},
 	"panel.auth-none":                 {English: "None", Chinese: "无"},
 	"panel.auth-oauth":                {English: "OAuth (browser sign-in)", Chinese: "OAuth（在浏览器中登录）"},
