@@ -11,34 +11,11 @@ import (
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
-// execTestTrue echoes; execTestSleep blocks long enough to hit a small
-// timeout. Both use each platform's shell syntax.
-func execTestTrue() string {
-	if stdruntime.GOOS == "windows" {
-		return "echo psionic-ok"
-	}
-	return "printf psionic-ok"
-}
-
 func execTestSleep() string {
 	if stdruntime.GOOS == "windows" {
 		return "ping -n 30 127.0.0.1 > NUL"
 	}
 	return "sleep 30"
-}
-
-func TestRunExecReturnsBoundedOutput(t *testing.T) {
-	workspace := t.TempDir()
-	result := runExec(context.Background(), workspace, execTestTrue(), resolveExecLimits(nil))
-	if result.err != nil {
-		t.Fatalf("exec failed: %v", result.err)
-	}
-	if !strings.Contains(result.output, "psionic-ok") {
-		t.Fatalf("output = %q", result.output)
-	}
-	if !strings.Contains(result.replyText(), "exit 0") {
-		t.Fatalf("reply = %q", result.replyText())
-	}
 }
 
 func TestRunExecTimesOutAndKillsTheCommand(t *testing.T) {
@@ -145,9 +122,10 @@ func TestExecToolRegistrationGatesOnEnabledAndRoute(t *testing.T) {
 	}
 }
 
-func TestExecToolHandlerRunsACommand(t *testing.T) {
+func TestExecToolReturnsCompleteOutputBelowLimit(t *testing.T) {
 	dir := t.TempDir()
-	set, err := buildTools(dir, true, false, toolPolicy{AlsoAllow: []string{"exec"}}, nil, &activeTurn{}, nil, &execSettings{Enabled: ptr(true)})
+	cfg := &execSettings{Enabled: ptr(true), MaxOutputBytes: ptr(int64(execMinOutput))}
+	set, err := buildTools(dir, true, false, toolPolicy{AlsoAllow: []string{"exec"}}, nil, &activeTurn{}, nil, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,13 +133,16 @@ func TestExecToolHandlerRunsACommand(t *testing.T) {
 	if handler == nil {
 		t.Fatal("exec handler missing")
 	}
-	result := handler(context.Background(), tools.Invocation{Arguments: map[string]any{"command": execTestTrue()}})
+	// Keep the ending in the tail, one byte below the cap even with CRLF.
+	const ending = "END"
+	payload := strings.Repeat("x", execMinOutput-len(ending+"\r\n")-1) + ending
+	result := handler(t.Context(), tools.Invocation{Arguments: map[string]any{"command": "echo " + payload}})
 	var text string
 	for _, block := range result.Content {
 		text += block.Text
 	}
-	if !strings.Contains(text, "psionic-ok") {
-		t.Fatalf("result text = %q", text)
+	if want := "exit 0\n" + payload; result.IsError || text != want {
+		t.Fatalf("expected complete reply (%d bytes), got %d bytes (error=%t): %q", len(want), len(text), result.IsError, text)
 	}
 }
 

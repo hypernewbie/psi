@@ -66,15 +66,14 @@ func execToolDefinition() provider.ToolDef {
 // boundedOutput keeps the first three quarters and the last quarter of the
 // combined output under one cap, so a large log does not crowd out its ending.
 type boundedOutput struct {
-	cap   int
-	head  []byte
-	tail  []byte
-	total int
+	cap       int
+	head      []byte
+	tail      []byte
+	truncated bool
 }
 
 func (b *boundedOutput) Write(p []byte) (int, error) {
 	n := len(p)
-	b.total += n
 	// Round only the tail so the two parts always use the full byte budget.
 	tailLimit := b.cap / 4
 	headRoom := b.cap - tailLimit - len(b.head)
@@ -86,6 +85,7 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	if len(p) > 0 {
 		b.tail = append(b.tail, p...)
 		if len(b.tail) > tailLimit {
+			b.truncated = true
 			b.tail = b.tail[len(b.tail)-tailLimit:]
 		}
 	}
@@ -94,7 +94,7 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 
 func (b *boundedOutput) text() string {
 	marker := ""
-	if b.total > b.cap {
+	if b.truncated {
 		marker = "\n[... output truncated ...]\n"
 	}
 	return string(b.head) + marker + string(b.tail)
