@@ -11,9 +11,168 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
+
+func TestActualToolResultPreviewReplay(t *testing.T) {
+	if *reviewBinary == "" {
+		t.Skip("requires explicit -psi-test-binary for the delivered executable")
+	}
+	root := t.TempDir()
+	home, work, bin := filepath.Join(root, "home"), filepath.Join(root, "work"), filepath.Join(root, "bin")
+	for _, dir := range []string{home, work, bin} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"bash", "head"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const start, middle, end = "SYNTHETIC_START", "SYNTHETIC_MID!", "SYNTHETIC_END"
+	const shellID, readID = "synthetic_preview", "synthetic_retrieval"
+	const done, restarted = "PREVIEW_DONE", "PREVIEW_RESTART_DONE"
+	const gap, notice = "\n[... output omitted ...]\n", "[Output truncated. Full output: "
+	const size = 50080
+	midStart := size/2 - len(middle)/2
+	fixture := start + strings.Repeat("a", midStart-len(start)-1) + "\n" + middle + "\n"
+	fixture += strings.Repeat("z", size-len(fixture)-len(end)) + end
+	writeAppFile(t, filepath.Join(work, "fixture.txt"), fixture)
+	findResult := func(request map[string]any, id string) (string, bool) {
+		messages, _ := request["messages"].([]any)
+		var count int
+		var text string
+		var valid bool
+		for _, msg := range messages {
+			message, _ := msg.(map[string]any)
+			blocks, _ := message["content"].([]any)
+			for _, item := range blocks {
+				block, _ := item.(map[string]any)
+				if block["type"] != "tool_result" || block["tool_use_id"] != id {
+					continue
+				}
+				count++
+				content, _ := block["content"].([]any)
+				if len(content) == 1 {
+					part, _ := content[0].(map[string]any)
+					text, valid = part["text"].(string)
+					valid = valid && part["type"] == "text" && block["is_error"] == false
+				}
+			}
+		}
+		return text, count == 1 && valid
+	}
+	var mu sync.Mutex
+	var requests int
+	var preview, spill string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests++
+		answer := done
+		if requests >= 4 {
+			answer = restarted
+		}
+		var call map[string]any
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode provider request: %v", err)
+		} else {
+			switch requests {
+			case 1:
+				call = map[string]any{"type": "tool_use", "id": shellID, "name": "bash", "input": map[string]any{"command": "printf x >> runs; head -c 50080 fixture.txt"}}
+			case 2:
+				text, ok := findResult(request, shellID)
+				if !ok || !strings.HasPrefix(text, start) || !strings.Contains(text, end) || strings.Contains(text, middle) || strings.Count(text, gap) != 1 || len(text)/4+5 > 12500 {
+					t.Errorf("invalid shell preview: result=%t bytes=%d middle inline=%t notice=%t", ok, len(text), strings.Contains(text, middle), strings.Contains(text, notice))
+					if !ok {
+						t.Logf("shell error or malformed result: %.200q", text)
+					}
+					break
+				}
+				_, suffix, ok := strings.Cut(text, notice)
+				path, closed := strings.CutSuffix(suffix, "]")
+				if !ok || !closed || filepath.Dir(path) != filepath.Join(home, "tmp") || !strings.HasPrefix(filepath.Base(path), "psi-bash-") {
+					t.Error("missing or unsafe spill path")
+					break
+				}
+				info, err := os.Lstat(path)
+				if err != nil || !info.Mode().IsRegular() {
+					t.Errorf("spill is not a regular file: %v", err)
+					break
+				}
+				b, err := os.ReadFile(path)
+				if err != nil || string(b) != fixture {
+					t.Errorf("spill does not match fixture: %d bytes, %v", len(b), err)
+					break
+				}
+				preview, spill = text, path
+				call = map[string]any{"type": "tool_use", "id": readID, "name": "read", "input": map[string]any{"path": path, "offset": 2, "limit": 1}}
+			case 3, 4:
+				if text, ok := findResult(request, shellID); !ok || text != preview {
+					t.Errorf("request %d did not replay the same shell result", requests)
+				}
+				if requests == 3 {
+					if text, ok := findResult(request, readID); !ok || !strings.HasPrefix(text, middle+"\n") || !strings.Contains(text, "Use offset=3 to continue") {
+						t.Error("read did not recover the middle line with offset 3 continuation")
+					}
+				}
+			default:
+				t.Errorf("unexpected request %d", requests)
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"synthetic\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
+		block, stop := call, "tool_use"
+		if block == nil {
+			block, stop = map[string]any{"type": "text", "text": answer}, "end_turn"
+		}
+		encoded, _ := json.Marshal(map[string]any{"index": 0, "content_block": block})
+		fmt.Fprintf(w, "event: content_block_start\ndata: %s\n\nevent: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":%q}}\n\nevent: message_stop\ndata: {}\n\n", encoded, stop)
+	}))
+	defer server.Close()
+	agentDir := filepath.Join(home, "agent")
+	reviewSettings(t, agentDir, server.URL)
+	args := []string{"--deny-project", "--tools", "bash,read", "--session-dir", filepath.Join(home, "sessions"), "--session-id", "synthetic-preview"}
+	run := func(prompt, want string) {
+		q := startReviewProcessEnv(t, home, work, agentDir, *reviewBinary, bin, []string{"PSI_SHELL=" + filepath.Join(bin, "bash")}, args...)
+		q.prompt()
+		q.write(prompt + "\r")
+		q.wait(want)
+		q.prompt()
+		q.write("/quit\r")
+		q.finish()
+	}
+	run("run the synthetic preview tool", done)
+	mu.Lock()
+	path, count := spill, requests
+	mu.Unlock()
+	if t.Failed() {
+		return
+	}
+	if count != 3 || path == "" {
+		t.Fatalf("first launch: %d requests, verified spill=%t", count, path != "")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	run("continue after restart", restarted)
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 4 {
+		t.Errorf("provider requests: %d, want 4", requests)
+	}
+	if runs, err := os.ReadFile(filepath.Join(work, "runs")); err != nil || string(runs) != "x" {
+		t.Errorf("shell did not run exactly once: %q, %v", runs, err)
+	}
+}
 
 func TestActualCopiedBinaryWithoutNodeUsesAllFourTools(t *testing.T) {
 	if *reviewBinary == "" {

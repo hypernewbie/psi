@@ -881,6 +881,17 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 					}
 					return fmt.Errorf("context-limit recovery: %w", cerr)
 				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				// Successful compaction leaves its checkpoint at the active leaf.
+				// Keep it and any committed edits even if a later edit fails.
+				if err := pruneOverflowToolResults(ctx, l.store, l.store.LeafID()); err != nil {
+					return fmt.Errorf("context-limit recovery: shorten retained tool results: %w", err)
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				continue // retry the projected request, never the completed tool batch
 			}
 			cause := err

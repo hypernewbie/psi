@@ -122,6 +122,10 @@ result image blocks and assistant thinking blocks are excluded from the text
 index. Empty searches, unknown IDs, reversed ranges, and unavailable branches
 also return errors.
 
+Raw history does not contain shell or web bytes omitted from the original
+preview. A shell file path is usable only while the temporary file exists.
+Web response IDs stop working on eviction or process restart.
+
 History may include sensitive messages and tool output. The tool reads only
 this session and does not modify files or send data itself; returned text enters
 the model context just like other tool results.
@@ -134,7 +138,9 @@ psi writes Pi session version 3. Reading:
 - A version newer than 3 is refused rather than rewritten.
 - Branch entries project onto the active path; sibling branches stay out of
   context.
-- Content edits use `replacement: {content} | null`, latest wins.
+- Content edits use `replacement: {content} | null`, latest wins. An overflow
+  replacement also records its checkpoint ID. The ID does not enter model
+  messages. The original tool result remains in raw history.
 - Tool results stay in the file even though the terminal shows only a short
   status row.
 

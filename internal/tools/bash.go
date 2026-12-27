@@ -43,6 +43,9 @@ type BashRunResult struct {
 	StartedAt      time.Time
 	ExitedAt       time.Time
 	Deadline       time.Time
+
+	// The model rendering is prepared while the capture still owns its spool.
+	modelResult *Result
 }
 
 // shellLeaderExit is the platform wait outcome translated into the shell's
@@ -90,10 +93,14 @@ type shellOutput interface {
 // after each accepted capture write and joins before Run returns. The
 // callback borrows the accepted bytes only for the duration of the call.
 func (t *BashTool) Run(ctx context.Context, command string, timeout time.Duration, onOutput func([]byte)) BashRunResult {
+	return runShell(ctx, t.Cwd, "bash", "psi-bash-*", t.resolveShell, nil, t.commandWithPrefix(command), timeout, onOutput, t.now)
+}
+
+func (t *BashTool) commandWithPrefix(command string) string {
 	if t.ShellPrefix != "" {
-		command = t.ShellPrefix + "\n" + command
+		return t.ShellPrefix + "\n" + command
 	}
-	return runShell(ctx, t.Cwd, "bash", "psi-bash-*", t.resolveShell, nil, command, timeout, onOutput, t.now)
+	return command
 }
 
 func (t *BashTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
@@ -101,7 +108,7 @@ func (t *BashTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 	if errRes != nil {
 		return *errRes
 	}
-	return formatShellResult("bash", t.Run(ctx, cmdStr, timeout, nil))
+	return executeShellCommand(ctx, t.Cwd, "bash", "psi-bash-*", t.resolveShell, nil, t.commandWithPrefix(cmdStr), timeout, t.now)
 }
 
 func parseShellInvocation(toolName string, inv Invocation) (string, time.Duration, *Result) {
@@ -122,8 +129,8 @@ func parseShellInvocation(toolName string, inv Invocation) (string, time.Duratio
 	return cmdStr, timeout, nil
 }
 
-// executeShellCommand runs one model-tool command and formats it. PowerShell
-// uses this path; bash uses Run directly so the editor can collect raw output.
+// executeShellCommand runs one model-tool command and formats it. Both model
+// shell tools use this path; direct shell callers keep the raw outcome.
 func executeShellCommand(
 	ctx context.Context,
 	cwd string,
@@ -135,13 +142,14 @@ func executeShellCommand(
 	timeout time.Duration,
 	now func() time.Time,
 ) Result {
-	run := runShell(ctx, cwd, shellName, tempFilePrefix, resolveShell, wrapCommand, cmdStr, timeout, nil, now)
-	return formatShellResult(shellName, run)
+	run := runShellCommand(ctx, cwd, shellName, tempFilePrefix, resolveShell, wrapCommand, cmdStr, timeout, true, nil, now)
+	if run.modelResult != nil {
+		return *run.modelResult
+	}
+	rendered, _ := formatModelShellResult(run, "", "")
+	return rendered
 }
 
-// runShell owns one serial shell lifetime. It resolves the shell after the
-// early cancellation check, keeps accepted partial output with infrastructure
-// errors, and returns a typed outcome instead of parsing its own formatting.
 func runShell(
 	ctx context.Context,
 	cwd string,
@@ -151,6 +159,24 @@ func runShell(
 	wrapCommand func(shellutil.Config, string) string,
 	cmdStr string,
 	timeout time.Duration,
+	onOutput func([]byte),
+	now func() time.Time,
+) BashRunResult {
+	return runShellCommand(ctx, cwd, shellName, tempFilePrefix, resolveShell, wrapCommand, cmdStr, timeout, false, onOutput, now)
+}
+
+// runShellCommand owns one serial shell lifetime. It resolves the shell after
+// the early cancellation check and keeps accepted partial output on failures.
+func runShellCommand(
+	ctx context.Context,
+	cwd string,
+	shellName string,
+	tempFilePrefix string,
+	resolveShell func() (shellutil.Config, error),
+	wrapCommand func(shellutil.Config, string) string,
+	cmdStr string,
+	timeout time.Duration,
+	modelMode bool,
 	onOutput func([]byte),
 	now func() time.Time,
 ) BashRunResult {
@@ -334,6 +360,10 @@ func runShell(
 	// never waits for an unrelated inherited writer to exit.
 	output.Stop()
 	pumpErr := output.Wait()
+	var prefix string
+	if modelMode && pumpErr == nil && capture.err == nil && capture.total > int64(len(capture.tail)) {
+		prefix = readShellPreviewPrefix(f)
+	}
 	closeErr := f.Close()
 	retireErr := proc.retire()
 	result.ExitedAt = exited.At
@@ -366,6 +396,17 @@ func runShell(
 	if result.InfraErr != nil {
 		result.ExitCode = nil
 	}
+	if modelMode {
+		// Render before relinquishing ownership of the capture file. Only the
+		// format that actually advertises the spill may keep it.
+		if capture.total == int64(len(capture.tail)) {
+			result.Output = string(capture.tail)
+		}
+		rendered, spill := formatModelShellResult(result, prefix, f.Name())
+		keepFile = spill
+		result.modelResult = &rendered
+		return result
+	}
 	if result.Truncated && result.InfraErr == nil {
 		keepFile = true
 		result.FullOutputPath = f.Name()
@@ -373,42 +414,183 @@ func runShell(
 	return result
 }
 
-// formatShellResult renders one typed run with the model-tool conventions.
-func formatShellResult(shellName string, run BashRunResult) Result {
-	output := run.Output
-	details := map[string]any{}
-	if lines := strings.Split(output, "\n"); len(lines) > DefaultMaxLines {
-		output = strings.Join(lines[len(lines)-DefaultMaxLines:], "\n")
+const shellPreviewGap = "\n[... output omitted ...]\n"
+
+func shellSpillNotice(path string) string {
+	return "\n\n[Output truncated. Full output: " + path + "]"
+}
+
+// Read only the portion that could appear in the preview, through the owned
+// capture descriptor after the pump has joined. Failure leaves a tail preview.
+func readShellPreviewPrefix(f *os.File) string {
+	buf := make([]byte, ModelResultMaxBytes/2)
+	if _, err := f.ReadAt(buf, 0); err != nil {
+		return ""
 	}
-	if run.FullOutputPath != "" {
-		output += fmt.Sprintf("\n\n[Output truncated. Full output: %s]", run.FullOutputPath)
-		details["fullOutputPath"] = run.FullOutputPath
+	// Don't treat a valid multibyte character bisected by this read as bad
+	// output. At most UTFMax bytes need to be checked at the boundary.
+	for i := len(buf) - 1; i >= len(buf)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(buf[i]) {
+			if !utf8.FullRune(buf[i:]) {
+				buf = buf[:i]
+			}
+			break
+		}
 	}
+	return string(buf)
+}
+
+func formatModelShellResult(run BashRunResult, prefix, path string) (result Result, keepSpill bool) {
 	if run.InfraErr != nil {
-		return Result{Content: []Block{{Type: "text", Text: run.InfraErr.Error()}}, IsError: true, Details: details}
+		// For example, failure to open a path includes that path in the error.
+		// Keep the diagnostic unless it cannot fit in a model result.
+		res := formatShellResult("", run)
+		text := shellPreviewUTF8(res.Content[0].Text)
+		if len(text) > ModelResultMaxBytes {
+			return errResult("Shell execution failed: error details exceed the output budget."), false
+		}
+		res.Content[0].Text = text
+		return res, false
 	}
+	partial := run.TotalBytes > int64(len(run.Output))
+	output := shellPreviewUTF8(run.Output)
+	status := shellStatusFor(run)
+	if !partial && len(output)+status.overhead() <= ModelResultMaxBytes {
+		lineLimited := lastShellLines(output, DefaultMaxLines)
+		if len(lineLimited) == len(output) {
+			return status.render(output, ""), false
+		}
+		notice := shellSpillNotice(path)
+		if utf8.ValidString(notice) && len(lineLimited)+len(notice)+status.overhead() <= ModelResultMaxBytes {
+			return status.render(lineLimited+notice, path), true
+		}
+	}
+	notice := shellSpillNotice(path)
+	available := ModelResultMaxBytes - len(notice) - status.overhead()
+	if !partial || prefix != "" {
+		available -= len(shellPreviewGap)
+	}
+	if available <= 0 || !utf8.ValidString(notice) {
+		return errResult("Shell preview unavailable: recovery path or status cannot fit the output budget."), false
+	}
+	if partial && prefix == "" {
+		tail := lastShellLines(shellPreviewSuffix(output, available), DefaultMaxLines/2)
+		return status.render(tail+notice, path), true
+	}
+	if partial {
+		prefix = shellPreviewUTF8(prefix)
+	} else {
+		prefix = output
+	}
+	// The available budget is smaller than a complete output, so its two
+	// ends cannot overlap. A clipped capture may contain overlapping source
+	// buffers, but only disjoint byte ranges fit in the total preview budget.
+	front := min(available/2, len(prefix))
+	for front < len(prefix) && !utf8.RuneStart(prefix[front]) {
+		front--
+	}
+	head := firstShellLines(prefix[:front], DefaultMaxLines/2)
+	tail := lastShellLines(shellPreviewSuffix(output, available-available/2), DefaultMaxLines/2)
+	return status.render(head+shellPreviewGap+tail+notice, path), true
+}
+
+func shellPreviewUTF8(output string) string {
+	// JSON replaces each invalid UTF-8 byte with U+FFFD. Budget the result
+	// after that replacement, without changing the capture on disk.
+	if !utf8.ValidString(output) {
+		return strings.Map(func(r rune) rune { return r }, output)
+	}
+	return output
+}
+
+func shellPreviewSuffix(output string, maxBytes int) string {
+	start := max(0, len(output)-maxBytes)
+	for start < len(output) && !utf8.RuneStart(output[start]) {
+		start++
+	}
+	return output[start:]
+}
+
+func firstShellLines(output string, maxLines int) string {
+	for i := range len(output) {
+		if output[i] == '\n' {
+			maxLines--
+			if maxLines == 0 {
+				return output[:i]
+			}
+		}
+	}
+	return output
+}
+
+func lastShellLines(output string, maxLines int) string {
+	for i := len(output) - 1; i >= 0; i-- {
+		if output[i] == '\n' {
+			maxLines--
+			if maxLines == 0 {
+				return output[i+1:]
+			}
+		}
+	}
+	return output
+}
+
+// formatShellResult renders a typed run without changing the direct shell's
+// accepted output or its existing spill policy.
+func formatShellResult(_ string, run BashRunResult) Result {
+	if run.InfraErr != nil {
+		return Result{Content: []Block{{Type: "text", Text: run.InfraErr.Error()}}, IsError: true, Details: map[string]any{}}
+	}
+	output := lastShellLines(run.Output, DefaultMaxLines)
+	if run.FullOutputPath != "" {
+		output += shellSpillNotice(run.FullOutputPath)
+	}
+	return shellStatusFor(run).render(output, run.FullOutputPath)
+}
+
+type shellStatus struct {
+	before, after, separator string
+	failed                   bool
+	exitCode                 *int
+}
+
+func shellStatusFor(run BashRunResult) shellStatus {
 	if run.Cancelled {
-		return Result{Content: []Block{{Type: "text", Text: "Command cancelled\n" + output}}, IsError: true, Details: details}
+		return shellStatus{before: "Command cancelled\n", failed: true}
 	}
 	if run.TimedOut {
-		status := bashTimeoutStatus(run.Timeout, run.StartedAt, run.Deadline, run.ExitedAt, run.ShellExitCode)
-		if output != "" {
-			status = output + "\n\n" + status
-		}
-		return Result{Content: []Block{{Type: "text", Text: status}}, IsError: true, Details: details}
+		return shellStatus{after: bashTimeoutStatus(run.Timeout, run.StartedAt, run.Deadline, run.ExitedAt, run.ShellExitCode), separator: "\n\n", failed: true}
 	}
 	if run.ExitCode != nil && *run.ExitCode != 0 {
-		details["exitCode"] = *run.ExitCode
 		exitText := run.ExitText
 		if exitText == "" {
 			exitText = fmt.Sprintf("exit status %d", *run.ExitCode)
 		}
-		return Result{Content: []Block{{Type: "text", Text: fmt.Sprintf("%s\nCommand failed (exit %d): %s", output, *run.ExitCode, exitText)}}, IsError: true, Details: details}
+		return shellStatus{after: fmt.Sprintf("\nCommand failed (exit %d): %s", *run.ExitCode, exitText), failed: true, exitCode: run.ExitCode}
 	}
-	if output == "" {
-		output = "(no output)"
+	return shellStatus{}
+}
+
+func (s shellStatus) overhead() int {
+	return len(s.before) + len(s.separator) + len(s.after)
+}
+
+func (s shellStatus) render(output, path string) Result {
+	details := map[string]any{}
+	if path != "" {
+		details["fullOutputPath"] = path
 	}
-	return Result{Content: []Block{{Type: "text", Text: output}}, Details: details}
+	if s.exitCode != nil {
+		details["exitCode"] = *s.exitCode
+	}
+	if output != "" {
+		output += s.separator
+	}
+	text := s.before + output + s.after
+	if text == "" {
+		text = "(no output)"
+	}
+	return Result{Content: []Block{{Type: "text", Text: text}}, IsError: s.failed, Details: details}
 }
 
 func (c *tailCapture) tailString() string {

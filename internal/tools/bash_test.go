@@ -2,9 +2,11 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -27,6 +29,113 @@ func TestShellCancellationDuringFailedResolution(t *testing.T) {
 	result := runShell(ctx, "", "bash", "psi-bash-*", resolve, nil, "unused", 0, nil, nil)
 	if !result.Cancelled || result.TimedOut || result.InfraErr != nil || !result.StartedAt.IsZero() {
 		t.Fatalf("cancelled before launch: got %+v", result)
+	}
+}
+
+func TestBashModelPreview(t *testing.T) {
+	dir, tmp := t.TempDir(), t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, tmp)
+	}
+	tool := &BashTool{Cwd: dir}
+	// Use Bash builtins so Windows needs only its configured Bash, not a
+	// separate coreutils installation. Preserve an unterminated final line.
+	const printFixture = `{ while IFS= read -r line; do printf '%s\n' "$line"; done; printf '%s' "$line"; } < fixture.txt`
+	const head, tail = "PREVIEW_HEAD", "PREVIEW_TAIL"
+	body := func(n int) string { return head + strings.Repeat("a", n-len(head)-len(tail)) + tail }
+	large := head + "\n" + strings.Repeat(strings.Repeat("猫", 10)+"\n", 2200) + tail
+	lineOnly := strings.Repeat("drop\n", 5) + strings.Repeat("keep\n", 1999)
+	for _, tc := range []struct {
+		name, input, command string
+		spill, status        bool
+	}{
+		{"inline", body(49983), printFixture, false, false},
+		{"one byte over", body(49984), printFixture, true, false},
+		{"status crosses cap", body(49983), printFixture + "; exit 7", true, true},
+		{"true head and tail", large, printFixture, true, false},
+		{"line limit only", lineOnly, printFixture, true, false},
+		{"invalid UTF-8 expands at rendering", strings.Repeat("\xff", 17000), printFixture, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "fixture.txt"), []byte(tc.input), 0600); err != nil {
+				t.Fatal(err)
+			}
+			res := tool.ExecuteCtx(t.Context(), Invocation{Arguments: map[string]any{"command": tc.command}})
+			text := res.Content[0].Text
+			if res.IsError != tc.status || !utf8.ValidString(text) || len(text)/4+5 > 12500 {
+				t.Fatalf("invalid preview: error=%t bytes=%d valid=%t prefix=%.80q", res.IsError, len(text), utf8.ValidString(text), text)
+			}
+			details := res.Details.(map[string]any)
+			path, _ := details["fullOutputPath"].(string)
+			if tc.spill {
+				preview, _, ok := strings.Cut(text, shellSpillNotice(path))
+				if !ok || path == "" || filepath.Dir(path) != tmp {
+					t.Fatal("preview lacks its fixture-owned recovery path")
+				}
+				defer os.Remove(path)
+				if b, err := os.ReadFile(path); err != nil || string(b) != tc.input {
+					t.Fatalf("spill bytes=%d want=%d: %v", len(b), len(tc.input), err)
+				}
+				if tc.name == "line limit only" {
+					if preview != strings.Repeat("keep\n", 1999) {
+						t.Fatal("line-only truncation did not preserve the last 2000 lines including the final empty line")
+					}
+				} else {
+					front, back, gap := strings.Cut(preview, shellPreviewGap)
+					if !gap || strings.Contains(back, shellPreviewGap) || strings.Count(front, "\n") >= 1000 || strings.Count(back, "\n") >= 1000 {
+						t.Fatal("expected one gap and at most 1000 lines per end")
+					}
+					if strings.HasPrefix(tc.input, head) && (!strings.HasPrefix(front, head) || !strings.HasSuffix(back, tail)) {
+						t.Fatal("byte-limited preview did not keep both original ends")
+					}
+				}
+			} else if text != tc.input || path != "" {
+				t.Fatalf("inline output changed: bytes=%d path set=%t", len(text), path != "")
+			}
+			if tc.status && (!strings.HasSuffix(text, "Command failed (exit 7): exit status 7") || details["exitCode"] != 7) {
+				t.Fatal("missing exit status or details")
+			}
+			if tc.name == "one byte over" {
+				raw := tool.Run(t.Context(), tc.command, 0, nil)
+				if raw.Output != tc.input || raw.FullOutputPath != "" || raw.Truncated || raw.InfraErr != nil {
+					t.Fatal("direct shell did not preserve the uncapped fixture")
+				}
+			}
+		})
+	}
+}
+
+func TestModelShellPreviewStatus(t *testing.T) {
+	body := strings.Repeat("x", 50080)
+	for _, tc := range []struct {
+		name, status string
+		run          BashRunResult
+	}{
+		{"cancelled", "Command cancelled\n", BashRunResult{Cancelled: true}},
+		{"timeout", "\n\nCommand timed out after 42 seconds", BashRunResult{TimedOut: true, Timeout: 42 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.run.Output = body
+			res, keep := formatModelShellResult(tc.run, "", "synthetic-spill")
+			text := res.Content[0].Text
+			if !res.IsError || !keep || len(text)/4+5 > 12500 || !strings.Contains(text, tc.status) {
+				t.Fatalf("unexpected status preview: error=%t spill=%t bytes=%d", res.IsError, keep, len(text))
+			}
+		})
+	}
+	partial := BashRunResult{Output: body + "tail", TotalBytes: int64(len(body)) * 2}
+	fallback, keep := formatModelShellResult(partial, "", "synthetic-spill")
+	if text := fallback.Content[0].Text; fallback.IsError || !keep || len(text)/4+5 > 12500 || !strings.HasSuffix(text, "tail"+shellSpillNotice("synthetic-spill")) {
+		t.Fatal("failed prefix read did not leave a bounded tail with a recovery notice")
+	}
+	diskErr := errors.New(strings.Repeat("e", ModelResultMaxBytes+1))
+	oversizedError, keep := formatModelShellResult(BashRunResult{InfraErr: diskErr}, "", "synthetic-spill")
+	if text := oversizedError.Content[0].Text; !oversizedError.IsError || keep || len(text)/4+5 > 12500 || strings.Contains(text, "Full output:") {
+		t.Fatal("oversized infrastructure error must remain bounded and advertise no spill")
+	}
+	tooLong, keep := formatModelShellResult(partial, "", strings.Repeat("p", ModelResultMaxBytes))
+	if text := tooLong.Content[0].Text; !tooLong.IsError || keep || len(text)/4+5 > 12500 || strings.Contains(text, "Full output:") {
+		t.Fatal("oversized recovery metadata must fail without exposing a partial path")
 	}
 }
 
