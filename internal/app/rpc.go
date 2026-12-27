@@ -113,14 +113,7 @@ func (s *rpcRunner) runConfig() agent.Config {
 	r := s.r
 	cfg := r.cfg
 	cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
-		definitions := tools.Definitions(r.settings.DefaultTools)
-		if r.syncboardAvailable() {
-			definitions = append(definitions, syncboardToolDefinition())
-		}
-		return r.prompt, r.sections, definitions
-	}
-	cfg.InternalTools = map[string]agent.InternalToolHandler{
-		syncboardToolName: r.syncboardInternalHandler,
+		return r.prompt, r.sections, tools.Definitions(r.settings.DefaultTools)
 	}
 	return cfg
 }

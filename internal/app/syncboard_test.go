@@ -129,15 +129,15 @@ func httpSyncboard(status uint32, body string) pibridge.SyncboardResult {
 // reference wording.
 func TestRunSyncboardWithoutBridge(t *testing.T) {
 	r := &runtime{}
-	if r.syncboardAvailable() {
+	if len(r.syncboardTools()) != 0 {
 		t.Fatal("tool reads available without a bridge")
 	}
-	result := r.runSyncboard(context.Background(), map[string]any{"operation": "list"})
+	result := r.runSyncboardPublish(context.Background(), map[string]any{"topic": "k", "value": nil})
 	if !result.IsError || !strings.Contains(result.Content[0].Text, "not connected") {
 		t.Fatalf("result = %+v", result)
 	}
-	result = r.runSyncboard(context.Background(), map[string]any{"operation": "get"})
-	if !result.IsError || !strings.Contains(result.Content[0].Text, "requires a key") {
+	result = r.runSyncboardSubscribe(context.Background(), map[string]any{"key": "k"})
+	if !result.IsError || !strings.Contains(result.Content[0].Text, "Topic is required") {
 		t.Fatalf("validation did not run first: %+v", result)
 	}
 	if got := syncboardCallErrorText(context.DeadlineExceeded); got != "Syncboard request failed." {

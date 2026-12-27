@@ -92,9 +92,9 @@ psi --no-tools
 - `-nbt`, `--no-builtin-tools` behaves like `--no-tools`.
 
 These flags affect the four file/shell tools only. `loop_control` remains
-available during an active goal or exact-count loop. `syncboard`,
-`syncboard_publish`, and `syncboard_subscribe` remain available while the
-connected Phi bridge accepts their capabilities.
+available during an active goal or exact-count loop. In a managed terminal,
+`syncboard_publish` and `syncboard_subscribe` replace `syncboard`. Both
+require a live Phi bridge with the Syncboard and topic capabilities.
 
 `defaultTools` in `settings.json` accepts the same names, plus `+name` and
 `-name` entries that add to or remove from the default set.

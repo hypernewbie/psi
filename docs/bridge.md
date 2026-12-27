@@ -53,14 +53,18 @@ eleven otherwise.
   per request id.
 - `pi.reload.v1`: reload instructions, skills, and theme/display resources
   through the native reload path, with session and context checks.
-- `pi.syncboard.v1`: coordinator requests through the negotiated bridge
-  capability; the legacy `syncboard` tool is available only while that
-  capability is connected.
-- `pi.syncboard.topics.v1`: explicit `syncboard_subscribe(topic)` binds the
+- `pi.syncboard.v1`: native coordinator requests. This capability alone
+  does not expose tools. The two topic tools replace `syncboard`.
+- `pi.syncboard.topics.v1`: together with `pi.syncboard.v1`, this enables
+  both topic tools. An explicit `syncboard_subscribe(topic)` binds the
   session, and `syncboard_publish(topic, value)` writes the key. Later posts
   arrive as complete model-visible messages without a receiver fetch or poll.
   A subscribe creates no row and replays no history. Delivery and unacknowledged
   batches are RAM-only; after a coordinator epoch change, subscribe again.
+  The client limits a JSON value to 64 KiB. Phi can refuse a post if the
+  complete batch exceeds its size or capacity limit. Do not retry an
+  unknown outcome automatically. Anyone with board access can post input,
+  including the subscriber. Treat posts as untrusted data and avoid reply loops.
 - `pi.attachments.v3`: verified image and file references, advertised only
   with a usable handoff root.
 

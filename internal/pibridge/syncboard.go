@@ -71,7 +71,7 @@ func (c *Client) Accepted(name string) bool {
 }
 
 // SyncboardAccepted reports whether the live stream negotiated the native
-// Syncboard capability. The tool is advertised only while this holds.
+// Syncboard capability.
 func (c *Client) SyncboardAccepted() bool {
 	return c.Accepted(capSyncboard)
 }
@@ -79,7 +79,12 @@ func (c *Client) SyncboardAccepted() bool {
 // SyncboardTopicsAccepted reports whether topic subscription delivery was
 // negotiated on the live stream.
 func (c *Client) SyncboardTopicsAccepted() bool {
-	return c.Accepted(capSyncboardTopics)
+	if c == nil {
+		return false
+	}
+	c.capsMu.RLock()
+	defer c.capsMu.RUnlock()
+	return c.caps[capSyncboard] && c.caps[capSyncboardTopics]
 }
 
 func (c *Client) setCaps(caps map[string]bool) {
@@ -97,10 +102,18 @@ func (c *Client) dropCaps() {
 	c.capsMu.Unlock()
 }
 
-// CallSyncboard performs one bounded Syncboard operation against Phi. The
-// id is allocated before admission so a refused call still burns its number,
-// exactly like the reference runtime: ids are never reused.
+// CallSyncboard preserves the native operations for non-tool callers.
 func (c *Client) CallSyncboard(ctx context.Context, op pibridgepb.SyncboardOperation, key string, value []byte) (SyncboardResult, error) {
+	return c.callSyncboard(ctx, op, key, value, op == pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_SUBSCRIBE)
+}
+
+// CallSyncboardTopic checks both capabilities at admission, including for
+// publish, which uses the same wire operation as a native upsert.
+func (c *Client) CallSyncboardTopic(ctx context.Context, op pibridgepb.SyncboardOperation, key string, value []byte) (SyncboardResult, error) {
+	return c.callSyncboard(ctx, op, key, value, true)
+}
+
+func (c *Client) callSyncboard(ctx context.Context, op pibridgepb.SyncboardOperation, key string, value []byte, topic bool) (SyncboardResult, error) {
 	if c == nil {
 		return SyncboardResult{}, &SyncboardError{Outcome: "not-sent", Reason: "unavailable"}
 	}
@@ -110,7 +123,7 @@ func (c *Client) CallSyncboard(ctx context.Context, op pibridgepb.SyncboardOpera
 	// Admission and disconnect share capsMu -> sbMu ordering. Otherwise a
 	// caller can enqueue after the old stream's waiters have been failed.
 	c.capsMu.RLock()
-	if !c.caps[capSyncboard] {
+	if !c.caps[capSyncboard] || (topic && !c.caps[capSyncboardTopics]) {
 		c.capsMu.RUnlock()
 		return SyncboardResult{}, &SyncboardError{Outcome: "not-sent", Reason: "unavailable"}
 	}

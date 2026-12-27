@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"psi/internal/config"
 	"psi/internal/pibridge"
 	"psi/internal/provider"
 	"psi/internal/tools"
@@ -16,13 +17,7 @@ import (
 	pibridgepb "psi/internal/pibridge/pb"
 )
 
-// Native Syncboard tool. It is advertised only while the Phi bridge
-// negotiated pi.syncboard.v1, and every call rechecks: availability can
-// change on reconnect. Validation, the safe reason vocabulary, and the
-// result mapping translate the reference extension's syncboard tool; the
-// uncertainty rule is load-bearing, so it is kept verbatim.
 const (
-	syncboardToolName          = "syncboard"
 	syncboardPublishToolName   = "syncboard_publish"
 	syncboardSubscribeToolName = "syncboard_subscribe"
 	syncboardMaxValueBytes     = 64 * 1024
@@ -36,25 +31,11 @@ type syncboardCall struct {
 	value  []byte
 }
 
-func syncboardToolDefinition() provider.ToolDef {
-	return provider.ToolDef{
-		Name: syncboardToolName,
-		Description: "Read and update messages on the shared Syncboard configured by this Phi process. " +
-			"Values can contain JSON card data. Supports list, get, upsert, and delete. " +
-			"Read or update messages on Phi Syncboard. " +
-			"Use list before acting when the current board state is not known. " +
-			"Do not retry an upsert or delete when its outcome is unknown. Read the key after reconnection first.",
-		Schema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"operation": map[string]any{"type": "string", "enum": []string{"list", "get", "upsert", "delete"}},
-				"key":       map[string]any{"type": "string", "description": "Message key for get, upsert, and delete"},
-				"value":     map[string]any{"description": "JSON value for upsert"},
-			},
-			"required":             []string{"operation"},
-			"additionalProperties": false,
-		},
+func (r *runtime) syncboardTools() []provider.ToolDef {
+	if !r.bridge.SyncboardTopicsAccepted() {
+		return nil
 	}
+	return []provider.ToolDef{syncboardPublishToolDefinition(), syncboardSubscribeToolDefinition()}
 }
 
 // validateSyncboardCall rejects operation/input mismatches before any bridge
@@ -259,49 +240,10 @@ func syncboardSafeReason(reason string) string {
 	}
 }
 
-// syncboardAvailable reports whether the tool may be advertised. The bridge
-// may be absent (plain pane) or connected without the capability (a Phi
-// without a coordinator handler): both hide the tool.
-func (r *runtime) syncboardAvailable() bool {
-	return r != nil && r.bridge != nil && r.bridge.SyncboardAccepted()
-}
-
-func (r *runtime) syncboardTopicsAvailable() bool {
-	return r != nil && r.bridge != nil && r.bridge.SyncboardTopicsAccepted()
-}
-
-// runSyncboard executes one validated tool call. Validation runs before the
-// bridge check so argument errors read the same with or without Phi.
-func (r *runtime) runSyncboard(ctx context.Context, args map[string]any) tools.Result {
-	call, err := validateSyncboardCall(args)
-	if err != nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}}
-	}
-	if r.bridge == nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard is unavailable because the Phi bridge is not connected."}}}
-	}
-	res, err := r.bridge.CallSyncboard(ctx, call.op, call.key, call.value)
-	if err != nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardCallErrorText(err)}}}
-	}
-	value, err := parseSyncboardResult(res, call)
-	if err != nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}, Details: map[string]any{"operation": call.opName}}
-	}
-	text, merr := json.MarshalIndent(value, "", "  ")
-	if merr != nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard response was invalid. " + syncboardUncertaintyMsg}}}
-	}
-	return tools.Result{
-		Content: []tools.Block{{Type: "text", Text: string(text)}},
-		Details: map[string]any{"operation": call.opName, "result": value},
-	}
-}
-
 func syncboardPublishToolDefinition() provider.ToolDef {
 	return provider.ToolDef{
 		Name:        syncboardPublishToolName,
-		Description: "Write a value to one Phi Syncboard topic. Every subscriber receives the complete stored value without calling another tool.",
+		Description: config.SyncboardPublishPrompt,
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -317,7 +259,7 @@ func syncboardPublishToolDefinition() provider.ToolDef {
 func syncboardSubscribeToolDefinition() provider.ToolDef {
 	return provider.ToolDef{
 		Name:        syncboardSubscribeToolName,
-		Description: "Subscribe this session to one Phi Syncboard topic. Later posts arrive as complete model-visible messages without another tool call.",
+		Description: config.SyncboardSubscribePrompt,
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -353,21 +295,18 @@ func (r *runtime) runSyncboardPublish(ctx context.Context, args map[string]any) 
 	if !ok {
 		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Publish requires a JSON value."}}}
 	}
-	if !isSyncboardJSONValue(value) {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Value must be valid JSON."}}}
-	}
-	encoded, err := json.Marshal(value)
-	if err != nil || len(encoded) == 0 || len(encoded) > syncboardMaxValueBytes {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard value exceeds the 64 KiB limit."}}}
+	call, err := validateSyncboardCall(map[string]any{"operation": "upsert", "key": topic, "value": value})
+	if err != nil {
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}}
 	}
 	if r.bridge == nil {
 		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard is unavailable because the Phi bridge is not connected."}}}
 	}
-	res, err := r.bridge.CallSyncboard(ctx, pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_UPSERT, topic, encoded)
+	res, err := r.bridge.CallSyncboardTopic(ctx, call.op, call.key, call.value)
 	if err != nil {
 		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardCallErrorText(err)}}}
 	}
-	parsed, err := parseSyncboardResult(res, syncboardCall{opName: "upsert", op: pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_UPSERT, key: topic})
+	parsed, err := parseSyncboardResult(res, call)
 	if err != nil {
 		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}}
 	}
@@ -383,7 +322,7 @@ func (r *runtime) runSyncboardSubscribe(ctx context.Context, args map[string]any
 	if r.bridge == nil {
 		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard is unavailable because the Phi bridge is not connected."}}}
 	}
-	res, err := r.bridge.CallSyncboard(ctx, pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_SUBSCRIBE, topic, nil)
+	res, err := r.bridge.CallSyncboardTopic(ctx, pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_SUBSCRIBE, topic, nil)
 	if err != nil {
 		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardCallErrorText(err)}}}
 	}
@@ -403,12 +342,6 @@ func (r *runtime) runSyncboardSubscribe(ctx context.Context, args map[string]any
 	}
 	text, _ := json.MarshalIndent(map[string]any{"subscribed": topic, "epoch": res.CoordinatorEpoch}, "", "  ")
 	return tools.Result{Content: []tools.Block{{Type: "text", Text: string(text)}}, Details: map[string]any{"topic": topic, "epoch": res.CoordinatorEpoch}}
-}
-
-// syncboardInternalHandler adapts the tool to the agent's internal-tool
-// table. The error text distinguishes a failed call from a failed bridge.
-func (r *runtime) syncboardInternalHandler(ctx context.Context, invocation tools.Invocation) tools.Result {
-	return r.runSyncboard(ctx, invocation.Arguments)
 }
 
 func (r *runtime) syncboardPublishInternalHandler(ctx context.Context, invocation tools.Invocation) tools.Result {

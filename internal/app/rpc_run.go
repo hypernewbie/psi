@@ -181,9 +181,7 @@ func runRPC(o Options, version string) error {
 		cleanup()
 		return err
 	}
-	// The RPC child runs without bridge environment variables, so the
-	// syncboard tool stays hidden by the same availability predicate the
-	// terminal loop uses.
+	// RPC has no managed bridge or topic delivery loop.
 	s.loop = r.newLoop(s.sink)
 
 	sigs := make(chan os.Signal, 2)

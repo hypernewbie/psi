@@ -3,23 +3,28 @@
 package app
 
 import (
+	"strings"
 	"testing"
-	"time"
+
+	pibridgepb "psi/internal/pibridge/pb"
 )
 
-// With a provisioned bridge the tool advertises only after Phi negotiates
-// the capability.
-func TestSyncboardAvailableFollowsNegotiation(t *testing.T) {
+func TestTopicTools(t *testing.T) {
 	r := testRuntime(t)
-	if r.syncboardAvailable() {
-		t.Fatal("tool reads available without a bridge")
+	if len(r.syncboardTools()) != 0 {
+		t.Fatal("topic tools advertised without a bridge")
 	}
-	startBridgeRuntime(t, r)
-	deadline := time.Now().Add(5 * time.Second)
-	for !r.syncboardAvailable() {
-		if time.Now().After(deadline) {
-			t.Fatal("tool was not advertised after negotiation")
-		}
-		time.Sleep(10 * time.Millisecond)
+	f, _ := startBridgeRuntime(t, r)
+	// A forwarded request proves the client processed Accepted.
+	f.inject <- &pibridgepb.PhiToPi{Payload: &pibridgepb.PhiToPi_ModelsRequest{
+		ModelsRequest: &pibridgepb.ModelsRequest{RequestId: "topic-ready"},
+	}}
+	nextRequest(t, r.bridge)
+	defs := r.syncboardTools()
+	if len(defs) != 2 || defs[0].Name != "syncboard_publish" || defs[1].Name != "syncboard_subscribe" {
+		t.Fatalf("negotiated tools = %+v", defs)
+	}
+	if !strings.Contains(defs[0].Description, "unknown outcome") || !strings.Contains(defs[1].Description, "untrusted data") {
+		t.Fatal("missing topic safety guidance")
 	}
 }

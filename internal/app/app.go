@@ -454,7 +454,8 @@ Pi-compatible options:
 Positional messages are sent in order after the terminal starts. Options can appear before or after messages.
 Use -- before a message that starts with a hyphen.
 Tool-selection flags affect read,bash,edit,write only.
-loop_control and syncboard remain available when their separate availability checks pass.
+loop_control remains available for active loops. A managed Phi bridge can also
+provide syncboard_publish and syncboard_subscribe independently of these flags.
 Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, MCP, and prompt templates.
 `, version)
 }
@@ -1937,12 +1938,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if state.Active && !state.Forever {
 				definitions = append(definitions, loop.ToolDefinition())
 			}
-			if r.syncboardAvailable() {
-				definitions = append(definitions, syncboardToolDefinition())
-			}
-			if r.syncboardTopicsAvailable() {
-				definitions = append(definitions, syncboardPublishToolDefinition(), syncboardSubscribeToolDefinition())
-			}
+			definitions = append(definitions, r.syncboardTools()...)
 			sections := r.sections
 			if addition := strings.TrimSpace(loop.SystemPromptAddition(state)); addition != "" {
 				sections = append(append([]config.PromptSection(nil), sections...), config.PromptSection{Name: "loop", Body: "<loop>\n" + addition + "\n</loop>"})
@@ -1954,7 +1950,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 				result := r.loops.HandleControl(invocation.Arguments)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
-			syncboardToolName:          r.syncboardInternalHandler,
 			syncboardPublishToolName:   r.syncboardPublishInternalHandler,
 			syncboardSubscribeToolName: r.syncboardSubscribeInternalHandler,
 		}

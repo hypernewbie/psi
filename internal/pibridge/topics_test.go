@@ -2,6 +2,7 @@ package pibridge
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	pibridgepb "psi/internal/pibridge/pb"
@@ -11,6 +12,29 @@ func topicClient() *Client {
 	return &Client{
 		topicDeliveries: make(chan SyncboardTopicDelivery, 16),
 		topicSeen:       make(map[string]struct{}),
+	}
+}
+
+func TestTopicToolAdmissionRequiresBothCapabilities(t *testing.T) {
+	c := topicClient()
+	c.setCaps(map[string]bool{capSyncboard: true, capSyncboardTopics: true})
+	if !c.SyncboardTopicsAccepted() {
+		t.Fatal("complete negotiation did not expose topic tools")
+	}
+	for _, only := range []string{capSyncboard, capSyncboardTopics} {
+		c.setCaps(map[string]bool{only: true})
+		if c.SyncboardTopicsAccepted() {
+			t.Fatalf("%s alone exposed topic tools", only)
+		}
+		for _, op := range []pibridgepb.SyncboardOperation{
+			pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_UPSERT,
+			pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_SUBSCRIBE,
+		} {
+			_, err := c.CallSyncboardTopic(context.Background(), op, "topic", nil)
+			if refusal, ok := err.(*SyncboardError); !ok || refusal.Outcome != "not-sent" || refusal.Reason != "unavailable" || len(c.sbQueue) != 0 {
+				t.Fatalf("%s alone did not refuse %v before dispatch: %v", only, op, err)
+			}
+		}
 	}
 }
 
