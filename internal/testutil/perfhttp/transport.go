@@ -48,7 +48,7 @@ func NewScripted(chunks []string, readErr error) *Transport {
 	}}
 }
 
-// Requests returns the number of POST requests received.
+// Requests counts POST attempts, including those whose body could not be read.
 func (t *Transport) Requests() int { return t.requests }
 
 // BodyBytes returns the serialized request body bytes received.
@@ -81,6 +81,10 @@ func (t *Transport) Reset() {
 }
 
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.method = req.Method
+	if req.Method == http.MethodPost {
+		t.requests++
+	}
 	var raw []byte
 	if req.Body != nil {
 		data, readErr := io.ReadAll(req.Body)
@@ -93,10 +97,6 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		raw = data
 		t.bodyBytes += len(data)
-	}
-	t.method = req.Method
-	if req.Method == http.MethodPost {
-		t.requests++
 	}
 	if t.capture {
 		t.requestBody = append(t.requestBody[:0], raw...)

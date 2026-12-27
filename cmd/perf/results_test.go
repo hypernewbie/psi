@@ -301,6 +301,11 @@ func TestRunRejectsUnknownInputWithoutLaunch(t *testing.T) {
 		{name: "markdown assets option", args: []string{"markdown", "-assets", "dir"}},
 		{name: "top-level unknown option", args: []string{"-unknown"}},
 		{name: "top-level missing out", args: []string{"-out"}},
+		{name: "smoke cannot supply output", args: []string{"-out", "-smoke"}},
+		{name: "suite option cannot supply output", args: []string{"markdown", "-out", "--smoke=true"}},
+		{name: "separator cannot supply output", args: []string{"-out", "--"}},
+		{name: "help cannot supply assets", args: []string{"size", "-assets", "--help"}},
+		{name: "case cannot supply profile output", args: []string{"profile", "submit", "-case", "BenchmarkPerfSubmit", "-out", "-case"}},
 		{name: "top-level empty out", args: []string{"-out="}},
 		{name: "top-level assets without out", args: []string{"-assets", "dir"}},
 		{name: "top-level empty assets", args: []string{"-assets=", "-out", "out"}},
@@ -339,8 +344,15 @@ func TestRunRejectsUnknownInputWithoutLaunch(t *testing.T) {
 	}
 }
 
+func TestSuiteInlineValueCanNameAFlag(t *testing.T) {
+	options, help, err := parseSuiteOptions("markdown", []string{"-out=-smoke"})
+	if err != nil || help || options.smoke || options.out != "-smoke" {
+		t.Fatalf("options = %+v, help = %t, error = %v", options, help, err)
+	}
+}
+
 func TestRunHelp(t *testing.T) {
-	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}} {
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {"markdown", "-h"}, {"profile", "provider", "--help"}} {
 		var launches atomic.Int32
 		start := func(context.Context, managedproc.Spec) (childProcess, error) {
 			launches.Add(1)

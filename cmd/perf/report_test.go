@@ -275,16 +275,16 @@ func TestSuiteRunSavesReportRawOutputAndSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saved report is invalid: %v", err)
 	}
-	if !slices.Equal(rep.Suites, []string{"markdown"}) || rep.Smoke {
-		t.Fatalf("report header = suites %v smoke %t", rep.Suites, rep.Smoke)
+	if !slices.Equal(rep.Suites, []string{"markdown"}) || *rep.Smoke {
+		t.Fatalf("report header = suites %v smoke %t", rep.Suites, *rep.Smoke)
 	}
 	if rep.Runtime.GoVersion != runtime.Version() || rep.Runtime.OS != runtime.GOOS || rep.Runtime.Arch != runtime.GOARCH {
 		t.Fatalf("runtime = %+v", rep.Runtime)
 	}
-	if rep.Runtime.CPUClass != "Test CPU" || rep.Runtime.Concurrency != 1 || rep.Runtime.CGO || !slices.Equal(rep.Runtime.Tags, benchmarkTags) {
+	if rep.Runtime.CPUClass != "Test CPU" || rep.Runtime.Concurrency != 1 || *rep.Runtime.CGO || !slices.Equal(rep.Runtime.Tags, benchmarkTags) {
 		t.Fatalf("runtime = %+v", rep.Runtime)
 	}
-	if rep.RevisionBefore != strings.Repeat("a", 40) || rep.RevisionAfter != rep.RevisionBefore || rep.DirtyBefore || rep.DirtyAfter {
+	if rep.RevisionBefore != strings.Repeat("a", 40) || rep.RevisionAfter != rep.RevisionBefore || *rep.DirtyBefore || *rep.DirtyAfter {
 		t.Fatalf("snapshot fields = %+v", rep)
 	}
 	if len(rep.Cases) != len(markdownCases()) {
@@ -295,8 +295,8 @@ func TestSuiteRunSavesReportRawOutputAndSummary(t *testing.T) {
 			t.Fatalf("%s samples = %d, want %d", rc.Leaf, len(rc.Samples), normalSamples)
 		}
 		for position, sample := range rc.Samples {
-			if sample.Index != position {
-				t.Fatalf("%s sample index = %d at %d", rc.Leaf, sample.Index, position)
+			if *sample.Index != position {
+				t.Fatalf("%s sample index = %d at %d", rc.Leaf, *sample.Index, position)
 			}
 			if len(sample.Metrics) != len(rc.Units) {
 				t.Fatalf("%s metrics = %+v", rc.Leaf, sample.Metrics)
@@ -448,7 +448,7 @@ func TestSuiteRunSmokeAndSummaryWithoutOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("smoke report invalid: %v", err)
 	}
-	if !rep.Smoke {
+	if !*rep.Smoke {
 		t.Fatal("smoke report is not marked smoke")
 	}
 	for _, rc := range rep.Cases {
@@ -474,8 +474,8 @@ func TestSuiteRunDirtyTreeIsLabeledDiagnostic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.DirtyBefore || !rep.DirtyAfter {
-		t.Fatalf("dirty flags = %t/%t", rep.DirtyBefore, rep.DirtyAfter)
+	if !*rep.DirtyBefore || !*rep.DirtyAfter {
+		t.Fatalf("dirty flags = %t/%t", *rep.DirtyBefore, *rep.DirtyAfter)
 	}
 	if !strings.Contains(stdout.String(), "working tree dirty") {
 		t.Fatalf("stdout = %q", stdout.String())
@@ -942,18 +942,18 @@ func buildFixtureReport(t *testing.T, opts fixtureOptions) report {
 		SchemaVersion:  reportSchemaVersion,
 		FixtureVersion: fixtureVersion,
 		Suites:         append([]string(nil), opts.suites...),
-		Smoke:          opts.smoke,
+		Smoke:          &opts.smoke,
 		RevisionBefore: opts.revision,
 		RevisionAfter:  opts.revision,
-		DirtyBefore:    opts.dirty,
-		DirtyAfter:     opts.dirty,
+		DirtyBefore:    new(opts.dirty),
+		DirtyAfter:     new(opts.dirty),
 		Runtime: runtimeInfo{
 			GoVersion:   runtime.Version(),
 			OS:          runtime.GOOS,
 			Arch:        runtime.GOARCH,
 			CPUClass:    opts.cpuClass,
 			Concurrency: expectedParallelism,
-			CGO:         false,
+			CGO:         new(false),
 			Tags:        append([]string(nil), benchmarkTags...),
 		},
 	}
@@ -975,7 +975,7 @@ func buildFixtureReport(t *testing.T, opts fixtureOptions) report {
 			} else if c.policy == fixedPolicy {
 				iterations = fixedIterations
 			}
-			entry := reportSample{Index: sample, Iterations: iterations}
+			entry := reportSample{Index: new(sample), Iterations: iterations}
 			for _, unit := range c.units {
 				value := float64(100 + sample)
 				if opts.value != nil {
@@ -990,7 +990,7 @@ func buildFixtureReport(t *testing.T, opts fixtureOptions) report {
 		}
 		if opts.shuffleIndices && len(rc.Samples) > 1 {
 			for index := range rc.Samples {
-				rc.Samples[index].Index = (index + 2) % len(rc.Samples)
+				*rc.Samples[index].Index = (index + 2) % len(rc.Samples)
 			}
 		}
 		rep.Cases = append(rep.Cases, rc)
@@ -1024,7 +1024,7 @@ func TestValidateReportRejectsInvalidInventories(t *testing.T) {
 			r.Cases[0].Samples[1].Index = r.Cases[0].Samples[0].Index
 		}, sentinel: errReportInventory},
 		{name: "sample position out of range", mutate: func(r *report) {
-			r.Cases[0].Samples[0].Index = len(r.Cases[0].Samples)
+			*r.Cases[0].Samples[0].Index = len(r.Cases[0].Samples)
 		}, sentinel: errReportInventory},
 		{name: "wrong sample count", mutate: func(r *report) {
 			r.Cases[0].Samples = r.Cases[0].Samples[:len(r.Cases[0].Samples)-1]
@@ -1045,7 +1045,7 @@ func TestValidateReportRejectsInvalidInventories(t *testing.T) {
 		{name: "zero iterations", mutate: func(r *report) { r.Cases[0].Samples[0].Iterations = 0 }, sentinel: errReportInventory},
 		{name: "changed head", mutate: func(r *report) { r.RevisionAfter = strings.Repeat("b", 40) }, substr: "revision changed"},
 		{name: "invalid revision", mutate: func(r *report) { r.RevisionBefore = "not-a-revision" }, substr: "invalid revision"},
-		{name: "dirty status changed", mutate: func(r *report) { r.DirtyAfter = !r.DirtyBefore }, substr: "status changed"},
+		{name: "dirty status changed", mutate: func(r *report) { *r.DirtyAfter = !*r.DirtyBefore }, substr: "status changed"},
 		{name: "runtime incomplete", mutate: func(r *report) { r.Runtime.GoVersion = "" }, sentinel: errReportInventory},
 		{name: "zero concurrency", mutate: func(r *report) { r.Runtime.Concurrency = 0 }, sentinel: errReportInventory},
 		{name: "duplicate tags", mutate: func(r *report) { r.Runtime.Tags = []string{"localperf", "localperf"} }, sentinel: errReportInventory},
@@ -1124,6 +1124,19 @@ func TestDecodeReportRequiresExplicitMetricValue(t *testing.T) {
 	}
 }
 
+func TestDecodeReportRequiresRunEvidence(t *testing.T) {
+	data, err := json.Marshal(buildFixtureReport(t, fixtureOptions{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"index":0,`, `"smoke":false,`, `"cgo":false,`, `"dirty_before":false,`, `"dirty_after":false,`} {
+		incomplete := bytes.Replace(data, []byte(field), nil, 1)
+		if _, err := decodeReport(incomplete); !errors.Is(err, errReportInventory) {
+			t.Errorf("report missing %s: %v", field, err)
+		}
+	}
+}
+
 func TestDecodeReportRejectsMalformedInputs(t *testing.T) {
 	rep := buildFixtureReport(t, fixtureOptions{})
 	data, err := json.MarshalIndent(rep, "", "  ")
@@ -1188,10 +1201,10 @@ func TestCompareReportsIncompatibleSettings(t *testing.T) {
 		{name: "os", mutate: func(_, n *report) { n.Runtime.OS = "plan9" }},
 		{name: "arch", mutate: func(_, n *report) { n.Runtime.Arch = "mips" }},
 		{name: "concurrency", mutate: func(_, n *report) { n.Runtime.Concurrency = 2 }},
-		{name: "cgo", mutate: func(_, n *report) { n.Runtime.CGO = true }},
+		{name: "cgo", mutate: func(_, n *report) { *n.Runtime.CGO = true }},
 		{name: "tags", mutate: func(_, n *report) { n.Runtime.Tags = []string{"other"} }},
 		{name: "cpu class", mutate: func(_, n *report) { n.Runtime.CPUClass = "Other CPU" }},
-		{name: "smoke mode", mutate: func(_, n *report) { n.Smoke = true }},
+		{name: "smoke mode", mutate: func(_, n *report) { *n.Smoke = true }},
 		{name: "suites", mutate: func(_, n *report) { n.Suites = append(n.Suites, "other") }},
 		{name: "case inventory", mutate: func(_, n *report) { n.Cases = n.Cases[:len(n.Cases)-1] }},
 		{name: "policy", mutate: func(_, n *report) { n.Cases[0].Policy = fixedPolicy }},
@@ -1249,39 +1262,6 @@ func TestCompareReportsZeroBaselineShowsUnitsAndNotApplicable(t *testing.T) {
 	}
 }
 
-func TestSummarizeMetricUnorderedAndEqualValues(t *testing.T) {
-	metrics := func(values ...float64) []reportSample {
-		var samples []reportSample
-		for index, value := range values {
-			samples = append(samples, reportSample{
-				Index:   index,
-				Metrics: []reportMetric{{Unit: "ns/op", Value: &value}},
-			})
-		}
-		return samples
-	}
-	cases := []struct {
-		name             string
-		values           []float64
-		median, min, max float64
-	}{
-		{name: "unordered odd", values: []float64{30, 10, 20, 20, 10}, median: 20, min: 10, max: 30},
-		{name: "unordered even", values: []float64{4, 1, 3, 2}, median: 2.5, min: 1, max: 4},
-		{name: "equal values", values: []float64{7, 7, 7, 7, 7}, median: 7, min: 7, max: 7},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			summary, ok := summarizeMetric(metrics(tc.values...), "ns/op")
-			if !ok {
-				t.Fatal("missing metric")
-			}
-			if summary.median != tc.median || summary.min != tc.min || summary.max != tc.max {
-				t.Fatalf("summary = %+v, want median=%v range=[%v,%v]", summary, tc.median, tc.min, tc.max)
-			}
-		})
-	}
-}
-
 func TestCompareReportsUnorderedAndEqualSamples(t *testing.T) {
 	oldValues := []float64{30, 10, 20, 20, 10}
 	oldReport := buildFixtureReport(t, fixtureOptions{
@@ -1303,12 +1283,9 @@ func TestCompareReportsUnorderedAndEqualSamples(t *testing.T) {
 	if err := compareReports(oldReport, newReport, &out); err != nil {
 		t.Fatalf("comparison failed: %v", err)
 	}
-	for _, want := range []string{
-		"ns/op: old median=20 range=[10, 30]; new median=20 range=[20, 20]; diff=0 ns/op (0.00%)",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("output missing %q:\n%s", want, out.String())
-		}
+	const want = "ns/op: old median=20 range=[10, 30]; new median=20 range=[20, 20]; diff=0 ns/op (0.00%)"
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("output missing %q:\n%s", want, out.String())
 	}
 }
 

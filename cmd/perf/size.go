@@ -386,8 +386,9 @@ func (r *runner) strictCheckout(ctx context.Context, root string, gitEnv []strin
 	if err != nil {
 		return "", err
 	}
-	if len(prefix.stdout) != 0 && string(prefix.stdout) != "\n" && string(prefix.stdout) != "\r\n" {
-		return "", errors.New("release candidate must run from the checkout root")
+	// At the root Git emits an empty line, not an empty response.
+	if string(prefix.stdout) != "\n" && string(prefix.stdout) != "\r\n" {
+		return "", errors.New("git prefix must be an empty line at the checkout root")
 	}
 	headOut, err := r.runChild(ctx, childSpec{
 		step: "git rev-parse HEAD",
@@ -436,10 +437,7 @@ func (r *runner) strictCheckout(ctx context.Context, root string, gitEnv []strin
 }
 
 func checkIndexFlags(data []byte) error {
-	if len(data) == 0 {
-		return nil
-	}
-	if data[len(data)-1] != 0 {
+	if len(data) == 0 || data[len(data)-1] != 0 {
 		return errors.New("git ls-files returned malformed output")
 	}
 	for _, record := range bytes.Split(data[:len(data)-1], []byte{0}) {
@@ -450,7 +448,8 @@ func checkIndexFlags(data []byte) error {
 		if (tag >= 'a' && tag <= 'z') || tag == 'S' {
 			return errors.New("cannot verify checkout with assume-unchanged or skip-worktree paths")
 		}
-		if !((tag >= 'A' && tag <= 'Z') || tag == '?') {
+		// A clean, fully populated index lists only ordinary cached entries (H).
+		if tag != 'H' {
 			return errors.New("git ls-files returned malformed output")
 		}
 	}

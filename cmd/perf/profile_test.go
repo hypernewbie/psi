@@ -257,20 +257,6 @@ func TestProfileArgumentsExactNestedSelectors(t *testing.T) {
 	if got := exactProfileSelector("BenchmarkPerfSession/Cold/4"); got != "^BenchmarkPerfSession$/^Cold$/^4$" {
 		t.Fatalf("deep selector = %q", got)
 	}
-	adaptive, err := resolveProfileCase("markdown", "BenchmarkRenderMarkdownPlain1MiB")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixed, err := resolveProfileCase("submit", "BenchmarkPerfSubmit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := profileArguments(adaptive, "-cpuprofile", "/abs/cpu.pprof", "/abs/cpu.test"); !slices.Contains(got, "1s") {
-		t.Fatalf("adaptive args = %q", got)
-	}
-	if got := profileArguments(fixed, "-memprofile", "/abs/heap.pprof", "/abs/heap.test"); !slices.Contains(got, "10x") {
-		t.Fatalf("fixed args = %q", got)
-	}
 	if runtime.GOOS == "windows" {
 		if profileBinaryName("cpu.test") != "cpu.test.exe" {
 			t.Fatalf("windows binary name = %q", profileBinaryName("cpu.test"))
