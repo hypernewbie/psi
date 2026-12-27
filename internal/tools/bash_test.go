@@ -157,74 +157,61 @@ func TestBashTimeoutRacingNormalExit(t *testing.T) {
 // outputting more than the truncation limit. Each full-output temp file must have
 // distinct content, and fullOutputPath points at its own file.
 func TestBash16ConcurrentTruncatedOutputs(t *testing.T) {
-	dir := t.TempDir()
-	reg := NewRegistry(dir)
+	reg := NewRegistry(t.TempDir())
+	// Require shell built-ins even on hosts with seq installed. A failed
+	// command substitution can leave an empty loop that exits successfully.
+	reg.Bash.ShellPrefix = "PATH="
 
-	const n = 16
-	type result struct {
-		id       int
-		fullPath string
-		res      Result
-	}
-
-	results := make([]result, n)
+	const lines = 3000 // Exceed both the line and byte limits for every worker.
+	var results [16]Result
 	var wg sync.WaitGroup
-	wg.Add(n)
-
-	for i := 0; i < n; i++ {
-		i := i
+	wg.Add(len(results))
+	for i := range results {
 		go func() {
 			defer wg.Done()
-			cmd := fmt.Sprintf("for j in $(seq 1 3000); do echo worker-%02d-line-$j; done", i)
-			res := reg.Dispatch(Invocation{
+			cmd := fmt.Sprintf(`j=1; while [ "$j" -le %d ]; do echo worker-%02d-line-$j; j=$((j + 1)); done`, lines, i)
+			results[i] = reg.Dispatch(Invocation{
 				ID:        fmt.Sprintf("worker-%02d", i),
 				Name:      Bash,
 				Arguments: map[string]any{"command": cmd},
 			})
-
-			fullPath := ""
-			if dp, ok := res.Details.(map[string]any); ok {
-				if fp, ok := dp["fullOutputPath"].(string); ok {
-					fullPath = fp
-				}
-			}
-			results[i] = result{id: i, fullPath: fullPath, res: res}
 		}()
 	}
-
 	wg.Wait()
 
 	seenPaths := make(map[string]int)
-	for i, r := range results {
-		if r.res.IsError {
-			t.Fatalf("worker %d failed: %+v", i, r.res)
+	for i, res := range results {
+		details, _ := res.Details.(map[string]any)
+		path, _ := details["fullOutputPath"].(string)
+		if path != "" {
+			defer os.Remove(path)
 		}
-		if r.fullPath == "" {
-			t.Fatalf("worker %d had no fullOutputPath", i)
+		if res.IsError || path == "" {
+			var text string
+			if len(res.Content) > 0 {
+				text = res.Content[0].Text
+			}
+			t.Errorf("worker %d: error=%t exitCode=%v fullOutputPath=%t response bytes=%d newlines=%d",
+				i, res.IsError, details["exitCode"], path != "", len(text), strings.Count(text, "\n"))
+			continue
 		}
-		defer os.Remove(r.fullPath)
+		if prev, exists := seenPaths[path]; exists {
+			t.Errorf("workers %d and %d share a fullOutputPath", prev, i)
+			continue
+		}
+		seenPaths[path] = i
 
-		if prev, exists := seenPaths[r.fullPath]; exists {
-			t.Fatalf("duplicate fullOutputPath between worker %d and %d: %s", prev, i, r.fullPath)
-		}
-		seenPaths[r.fullPath] = i
-
-		// Verify content belongs exclusively to worker i
-		data, err := os.ReadFile(r.fullPath)
+		data, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatalf("read full output for worker %d: %v", i, err)
+			t.Errorf("read full output for worker %d: %v", i, err)
+			continue
 		}
-		content := string(data)
-		expectedPrefix := fmt.Sprintf("worker-%02d-line-", i)
-		if !strings.Contains(content, expectedPrefix) {
-			t.Fatalf("worker %d full output missing expected prefix %q", i, expectedPrefix)
+		var want strings.Builder
+		for j := 1; j <= lines; j++ {
+			fmt.Fprintf(&want, "worker-%02d-line-%d\n", i, j)
 		}
-
-		// Ensure other workers' content did not leak into worker i's file
-		otherID := (i + 1) % n
-		unexpectedPrefix := fmt.Sprintf("worker-%02d-line-", otherID)
-		if strings.Contains(content, unexpectedPrefix) {
-			t.Fatalf("worker %d full output contaminated by worker %d: %s", i, otherID, unexpectedPrefix)
+		if string(data) != want.String() {
+			t.Errorf("worker %d: full output mismatch (got %d bytes, want %d)", i, len(data), want.Len())
 		}
 	}
 }
