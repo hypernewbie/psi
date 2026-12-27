@@ -18,7 +18,10 @@ supported for production use.
 
 ### Use a release binary
 
-Psi provides prebuilt binaries, check the latest release. 
+Download the production archive for your OS and architecture from the
+[releases page](https://github.com/hypernewbie/psi/releases). Choose the
+`.tar.gz` or `.zip` without `_debug` in its name. Choose a `_debug` archive
+if you need DWARF information for a debugger.
 
 ### Install Psi with `go install`
 
