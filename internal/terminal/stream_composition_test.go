@@ -58,6 +58,45 @@ func TestStreamFragmentKeepsEditorFooterAndStableScrollback(t *testing.T) {
 	}
 }
 
+func TestStreamPrefixBoundaries(t *testing.T) {
+	joinedEmoji := "👩\u200d👩\u200d👧\u200d👦"
+	cases := []struct {
+		name  string
+		width int
+		rows  []string
+	}{
+		{"empty", 1, []string{""}},
+		{"ascii", 5, []string{"ab", "c"}},
+		{"tab", 9, []string{"a\t", "b"}},
+		{"wide rune", 1, []string{"界", "x"}},
+		{"keycap", 5, []string{"1\ufe0f\u20e3", "x"}},
+		{"combining accent", 4, []string{"e\u0301", "x"}},
+		{"leading combining accent", 1, []string{"\u0301界", "x"}},
+		{"joined emoji", 5, []string{joinedEmoji, "x"}},
+		{"mixed widths", 6, []string{"ab", "界c", "d" + joinedEmoji, "e"}},
+		{"truncated wide rune", 5, []string{"a\xe7", "\x95"}},
+		{"truncated four-byte rune", 1, []string{"\xf0", "\x9f", "\x92"}},
+		{"invalid continuation", 5, []string{"a\x80", "b"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			original := strings.Join(tc.rows, "")
+			input := []byte(original)
+			rest := input
+			for i, want := range tc.rows {
+				end := streamPrefixLen(rest, tc.width)
+				if end != len(want) {
+					t.Fatalf("row %d: cut at byte %d, want %d for %q", i+1, end, len(want), want)
+				}
+				rest = rest[end:]
+			}
+			if string(input) != original {
+				t.Fatalf("changed input to %q, want %q", input, original)
+			}
+		})
+	}
+}
+
 func TestActiveFragmentSourceBudgetPreservesVisibleBytes(t *testing.T) {
 	vt := testutil.NewVTModel(80, 24)
 	c := &Console{Editor: NewEditor(), Out: vtFeed{vt}, writer: NewWriter(vtFeed{vt})}
