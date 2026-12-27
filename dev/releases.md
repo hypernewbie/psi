@@ -24,7 +24,14 @@ manage releases directly through GitHub.
 
 1. Merge the release commit into `main`. Make sure that `version` in `main.go`
    matches the tag without its `v` prefix.
-2. Push one new version tag for that commit. For example, if `HEAD` is the
+2. Before tagging, run the manual [local performance review](performance.md)
+   from a clean normal clone at the release commit. Complete a local
+   [release proof](release-proof.md), then run all runtime suites with
+   `go tool perf -assets ... -out ...` from that same clone and compare with an
+   explicitly accepted report from the same host. Repeat suspicious changes
+   and review manually. A first reference is not a regression pass. Never run
+   performance benchmarks in CI or release workflows.
+3. Push one new version tag for that commit. For example, if `HEAD` is the
    release commit for version `1.2.3`:
 
    ```sh
@@ -32,8 +39,8 @@ manage releases directly through GitHub.
    git push origin refs/tags/v1.2.3
    ```
 
-3. Check **Actions > release**. Do not start a second run for the same tag.
-4. Open the draft in **Releases**. Review the notes, assets, checksums,
+4. Check **Actions > release**. Do not start a second run for the same tag.
+5. Open the draft in **Releases**. Review the notes, assets, checksums,
    license notices, and [distribution limits](release-proof.md#distribution-limits)
    before you publish. Use the published production archive and its checksum
    for Homebrew. Select the archive without the `_debug` suffix.
