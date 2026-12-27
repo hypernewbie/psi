@@ -16,6 +16,24 @@ func TestInsertBudgetRejectsWholeEdit(t *testing.T) {
 		t.Fatal("exact-budget insert refused")
 	}
 }
+func TestRestoreWholeMessages(t *testing.T) {
+	e := NewEditor()
+	// The normalized multibyte prefix, separator, and whitespace draft
+	// cost six bytes together, not six runes.
+	prefix := strings.Repeat("a", editorBudget-6) + "é\r\n"
+	e.RestoreDraft(" ", 0)
+	if got := e.RestoreWholeMessages([]string{prefix + "x", "small"}); got != 0 || e.Text() != " " || e.Pos() != 0 {
+		t.Fatal("one byte over budget changed the draft or skipped the first message")
+	}
+	if got := e.RestoreWholeMessages([]string{prefix, "small"}); got != 1 || e.Text() != normalizeRecall(prefix)+"\n\n " {
+		t.Fatal("exact-budget prefix lost normalized text or the whitespace draft")
+	}
+	e.RestoreDraft(e.Text(), 3)
+	if got := e.RestoreWholeMessages([]string{"x"}); got != 0 || e.Pos() != 3 || len(e.Text()) != editorBudget {
+		t.Fatal("full draft changed on zero fit")
+	}
+}
+
 func TestTypedBudgetHasOneNoticeAndKeepsDraft(t *testing.T) {
 	c, _, raw := reviewConsole()
 	c.Editor.Insert(strings.Repeat("x", editorBudget))

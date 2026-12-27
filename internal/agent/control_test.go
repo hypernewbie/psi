@@ -82,6 +82,21 @@ func TestContinuePendingIsANoOpWithoutQueuedInput(t *testing.T) {
 	}
 }
 
+func TestCancelledContinuationLeavesInputForRecovery(t *testing.T) {
+	store, _, fake, loop, _ := testSetup(t)
+	before := len(store.Entries())
+	loop.Steer("late message")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := loop.ContinuePending(ctx, Config{Model: modelMeta()}); err != context.Canceled {
+		t.Fatalf("ContinuePending returned %v, want cancellation", err)
+	}
+	pending := loop.ClearSteering()
+	if len(pending) != 1 || pending[0] != "late message" || len(store.Entries()) != before || fake.CallCount() != 0 {
+		t.Fatal("cancelled continuation consumed queued input")
+	}
+}
+
 func TestContinuePendingDeliversQueuedFollowUp(t *testing.T) {
 	store, _, fake, loop, _ := testSetup(t)
 	fake.Responses = []*provider.Response{{Text: "follow-up answer", StopReason: "stop"}}

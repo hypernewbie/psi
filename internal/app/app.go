@@ -399,7 +399,8 @@ Session storage (Unix): new directories and missing parents use mode 0700. Exist
 Positional messages are sent in order after the terminal starts. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
-During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue returns the queued messages to the editor. Unknown slash text queues like ordinary input. See --docs keyboard for command and queue behavior.
+During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
+/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input is delivered, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] checks the active or named direct Z.AI or DeepSeek account. Accounts appears below the detail: Up/Down highlights, Enter loads, Page Up/Page Down scrolls the detail, and Esc closes the panel. The active model does not change.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
@@ -778,6 +779,8 @@ type runtime struct {
 	// never became durable. It is never replayed automatically; inFlight is
 	// the one admitted prompt waiting for RunStart to prove its append.
 	recovery             []agent.UserInput
+	queuedTextRecovery   []string // Editor text retained until explicit /dequeue.
+	reloadInputBytes     uint64   // Original image bytes retained after RunStart clears inFlight.
 	inFlight             *agent.UserInput
 	recoveryNotify       func(string)
 	themeCatalog         *pitheme.Catalog
@@ -1769,6 +1772,12 @@ func (r *runtime) replace(next *session.Store) error {
 	// would let a later attachment send content the user has moved away from.
 	r.clearRecovery()
 	r.clearInFlight()
+	if count := len(r.queuedTextRecovery); count > 0 {
+		r.queuedTextRecovery = nil
+		if r.recoveryNotify != nil {
+			r.recoveryNotify(fmt.Sprintf("Left %d undelivered messages behind when switching sessions.", count))
+		}
+	}
 	if r.cancelACEndTurn != nil {
 		r.cancelACEndTurn()
 	}
@@ -1909,7 +1918,28 @@ func (r *runtime) newLoop(sink func(event.Event)) *agent.Loop {
 	return loop
 }
 
+// restoreQueuedText transfers undelivered text to the editor or retains its
+// whole-message suffix. Only explicit dequeue may consume previously retained text.
+func (r *runtime) restoreQueuedText(editor *terminal.Editor, messages []string, dequeue bool) int {
+	hadOverflow := len(r.queuedTextRecovery) != 0
+	r.queuedTextRecovery = append(r.queuedTextRecovery, messages...)
+	if hadOverflow && !dequeue {
+		return 0
+	}
+	count := editor.RestoreWholeMessages(r.queuedTextRecovery)
+	clear(r.queuedTextRecovery[:count])
+	r.queuedTextRecovery = r.queuedTextRecovery[count:]
+	if len(r.queuedTextRecovery) == 0 {
+		r.queuedTextRecovery = nil
+	}
+	return count
+}
+
 func (r *runtime) repl(console *terminal.Console) error {
+	defer func() {
+		r.queuedTextRecovery = nil
+		r.reloadInputBytes = 0
+	}()
 	defer r.stopMCP()
 	// Some embedded callers construct runtime directly instead of going through
 	// Run. Keep the loop feature safe for those callers as well.
@@ -2010,6 +2040,21 @@ func (r *runtime) repl(console *terminal.Console) error {
 	// error in the end-of-run notice.
 	var retryFailure string
 	var bumpAwaitingStart bool
+	// Only the REPL owns these descriptors. A late continuation is a new
+	// worker even when it reuses the preceding agent loop.
+	type runLaunch struct {
+		input            agent.UserInput
+		mode             inputMode
+		sessionID        string
+		store            *session.Store
+		generation       int64
+		started          bool
+		cancelledSummary bool
+		retry            bool
+		stranded         []string
+	}
+	var launch, reloadLaunch *runLaunch
+	var reloadAborted bool
 	var toolSpacing toolBatchSpacing
 	finishTools := func() {
 		if toolSpacing.pending {
@@ -2086,6 +2131,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cancel()
 	}
 	cancelActive := func() {
+		if reloadLaunch != nil {
+			reloadAborted = true
+		}
 		// A pending manual compaction is cancelled before an older run settles,
 		// otherwise the reservation would start a summary the user cancelled.
 		if manualCompact != nil && !manualCompact.started {
@@ -2304,16 +2352,37 @@ func (r *runtime) repl(console *terminal.Console) error {
 	// Recovered input belongs to the editor, not to a picker query or its
 	// cancel-only draft. Hold it until the final picker closes.
 	var pickerRecovery []string
+	noticeQueuedRecovery := func(restored int) {
+		if remaining := len(r.queuedTextRecovery); remaining > 0 {
+			notice(terminal.NoticeInfo, fmt.Sprintf("Restored %d queued messages; %d remain. Make room and run /dequeue again.", restored, remaining))
+		}
+	}
 	restoreQueuedDraft := func(messages []string) {
 		if len(messages) == 0 {
 			return
 		}
-		text := strings.Join(messages, "\n\n")
-		if draft := console.Editor.Text(); strings.TrimSpace(draft) != "" {
-			text += "\n\n" + draft
-		}
-		console.Editor.RestoreDraft(text, len([]rune(text)))
+		count := r.restoreQueuedText(console.Editor, messages, false)
 		console.RefreshCompletion()
+		noticeQueuedRecovery(count)
+	}
+	recoverDraft := func(messages []string) {
+		if r.selector != nil || r.settingsPicker != nil {
+			pickerRecovery = append(pickerRecovery, messages...)
+		} else {
+			restoreQueuedDraft(messages)
+		}
+	}
+	recoverOriginal := func(input agent.UserInput, messages []string) []string {
+		if input.Structured() {
+			if r.noteRecovery(input) > 0 {
+				notice(terminal.NoticeWarning, "An interrupted attachment prompt was not retried. Phi keeps a saved copy you can restore.")
+			}
+			return messages
+		}
+		if text := input.RecoveryText(); text != "" {
+			return append([]string{text}, messages...)
+		}
+		return messages
 	}
 	openSelector := func(selector *Selector, draft string, cursor int, query string, restoreOnSuccess bool) {
 		r.selector = selector
@@ -2541,41 +2610,39 @@ func (r *runtime) repl(console *terminal.Console) error {
 		_, after, _, _ := console.FrameStats()
 		r.eventFrames += after - before
 	}
-	// showQueuedMessages refreshes the pending rows above the editor. Pi
-	// shows the run's own queue and the messages typed during a compaction
-	// in one place, each with its own label.
+	// showQueuedMessages refreshes the pending rows above the editor.
 	showQueuedMessages := func() {
 		var steering, followUp []string
 		if activeLoop != nil {
 			steering = activeLoop.PendingSteering()
 			followUp = activeLoop.PendingFollowUp()
-			steering = append(steering, activeLoop.PendingCompactionSteering()...)
-			followUp = append(followUp, activeLoop.PendingCompactionFollowUp()...)
 		}
 		console.SetSteeringRows(steering)
 		console.SetFollowUpRows(followUp)
 	}
-	// dequeueCommand takes the queued messages back to the editor, like Pi's
-	// app.message.dequeue. The messages leave the run's own queue and the
-	// compaction queue, so the user can edit them before they run.
+	// dequeueCommand returns undelivered messages to the editor.
 	dequeueCommand := func() {
 		var texts []string
 		if activeLoop != nil {
 			texts = append(texts, r.takeSteering(activeLoop)...)
 			texts = append(texts, activeLoop.ClearFollowUp()...)
-			texts = append(texts, activeLoop.ClearCompactionQueue()...)
 		}
-		if len(texts) == 0 {
+		if len(texts) == 0 && len(r.queuedTextRecovery) == 0 {
 			console.Status("No queued messages to restore")
 			return
 		}
-		restoreQueuedDraft(texts)
+		count := r.restoreQueuedText(console.Editor, texts, true)
+		console.RefreshCompletion()
 		showQueuedMessages()
+		if len(r.queuedTextRecovery) != 0 {
+			noticeQueuedRecovery(count)
+			return
+		}
 		plural := ""
-		if len(texts) > 1 {
+		if count != 1 {
 			plural = "s"
 		}
-		console.Status(fmt.Sprintf("Restored %d queued message%s to editor", len(texts), plural))
+		console.Status(fmt.Sprintf("Restored %d queued message%s to editor", count, plural))
 	}
 	applyEvent := func(ev event.Event) {
 		if ev.Generation != 0 && ev.Generation != r.generation {
@@ -2637,14 +2704,25 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			stream.Delta(ev.Text)
 		case event.RunStart:
+			if launch != nil {
+				launch.started = true
+				r.reloadInputBytes = launch.input.ImageBytes
+				recoverDraft(launch.stranded)
+				launch.stranded = nil
+			}
 			runOutcome, visibleRunText, retryFailure = "", false, ""
 			bumpAwaitingStart = false
 			bridge.runStarting = false
 			r.clearInFlight()
 			r.bridgeRunStarted()
 		case event.SteeringDelivered, event.FollowUpDelivered:
-			// A delivered queued message becomes a normal user turn. Remove it
-			// from the appropriate dim queue and append its durable transcript row.
+			// A queued turn is now durable. Resume it from history on reload
+			// instead of resubmitting the prompt that started the worker.
+			if launch != nil && launch.mode == inputPrompt {
+				launch.mode = inputBump
+				launch.input = agent.UserInput{}
+				r.reloadInputBytes = 0
+			}
 			showQueuedMessages()
 			console.EnsureTranscriptGap()
 			_ = out.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentUser, Text: ev.Text})
@@ -2730,6 +2808,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 				setActivity("Working")
 			}
 		case event.CompactionStart:
+			if launch != nil {
+				launch.cancelledSummary = false
+			}
 			console.SetThinking(false)
 			thinkingStream.Close()
 			stream.Close()
@@ -2738,6 +2819,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			setActivity(compactionActivity(ev.State))
 			r.syncBridge()
 		case event.CompactionEnd:
+			if launch != nil {
+				launch.cancelledSummary = errors.Is(ev.Err, context.Canceled)
+			}
 			r.compactActive = false
 			if ev.Err != nil && r.state != StateCancelling && ev.State != event.CompactionManual && ev.State != event.CompactionOverflow {
 				// Pi reports a failed auto-compaction and keeps the session alive;
@@ -2821,12 +2905,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// A bump that never reaches RunStart is a silent admission refusal.
 		// Track it here, in the REPL goroutine; RunStart clears it.
 		bumpAwaitingStart = bump
-		// Every submitted message and every compaction boundary moves the
-		// reload fence, so a moved-on session reads stale. Bump adds no user
-		// message and must not move that fence.
-		if compact || (!bump && !input.Empty()) {
-			r.bumpContextRev()
-		}
 		if !bump && strings.TrimSpace(input.Display) != "" {
 			display := input.Display
 			if input.Source == "skill" {
@@ -2849,6 +2927,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		setActivity("Working")
 		if compact {
 			r.state = StateCompacting
+		}
+		// Publish the new revision only after marking the pane busy. Otherwise
+		// the bridge can see an idle pane between reload and retry. A bump
+		// adds no user message and must not move the reload fence.
+		if compact || (!bump && !input.Empty()) {
+			r.bumpContextRev()
 		}
 		gen, seq := r.generation, int64(0)
 		cfg := r.cfg
@@ -2984,6 +3068,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			events <- e
 		})
 		activeLoop = loop
+		launch = &runLaunch{input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store, generation: r.generation}
 		bridge.runStarting = !compact
 		// RunStart proves the initial append completed. Until then the input is
 		// retained so a run that dies early can be recovered without re-asking
@@ -3196,6 +3281,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 		return nil
 	}
 	bridge.compactRun = func(focus string) error { return startManualCompact(focus, false, false) }
+	restartPromptOrBump := func(finished *runLaunch) bool {
+		if finished.mode != inputBump {
+			admitted, _ := startInput(finished.input, "", false)
+			return admitted
+		}
+		if err := r.checkBump(false, false); err != nil {
+			notice(terminal.NoticeError, "Bump could not restart after reload: "+err.Error())
+			return false
+		}
+		admitted, _ := startInputMode(agent.UserInput{}, "", inputBump, false)
+		return admitted
+	}
 	bridge.reloadRun = func() error {
 		_, err := r.handleReloadCommand("", io.Discard)
 		if err != nil {
@@ -3833,10 +3930,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 				ev := <-events
 				recordEventFrames(func() { applyEvent(ev) })
 			}
+			finished := launch
+			launch = nil
+			r.reloadInputBytes = 0
+			reloadRequested := reloadLaunch != nil
 			// A bump that never reached RunStart failed admission asynchronously.
 			// Suppress only its refusal notice; the original error still drives
 			// queue, bridge, and scheduling decisions below.
-			bumpBeforeStart := bumpAwaitingStart
+			bumpBeforeStart := bumpAwaitingStart && (finished == nil || !finished.retry)
 			bumpAwaitingStart = false
 			cancel()
 			busy = false
@@ -3846,7 +3947,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 			compactionCommitted := r.ac.Snapshot().CompactionCount > compactionCountAtStart
 			outgoingManual := manualCompact != nil && !manualCompact.started
 			acManual := manualCompact != nil && manualCompact.started && manualCompact.resumeUnfinished
-			manualCompleted := manualCompact != nil && manualCompact.started && compactionCommitted
+			settledCompact := manualCompact
+			manualCompleted := settledCompact != nil && settledCompact.started && compactionCommitted
 			if manualCompact != nil && manualCompact.started {
 				// A failure in input delivered after the checkpoint cannot undo
 				// the compaction. The normal run error path still reports it.
@@ -3861,13 +3963,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// on cancellation or failure, restore it to the editor instead.
 			var undelivered []string
 			var lateQueueLoop *agent.Loop
-			if r.recoverInFlight() > 0 {
+			recoveredInFlight := r.recoverInFlight()
+			if recoveredInFlight > 0 {
 				notice(terminal.NoticeWarning, "An attachment prompt was not delivered. Phi keeps a saved copy you can restore.")
 			}
 			if activeLoop != nil {
 				pendingSteering := activeLoop.PendingSteering()
 				pendingFollowUp := activeLoop.PendingFollowUp()
-				if err == nil && !exiting && !outgoingManual && pendingFlushOK && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
+				if err == nil && !reloadRequested && !exiting && !outgoingManual && pendingFlushOK && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
 					lateQueueLoop = activeLoop
 				} else {
 					undelivered = append(r.takeSteering(activeLoop), activeLoop.ClearFollowUp()...)
@@ -3880,10 +3983,15 @@ func (r *runtime) repl(console *terminal.Console) error {
 				activeLoop = nil
 				showQueuedMessages()
 			}
-			if r.selector != nil || r.settingsPicker != nil {
-				pickerRecovery = append(pickerRecovery, undelivered...)
-			} else {
-				restoreQueuedDraft(undelivered)
+			retryFailedToStart := finished != nil && finished.retry && !finished.started
+			if retryFailedToStart {
+				undelivered = append(finished.stranded, undelivered...)
+				if recoveredInFlight == 0 {
+					undelivered = recoverOriginal(finished.input, undelivered)
+				}
+			}
+			if !reloadRequested {
+				recoverDraft(undelivered)
 			}
 			thinkingStream.Close()
 			stream.Close()
@@ -3982,7 +4090,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 				r.bumpContextRev()
 			}
 			compacting = false
+			ownsReload := reloadRequested && reloadLaunch == finished &&
+				finished.store == r.store && finished.sessionID == r.store.Header().ID && finished.generation == r.generation
 			if exiting {
+				r.reloadPending = false
 				if manualCompact != nil {
 					// Quit wins over a reservation that has not started. Report the
 					// pre-start failure exactly once and never dispatch.
@@ -4001,13 +4112,65 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// do not strand work already accepted by this run.
 				r.state = StateSelecting
 			}
+			skipDispatch := retryFailedToStart
+			if reloadRequested {
+				skipDispatch = !ownsReload || reloadAborted || suspendPending || !pendingFlushOK || settledState == StateStorageBlocked
+				reloadLaunch = nil
+				// Resource loading publishes bridge snapshots. Keep the pane
+				// unavailable until reload finishes, before admitting a retry.
+				if !skipDispatch {
+					if _, reloadErr := r.handleReloadCommand("", out); reloadErr != nil {
+						notice(terminal.NoticeError, "Resource reload failed. "+reloadErr.Error())
+						skipDispatch = true
+					} else if watch != nil {
+						watch.SetSelected(r.selectedUserThemePath())
+					}
+				}
+				r.reloadPending = false
+				if ownsReload {
+					// A complete answer may be persisted before the agent returns
+					// context.Canceled at its next turn boundary.
+					replayable := (finished.mode == inputPrompt && !finished.input.Empty()) || finished.mode == inputBump
+					cancelled := errors.Is(err, context.Canceled)
+					retry := replayable && !retryFailedToStart && recoveredInFlight == 0 && cancelled &&
+						(!finished.started || runOutcome == event.OutcomeInterrupted || finished.cancelledSummary)
+					retryCompact := settledCompact != nil && settledCompact.started && !manualCompleted && cancelled
+					if !skipDispatch {
+						switch {
+						case retryCompact:
+							if compactErr := startManualCompact(settledCompact.focus, settledCompact.resumeUnfinished, settledCompact.mini); compactErr != nil {
+								notice(terminal.NoticeError, "Compaction could not restart after reload: "+compactErr.Error())
+								skipDispatch = true
+							}
+						case manualCompleted:
+							notice(terminal.NoticeInfo, "Kept the saved compaction checkpoint.")
+						case retry:
+							if restartPromptOrBump(finished) {
+								// If admission fails before RunStart, the original must
+								// return to the editor ahead of this stranded batch.
+								launch.retry = true
+								launch.stranded, undelivered = undelivered, nil
+							} else {
+								skipDispatch = true
+							}
+						}
+					}
+					if retry && !busy {
+						undelivered = recoverOriginal(finished.input, undelivered)
+					}
+					recoverDraft(undelivered)
+				}
+				r.syncBridge()
+			}
 			if !suspendPending {
-				console.Status("")
+				if !busy {
+					console.Status("")
+				}
 				r.refreshPresentation(console)
 				r.draw(console)
 			}
 			manualStarted := false
-			if manualCompact != nil {
+			if manualCompact != nil && !manualCompact.started {
 				if manualCompact.cancelled {
 					notice(terminal.NoticeInfo, "Compaction cancelled.")
 					finishManualCompact(context.Canceled)
@@ -4023,7 +4186,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 				}
 			}
-			if !manualStarted {
+			if !manualStarted && !busy && !skipDispatch {
 				// Finish the current run's accepted input before a startup prompt
 				// replaces the loop that owns it.
 				if lateQueueLoop != nil && settledState == StateIdle {
@@ -4036,6 +4199,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					activeLoop = lateQueueLoop
 					bridge.runStarting = true
 					compactionCountAtStart = r.ac.Snapshot().CompactionCount
+					launch = &runLaunch{mode: inputPrompt, sessionID: r.store.Header().ID, store: r.store, generation: r.generation}
 					lateLoop, cfg := lateQueueLoop, activeConfig
 					go func() { done <- lateLoop.ContinuePending(ctx, cfg) }()
 					r.draw(console)
@@ -4907,8 +5071,36 @@ func (r *runtime) repl(console *terminal.Console) error {
 						continue
 					}
 					cmd, known := terminal.ParseCommand(text)
+					// The parser treats arguments to no-argument commands as
+					// ordinary text. Refuse reload arguments here rather than
+					// submitting what looks like a reload as steering.
+					if !known {
+						if name, arg, _ := strings.Cut(strings.TrimSpace(text), " "); name == "/reload" {
+							cmd, known = &terminal.Command{Name: "reload", Arg: arg}, true
+						}
+					}
 					if known {
 						switch cmd.Name {
+						case "reload":
+							switch {
+							case strings.TrimSpace(cmd.Arg) != "":
+								notice(terminal.NoticeError, "use /reload")
+							case r.reloadPending || bridge.runCancelling || bridge.busy() || (manualCompact != nil && !manualCompact.started) || r.store.WriteError() != nil:
+								notice(terminal.NoticeWarning, "Reload is not available while another operation is pending.")
+							case launch != nil:
+								if !launch.input.Structured() && !terminal.DraftMessageFits(launch.input.RecoveryText()) {
+									notice(terminal.NoticeWarning, "Reload cannot interrupt input that is too large to recover in the editor.")
+									break
+								}
+								reloadLaunch = launch
+								reloadAborted = false
+								r.reloadPending = true
+								r.syncBridge()
+								notice(terminal.NoticeInfo, "Cancelling the run for reload.")
+								cancelRun()
+								r.draw(console)
+								continue
+							}
 						case "session", "hotkeys", "name":
 							if _, err := r.command(cmd, out); err != nil {
 								print("error: " + err.Error())
@@ -4928,16 +5120,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 				}
 				if activeLoop != nil {
-					if activeLoop.Compacting() {
-						// A message typed during a compaction waits for the
-						// checkpoint. Pi keeps it out of the run's queue so
-						// the summary is generated without it.
-						activeLoop.QueueDuringCompaction(agent.UserInput{Content: text, Display: text}, input.FollowUp)
-						console.Status("Queued message for after compaction")
-					} else if input.FollowUp {
+					if input.FollowUp {
 						activeLoop.FollowUp(text)
 					} else {
 						activeLoop.Steer(text)
+					}
+					if activeLoop.Compacting() {
+						console.Status("Queued message for after compaction")
 					}
 					showQueuedMessages()
 					r.bumpContextRev()

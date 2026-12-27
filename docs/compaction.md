@@ -92,6 +92,12 @@ and RPC `compact`; neither adds an AC continuation. Bridge `pi.compact.v1`
 peers keep idle-only admission. Phi's browser button is unchanged: it still
 waits for idle and sends no instructions.
 
+## Reload during compaction
+
+In the terminal, `/reload` can interrupt a summary that has started. It cannot interrupt a compaction that is still waiting for the previous run to settle. If an explicit summary stops before its checkpoint, psi reloads resources and tries the summary once more. It keeps the focus, the mini retention rule, and any `/ac compact` continuation intent. After a checkpoint is saved, reload does not repeat the summary or start another continuation.
+
+If reload cancels an automatic summary inside a prompt, psi retries the original prompt as a new turn. If psi already delivered queued input, it resumes from the saved messages instead. If it cancels a standalone end-of-turn summary, it only reloads resources. Undelivered input returns to the editor or stays available through `/dequeue`; it is not sent with the retry. A Bridge compact keeps its original result, but a Bridge reload still requires an idle pane.
+
 ## Settings
 
 ```json

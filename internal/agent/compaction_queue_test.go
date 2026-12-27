@@ -1,58 +1,43 @@
 package agent
 
 import (
+	"errors"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/hypernewbie/psi/internal/provider"
 )
 
-// TestCompactionQueueHoldsMessagesUntilTheCheckpoint covers Pi's compaction
-// queue: a message typed while a compaction runs waits for the checkpoint.
-// The queue keeps it out of the run's own queues, so the summary is
-// generated without it, and the checkpoint releases it into the run.
-func TestCompactionQueueHoldsMessagesUntilTheCheckpoint(t *testing.T) {
-	_, _, _, loop, _ := testSetup(t)
-	loop.QueueDuringCompaction(UserInput{Content: "typed during the compaction", Display: "typed during the compaction"}, false)
-	loop.QueueDuringCompaction(UserInput{Content: "follow-up during the compaction", Display: "follow-up during the compaction"}, true)
-
-	if got := loop.PendingSteering(); len(got) != 0 {
-		t.Fatalf("the compaction message reached the steering queue: %q", got)
+func TestCompactorSetupFailureLeavesQueuedInputForRecovery(t *testing.T) {
+	store, _, fake, loop, _ := testSetup(t)
+	if _, err := store.AppendMessage(userMsg("older task")); err != nil {
+		t.Fatal(err)
 	}
-	if got := loop.PendingFollowUp(); len(got) != 0 {
-		t.Fatalf("the compaction message reached the follow-up queue: %q", got)
+	appendAssistantText(t, store, strings.Repeat("older work ", 300))
+	if _, err := store.AppendMessage(userMsg("current task")); err != nil {
+		t.Fatal(err)
 	}
-	if got := loop.PendingCompactionSteering(); len(got) != 1 || got[0] != "typed during the compaction" {
-		t.Fatalf("compaction steering = %q", got)
+	before := len(store.Entries())
+	offline := errors.New("compactor unavailable")
+	cfg := Config{
+		Model: modelMeta(), KeepRecentTokens: 10,
+		CompactionProvider: func() (provider.Provider, provider.ModelMeta, func(), error) {
+			loop.Steer("first")
+			loop.FollowUpWithProvenance("expanded body", "/skill:demo second", "skill")
+			return nil, provider.ModelMeta{}, nil, offline
+		},
 	}
-	if got := loop.PendingCompactionFollowUp(); len(got) != 1 || got[0] != "follow-up during the compaction" {
-		t.Fatalf("compaction follow-up = %q", got)
+	if err := loop.Compact(t.Context(), cfg, ""); !errors.Is(err, offline) {
+		t.Fatalf("compaction error = %v, want setup failure", err)
 	}
-
-	loop.flushCompactionQueue()
-
-	if got := loop.PendingCompactionSteering(); len(got) != 0 {
-		t.Fatalf("the compaction queue was not emptied: %q", got)
+	if fake.CallCount() != 0 || len(store.Entries()) != before {
+		t.Fatal("failed compactor setup sent or persisted input")
 	}
-	if got := loop.PendingSteering(); len(got) != 1 || got[0] != "typed during the compaction" {
-		t.Fatalf("steering after the checkpoint = %q", got)
+	if got := loop.ClearSteering(); !slices.Equal(got, []string{"first"}) {
+		t.Fatalf("recovered steering = %q", got)
 	}
-	if got := loop.PendingFollowUp(); len(got) != 1 || got[0] != "follow-up during the compaction" {
-		t.Fatalf("follow-up after the checkpoint = %q", got)
-	}
-}
-
-// TestClearCompactionQueueReturnsTheMessages covers the dequeue action: the
-// messages leave the compaction queue and come back as text.
-func TestClearCompactionQueueReturnsTheMessages(t *testing.T) {
-	_, _, _, loop, _ := testSetup(t)
-	loop.QueueDuringCompaction(UserInput{Content: "first", Display: "first"}, false)
-	loop.QueueDuringCompaction(UserInput{Content: "second", Display: "second"}, true)
-	got := loop.ClearCompactionQueue()
-	if len(got) != 2 || got[0] != "first" || got[1] != "second" {
-		t.Fatalf("cleared compaction queue = %q", got)
-	}
-	if pending := loop.PendingCompactionSteering(); len(pending) != 0 {
-		t.Fatalf("the compaction queue was not emptied: %q", pending)
-	}
-	if got := loop.ClearCompactionQueue(); len(got) != 0 {
-		t.Fatalf("a second clear returned %q", got)
+	if got := loop.ClearFollowUp(); !slices.Equal(got, []string{"/skill:demo second"}) {
+		t.Fatalf("recovered follow-up = %q", got)
 	}
 }

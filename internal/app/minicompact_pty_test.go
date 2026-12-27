@@ -19,7 +19,13 @@ import (
 // summary request carries the oldest turns while the newest exchange stays
 // verbatim, and one checkpoint is saved.
 func TestActualAppMiniCompactSummarizesOnlyTheOlderHalf(t *testing.T) {
+	t.Run("plain", func(t *testing.T) { testMiniCompactRetention(t, false) })
+	t.Run("reload", func(t *testing.T) { testMiniCompactRetention(t, true) })
+}
+
+func testMiniCompactRetention(t *testing.T, reload bool) {
 	bodies := make(chan map[string]any, 8)
+	stop := make(chan struct{})
 	var mu sync.Mutex
 	reqCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -32,19 +38,32 @@ func TestActualAppMiniCompactSummarizesOnlyTheOlderHalf(t *testing.T) {
 		reqCount++
 		n := reqCount
 		mu.Unlock()
-		bodies <- body
+		select {
+		case bodies <- body:
+		case <-stop:
+			return
+		case <-req.Context().Done():
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.(http.Flusher).Flush()
 		switch n {
 		case 1:
 			fmt.Fprint(w, compactTextTurn("FRESH_REPLY"))
 		case 2:
+			if reload {
+				compactHoldPartial(w, req, "HELD_MINI_SUMMARY", stop)
+				return
+			}
+			fmt.Fprint(w, compactTextTurn("MINI_SUMMARY"))
+		case 3:
 			fmt.Fprint(w, compactTextTurn("MINI_SUMMARY"))
 		default:
 			fmt.Fprint(w, compactTextTurn("EXTRA"))
 		}
 	}))
 	defer server.Close()
+	defer close(stop)
 
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, ".pi", "agent")
@@ -84,6 +103,13 @@ func TestActualAppMiniCompactSummarizesOnlyTheOlderHalf(t *testing.T) {
 	q.write("/minicompact MINI_FOCUS\r")
 	summary := compactWaitBody(t, bodies)
 	text := compactRequestText(t, summary)
+	if reload {
+		q.write("/reload\r")
+		q.wait("Cancelling the run for reload.")
+		if retry := compactRequestText(t, compactWaitBody(t, bodies)); retry != text {
+			t.Fatal("mini retry did not retain the same summary boundary and focus")
+		}
+	}
 	if !strings.Contains(text, "OLD_MARKER") {
 		t.Fatalf("mini summary left out the oldest turn: %v", summary)
 	}
@@ -114,7 +140,11 @@ func TestActualAppMiniCompactSummarizesOnlyTheOlderHalf(t *testing.T) {
 	mu.Lock()
 	got := reqCount
 	mu.Unlock()
-	if got != 2 {
-		t.Fatalf("provider requests = %d, want reply plus one summary", got)
+	want := 2
+	if reload {
+		want++
+	}
+	if got != want {
+		t.Fatalf("provider requests = %d, want %d", got, want)
 	}
 }

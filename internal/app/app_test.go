@@ -654,11 +654,26 @@ func TestCommandsReplaceSessionAndValidateBeforeMutation(t *testing.T) {
 		t.Fatal("prompt/tool schemas not wired")
 	}
 	old := r.store
+	blocked, err := session.New(session.OpenOptions{Cwd: old.Cwd(), SessionDir: t.TempDir(), AgentDir: r.agentDir, Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := blocked.TryLock(); err != nil {
+		t.Fatal(err)
+	}
+	defer blocked.Unlock()
+	r.queuedTextRecovery = []string{"prior session draft"}
+	if err := r.replace(blocked); err == nil || r.store != old || len(r.queuedTextRecovery) != 1 {
+		t.Fatal("failed replacement changed the active session or discarded its draft")
+	}
 	if _, err := r.command(&terminal.Command{Name: "new"}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if r.store == old || r.store.Header().ID == old.Header().ID {
 		t.Fatal("new did not replace active session")
+	}
+	if len(r.queuedTextRecovery) != 0 {
+		t.Fatal("new session inherited the prior session's undelivered text")
 	}
 	before := len(r.store.Entries())
 	if _, err := r.command(&terminal.Command{Name: "model", Arg: "openai bad"}, io.Discard); err == nil {

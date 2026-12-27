@@ -27,6 +27,7 @@ func TestActualAppQueuesMessageDuringCompaction(t *testing.T) {
 	var bodies []string
 	summaryStarted := make(chan struct{}, 1)
 	releaseSummary := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseSummary) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -49,13 +50,17 @@ func TestActualAppQueuesMessageDuringCompaction(t *testing.T) {
 			case summaryStarted <- struct{}{}:
 			default:
 			}
-			<-releaseSummary
-			writeAnthropicTestResponse(w, "summary", "SUMMARY")
+			select {
+			case <-releaseSummary:
+				writeAnthropicTestResponse(w, "summary", "SUMMARY")
+			case <-r.Context().Done():
+			}
 			return
 		}
 		writeAnthropicTestResponse(w, "answer", "ANSWER_AFTER_QUEUE")
 	}))
 	defer server.Close()
+	defer release()
 	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","compaction":{"enabled":true,"reserveTokens":0,"keepRecentTokens":100},"outputPad":0}`)
 	writeAppFile(t, filepath.Join(agentDir, "models.json"), `{"providers":{"anthropic":{"baseUrl":"`+server.URL+`/v1","models":[{"id":"m","maxTokens":1024,"contextWindow":100000}]}}}`)
 	writeAppFile(t, filepath.Join(agentDir, "auth.json"), `{"anthropic":{"type":"api_key","key":"synthetic-compact-queue-key"}}`)
@@ -80,7 +85,7 @@ func TestActualAppQueuesMessageDuringCompaction(t *testing.T) {
 	q.write("QUEUED_DURING_COMPACTION\r")
 	q.wait("Queued message for after compaction")
 	q.wait("Steering: QUEUED_DURING_COMPACTION")
-	close(releaseSummary)
+	release()
 	q.wait("ANSWER_AFTER_QUEUE")
 	q.write("/quit\r")
 	q.finish()
@@ -104,12 +109,14 @@ func TestActualAppDequeueRestoresQueuedMessages(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	stop := make(chan struct{})
+	release := sync.OnceFunc(func() { close(stop) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// Hold the response open so the run stays in flight while the
 		// message is queued and taken back.
 		compactHoldPartial(w, req, "HELD_PARTIAL", stop)
 	}))
 	defer server.Close()
+	defer release()
 	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","compaction":{"enabled":false},"outputPad":0}`)
 	writeAppFile(t, filepath.Join(agentDir, "models.json"), `{"providers":{"anthropic":{"baseUrl":"`+server.URL+`/v1","models":[{"id":"m","maxTokens":1024,"contextWindow":100000}]}}}`)
 	writeAppFile(t, filepath.Join(agentDir, "auth.json"), `{"anthropic":{"type":"api_key","key":"synthetic-dequeue-key"}}`)
@@ -125,7 +132,7 @@ func TestActualAppDequeueRestoresQueuedMessages(t *testing.T) {
 	q.wait("QUEUED_FOR_DEQUEUE")
 	q.wait("Restored 1 queued message to editor")
 	// Release the held response so the run can settle before the quit.
-	close(stop)
+	release()
 	// The restored draft is in the editor; clear it before the quit.
 	q.write("\x15")
 	q.write("/quit\r")
