@@ -260,28 +260,27 @@ func anchoredAlternation(names []string) string {
 	return "^(" + strings.Join(quoted, "|") + ")$"
 }
 
-// groupArguments builds the child command for one group.
 func groupArguments(group childGroup, smoke bool) []string {
-	count := normalSamples
+	args := benchmarkArguments(group.selector, group.policy, sampleCount(smoke), smoke)
+	return append(args, packageArgument(group.pkg))
+}
+
+// Profiles use a single sample but the same iteration policy as a normal run.
+func benchmarkArguments(selector string, policy iterationPolicy, count int, smoke bool) []string {
 	benchtime := "1s"
-	if group.policy == fixedPolicy {
-		benchtime = fmt.Sprintf("%dx", fixedIterations)
-	}
-	if smoke {
-		count = smokeSamples
-		benchtime = "1x"
+	if smoke || policy == fixedPolicy {
+		benchtime = fmt.Sprintf("%dx", fixedIterationCount(smoke))
 	}
 	return []string{
 		"test", "-mod=readonly",
 		"-tags=" + strings.Join(benchmarkTags, ","),
 		"-run", "^$",
-		"-bench", group.selector,
+		"-bench", selector,
 		"-benchmem",
 		fmt.Sprintf("-cpu=%d", expectedParallelism),
 		"-benchtime", benchtime,
 		"-count", fmt.Sprintf("%d", count),
 		"-timeout=90s",
-		packageArgument(group.pkg),
 	}
 }
 

@@ -38,8 +38,9 @@ type runtimeInfo struct {
 }
 
 type reportMetric struct {
-	Unit  string  `json:"unit"`
-	Value float64 `json:"value"`
+	Unit string `json:"unit"`
+	// A missing or null value is not a measurement of zero.
+	Value *float64 `json:"value"`
 }
 
 type reportSample struct {
@@ -292,8 +293,8 @@ func validateReportCase(reported reportCase, expected benchmarkCase, smoke bool)
 		if sample.Iterations <= 0 {
 			return fmt.Errorf("report sample iterations must be positive: %w", errReportInventory)
 		}
-		if expected.policy == fixedPolicy && sample.Iterations != wantIterations {
-			return fmt.Errorf("report sample iteration count does not match the fixed policy: %w", errReportInventory)
+		if (smoke || expected.policy == fixedPolicy) && sample.Iterations != wantIterations {
+			return fmt.Errorf("report sample iteration count must be %d: %w", wantIterations, errReportInventory)
 		}
 		if err := validateSampleMetrics(sample.Metrics, expected.units); err != nil {
 			return err
@@ -305,7 +306,11 @@ func validateReportCase(reported reportCase, expected benchmarkCase, smoke bool)
 func validateSampleMetrics(metrics []reportMetric, units []string) error {
 	reported := make([]string, 0, len(metrics))
 	for _, metric := range metrics {
-		if math.IsNaN(metric.Value) || math.IsInf(metric.Value, 0) || metric.Value < 0 || math.Signbit(metric.Value) {
+		if metric.Value == nil {
+			return fmt.Errorf("report metric value is missing: %w", errReportInventory)
+		}
+		value := *metric.Value
+		if math.IsNaN(value) || math.IsInf(value, 0) || math.Signbit(value) {
 			return fmt.Errorf("report metric value is invalid: %w", errReportInventory)
 		}
 		reported = append(reported, metric.Unit)
@@ -399,7 +404,7 @@ func summarizeMetric(samples []reportSample, unit string) (metricRange, bool) {
 	for _, sample := range samples {
 		for _, metric := range sample.Metrics {
 			if metric.Unit == unit {
-				values = append(values, metric.Value)
+				values = append(values, *metric.Value)
 			}
 		}
 	}
@@ -490,24 +495,9 @@ func (r *runner) gitSnapshot(ctx context.Context, root, label string, gitEnv []s
 // without creating it. For a destination inside the checkout, Git must ignore
 // it before creation.
 func (r *runner) resolveDiagnosticOutput(ctx context.Context, root, requested string, gitEnv []string) (string, error) {
-	outPath, err := filepath.Abs(requested)
+	resolved, err := resolveNewOutputDestination(requested)
 	if err != nil {
-		return "", errors.New("cannot resolve output destination")
-	}
-	parent := filepath.Dir(outPath)
-	parentInfo, err := os.Stat(parent)
-	if err != nil || !parentInfo.IsDir() {
-		return "", errors.New("output parent directory does not exist")
-	}
-	resolvedParent, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return "", errors.New("cannot resolve output parent directory")
-	}
-	resolved := filepath.Join(resolvedParent, filepath.Base(outPath))
-	if _, err := os.Lstat(resolved); err == nil {
-		return "", errors.New("output destination already exists")
-	} else if !os.IsNotExist(err) {
-		return "", errors.New("cannot inspect output destination")
+		return "", err
 	}
 	rootResolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -582,14 +572,14 @@ func writeRawOutput(dir string, index int, data []byte) error {
 
 type reportFileOps struct {
 	writeTemp func(dir string, data []byte) (string, error)
-	rename    func(oldpath, newpath string) error
+	link      func(oldpath, newpath string) error
 	remove    func(path string) error
 }
 
 func defaultReportFileOps() reportFileOps {
 	return reportFileOps{
 		writeTemp: writeTempReport,
-		rename:    os.Rename,
+		link:      os.Link,
 		remove:    os.Remove,
 	}
 }
@@ -600,7 +590,7 @@ func canonicalMetrics(row benchmarkRow, units []string) []reportMetric {
 	for _, unit := range units {
 		for _, metric := range row.metrics {
 			if metric.unit == unit {
-				result = append(result, reportMetric{Unit: unit, Value: metric.value})
+				result = append(result, reportMetric{Unit: unit, Value: &metric.value})
 				break
 			}
 		}
@@ -633,34 +623,25 @@ func writeTempReport(dir string, data []byte) (string, error) {
 	return name, nil
 }
 
-// publishReport writes a temporary report file in the destination, rechecks
-// cancellation, and renames it to report.json last. On failure no final report
-// remains and earlier evidence is never replaced.
+// Link the completed file into place. Unlike Rename, Link cannot replace a
+// report created by another writer between the cancellation check and publication.
 func publishReport(dir string, data []byte, recheck func() error, ops reportFileOps) error {
 	target := filepath.Join(dir, "report.json")
-	if _, err := os.Lstat(target); err == nil {
-		return errors.New("report destination already exists")
-	} else if !os.IsNotExist(err) {
-		return errors.New("cannot inspect report destination")
-	}
 	tempName, err := ops.writeTemp(dir, data)
 	if err != nil {
 		return err
 	}
-	published := false
-	defer func() {
-		if !published && tempName != "" {
-			_ = ops.remove(tempName)
-		}
-	}()
+	defer ops.remove(tempName)
 	if recheck != nil {
 		if err := recheck(); err != nil {
 			return err
 		}
 	}
-	if err := ops.rename(tempName, target); err != nil {
-		return errors.New("cannot publish report")
+	if err := ops.link(tempName, target); err != nil {
+		if os.IsExist(err) {
+			return errors.New("report destination already exists")
+		}
+		return errors.New("cannot publish report: output directory must support hard links")
 	}
-	published = true
 	return nil
 }

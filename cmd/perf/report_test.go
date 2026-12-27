@@ -824,15 +824,34 @@ func TestPublishReportFailureNeverPublishesOrOverwrites(t *testing.T) {
 		}
 	})
 
+	t.Run("another report appears before publication", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "report.json")
+		recheck := func() error {
+			return os.WriteFile(target, []byte("earlier evidence"), 0o600)
+		}
+		if err := publishReport(dir, data, recheck, defaultReportFileOps()); err == nil {
+			t.Fatal("published over another report")
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || string(got) != "earlier evidence" {
+			t.Fatalf("other report = %q, %v", got, err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("unexpected temporary files: %v, %v", entries, err)
+		}
+	})
+
 	t.Run("failed final write", func(t *testing.T) {
 		dir := t.TempDir()
-		renameCalled := false
+		linkCalled := false
 		ops := reportFileOps{
 			writeTemp: func(string, []byte) (string, error) {
 				return "", errors.New("simulated write failure")
 			},
-			rename: func(string, string) error {
-				renameCalled = true
+			link: func(string, string) error {
+				linkCalled = true
 				return nil
 			},
 			remove: os.Remove,
@@ -840,19 +859,19 @@ func TestPublishReportFailureNeverPublishesOrOverwrites(t *testing.T) {
 		if err := publishReport(dir, data, nil, ops); err == nil {
 			t.Fatal("failed write was accepted")
 		}
-		if renameCalled {
-			t.Fatal("rename ran after failed write")
+		if linkCalled {
+			t.Fatal("link ran after failed write")
 		}
 		assertEmptyDir(t, dir)
 	})
 
-	t.Run("failed rename cleans temporary file", func(t *testing.T) {
+	t.Run("failed link cleans temporary file", func(t *testing.T) {
 		dir := t.TempDir()
 		removeCalled := 0
 		ops := reportFileOps{
 			writeTemp: writeTempReport,
-			rename: func(string, string) error {
-				return errors.New("simulated rename failure")
+			link: func(string, string) error {
+				return errors.New("simulated link failure")
 			},
 			remove: func(path string) error {
 				removeCalled++
@@ -860,7 +879,7 @@ func TestPublishReportFailureNeverPublishesOrOverwrites(t *testing.T) {
 			},
 		}
 		if err := publishReport(dir, data, nil, ops); err == nil || !strings.Contains(err.Error(), "publish") {
-			t.Fatalf("failed rename error = %v", err)
+			t.Fatalf("failed link error = %v", err)
 		}
 		if removeCalled != 1 {
 			t.Fatalf("remove calls = %d, want 1", removeCalled)
@@ -870,21 +889,9 @@ func TestPublishReportFailureNeverPublishesOrOverwrites(t *testing.T) {
 
 	t.Run("cancelled recheck cleans temporary file", func(t *testing.T) {
 		dir := t.TempDir()
-		renameCalled := false
-		ops := reportFileOps{
-			writeTemp: writeTempReport,
-			rename: func(string, string) error {
-				renameCalled = true
-				return nil
-			},
-			remove: os.Remove,
-		}
-		err := publishReport(dir, data, func() error { return context.Canceled }, ops)
+		err := publishReport(dir, data, func() error { return context.Canceled }, defaultReportFileOps())
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancellation error = %v", err)
-		}
-		if renameCalled {
-			t.Fatal("rename ran after cancellation")
 		}
 		assertEmptyDir(t, dir)
 	})
@@ -974,7 +981,7 @@ func buildFixtureReport(t *testing.T, opts fixtureOptions) report {
 				if opts.value != nil {
 					value = opts.value(c, unit, sample)
 				}
-				entry.Metrics = append(entry.Metrics, reportMetric{Unit: unit, Value: value})
+				entry.Metrics = append(entry.Metrics, reportMetric{Unit: unit, Value: &value})
 			}
 			rc.Samples = append(rc.Samples, entry)
 		}
@@ -1030,10 +1037,10 @@ func TestValidateReportRejectsInvalidInventories(t *testing.T) {
 			r.Cases[0].Samples[0].Metrics[1].Unit = r.Cases[0].Samples[0].Metrics[0].Unit
 		}, sentinel: errReportInventory},
 		{name: "negative metric", mutate: func(r *report) {
-			r.Cases[0].Samples[0].Metrics[0].Value = -1
+			*r.Cases[0].Samples[0].Metrics[0].Value = -1
 		}, sentinel: errReportInventory},
 		{name: "NaN metric", mutate: func(r *report) {
-			r.Cases[0].Samples[0].Metrics[0].Value = math.NaN()
+			*r.Cases[0].Samples[0].Metrics[0].Value = math.NaN()
 		}, sentinel: errReportInventory},
 		{name: "zero iterations", mutate: func(r *report) { r.Cases[0].Samples[0].Iterations = 0 }, sentinel: errReportInventory},
 		{name: "changed head", mutate: func(r *report) { r.RevisionAfter = strings.Repeat("b", 40) }, substr: "revision changed"},
@@ -1088,6 +1095,32 @@ func TestValidateReportFixedIterationCounts(t *testing.T) {
 	}})
 	if err := validateReportInventory(&badSmoke, synthetic); err == nil {
 		t.Fatal("wrong smoke fixed iteration count accepted")
+	}
+}
+
+func TestSmokeRequiresOneIterationForAdaptiveCases(t *testing.T) {
+	rep := buildFixtureReport(t, fixtureOptions{smoke: true, suites: []string{"markdown"}})
+	rep.Cases[0].Samples[0].Iterations = fixedIterations
+	if err := validateReport(&rep); !errors.Is(err, errReportInventory) {
+		t.Fatalf("adaptive smoke sample with multiple iterations: %v", err)
+	}
+}
+
+func TestDecodeReportRequiresExplicitMetricValue(t *testing.T) {
+	rep := buildFixtureReport(t, fixtureOptions{smoke: true})
+	*rep.Cases[0].Samples[0].Metrics[0].Value = 0
+	data, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeReport(data); err != nil {
+		t.Fatalf("explicit zero rejected: %v", err)
+	}
+	for _, replacement := range []string{``, `,"value":null`} {
+		bad := bytes.Replace(data, []byte(`,"value":0`), []byte(replacement), 1)
+		if _, err := decodeReport(bad); !errors.Is(err, errReportInventory) {
+			t.Fatalf("metric with %q instead of explicit zero: %v", replacement, err)
+		}
 	}
 }
 
@@ -1222,7 +1255,7 @@ func TestSummarizeMetricUnorderedAndEqualValues(t *testing.T) {
 		for index, value := range values {
 			samples = append(samples, reportSample{
 				Index:   index,
-				Metrics: []reportMetric{{Unit: "ns/op", Value: value}},
+				Metrics: []reportMetric{{Unit: "ns/op", Value: &value}},
 			})
 		}
 		return samples
