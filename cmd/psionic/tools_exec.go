@@ -66,16 +66,17 @@ func execToolDefinition() provider.ToolDef {
 // boundedOutput keeps the first three quarters and the last quarter of the
 // combined output under one cap, so a large log does not crowd out its ending.
 type boundedOutput struct {
-	cap   int
-	head  []byte
-	tail  []byte
-	total int
+	cap       int
+	head      []byte
+	tail      []byte
+	truncated bool
 }
 
 func (b *boundedOutput) Write(p []byte) (int, error) {
 	n := len(p)
-	b.total += n
-	headRoom := b.cap*3/4 - len(b.head)
+	// Round only the tail so the two parts always use the full byte budget.
+	tailLimit := b.cap / 4
+	headRoom := b.cap - tailLimit - len(b.head)
 	if headRoom > 0 {
 		take := min(headRoom, n)
 		b.head = append(b.head, p[:take]...)
@@ -83,18 +84,20 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	}
 	if len(p) > 0 {
 		b.tail = append(b.tail, p...)
-		if keep := b.cap / 4; len(b.tail) > keep {
-			b.tail = b.tail[len(b.tail)-keep:]
+		if len(b.tail) > tailLimit {
+			b.truncated = true
+			b.tail = b.tail[len(b.tail)-tailLimit:]
 		}
 	}
 	return n, nil
 }
 
 func (b *boundedOutput) text() string {
-	if b.total <= b.cap {
-		return string(b.head)
+	marker := ""
+	if b.truncated {
+		marker = "\n[... output truncated ...]\n"
 	}
-	return string(b.head) + "\n[... output truncated ...]\n" + string(b.tail)
+	return string(b.head) + marker + string(b.tail)
 }
 
 // execResult is one finished command. Err is non-nil only when the command
