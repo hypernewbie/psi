@@ -122,9 +122,10 @@ queued, stored, or sent to the provider.
 During a run, `Enter` queues the expanded block as steering and `Alt+Enter`
 queues it as a follow-up. Cancellation or a failed run restores the typed
 `/skill:name args` form, not the expanded body, so resubmitting rereads the
-file. Structured image recovery is unchanged. Editor recovery is still bounded
-to 256 KiB for the combined restored draft, so a very large set of queued
-messages can exceed that existing limit.
+file. A retry after `/reload` uses the original expansion and invocation.
+It does not reread the skill file. Undelivered text that exceeds the 256 KiB
+limit of one draft stays in memory as whole messages. Use `/dequeue` to
+recover them in order before you switch sessions or exit.
 
 Project consent and local-file rules are unchanged: project skills load only
 after you trust the workspace, and bodies are never fetched from a network.

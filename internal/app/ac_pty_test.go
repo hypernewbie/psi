@@ -119,6 +119,11 @@ func TestActualAppACEndOfTurnCompaction(t *testing.T) {
 }
 
 func TestActualAppQueuedACCompactResumesWithSteering(t *testing.T) {
+	t.Run("plain", func(t *testing.T) { testQueuedACCompact(t, false) })
+	t.Run("reload", func(t *testing.T) { testQueuedACCompact(t, true) })
+}
+
+func testQueuedACCompact(t *testing.T, reload bool) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	bodies := make(chan map[string]any, 4)
@@ -143,7 +148,15 @@ func TestActualAppQueuedACCompactResumesWithSteering(t *testing.T) {
 		case 1:
 			// This request cannot finish normally: /ac must cancel it.
 			compactHoldPartial(w, req, "ORIGINAL_PARTIAL", stop)
-		case 2:
+		case 2, 3:
+			if reload && n == 2 {
+				compactHoldPartial(w, req, "HELD_AC_SUMMARY", stop)
+				return
+			}
+			if !reload && n == 3 {
+				fmt.Fprint(w, compactTextTurn("AFTER_AC_COMPACT"))
+				return
+			}
 			select {
 			case <-releaseSummary:
 				fmt.Fprint(w, compactTextTurn("AC_COMPACTION_SUMMARY"))
@@ -185,11 +198,27 @@ func TestActualAppQueuedACCompactResumesWithSteering(t *testing.T) {
 	if prompts != 1 || aborted != 1 || checkpoints != 0 {
 		t.Fatalf("at summary start: prompts/aborted/checkpoints = %d/%d/%d", prompts, aborted, checkpoints)
 	}
+	if reload {
+		q.write("AC_STRANDED_TEXT\r")
+		q.wait("Steering: AC_STRANDED_TEXT")
+		q.write("/reload\r")
+		q.wait("Cancelling the run for reload.")
+		if retry := compactRequestText(t, compactWaitBody(t, bodies)); retry != compactRequestText(t, summary) {
+			t.Fatal("AC retry changed the summary input or focus")
+		}
+		q.waitScreenMatch("stranded AC text in the editor", func(screen string) bool {
+			return strings.Contains(screen, "\nAC_STRANDED_TEXT\n") && !strings.Contains(screen, "Steering: AC_STRANDED_TEXT")
+		})
+		q.write("\x15")
+	}
 	q.write("STEER_AC_COMPACT\r")
 	q.wait("Steering: STEER_AC_COMPACT")
 	release()
 	resume := compactWaitBody(t, bodies)
 	text := compactRequestText(t, resume)
+	if strings.Contains(text, "AC_STRANDED_TEXT") {
+		t.Fatal("the resume sent text recovered into the editor")
+	}
 	for _, expected := range []string{"STEER_AC_COMPACT", "Continue the current task from the compacted context"} {
 		if strings.Count(text, expected) != 1 {
 			t.Fatalf("resume must contain %q exactly once: %s", expected, text)
@@ -205,8 +234,12 @@ func TestActualAppQueuedACCompactResumesWithSteering(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if requests != 3 {
-		t.Fatalf("provider requests = %d, want interrupted run, summary, and resume", requests)
+	want := 3
+	if reload {
+		want++
+	}
+	if requests != want {
+		t.Fatalf("provider requests = %d, want %d", requests, want)
 	}
 }
 

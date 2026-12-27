@@ -1047,6 +1047,11 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 			return fmt.Errorf("model reached its output limit; response saved, tool calls were not executed")
 		}
 		if len(resp.ToolCalls) == 0 {
+			// A provider can complete its reply after cancellation. Keep that
+			// answer durable, but leave the next inputs queued for recovery.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			// Deliver steering before follow-ups. Follow-ups wait until the
 			// current run has no more tool calls or steering messages.
 			deliveredSteering, steerErr := l.deliverQueuedSteering()

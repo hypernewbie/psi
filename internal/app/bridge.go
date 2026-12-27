@@ -225,9 +225,10 @@ func (r *runtime) recoverInFlight() int {
 	return added
 }
 
-// recoveryBytes is the decoded image total retained for undelivered input.
+// recoveryBytes counts decoded images in undelivered input and in the active
+// original that stays available for reload after its initial append.
 func (r *runtime) recoveryBytes() uint64 {
-	var total uint64
+	total := r.reloadInputBytes
 	for _, input := range r.recovery {
 		total += input.ImageBytes
 	}

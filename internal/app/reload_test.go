@@ -1,0 +1,578 @@
+//go:build unix
+
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/hypernewbie/psi/internal/ac"
+	"github.com/hypernewbie/psi/internal/attachments"
+	pibridgepb "github.com/hypernewbie/psi/internal/pibridge/pb"
+	"github.com/hypernewbie/psi/internal/provider"
+	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/terminal"
+)
+
+func TestReloadOverflowRecovery(t *testing.T) {
+	t.Run("whole messages in order", func(t *testing.T) {
+		r := &runtime{}
+		e := terminal.NewEditor()
+		first := strings.Repeat("a", 128<<10)
+		second := strings.Repeat("b", 128<<10)
+		if n := r.restoreQueuedText(e, []string{first, second}, false); n != 1 || e.Text() != first {
+			t.Fatal("did not restore exactly the fitting prefix")
+		}
+		if n := r.restoreQueuedText(e, []string{"third"}, false); n != 0 || e.Text() != first {
+			t.Fatal("a later message jumped ahead of the retained prefix")
+		}
+		if n := r.restoreQueuedText(e, nil, true); n != 0 || e.Text() != first {
+			t.Fatal("zero-fit dequeue changed the draft or skipped a message")
+		}
+		e.Clear()
+		if n := r.restoreQueuedText(e, nil, true); n != 2 || e.Text() != second+"\n\nthird" {
+			t.Fatal("dequeue did not restore all retained messages in order")
+		}
+		if n := r.restoreQueuedText(e, nil, true); n != 0 {
+			t.Fatal("dequeue repeated already restored messages")
+		}
+	})
+	t.Run("explicit idle dequeue", func(t *testing.T) {
+		const pending = "retained draft marker"
+		fake := &provider.Fake{Responses: []*provider.Response{{Text: "UNRELATED_REPLY", StopReason: "stop"}}}
+		p := &settleNotifyProvider{Provider: fake, notified: make(chan struct{}, 1)}
+		r, _ := compactCleanFinishRuntime(t, p, t.TempDir())
+		r.state = StateIdle
+		r.queuedTextRecovery = []string{pending}
+		_, out, send, finish := startBumpREPL(t, r)
+		send("unrelated prompt\r")
+		waitBumpSettlement(t, p.notified)
+		waitBumpOutput(t, out, "UNRELATED_REPLY")
+		send("/dequeue\r")
+		waitBumpOutput(t, out, "Restored 1 queued message to editor")
+		waitBumpOutput(t, out, pending)
+		send("\x03/dequeue\r")
+		waitBumpOutput(t, out, "No queued messages to restore")
+		send("/quit\r")
+		finish()
+		requests := fake.Requests()
+		if len(requests) != 1 {
+			t.Fatalf("provider requests = %d, want one unrelated turn", len(requests))
+		}
+		for _, msg := range requests[0].Messages {
+			if msg.Role != "user" {
+				continue
+			}
+			for _, block := range msg.Content {
+				if strings.Contains(block.Text, pending) {
+					t.Fatal("retained text reached the provider")
+				}
+			}
+		}
+	})
+}
+
+// reloadProvider holds the first worker after cancellation. Later requests
+// have independent responses and cannot pass the first worker's gate.
+type reloadProvider struct {
+	*gatedCancelProvider
+	calls      atomic.Int32
+	original   provider.Request // Set by the first call; inspect after shutdown.
+	later      provider.Fake
+	onDone     func()
+	settled    chan struct{}
+	retrying   chan struct{}
+	allowRetry chan struct{}
+	lateOK     bool
+}
+
+func newReloadProvider() *reloadProvider {
+	return &reloadProvider{gatedCancelProvider: &gatedCancelProvider{
+		started: make(chan context.Context, 1), cancelled: make(chan struct{}), settle: make(chan struct{}),
+	}, settled: make(chan struct{}, 4)}
+}
+
+func (p *reloadProvider) Send(ctx context.Context, req provider.Request, sink func(provider.Delta)) (*provider.Response, error) {
+	n := p.calls.Add(1)
+	if n != 1 {
+		if n == 2 && p.retrying != nil {
+			close(p.retrying)
+			select {
+			case <-p.allowRetry:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return p.later.Send(ctx, req, sink)
+	}
+	p.original = req
+	resp, err := p.gatedCancelProvider.Send(ctx, req, sink)
+	if p.lateOK {
+		return &provider.Response{Text: quitPartial + " COMPLETE_ANSWER", StopReason: "stop"}, nil
+	}
+	return resp, err
+}
+
+func (p *reloadProvider) SetRetryObserver(observer func(provider.RetryInfo)) {
+	if observer != nil {
+		return
+	}
+	if p.onDone != nil {
+		p.onDone()
+		p.onDone = nil
+	}
+	select {
+	case p.settled <- struct{}{}:
+	default:
+	}
+}
+
+func requestLastUser(req provider.Request) string {
+	for _, msg := range slices.Backward(req.Messages) {
+		if msg.Role == "user" {
+			var text strings.Builder
+			for _, block := range msg.Content {
+				text.WriteString(block.Text)
+			}
+			return text.String()
+		}
+	}
+	return ""
+}
+
+// summaryReloadProvider sends a complete answer before holding the summary.
+type summaryReloadProvider struct {
+	*reloadProvider
+	requests       atomic.Int32
+	summaryStarted chan struct{}
+}
+
+func (p *summaryReloadProvider) Send(ctx context.Context, req provider.Request, sink func(provider.Delta)) (*provider.Response, error) {
+	if p.requests.Add(1) == 1 {
+		return &provider.Response{Text: "SAVED_BEFORE_SUMMARY", StopReason: "stop", Usage: provider.Usage{Input: 21000, Output: 10}}, nil
+	}
+	if p.requests.Load() == 2 {
+		close(p.summaryStarted)
+		<-ctx.Done()
+		close(p.cancelled)
+		<-p.settle
+		return nil, ctx.Err()
+	}
+	return p.later.Send(ctx, req, sink)
+}
+
+func TestReloadSettlement(t *testing.T) {
+	t.Run("automatic summary origin", func(t *testing.T) {
+		for _, endTurn := range []bool{false, true} {
+			name := "inside prompt"
+			if endTurn {
+				name = "standalone end turn"
+			}
+			t.Run(name, func(t *testing.T) {
+				p := &summaryReloadProvider{reloadProvider: newReloadProvider(), summaryStarted: make(chan struct{})}
+				p.later.Responses = []*provider.Response{{Text: "AFTER_SUMMARY_RETRY", StopReason: "stop"}}
+				r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+				r.cfg.AutoCompact = true
+				r.settings.Compaction.Enabled = true
+				if endTurn {
+					r.ac = ac.NewController()
+					r.ac.SetEnabled(true)
+					r.ac.SetEndOfTurnThreshold(&ac.EndOfTurnThreshold{Unit: "tokens", Value: 18000}, false)
+					r.ac.SetEndOfTurnDelay(0)
+				} else {
+					r.cfg.ReserveTokens = 2000
+					// The interrupted summary's old usage still crosses the old
+					// threshold. Give the retry a larger window to reach inference.
+					p.onDone = func() { r.cfg.Model.ContextWindow = 100000 }
+				}
+				_, out, send, finish := startBumpREPL(t, r)
+				release := sync.OnceFunc(func() { close(p.settle) })
+				t.Cleanup(release)
+				const original = "prompt with automatic summary"
+				send(original + "\r")
+				waitBumpSettlement(t, p.summaryStarted)
+				send("/reload\r")
+				waitBumpSettlement(t, p.cancelled)
+				release()
+				waitBumpOutput(t, out, "Reloaded themes")
+				want := int32(2)
+				if !endTurn {
+					want++
+					waitBumpOutput(t, out, "AFTER_SUMMARY_RETRY")
+				}
+				send("/quit\r")
+				finish()
+				if got := p.requests.Load(); got != want {
+					t.Fatalf("provider requests = %d, want %d", got, want)
+				}
+				if !endTurn && requestLastUser(p.later.Requests()[0]) != original {
+					t.Fatal("retry did not receive the original prompt")
+				}
+				if _, _, checkpoints := compactTranscript(t, store.File()); checkpoints != 0 {
+					t.Fatal("cancelled automatic summary committed a checkpoint")
+				}
+			})
+		}
+	})
+	t.Run("retry owns settlement before startup", func(t *testing.T) {
+		p := newReloadProvider()
+		p.retrying, p.allowRetry = make(chan struct{}), make(chan struct{})
+		p.later.Responses = []*provider.Response{{Text: "RETRY_REPLY", StopReason: "stop"}, {Text: "STARTUP_REPLY", StopReason: "stop"}}
+		r, _ := compactCleanFinishRuntime(t, p, t.TempDir())
+		r.options.Messages = []string{"ORIGINAL_STARTUP", "NEXT_STARTUP"}
+		_, out, send, finish := startBumpREPL(t, r)
+		release := sync.OnceFunc(func() { close(p.settle) })
+		t.Cleanup(release)
+		waitBumpOutput(t, out, quitPartial)
+		send("/reload\r")
+		waitBumpSettlement(t, p.cancelled)
+		send("/reload\r")
+		waitBumpOutput(t, out, "Reload is not available while another operation is pending.")
+		send("\x15/compact\r")
+		waitBumpOutput(t, out, "wait for the pending reload")
+		send("\x15/hotkeys\r") // Clear the refused compact and confirm the REPL consumed the input.
+		waitBumpOutput(t, out, "Keys (fixed, no Kitty required):")
+		if got := p.calls.Load(); got != 1 {
+			t.Fatalf("started another request before settlement: %d calls", got)
+		}
+		releaseRetry := sync.OnceFunc(func() { close(p.allowRetry) })
+		t.Cleanup(releaseRetry)
+		release()
+		waitBumpSettlement(t, p.retrying)
+		send("/session\r")
+		waitBumpOutput(t, out, "continuation:")
+		if got := p.calls.Load(); got != 2 {
+			t.Fatalf("startup overlapped the retry: %d calls", got)
+		}
+		releaseRetry()
+		waitBumpOutput(t, out, "RETRY_REPLY")
+		waitBumpOutput(t, out, "STARTUP_REPLY")
+		send("/quit\r")
+		finish()
+		var users []string
+		for _, req := range p.later.Requests() {
+			users = append(users, requestLastUser(req))
+		}
+		if want := []string{"ORIGINAL_STARTUP", "NEXT_STARTUP"}; !slices.Equal(users, want) {
+			t.Fatalf("last user text after interruption = %q, want %q", users, want)
+		}
+	})
+
+	t.Run("completion after cancellation", func(t *testing.T) {
+		p := newReloadProvider()
+		p.lateOK = true
+		r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+		_, out, send, finish := startBumpREPL(t, r)
+		release := sync.OnceFunc(func() { close(p.settle) })
+		t.Cleanup(release)
+		send("complete this work\r")
+		waitBumpOutput(t, out, quitPartial)
+		send("/reload\r")
+		waitBumpSettlement(t, p.cancelled)
+		const steering = "STEERING_AFTER_CANCEL"
+		send(steering + "\r")
+		waitBumpOutput(t, out, "Steering: "+steering)
+		release()
+		waitBumpOutput(t, out, "Reloaded themes")
+		proj, err := store.Projection()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range proj.Flat {
+			if message.User != nil && message.User.Content == steering {
+				t.Fatal("steering was appended after cancellation")
+			}
+		}
+		// Insertion at the front distinguishes the restored editor draft
+		// from a stale queue row. Clear it without sending it.
+		send("\x1b[1;5H#")
+		waitBumpOutput(t, out, "#"+steering)
+		send("\x03/quit\r")
+		finish()
+		if got := p.calls.Load(); got != 1 {
+			t.Fatalf("saved completed response retried: %d calls", got)
+		}
+		proj, err = store.Projection()
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := session.LastConversationalMessage(proj.Flat)
+		if last == nil || last.Assistant == nil || last.Assistant.StopReason != "stop" ||
+			len(last.Assistant.Content) != 1 || last.Assistant.Content[0].Text == nil || last.Assistant.Content[0].Text.Text != quitPartial+" COMPLETE_ANSWER" {
+			t.Fatal("valid late completion was not saved intact")
+		}
+	})
+
+	t.Run("clean finish with late steering", func(t *testing.T) {
+		p := &compactCleanFinishProvider{first: make(chan struct{}), release: make(chan struct{})}
+		r, _ := compactCleanFinishRuntime(t, p, t.TempDir())
+		var armed atomic.Bool
+		atSync, releaseSync := make(chan struct{}), make(chan struct{})
+		r.modelSyncHook = func() {
+			if armed.CompareAndSwap(true, false) {
+				close(atSync)
+				<-releaseSync
+			}
+		}
+		_, out, send, finish := startBumpREPL(t, r)
+		releaseRun := sync.OnceFunc(func() { close(p.release) })
+		releaseSettlement := sync.OnceFunc(func() { close(releaseSync) })
+		t.Cleanup(releaseRun)
+		t.Cleanup(releaseSettlement)
+		send("finish before reload\r")
+		waitBumpSettlement(t, p.first)
+		armed.Store(true)
+		releaseRun()
+		waitBumpSettlement(t, atSync)
+		send("LATE_STEERING\r")
+		waitBumpOutput(t, out, "Steering: LATE_STEERING")
+		send("/reload\r")
+		waitBumpOutput(t, out, "Cancelling the run for reload.")
+		releaseSettlement()
+		waitBumpOutput(t, out, "Reloaded themes")
+		send("\x1b[1;5H#")
+		waitBumpOutput(t, out, "#LATE_STEERING")
+		// Clear the draft; it must never be sent automatically.
+		send("\x03/quit\r")
+		finish()
+		if got := p.calls.Load(); got != 1 {
+			t.Fatalf("clean finish started an extra provider request: %d", got)
+		}
+	})
+}
+
+func freshBridgeState(t *testing.T, f *bridgePhi, id string) *pibridgepb.StateSnapshot {
+	t.Helper()
+	f.inject <- &pibridgepb.PhiToPi{Payload: &pibridgepb.PhiToPi_StateRequest{StateRequest: &pibridgepb.StateRequest{RequestId: id}}}
+	return f.waitFrame(t, "state "+id, func(frame *pibridgepb.PiToPhi) bool {
+		return frame.GetStateSnapshot().GetRequestId() == id
+	}).GetStateSnapshot()
+}
+
+func TestReloadInputRecovery(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "retry"
+		if fail {
+			name = "recover"
+		}
+		t.Run("skill/"+name, func(t *testing.T) {
+			const invoke = "/skill:demo do this"
+			p := newReloadProvider()
+			p.later.Responses = []*provider.Response{{Text: "SKILL_RETRY_REPLY", StopReason: "stop"}}
+			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+			r.state = StateIdle
+			skill := filepath.Join(r.agentDir, "skills", "demo", "SKILL.md")
+			const header = "---\nname: demo\ndescription: Synthetic skill\n---\n"
+			writeAppFile(t, skill, header+"OLD_SKILL_BODY\n")
+			if err := r.reloadResources(); err != nil {
+				t.Fatal(err)
+			}
+			_, out, send, finish := startBumpREPL(t, r)
+			release := sync.OnceFunc(func() { close(p.settle) })
+			t.Cleanup(release)
+			send(invoke + "\r")
+			waitBumpOutput(t, out, quitPartial)
+			writeAppFile(t, skill, header+"CHANGED_SKILL_BODY\n")
+			if fail {
+				if err := os.Mkdir(filepath.Join(store.Cwd(), "AGENTS.md"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send("/reload\r")
+			waitBumpSettlement(t, p.cancelled)
+			release()
+			if fail {
+				waitBumpOutput(t, out, "Resource reload failed")
+				send("\x1b[1;5H#")
+				waitBumpOutput(t, out, "#"+invoke)
+				send("\x03")
+			} else {
+				waitBumpOutput(t, out, "SKILL_RETRY_REPLY")
+			}
+			send("/quit\r")
+			finish()
+			want := int32(2)
+			if fail {
+				want = 1
+			}
+			if got := p.calls.Load(); got != want {
+				t.Fatalf("skill requests = %d, want %d", got, want)
+			}
+			if !fail {
+				text := requestLastUser(p.later.Requests()[0])
+				if text != requestLastUser(p.original) || !strings.Contains(text, "OLD_SKILL_BODY") || strings.Contains(text, "CHANGED_SKILL_BODY") {
+					t.Fatal("retry did not use the original skill expansion")
+				}
+			}
+			provenance := 0
+			for _, entry := range mustActivePath(t, store) {
+				if entry.Custom == nil || entry.Custom.CustomType != "psi.input" {
+					continue
+				}
+				var input struct{ Invocation, Source string }
+				if err := json.Unmarshal(entry.Custom.Data, &input); err != nil {
+					t.Fatal(err)
+				}
+				if input.Invocation != invoke || input.Source != "skill" {
+					t.Fatal("skill provenance changed")
+				}
+				provenance++
+			}
+			if provenance != int(want) {
+				t.Fatalf("skill provenance count = %d, want %d", provenance, want)
+			}
+		})
+
+		t.Run("attachment/"+name, func(t *testing.T) {
+			p := newReloadProvider()
+			p.later.Responses = []*provider.Response{{Text: "IMAGE_RETRY_REPLY", StopReason: "stop"}}
+			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+			r.cfg.Model.InputImage = true
+			root := t.TempDir()
+			data := writeAttachmentPNG(t, root)
+			t.Setenv("PHI_PI_ATTACHMENT_ROOT", root)
+			f, _ := startBridgeRuntime(t, r)
+			_, out, send, finish := startBumpREPL(t, r)
+			release := sync.OnceFunc(func() { close(p.settle) })
+			t.Cleanup(release)
+			submit := func(id string, refs ...*pibridgepb.AttachmentRef) *pibridgepb.AttachmentPromptAck {
+				snap := freshBridgeState(t, f, "state-"+id)
+				f.inject <- &pibridgepb.PhiToPi{Payload: &pibridgepb.PhiToPi_AttachmentPromptRequest{
+					AttachmentPromptRequest: &pibridgepb.AttachmentPromptRequest{
+						RequestId: id, ExpectedSessionId: snap.GetSessionId(), ExpectedLeafId: snap.GetLeafId(),
+						ExpectedModel: snap.GetModel(), Text: "inspect test image", Attachments: refs,
+					},
+				}}
+				return attachmentAck(t, f, id)
+			}
+			if ack := submit("1", attachmentImageRef("a.png", data)); ack.GetOutcome() != pibridgepb.AttachmentPromptOutcome_ATTACHMENT_PROMPT_OUTCOME_DISPATCHED {
+				t.Fatalf("original attachment did not dispatch: %s", ack.GetReason())
+			}
+			waitBumpOutput(t, out, quitPartial)
+			first, second := attachmentImageRef("missing-a.png", data), attachmentImageRef("missing-b.png", data)
+			first.SizeBytes = attachments.MaxFileBytes
+			second.SizeBytes = attachments.MaxFileBytes - uint64(len(data))
+			if ack := submit("2", first, second); ack.GetReason() != "missing-item" {
+				t.Fatalf("exact budget did not reach preparation: %s", ack.GetReason())
+			}
+			second.SizeBytes++
+			if ack := submit("3", first, second); ack.GetReason() != "limit" {
+				t.Fatalf("one byte over retained-image budget: %s, want limit", ack.GetReason())
+			}
+			if err := os.Remove(filepath.Join(root, "a.png")); err != nil {
+				t.Fatal(err)
+			}
+			if fail {
+				if err := os.Mkdir(filepath.Join(store.Cwd(), "AGENTS.md"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send("/reload\r")
+			waitBumpSettlement(t, p.cancelled)
+			release()
+			if fail {
+				waitBumpOutput(t, out, "An interrupted attachment prompt was not retried.")
+			} else {
+				waitBumpOutput(t, out, "IMAGE_RETRY_REPLY")
+			}
+			send("/dequeue\r")
+			waitBumpOutput(t, out, "No queued messages to restore")
+			send("/quit\r")
+			finish()
+			if fail {
+				if p.calls.Load() != 1 || len(r.recovery) != 1 || !r.recovery[0].Structured() {
+					t.Fatal("failed reload did not retain exactly one undelivered structured prompt")
+				}
+				return
+			}
+			reqs := p.later.Requests()
+			if len(reqs) != 1 || len(r.recovery) != 0 || !reflect.DeepEqual(lastUserBlocks(p.original), lastUserBlocks(reqs[0])) {
+				t.Fatal("retry did not resend the verified blocks exactly once")
+			}
+		})
+	}
+}
+
+func lastUserBlocks(req provider.Request) []provider.Block {
+	for _, msg := range slices.Backward(req.Messages) {
+		if msg.Role == "user" {
+			return msg.Content
+		}
+	}
+	return nil
+}
+
+func TestReloadFailureRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, notice string
+		calls        int32
+		recoverInput bool
+	}{
+		{"write failure", "Storage is blocked", 1, false},
+		{"resource failure", "Resource reload failed", 1, true},
+		{"offline refusal", "synthetic offline refusal", 1, true},
+		{"request validation", "unsupported-api", 1, true},
+		{"retry transport error", "unexpected EOF", 2, false},
+		{"abort pending reload", "interrupted", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newReloadProvider()
+			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+			r.cfg.RetryAttempts = 0
+			switch tc.name {
+			case "offline refusal":
+				p.onDone = func() { r.authErr = errors.New("synthetic offline refusal") }
+			case "request validation":
+				p.onDone = func() { r.cfg.Model.API = "unsupported-api" }
+			case "retry transport error":
+				p.later.Errors = []error{io.ErrUnexpectedEOF}
+			}
+			_, out, send, finish := startBumpREPL(t, r)
+			release := sync.OnceFunc(func() { close(p.settle) })
+			t.Cleanup(release)
+			const original = "reload interrupted original"
+			const steering = "RECOVER_AFTER_ORIGINAL"
+			send(original + "\r")
+			waitBumpOutput(t, out, quitPartial)
+			send("/reload\r")
+			waitBumpSettlement(t, p.cancelled)
+			if tc.name == "abort pending reload" {
+				send("\x03")
+			}
+			send(steering + "\r")
+			waitBumpOutput(t, out, "Steering: "+steering)
+			switch tc.name {
+			case "write failure":
+				store.FailWritesForTest(errors.New("synthetic append error"))
+			case "resource failure":
+				if err := os.Mkdir(filepath.Join(store.Cwd(), "AGENTS.md"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release()
+			waitBumpOutput(t, out, tc.notice)
+			waitBumpSettlement(t, p.settled)
+			if tc.recoverInput {
+				// Insert at the start of the whole draft, not at the end on
+				// the steering row. The original must be the first item.
+				send("\x1b[1;5H#")
+				waitBumpOutput(t, out, "#"+original)
+			}
+			send("\x03/quit\r")
+			finish()
+			if n := p.calls.Load(); n != tc.calls {
+				t.Fatalf("provider calls = %d, want %d", n, tc.calls)
+			}
+		})
+	}
+}

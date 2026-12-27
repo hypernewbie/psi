@@ -162,13 +162,17 @@ During a run, the editor stays active and `Enter` queues a steering message, as 
 `Alt+Enter` queues follow-up messages until the run ends. `steeringMode` and `followUpMode`
 select `one-at-a-time` (Pi's default, one message per turn) or `all`; the
 `/settings` picker does not list these values, so edit `settings.json` instead.
-`/ac`, `/autocompact`, `/fast`, `/compact`, `/dequeue`, `/loop-stop`, and `/skill:<name>` have busy-run handling.
+`/ac`, `/autocompact`, `/fast`, `/compact`, `/minicompact`, `/dequeue`, `/reload`, `/loop-stop`, and `/skill:<name>` have busy-run handling.
 `/model`, `/thinking`, and `/settings` work during a run. Request settings apply to the next request.
 `/session`, `/hotkeys`, and `/name` run immediately without cancelling the run.
 `/quit` releases the terminal first, then the run settles behind it and the process exits.
 Bare `quit` and `exit` are local main-editor keywords: the first shows a confirmation without interrupting the run, and a second one follows the busy `/quit` path. Phrases such as `quit now` remain prompt text. Pickers, secret prompts, the bridge, and RPC are unaffected.
 Unknown slash text queues as ordinary prompt text. Recognized commands without
 busy-run handling and a bare `/` return to the draft.
+During an interactive run, `/reload` waits for cancellation and session writes before it reloads resources. An interrupted prompt can restart once as a new turn; an interrupted bump adds no user record. This does not undo tool effects. A second abort cancels the pending restart. A write failure blocks reload and retry. Reload cannot interrupt an active shell command or a compaction that has not started.
+
+The editor limit is 256 KiB per draft. Undelivered text that does not fit stays in memory for repeated `/dequeue`. Psi keeps whole messages in order, does not send them automatically, and discards them at session replacement or exit.
+
 Phi can also change the model or thinking level during a run. Bridge reload
 still requires an idle pane. A `pi.compact.v2` bridge peer can compact an active
 run or queued input; a v1 peer keeps the idle-only rule. RPC model and thinking

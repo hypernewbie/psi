@@ -160,6 +160,49 @@ func (e *Editor) RestoreDraft(text string, pos int) bool {
 	e.prefCol = -1
 	return true
 }
+
+// DraftMessageFits reports whether a message can be recovered into an empty draft.
+func DraftMessageFits(text string) bool {
+	return len(normalizeRecall(text)) <= editorBudget
+}
+
+// RestoreWholeMessages prepends the longest fitting prefix without splitting
+// messages or changing the draft when none fit. It returns the prefix size.
+func (e *Editor) RestoreWholeMessages(messages []string) int {
+	const separator = "\n\n"
+	draft := e.Text()
+	remaining := editorBudget - len(draft)
+	var text strings.Builder
+	count := 0
+	for _, message := range messages {
+		message = normalizeRecall(message)
+		cost := len(message)
+		if count > 0 || draft != "" {
+			cost += len(separator)
+		}
+		if cost > remaining {
+			break
+		}
+		if count > 0 {
+			text.WriteString(separator)
+		}
+		text.WriteString(message)
+		remaining -= cost
+		count++
+	}
+	if count == 0 {
+		return 0
+	}
+	if draft != "" {
+		text.WriteString(separator)
+		text.WriteString(draft)
+	}
+	if !e.RestoreDraft(text.String(), utf8.RuneCountInString(text.String())) {
+		return 0
+	}
+	return count
+}
+
 func (e *Editor) Clear() {
 	e.buf = nil
 	e.pos = 0
