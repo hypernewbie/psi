@@ -152,6 +152,11 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 			errorImages = nil
 		}
 	}
+	markCache := !req.CompactionSummary
+	if markCache {
+		// Mark the converted history before the trailing effort message.
+		markAnthropicCacheTail(messages)
+	}
 	if managed {
 		messages = append(messages, effortMarker(effort))
 	}
@@ -162,7 +167,11 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		"stream":     true,
 	}
 	if req.System != "" {
-		out["system"] = req.System
+		system := map[string]any{"type": "text", "text": req.System}
+		if markCache {
+			system["cache_control"] = newAnthropicCacheControl()
+		}
+		out["system"] = []map[string]any{system}
 	}
 	if len(req.Tools) > 0 {
 		var tools []map[string]any
@@ -177,6 +186,9 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 				tool["eager_input_streaming"] = true
 			}
 			tools = append(tools, tool)
+		}
+		if markCache && boolCompat(req.Model, "supportsCacheControlOnTools", true) {
+			tools[len(tools)-1]["cache_control"] = newAnthropicCacheControl()
 		}
 		out["tools"] = tools
 	}
@@ -207,6 +219,40 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		out["fallbacks"] = fallbacks
 	}
 	return out, nil
+}
+
+func newAnthropicCacheControl() map[string]any {
+	return map[string]any{"type": "ephemeral"}
+}
+
+// markAnthropicCacheTail places a breakpoint only at the end of user history.
+func markAnthropicCacheTail(messages []map[string]any) {
+	if len(messages) == 0 {
+		return
+	}
+	last := messages[len(messages)-1]
+	if last["role"] != "user" {
+		return
+	}
+	content, ok := last["content"].([]any)
+	if !ok || len(content) == 0 {
+		return
+	}
+	block, ok := content[len(content)-1].(map[string]any)
+	if !ok {
+		return
+	}
+	switch block["type"] {
+	case "text":
+		text, _ := block["text"].(string)
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+	case "image", "tool_result":
+	default:
+		return
+	}
+	block["cache_control"] = newAnthropicCacheControl()
 }
 
 func effortMarker(effort string) map[string]any {

@@ -499,8 +499,9 @@ func (l *Loop) requestSummary(ctx context.Context, summaryProvider provider.Prov
 	maxOutput := summaryOutputTokenLimit(cfg.Model, prompt)
 	resp, err := l.sendSummaryRequest(ctx, summaryProvider, provider.Request{
 		Model: cfg.Model, Thinking: "off", MaxTokens: maxOutput, System: summarizationSystemPrompt,
-		Messages:    []provider.Message{{Role: "user", Content: []provider.Block{{Type: "text", Text: prompt}}}},
-		ServiceTier: requestServiceTier(cfg.Model, cfg.ServiceTier),
+		Messages:          []provider.Message{{Role: "user", Content: []provider.Block{{Type: "text", Text: prompt}}}},
+		ServiceTier:       requestServiceTier(cfg.Model, cfg.ServiceTier),
+		CompactionSummary: true,
 	}, cfg)
 	if err != nil {
 		// Compaction calls persist known partial usage but never mutate context on failure.

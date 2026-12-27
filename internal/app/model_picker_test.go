@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -402,13 +403,8 @@ func TestActualEmptyCompactIsOfflineNoOpWithoutIndicator(t *testing.T) {
 func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
-	release := make(chan struct{})
-	released := false
-	defer func() {
-		if !released {
-			close(release)
-		}
-	}()
+	releaseSummary := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseSummary) })
 	requests := make(chan map[string]any, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -416,9 +412,15 @@ func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		requests <- body
 		select {
-		case <-release:
+		case requests <- body:
+		default:
+			t.Error("unexpected extra compaction requests")
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		select {
+		case <-releaseSummary:
 		case <-r.Context().Done():
 			return
 		}
@@ -426,6 +428,7 @@ func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
 		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"synthetic\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"SUMMARY_COMMITTED\"}}\n\nevent: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {}\n\n")
 	}))
 	defer server.Close()
+	defer release()
 	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","compaction":{"enabled":false,"keepRecentTokens":20000}}`)
 	writeAppFile(t, filepath.Join(agentDir, "models.json"), `{"providers":{"anthropic":{"baseUrl":"`+server.URL+`/v1","models":[{"id":"m","maxTokens":4096,"contextWindow":100000}]}}}`)
 	writeAppFile(t, filepath.Join(agentDir, "auth.json"), `{"anthropic":{"type":"api_key","key":"synthetic-compaction-key"}}`)
@@ -450,21 +453,21 @@ func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--session", store.File())
 	q.prompt()
 	q.write("/compact\r")
-	q.wait("Compacting context")
-	screen := q.screen.Text()
-	if !strings.Contains(screen, "Compacting context") {
-		t.Fatalf("compaction indicator is missing from the editor border: %q", screen)
-	}
-	if !strings.Contains(screen, "(escape to cancel)") {
-		t.Fatalf("compaction indicator lost the cancellation hint: %q", screen)
-	}
+	q.waitScreen("Compacting context... (escape to cancel)")
 	select {
 	case body := <-requests:
-		system, _ := body["system"].(string)
+		release()
+		system := anthropicSystemText(t, body)
 		if !strings.Contains(system, "context summarization assistant") {
-			t.Fatalf("compaction did not send a summary request: %v", body)
+			t.Fatal("compaction did not send the summary system instructions")
 		}
-		serialized, _ := json.Marshal(body)
+		serialized, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(serialized, []byte(`"cache_control":`)) {
+			t.Error("compaction summary sent explicit cache_control markers")
+		}
 		prompt := string(serialized)
 		if !strings.Contains(prompt, strings.Repeat("a", 100)) || strings.Contains(prompt, strings.Repeat("b", 100)) {
 			t.Fatalf("ordinary-budget split summary included the wrong span: request length=%d", len(prompt))
@@ -472,8 +475,6 @@ func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("compaction did not reach the provider")
 	}
-	close(release)
-	released = true
 	q.wait("Compacted from")
 	q.prompt()
 	if !strings.Contains(q.screen.Text(), "[compaction]") || !strings.Contains(q.screen.Text(), "Compacted from") {

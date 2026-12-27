@@ -754,6 +754,20 @@ func writeAppFile(t *testing.T, path, text string) {
 	}
 }
 
+func anthropicSystemText(t *testing.T, body map[string]any) string {
+	t.Helper()
+	blocks, ok := body["system"].([]any)
+	if !ok || len(blocks) != 1 {
+		t.Fatalf("system = %#v, want one text block", body["system"])
+	}
+	block, _ := blocks[0].(map[string]any)
+	text, ok := block["text"].(string)
+	if block["type"] != "text" || !ok {
+		t.Fatalf("system block = %#v, want a text block with string text", blocks[0])
+	}
+	return text
+}
+
 func TestActualAppPTYWorkflow(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("app PTY workflow needs a Unix PTY")
@@ -936,7 +950,8 @@ func TestActualAppPTYWorkflow(t *testing.T) {
 		contender.Unlock()
 		t.Fatal("running app did not lock its session")
 	}
-	if !strings.Contains(body["system"].(string), "FOLLOW_WORKSPACE_INSTRUCTIONS") || !strings.Contains(body["system"].(string), "doer") {
+	system := anthropicSystemText(t, body)
+	if !strings.Contains(system, "FOLLOW_WORKSPACE_INSTRUCTIONS") || !strings.Contains(system, "doer") {
 		t.Fatal("instructions or skills not sent")
 	}
 	defs := body["tools"].([]any)
