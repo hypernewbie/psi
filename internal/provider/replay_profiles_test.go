@@ -40,29 +40,16 @@ func TestAnthropicErrorImagesFollowTheCompleteToolResultBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	messages := body["messages"].([]map[string]any)
-	if len(messages) != 1 {
-		t.Fatal("tool results split into separate user messages")
+	message := cacheTestMaps(t, body, "messages", 1)[0]
+	content := cacheTestObjects(t, message, "content", 4)
+	assertCacheResultText(t, content[0], "a", "error")
+	assertCacheResultText(t, content[1], "b", "ok")
+	assertNoCacheMarker(t, content[0])
+	assertNoCacheMarker(t, content[1])
+	label, image := content[2], content[3]
+	if label["type"] != "text" || label["text"] != "Image from failed tool a (read)" || image["type"] != "image" {
+		t.Fatalf("wrong label/image order: %#v", content[2:])
 	}
-	content := messages[0]["content"].([]any)
-	if len(content) != 4 || content[0].(map[string]any)["type"] != "tool_result" || content[1].(map[string]any)["type"] != "tool_result" || content[3].(map[string]any)["type"] != "image" {
-		t.Fatalf("wrong result/image order: %+v", content)
-	}
-	inner := content[0].(map[string]any)["content"].([]any)
-	if len(inner) != 1 || inner[0].(map[string]any)["type"] != "text" {
-		t.Fatal("error tool result contains forbidden image content")
-	}
-	for _, block := range content[:3] {
-		assertNoCacheMarker(t, block.(map[string]any))
-	}
-	for _, result := range content[:2] {
-		for _, block := range cacheTestObjects(t, result.(map[string]any), "content", 1) {
-			assertNoCacheMarker(t, block)
-		}
-	}
-	label := content[2].(map[string]any)
-	if label["type"] != "text" || label["text"] != "Image from failed tool a (read)" {
-		t.Fatalf("relocated image label = %#v", label)
-	}
-	assertShortCacheMarker(t, content[3].(map[string]any))
+	assertNoCacheMarker(t, label)
+	assertShortCacheMarker(t, image)
 }

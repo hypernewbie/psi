@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,48 +52,30 @@ func TestRetryObserverDoesNotReportFinalOrNonRetryableErrors(t *testing.T) {
 }
 
 func TestAnthropicHTTPRetryReportsRealDelayAndAttempt(t *testing.T) {
-	type capturedBody struct {
-		raw []byte
-		err error
-	}
-	var mu sync.Mutex
-	var requests []capturedBody
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		mu.Lock()
-		requests = append(requests, capturedBody{raw, err})
-		first := len(requests) == 1
-		mu.Unlock()
-		if first {
+	client, bodies := newAnthropicCacheClient(t, 1, func(w http.ResponseWriter, attempt int) {
+		if attempt == 1 {
 			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(http.StatusTooManyRequests)
 			io.WriteString(w, `{"error":{"type":"rate_limit_error"}}`)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, "event: message_start\ndata: {\"message\":{\"id\":\"r\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {}\n\n")
-	}))
-	defer server.Close()
-	client := NewClient(server.URL, "synthetic", 1, time.Second)
-	defer client.CloseIdle()
+		_, _ = io.WriteString(w, betaTestStream)
+	})
 	var observed []RetryInfo
 	client.SetRetryObserver(func(info RetryInfo) { observed = append(observed, info) })
-	response, err := client.Send(context.Background(), Request{Model: ModelMeta{ID: "m", Provider: "anthropic", API: "anthropic-messages", MaxTokens: 8}, MaxTokens: 8, Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: "synthetic"}}}}}, nil)
-	mu.Lock()
-	defer mu.Unlock()
-	if err != nil || response == nil || response.Text != "ok" || len(requests) != 2 {
-		t.Fatalf("response=%+v calls=%d err=%v", response, len(requests), err)
+	response, err := client.Send(t.Context(), anthropicCacheRequest(), nil)
+	if err != nil || response == nil || response.Text != "synthetic answer" {
+		t.Fatalf("response=%+v err=%v", response, err)
 	}
-	if requests[0].err != nil || requests[1].err != nil {
-		t.Fatalf("request read errors = %v, %v", requests[0].err, requests[1].err)
-	}
+	requests := bodies(2)
 	var body map[string]any
-	if err := json.Unmarshal(requests[0].raw, &body); err != nil {
+	if err := json.Unmarshal(requests[0], &body); err != nil {
 		t.Fatal(err)
 	}
 	message := cacheTestObjects(t, body, "messages", 1)[0]
 	assertShortCacheMarker(t, cacheTestObjects(t, message, "content", 1)[0])
-	if !bytes.Equal(requests[0].raw, requests[1].raw) {
+	if !bytes.Equal(requests[0], requests[1]) {
 		t.Fatal("Anthropic retry changed the request bytes")
 	}
 	want := RetryInfo{Attempt: 1, Maximum: 1, Delay: 500 * time.Millisecond, Class: string(ErrRateLimit)}

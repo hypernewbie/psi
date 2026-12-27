@@ -14,7 +14,10 @@ import (
 	"testing"
 )
 
-func TestAnthropicCacheWire(t *testing.T) {
+// newAnthropicCacheClient records every HTTP attempt, including unexpected
+// retries. Check the captured requests on the test goroutine after Send.
+func newAnthropicCacheClient(t *testing.T, maxRetry int, respond func(http.ResponseWriter, int)) (*Client, func(want int) [][]byte) {
+	t.Helper()
 	type capture struct {
 		raw          []byte
 		err          error
@@ -28,16 +31,40 @@ func TestAnthropicCacheWire(t *testing.T) {
 		_, betaPresent := r.Header[http.CanonicalHeaderKey("anthropic-beta")]
 		mu.Lock()
 		requests = append(requests, capture{raw, err, r.Method, r.URL.Path, betaPresent})
+		attempt := len(requests)
 		mu.Unlock()
+		respond(w, attempt)
+	}))
+	t.Cleanup(server.Close)
+	client := NewClient(server.URL, "", maxRetry, 0)
+	t.Cleanup(client.CloseIdle)
+	bodies := func(want int) [][]byte {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(requests) != want {
+			t.Fatalf("got %d requests, want %d", len(requests), want)
+		}
+		raw := make([][]byte, want)
+		for i, got := range requests {
+			if got.err != nil || got.method != http.MethodPost || got.path != "/v1/messages" || got.betaPresent {
+				t.Fatalf("attempt %d: %s %s, beta present = %v, body read error = %v", i+1, got.method, got.path, got.betaPresent, got.err)
+			}
+			raw[i] = got.raw
+		}
+		return raw
+	}
+	return client, bodies
+}
+
+func TestAnthropicCacheWire(t *testing.T) {
+	client, bodies := newAnthropicCacheClient(t, 0, func(w http.ResponseWriter, _ int) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, betaTestStream)
-	}))
-	defer server.Close()
-	client := NewClient(server.URL, "", 0, 0)
-	defer client.CloseIdle()
+	})
 
 	const system = "Synthetic instructions.\nKeep both tool results."
-	resp, err := client.Send(context.Background(), Request{
+	resp, err := client.Send(t.Context(), Request{
 		Model:    ModelMeta{ID: "synthetic-model", Provider: "anthropic", API: "anthropic-messages", MaxTokens: 4096},
 		Thinking: "off", System: system,
 		Tools: []ToolDef{{Name: "first"}, {Name: "second"}},
@@ -57,17 +84,9 @@ func TestAnthropicCacheWire(t *testing.T) {
 	if resp == nil || resp.Text != "synthetic answer" {
 		t.Fatalf("response = %+v, want synthetic answer", resp)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(requests) != 1 {
-		t.Fatalf("got %d requests, want 1", len(requests))
-	}
-	got := requests[0]
-	if got.err != nil || got.method != "POST" || got.path != "/v1/messages" || got.betaPresent {
-		t.Fatalf("request = %s %s, beta present = %v, body read error = %v", got.method, got.path, got.betaPresent, got.err)
-	}
+	raw := bodies(1)[0]
 	var body map[string]any
-	if err := json.Unmarshal(got.raw, &body); err != nil {
+	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatal(err)
 	}
 	systemBlock := cacheTestObjects(t, body, "system", 1)[0]
@@ -85,18 +104,10 @@ func TestAnthropicCacheWire(t *testing.T) {
 		t.Fatalf("final role = %v, want user", message["role"])
 	}
 	results := cacheTestObjects(t, message, "content", 2)
-	for i, want := range []struct{ id, text string }{{"call_a", "first result"}, {"call_b", "second result"}} {
-		result := results[i]
-		if result["type"] != "tool_result" || result["tool_use_id"] != want.id {
-			t.Fatalf("result %d = %v, want tool_result for %s", i, result, want.id)
-		}
-		text := cacheTestObjects(t, result, "content", 1)[0]
-		if text["type"] != "text" || text["text"] != want.text {
-			t.Fatalf("result %d content = %v, want %q", i, text, want.text)
-		}
-	}
+	assertCacheResultText(t, results[0], "call_a", "first result")
+	assertCacheResultText(t, results[1], "call_b", "second result")
 	assertShortCacheMarker(t, results[1])
-	if markers := bytes.Count(got.raw, []byte(`"cache_control"`)); markers != 3 {
+	if markers := bytes.Count(raw, []byte(`"cache_control"`)); markers != 3 {
 		t.Fatalf("got %d cache markers, want 3", markers)
 	}
 }
@@ -164,13 +175,17 @@ func TestAnthropicCacheTail(t *testing.T) {
 	}
 }
 
-func TestAnthropicCacheMarkersAreIndependent(t *testing.T) {
-	body, err := BuildAnthropicRequest(Request{
+func anthropicCacheRequest() Request {
+	return Request{
 		Model:    ModelMeta{ID: "synthetic-model", Provider: "anthropic", API: "anthropic-messages", MaxTokens: 4096},
 		Thinking: "off", System: "Synthetic instructions.",
-		Tools:    []ToolDef{{Name: "read"}},
+		Tools:    []ToolDef{{Name: "read", Description: "Read a file"}},
 		Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: "Read this."}}}},
-	})
+	}
+}
+
+func TestAnthropicCacheMarkersAreIndependent(t *testing.T) {
+	body, err := BuildAnthropicRequest(anthropicCacheRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,13 +215,11 @@ func TestAnthropicCacheCompat(t *testing.T) {
 		{provider: "minimax", flags: map[string]any{"supportsLongCacheRetention": true}, markTool: true},
 		{provider: "minimax", flags: map[string]any{"supportsCacheControlOnTools": "false"}, wantErr: true},
 	} {
-		schema := newSchema()
-		body, err := BuildAnthropicRequest(Request{
-			Model:    ModelMeta{ID: "synthetic-model", Provider: tt.provider, API: "anthropic-messages", MaxTokens: 4096, Compat: completionCompat(t, tt.flags)},
-			Thinking: "off", System: "Synthetic instructions.",
-			Tools:    []ToolDef{{Name: "read", Description: "Read a file", Schema: schema}},
-			Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: "Read this."}}}},
-		})
+		req := anthropicCacheRequest()
+		req.Model.Provider = tt.provider
+		req.Model.Compat = completionCompat(t, tt.flags)
+		req.Tools[0].Schema = newSchema()
+		body, err := BuildAnthropicRequest(req)
 		if tt.wantErr {
 			if err == nil || !strings.Contains(err.Error(), "supportsCacheControlOnTools") {
 				t.Fatalf("%s invalid flag: got error %v, want error naming supportsCacheControlOnTools", tt.provider, err)
@@ -221,7 +234,7 @@ func TestAnthropicCacheCompat(t *testing.T) {
 		message := cacheTestMaps(t, body, "messages", 1)[0]
 		assertShortCacheMarker(t, cacheTestObjects(t, message, "content", 1)[0])
 		tool := cacheTestMaps(t, body, "tools", 1)[0]
-		if !reflect.DeepEqual(schema, wantSchema) {
+		if schema := req.Tools[0].Schema; !reflect.DeepEqual(schema, wantSchema) {
 			t.Fatalf("%s mutated the supplied schema: %#v", tt.provider, schema)
 		}
 		if tool["name"] != "read" || tool["description"] != "Read a file" || tool["eager_input_streaming"] != true || !reflect.DeepEqual(tool["input_schema"], wantSchema) {
@@ -236,42 +249,41 @@ func TestAnthropicCacheCompat(t *testing.T) {
 }
 
 func TestAnthropicCacheRejection(t *testing.T) {
-	var mu sync.Mutex
-	var attempts int
-	var raw []byte
-	var readErr error
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		mu.Lock()
-		attempts++
-		raw, readErr = body, err
-		mu.Unlock()
+	client, bodies := newAnthropicCacheClient(t, 1, func(w http.ResponseWriter, _ int) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"cache_control is not supported"}}`)
-	}))
-	defer server.Close()
-	client := NewClient(server.URL, "", 1, 0)
-	defer client.CloseIdle()
-	resp, err := client.Send(context.Background(), Request{
-		Model:    ModelMeta{ID: "synthetic-model", Provider: "anthropic", API: "anthropic-messages", MaxTokens: 4096},
-		Thinking: "off", Tools: []ToolDef{{Name: "read"}},
-		Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: "Read this."}}}},
-	}, nil)
+	})
+	resp, err := client.Send(t.Context(), anthropicCacheRequest(), nil)
 	var providerErr *ProviderError
 	if resp != nil || !errors.As(err, &providerErr) || providerErr.Status != http.StatusBadRequest || providerErr.Kind != ErrInvalid {
 		t.Fatalf("response = %+v, error = %v; want nil response and invalid request error (400)", resp, err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if attempts != 1 || readErr != nil {
-		t.Fatalf("attempts = %d, read error = %v; want one readable request", attempts, readErr)
-	}
 	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
+	if err := json.Unmarshal(bodies(1)[0], &body); err != nil {
 		t.Fatal(err)
 	}
 	assertShortCacheMarker(t, cacheTestObjects(t, body, "tools", 1)[0])
+}
+
+func TestAnthropicCacheCancelBeforeRetry(t *testing.T) {
+	client, bodies := newAnthropicCacheClient(t, 1, func(w http.ResponseWriter, _ int) {
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Cancel at the retry notification, without racing the backoff timer.
+	client.SetRetryObserver(func(RetryInfo) { cancel() })
+	resp, err := client.Send(ctx, anthropicCacheRequest(), nil)
+	if resp != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("response = %+v, error = %v; want cancellation before retry", resp, err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(bodies(1)[0], &body); err != nil {
+		t.Fatal(err)
+	}
+	message := cacheTestObjects(t, body, "messages", 1)[0]
+	assertShortCacheMarker(t, cacheTestObjects(t, message, "content", 1)[0])
 }
 
 func cacheTestMaps(t *testing.T, parent map[string]any, field string, count int) []map[string]any {
@@ -281,6 +293,18 @@ func cacheTestMaps(t *testing.T, parent map[string]any, field string, count int)
 		t.Fatalf("%s = %#v, want %d objects", field, parent[field], count)
 	}
 	return items
+}
+
+func assertCacheResultText(t *testing.T, result map[string]any, id, wantText string) {
+	t.Helper()
+	if result["type"] != "tool_result" || result["tool_use_id"] != id {
+		t.Fatalf("result = %#v, want tool_result for %s", result, id)
+	}
+	inner := cacheTestObjects(t, result, "content", 1)[0]
+	if inner["type"] != "text" || inner["text"] != wantText {
+		t.Fatalf("result %s content = %#v, want only text %q", id, inner, wantText)
+	}
+	assertNoCacheMarker(t, inner)
 }
 
 func assertNoCacheMarker(t *testing.T, block map[string]any) {
