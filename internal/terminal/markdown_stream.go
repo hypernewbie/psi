@@ -64,15 +64,24 @@ func (m *MarkdownStream) SetStyle(style mdStyle) {
 	m.style = style
 }
 
-// Feed returns stable rows and a borrowed active-tail slice. The tail remains
-// valid only until the next call that changes this stream.
-func (m *MarkdownStream) Feed(chunk string) (stable, tail []string) {
+// feedStable ingests one chunk and returns settled rows without updating the
+// borrowed plain preview. A stream used through this private path must never
+// call Feed: the two paths keep different preview state.
+func (m *MarkdownStream) feedStable(chunk string) []string {
 	m.finishedSource = ""
 	m.finishedOutput = false
-	generation := m.blockGeneration
+	var stable []string
 	text := m.normalizeNewlines(m.filter.Feed(chunk))
 	m.source.WriteString(text)
 	m.consume([]byte(text), &stable)
+	return stable
+}
+
+// Feed returns stable rows and a borrowed active-tail slice. The tail remains
+// valid only until the next call that changes this stream.
+func (m *MarkdownStream) Feed(chunk string) (stable, tail []string) {
+	generation := m.blockGeneration
+	stable = m.feedStable(chunk)
 	m.updateTail(generation)
 	return stable, m.tailRows
 }

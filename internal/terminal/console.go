@@ -1175,7 +1175,7 @@ func (c *Console) MarkdownWrite(p []byte) (int, error) {
 			appendTextPrefix = streamPrefix
 		}
 	}
-	stable, _ := c.markdownStream.Feed(string(p))
+	stable := c.markdownStream.feedStable(string(p))
 	c.documentBlocks[c.streamDocumentIndex].Text = c.markdownStream.CommittedSource()
 	c.streamRows = c.markdownStream.DisplayTail()
 	appendText := appendTextPrefix + markdownRowsAppend(stable)
@@ -1203,7 +1203,7 @@ func (c *Console) ThinkingWrite(p []byte) (int, error) {
 		c.thinkingStream.SetStyle(thinkingStyle())
 	}
 	// The stream's sanitizer retains incomplete UTF-8 and control sequences.
-	stable, _ := c.thinkingStream.Feed(string(p))
+	stable := c.thinkingStream.feedStable(string(p))
 	appendText := ""
 	if !c.thinkingLive {
 		// Whitespace-only reasoning never becomes a visible block, but it stays
