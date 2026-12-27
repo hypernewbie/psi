@@ -177,6 +177,7 @@ func BenchmarkMarkdownStream1MiB(b *testing.B) {
 	source := strings.Repeat(paragraph+"\n\n", 300)
 	b.SetBytes(int64(len(source)))
 	b.ReportAllocs()
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		stream := NewMarkdownStream(80, true)
 		for offset := 0; offset < len(source); offset += 8 * 1024 {

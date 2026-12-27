@@ -2,6 +2,7 @@
 
 - [Add a slash command](../.agents/skills/add-slash-command/SKILL.md) — change the command table, handlers, documentation, and tests.
 - [Release proof](release-proof.md) — build, package, and verify the candidate release assets locally or on a manual Ubuntu runner.
+- [Local performance review](performance.md) — run manual pre-tag benchmarks, compare diagnostic reports, validate proof assets, capture profiles, and review release candidate sizes.
 - [Draft releases](releases.md) — push a version tag to prepare a verified draft, or retry manually.
 - [Managed subprocesses](managed-subprocesses.md) — use the shared launch helper and follow the documented exemptions.
 - [MCP OAuth conformance checks](mcp-oauth-conformance.md) — build and run the opt-in client harness.
