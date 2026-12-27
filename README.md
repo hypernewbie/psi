@@ -18,16 +18,7 @@ supported for production use.
 
 ### Use a release binary
 
-You do not need the Go toolchain to run a release binary.
-
-1. Download the binary or archive for your system from
-   [GitHub Releases](https://github.com/hypernewbie/psi/releases).
-2. If you downloaded an archive, extract it.
-3. If you downloaded the standalone binary, rename it to `psi` on Linux or
-   macOS, or `psi.exe` on Windows.
-4. If the file is not executable on Linux or macOS, make it executable.
-5. Put the executable in a directory on `PATH`.
-6. Run `psi --help`.
+Psi provides prebuilt binaries, check the latest release. 
 
 ### Install Psi with `go install`
 
