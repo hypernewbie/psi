@@ -158,10 +158,27 @@ case "$*" in
     ;;
   'build '*)
     target="$GOOS-$GOARCH"
-    env > "$fixtures/../go-log/$target"
-    [ ! -f "$fixtures/fail-$target" ] || exit 1
-    while [ "$1" != -o ]; do shift; done
-    printf '%s\n' "$target" > "$2"
+    variant=debug
+    while [ "$1" != -o ]; do
+      case "$1" in
+        -ldflags=-w) variant=production ;;
+        -ldflags*) echo "unexpected linker flag: $1" >&2; exit 1 ;;
+      esac
+      shift
+    done
+    env > "$fixtures/../go-log/$target-$variant"
+    [ ! -f "$fixtures/fail-$target-$variant" ] || exit 1
+    printf '%s-%s\n' "$target" "$variant" > "$2"
+    chmod +x "$2"
+    ;;
+  'version -m '*)
+    IFS=- read -r os arch variant < "$3"
+    printf '%s: go1.27.5\n' "$3"
+    printf '\tpath\tgithub.com/hypernewbie/psi\n\tmod\tgithub.com/hypernewbie/psi\n'
+    printf '\tbuild\tGOOS=%s\n\tbuild\tGOARCH=%s\n' "$os" "$arch"
+    printf '\tbuild\tCGO_ENABLED=0\n\tbuild\t-trimpath=true\n'
+    printf '\tbuild\tvcs.revision=%s\n' "$(git rev-parse HEAD)"
+    printf '\tbuild\tvcs.time=2026-01-01T00:00:00Z\n\tbuild\tvcs.modified=false\n'
     ;;
   *) exit 1 ;;
 esac
@@ -332,15 +349,91 @@ func TestReleaseProofStopsWhenToolchainUnavailable(t *testing.T) {
 	assertDirectoryEntries(t, filepath.Join(run, "stage"))
 }
 
+func TestReleaseProofPackagesProductionAndDebug(t *testing.T) {
+	f := newReleaseProofFixture(t)
+	for _, tool := range []string{"tar", "zip", "unzip", "sha256sum"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("release packaging requires %s", tool)
+		}
+	}
+	for _, path := range []string{"LICENSE", "internal/ac/LICENSE", "internal/loop/LICENSE", "cmd/catalog-bake/LICENSE.pi"} {
+		file := filepath.Join(f.repo, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeReleaseProofFile(t, file, path+"\n", 0o600)
+	}
+	f.git(t, "add", ".")
+	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qm", "licenses")
+
+	run := filepath.Join(f.parent, "both builds")
+	cmd := exec.Command("bash", f.script, releaseProofTag, run)
+	cmd.Dir = f.repo
+	// Info-ZIP normally takes these options from the caller. In particular,
+	// UNZIP=-p sends file contents to stdout instead of extracting the archive.
+	cmd.Env = append(slices.Clone(f.env), "TAR_OPTIONS=--invalid-option", "ZIPOPT=-j", "UNZIP=-p")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("release proof with inherited archive options: %v\n%s", err, out)
+	}
+	assets := filepath.Join(run, "assets")
+	want := []string{
+		"psi_0.5.4_darwin_arm64", "psi_0.5.4_darwin_arm64.tar.gz", "psi_0.5.4_darwin_arm64_debug.tar.gz",
+		"psi_0.5.4_linux_amd64", "psi_0.5.4_linux_amd64.tar.gz", "psi_0.5.4_linux_amd64_debug.tar.gz",
+		"psi_0.5.4_linux_arm64", "psi_0.5.4_linux_arm64.tar.gz", "psi_0.5.4_linux_arm64_debug.tar.gz",
+		"psi_0.5.4_windows_amd64.exe", "psi_0.5.4_windows_amd64.zip", "psi_0.5.4_windows_amd64_debug.zip",
+		"psi_0.5.4_windows_arm64.exe", "psi_0.5.4_windows_arm64.zip", "psi_0.5.4_windows_arm64_debug.zip",
+	}
+	assertDirectoryEntries(t, assets, append([]string{"SHA256SUMS"}, want...)...)
+	manifest, err := os.ReadFile(filepath.Join(assets, "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifestNames []string
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(manifest), "\n"), "\n") {
+		_, name, _ := strings.Cut(line, "  ")
+		manifestNames = append(manifestNames, name)
+	}
+	if !slices.Equal(manifestNames, want) {
+		t.Fatalf("manifest assets = %q, want %q", manifestNames, want)
+	}
+	// The fixture writes a marker based on the actual linker flags, not the filename.
+	for _, tc := range []struct{ asset, variant string }{
+		{"psi_0.5.4_darwin_arm64.tar.gz", "production"},
+		{"psi_0.5.4_darwin_arm64_debug.tar.gz", "debug"},
+	} {
+		cmd := exec.Command("tar", "-xOzf", filepath.Join(assets, tc.asset), "psi")
+		cmd.Env = f.env
+		want := "darwin-arm64-" + tc.variant + "\n"
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Fatalf("%s contains %q, want %q (error: %v)", tc.asset, out, want, err)
+		}
+	}
+}
+
 func TestReleaseProofIsolatesGoEnvAndStopsAfterEitherWorkerFails(t *testing.T) {
 	for _, tc := range []struct {
-		failTarget string
-		peerAsset  string
+		failTarget  string
+		failVariant string
+		wantLogs    []string
+		wantStage   []string
 	}{
-		{"linux/amd64", "psi_0.5.4_linux_arm64"},
-		{"linux/arm64", "psi_0.5.4_linux_amd64"},
+		{
+			failTarget: "linux/amd64", failVariant: "production",
+			wantLogs:  []string{"linux-amd64-production", "linux-arm64-debug", "linux-arm64-production"},
+			wantStage: []string{"psi_0.5.4_linux_arm64"},
+		},
+		{
+			failTarget: "linux/arm64", failVariant: "production",
+			wantLogs:  []string{"linux-amd64-debug", "linux-amd64-production", "linux-arm64-production"},
+			wantStage: []string{"psi_0.5.4_linux_amd64"},
+		},
+		{
+			failTarget: "linux/amd64", failVariant: "debug",
+			wantLogs:  []string{"linux-amd64-debug", "linux-amd64-production", "linux-arm64-debug", "linux-arm64-production"},
+			wantStage: []string{"psi_0.5.4_linux_amd64", "psi_0.5.4_linux_arm64"},
+		},
 	} {
-		t.Run(tc.failTarget, func(t *testing.T) {
+		t.Run(tc.failTarget+"/"+tc.failVariant, func(t *testing.T) {
 			f := newReleaseProofFixture(t)
 			// A proxy URL may carry credentials. It must reach Go through
 			// the environment, never as an environment helper argument.
@@ -351,25 +444,26 @@ done
 exec /usr/bin/env "$@"
 `, 0o700)
 			run := filepath.Join(f.parent, "run")
-			failureMarker := "fail-" + strings.ReplaceAll(tc.failTarget, "/", "-")
+			failureMarker := "fail-" + strings.ReplaceAll(tc.failTarget, "/", "-") + "-" + tc.failVariant
 			writeReleaseProofFile(t, filepath.Join(f.fakeBin, failureMarker), "", 0o600)
-			f.assertFailure(t, releaseProofTag, run, "build failed for "+tc.failTarget)
-			assertDirectoryEntries(t, f.logDir, "linux-amd64", "linux-arm64", "toolchain")
+			f.assertFailure(t, releaseProofTag, run, "build failed for "+tc.failTarget+" ("+tc.failVariant+")")
+			logs := append(slices.Clone(tc.wantLogs), "toolchain")
+			assertDirectoryEntries(t, f.logDir, logs...)
 			work := filepath.Dir(f.repo)
-			for _, call := range []string{"linux-amd64", "linux-arm64", "toolchain"} {
+			for _, call := range logs {
 				want := map[string]string{
 					"GOTOOLCHAIN": "auto", "GOWORK": "off", "GOENV": "off",
 					"GOPROXY": "off", "HTTPS_PROXY": "http://proxy.example.invalid:8080",
 					"GOCACHE": filepath.Join(work, "build cache"), "GOMODCACHE": filepath.Join(work, "module cache"),
 				}
-				if arch, isBuild := strings.CutPrefix(call, "linux-"); isBuild {
+				if target, isBuild := strings.CutPrefix(call, "linux-"); isBuild {
+					arch, _, _ := strings.Cut(target, "-")
 					want["GOOS"], want["GOARCH"], want["CGO_ENABLED"] = "linux", arch, "0"
 				}
 				assertProofGoEnv(t, filepath.Join(f.logDir, call), want)
 			}
 			assertDirectoryEntries(t, run, "stage", "work")
-			assertDirectoryEntries(t, filepath.Join(run, "stage"), tc.peerAsset)
-			assertDirectoryEntries(t, filepath.Join(run, "work"))
+			assertDirectoryEntries(t, filepath.Join(run, "stage"), tc.wantStage...)
 		})
 	}
 }

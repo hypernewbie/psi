@@ -163,12 +163,18 @@ build_target() {
   local os=${target%%/*}
   local arch=${target#*/}
   local stem="psi_${VERSION}_${os}_${arch}"
-  local output="$RUN/stage/$stem"
+  local exe_suffix=
   if [ "$os" = windows ]; then
-    output="$output.exe"
+    exe_suffix=.exe
   fi
-  if ! with_go_env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -o "$output" .; then
-    printf 'release-proof: build failed for %s/%s\n' "$os" "$arch" >&2
+  # The default executable keeps native symbols but omits DWARF.
+  if ! with_go_env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -ldflags=-w -o "$RUN/stage/$stem$exe_suffix" .; then
+    printf 'release-proof: build failed for %s (production)\n' "$target" >&2
+    return 1
+  fi
+  # Only the archive of the full-symbol build is a release asset.
+  if ! with_go_env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -o "$WORK/${stem}_debug$exe_suffix" .; then
+    printf 'release-proof: build failed for %s (debug)\n' "$target" >&2
     return 1
   fi
 }
@@ -235,21 +241,28 @@ check_metadata() {
 
 package_target() {
   local target=$1
+  local variant=$2
   local os=${target%%/*}
   local arch=${target#*/}
   local stem="psi_${VERSION}_${os}_${arch}"
+  local binary_dir="$RUN/stage"
+  if [ "$variant" = debug ]; then
+    stem="${stem}_debug"
+    binary_dir="$WORK"
+  fi
   local exe=psi
-  local standalone="$RUN/stage/$stem"
+  local standalone="$binary_dir/$stem"
   local archive="$RUN/stage/$stem.tar.gz"
   if [ "$os" = windows ]; then
     exe=psi.exe
-    standalone="$RUN/stage/$stem.exe"
+    standalone="$binary_dir/$stem.exe"
     archive="$RUN/stage/$stem.zip"
   fi
-  local scratch="$WORK/${os}_${arch}"
+  local scratch="$WORK/${os}_${arch}_$variant"
   local pack="$scratch/pack"
   local extract="$scratch/extract"
 
+  printf 'release-proof: packaging %s (%s)\n' "$target" "$variant"
   mkdir "$scratch" || fail "cannot create scratch directory for $target"
   mkdir "$pack" || fail "cannot create pack directory for $target"
   mkdir "$extract" || fail "cannot create extract directory for $target"
@@ -352,8 +365,11 @@ while [ "$index" -lt "${#TARGETS[@]}" ]; do
   [ "$failed" -eq 0 ] || exit 1
 done
 
+# Archive commands must use the explicit options below, not caller defaults.
+unset TAR_OPTIONS GZIP ZIPOPT UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT
 for target in "${TARGETS[@]}"; do
-  package_target "$target"
+  package_target "$target" production
+  package_target "$target" debug
 done
 
 # Compare the expected asset names with the staged files.
@@ -363,9 +379,9 @@ for target in "${TARGETS[@]}"; do
   arch=${target#*/}
   stem="psi_${VERSION}_${os}_${arch}"
   if [ "$os" = windows ]; then
-    printf '%s\n' "$stem.exe" "$stem.zip"
+    printf '%s\n' "$stem.exe" "$stem.zip" "${stem}_debug.zip"
   else
-    printf '%s\n' "$stem" "$stem.tar.gz"
+    printf '%s\n' "$stem" "$stem.tar.gz" "${stem}_debug.tar.gz"
   fi
 done | sort > "$asset_names" || fail "cannot write expected asset list"
 

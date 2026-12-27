@@ -57,17 +57,20 @@ output. On success, the verified files are under `<run>/assets`.
 
 ## Targets and asset names
 
-Five targets are built:
+The proof builds a production and debug executable for each target. The
+production build uses `-ldflags=-w` to omit DWARF and keep native symbols.
+Use the production files for regular downloads. The debug build retains
+DWARF and normal Go optimizations. It is available only as a `_debug` archive.
 
-| Target | Standalone | Archive |
-| --- | --- | --- |
-| `linux/amd64` | `psi_<version>_linux_amd64` | `psi_<version>_linux_amd64.tar.gz` |
-| `linux/arm64` | `psi_<version>_linux_arm64` | `psi_<version>_linux_arm64.tar.gz` |
-| `darwin/arm64` | `psi_<version>_darwin_arm64` | `psi_<version>_darwin_arm64.tar.gz` |
-| `windows/amd64` | `psi_<version>_windows_amd64.exe` | `psi_<version>_windows_amd64.zip` |
-| `windows/arm64` | `psi_<version>_windows_arm64.exe` | `psi_<version>_windows_arm64.zip` |
+| Target | Production executable | Production archive | Debug archive |
+| --- | --- | --- | --- |
+| `linux/amd64` | `psi_<version>_linux_amd64` | `psi_<version>_linux_amd64.tar.gz` | `psi_<version>_linux_amd64_debug.tar.gz` |
+| `linux/arm64` | `psi_<version>_linux_arm64` | `psi_<version>_linux_arm64.tar.gz` | `psi_<version>_linux_arm64_debug.tar.gz` |
+| `darwin/arm64` | `psi_<version>_darwin_arm64` | `psi_<version>_darwin_arm64.tar.gz` | `psi_<version>_darwin_arm64_debug.tar.gz` |
+| `windows/amd64` | `psi_<version>_windows_amd64.exe` | `psi_<version>_windows_amd64.zip` | `psi_<version>_windows_amd64_debug.zip` |
+| `windows/arm64` | `psi_<version>_windows_arm64.exe` | `psi_<version>_windows_arm64.zip` | `psi_<version>_windows_arm64_debug.zip` |
 
-`SHA256SUMS` lists those ten files in filename order. Run
+`SHA256SUMS` lists all 15 files in filename order. Run
 `sha256sum -c SHA256SUMS` in the assets directory to verify them.
 
 Each archive contains five files: `psi` (`psi.exe` on Windows), `LICENSE`,
@@ -80,12 +83,14 @@ The script verifies every executable with `go version -m`: module path
 `GOARCH`, `CGO_ENABLED=0`, `-trimpath=true`, `vcs.revision` equal to the
 checkout commit, a nonempty `vcs.time`, and `vcs.modified=false`. It reports
 the binary's CPU level when Go records it.
-It checks each archive member list before extraction, compares extracted bytes
-with the inputs, and checks that only the Unix executable is executable.
+The script ignores caller options for tar, gzip, zip, and unzip. It checks
+each archive member list before extraction, compares extracted bytes with the
+inputs, and checks that only the Unix executable is executable.
 It does not execute the built binaries.
 
-Two target builds run at a time. The script waits for both builds of each pair
-and stops before the next pair or packaging if either build fails.
+Two target workers run at a time. Each worker builds production first and then
+debug. The script waits for both workers before starting the next pair. If a
+build fails, the script stops before the next pair or packaging.
 
 ## Manual workflow
 
