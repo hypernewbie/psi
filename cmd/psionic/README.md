@@ -281,8 +281,9 @@ it, whatever its allow lists say.
 
 The command runs through the system shell with the workspace as its working
 directory. It runs with this process's own user permissions and **no
-sandbox**. Output is bounded: the first three quarters and the last quarter
-of the output are kept, with a truncation marker between them. A run that
+sandbox**. Psionic keeps all output up to `maxOutputBytes`. For longer output,
+it reserves a quarter of the limit for the end and the rest for the start.
+The truncation marker between them does not count toward the limit. A run that
 reaches its timeout, or a turn that is stopped with `/stop`, kills the whole
 process group; on Windows the shell and its children are killed with
 `taskkill`, and a grandchild process can outlive that kill. A nonzero exit

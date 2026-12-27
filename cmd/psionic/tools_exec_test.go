@@ -58,23 +58,31 @@ func TestRunExecTimesOutAndKillsTheCommand(t *testing.T) {
 }
 
 func TestRunExecBoundsOversizedOutput(t *testing.T) {
-	workspace := t.TempDir()
-	limits := resolveExecLimits(&execSettings{TimeoutMs: ptr(int64(1000))})
-	command := "yes psionic-output-head psionic-output-tail"
-	if stdruntime.GOOS == "windows" {
-		command = "for /L %i in (1,1,100000) do @echo psionic-output-head psionic-output-tail"
+	// Use a finite command. Shell throughput before a timeout varies by host.
+	limits := resolveExecLimits(&execSettings{MaxOutputBytes: ptr(int64(execMinOutput))})
+	command := "echo BEGIN" + strings.Repeat("x", limits.maxOutput) + "END"
+	result := runExec(t.Context(), t.TempDir(), command, limits)
+	if result.err != nil || result.status != "exit 0" {
+		t.Fatalf("exec failed: %s: %v", result.status, result.err)
 	}
-	result := runExec(context.Background(), workspace, command, limits)
-	if result.err == nil {
-		// `yes` never exits on its own; a zero exit means the command did not
-		// run as expected on this platform, so stop before asserting bounds.
-		t.Skipf("command exited on its own: %s", result.status)
+	const marker = "\n[... output truncated ...]\n"
+	head, tail, truncated := strings.Cut(result.output, marker)
+	if !truncated || !strings.HasPrefix(head, "BEGIN") || !strings.HasSuffix(strings.TrimSpace(tail), "END") || len(head)+len(tail) != limits.maxOutput {
+		t.Fatalf("unexpected bounded output: %q", result.output)
 	}
-	if !strings.Contains(result.output, "output truncated") {
-		t.Fatalf("truncation marker missing: %q", result.output[:min(200, len(result.output))])
+}
+
+func TestBoundedOutputPreservesBytesThroughLimit(t *testing.T) {
+	// A cap that is not divisible by four must not lose a byte to rounding.
+	out := boundedOutput{cap: 9}
+	out.Write([]byte("abcdef"))
+	out.Write([]byte("ghi"))
+	if got := out.text(); got != "abcdefghi" {
+		t.Fatalf("at limit: %q", got)
 	}
-	if len(result.output) > limits.maxOutput+64 {
-		t.Fatalf("output not bounded: %d bytes", len(result.output))
+	out.Write([]byte("j"))
+	if got := out.text(); got != "abcdefg\n[... output truncated ...]\nij" {
+		t.Fatalf("one byte over limit: %q", got)
 	}
 }
 
