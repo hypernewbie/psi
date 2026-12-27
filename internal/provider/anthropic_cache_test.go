@@ -164,7 +164,31 @@ func TestAnthropicCacheTail(t *testing.T) {
 	}
 }
 
+func TestAnthropicCacheMarkersAreIndependent(t *testing.T) {
+	body, err := BuildAnthropicRequest(Request{
+		Model:    ModelMeta{ID: "synthetic-model", Provider: "anthropic", API: "anthropic-messages", MaxTokens: 4096},
+		Thinking: "off", System: "Synthetic instructions.",
+		Tools:    []ToolDef{{Name: "read"}},
+		Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: "Read this."}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	system := cacheTestMaps(t, body, "system", 1)[0]
+	tool := cacheTestMaps(t, body, "tools", 1)[0]
+	message := cacheTestMaps(t, body, "messages", 1)[0]
+	user := cacheTestObjects(t, message, "content", 1)[0]
+	assertShortCacheMarker(t, tool)
+	tool["cache_control"].(map[string]any)["ttl"] = "1h"
+	assertShortCacheMarker(t, system)
+	assertShortCacheMarker(t, user)
+}
+
 func TestAnthropicCacheCompat(t *testing.T) {
+	newSchema := func() map[string]any {
+		return map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}}
+	}
+	wantSchema := newSchema()
 	for _, tt := range []struct {
 		provider string
 		flags    map[string]any
@@ -176,7 +200,7 @@ func TestAnthropicCacheCompat(t *testing.T) {
 		{provider: "minimax", flags: map[string]any{"supportsLongCacheRetention": true}, markTool: true},
 		{provider: "minimax", flags: map[string]any{"supportsCacheControlOnTools": "false"}, wantErr: true},
 	} {
-		schema := map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}}
+		schema := newSchema()
 		body, err := BuildAnthropicRequest(Request{
 			Model:    ModelMeta{ID: "synthetic-model", Provider: tt.provider, API: "anthropic-messages", MaxTokens: 4096, Compat: completionCompat(t, tt.flags)},
 			Thinking: "off", System: "Synthetic instructions.",
@@ -197,7 +221,10 @@ func TestAnthropicCacheCompat(t *testing.T) {
 		message := cacheTestMaps(t, body, "messages", 1)[0]
 		assertShortCacheMarker(t, cacheTestObjects(t, message, "content", 1)[0])
 		tool := cacheTestMaps(t, body, "tools", 1)[0]
-		if tool["name"] != "read" || tool["description"] != "Read a file" || tool["eager_input_streaming"] != true || !reflect.DeepEqual(tool["input_schema"], schema) {
+		if !reflect.DeepEqual(schema, wantSchema) {
+			t.Fatalf("%s mutated the supplied schema: %#v", tt.provider, schema)
+		}
+		if tool["name"] != "read" || tool["description"] != "Read a file" || tool["eager_input_streaming"] != true || !reflect.DeepEqual(tool["input_schema"], wantSchema) {
 			t.Fatalf("%s changed the tool definition: %#v", tt.provider, tool)
 		}
 		if tt.markTool {

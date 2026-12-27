@@ -77,8 +77,8 @@ func TestAnthropicHTTPRetryReportsRealDelayAndAttempt(t *testing.T) {
 	defer server.Close()
 	client := NewClient(server.URL, "synthetic", 1, time.Second)
 	defer client.CloseIdle()
-	observed := make(chan RetryInfo, 2)
-	client.SetRetryObserver(func(info RetryInfo) { observed <- info })
+	var observed []RetryInfo
+	client.SetRetryObserver(func(info RetryInfo) { observed = append(observed, info) })
 	response, err := client.Send(context.Background(), Request{Model: ModelMeta{ID: "m", Provider: "anthropic", API: "anthropic-messages", MaxTokens: 8}, MaxTokens: 8, Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: "synthetic"}}}}}, nil)
 	mu.Lock()
 	defer mu.Unlock()
@@ -97,9 +97,9 @@ func TestAnthropicHTTPRetryReportsRealDelayAndAttempt(t *testing.T) {
 	if !bytes.Equal(requests[0].raw, requests[1].raw) {
 		t.Fatal("Anthropic retry changed the request bytes")
 	}
-	info := <-observed
-	if info.Attempt != 1 || info.Maximum != 1 || info.Delay != 500*time.Millisecond || info.Class != string(ErrRateLimit) {
-		t.Fatalf("Anthropic retry info=%+v", info)
+	want := RetryInfo{Attempt: 1, Maximum: 1, Delay: 500 * time.Millisecond, Class: string(ErrRateLimit)}
+	if len(observed) != 1 || observed[0] != want {
+		t.Fatalf("Anthropic retry info = %+v, want [%+v]", observed, want)
 	}
 }
 
