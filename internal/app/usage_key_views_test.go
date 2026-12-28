@@ -28,6 +28,13 @@ func TestUsageKimiThroughREPL(t *testing.T) {
 		"5 hour   7% left", "Weekly   93% left", "Monthly  75% left")
 }
 
+func TestUsageOpenRouterThroughREPL(t *testing.T) {
+	assertKeyUsageViews(t, "openrouter", "moonshotai/kimi-k2.7-code", "https://openrouter.ai/api/v1/key",
+		`{"data":{"label":"private-label","effective_budget":{"remaining_usd":"-2.015"},"limit_remaining":8.125,"usage_daily":0,"usage_weekly":"2.415","usage_monthly":5,"free_model_daily_requests":{"remaining":0,"limit":50}}}`,
+		`{"name":"OpenRouter","status":"ok","budgetRemainingUsd":"-2.02","keyLimitRemainingUsd":"8.13","dailySpendUsd":"0.00","weeklySpendUsd":"2.42","monthlySpendUsd":"5.00","freeRequests":{"remaining":0,"limit":50}}`,
+		"Budget: USD -2.02", "Key limit: USD 8.13", "Spend (day): USD 0.00", "Spend (week): USD 2.42", "Spend (month): USD 5.00", "Free requests: 0/50 left")
+}
+
 // Use the installed adapter, the real lookup and the same HTTP body for each view.
 func assertKeyUsageViews(t *testing.T, id, model, endpoint, body, expected string, rows ...string) {
 	t.Helper()

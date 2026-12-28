@@ -175,7 +175,7 @@ content. Header strings and copies inside the HTTP stack cannot be wiped by
 psi; no response body or credential is logged.
 
 The `/usage` panel and `psi usage --provider <id> [--json] [--allow-custom-endpoint]`
-send at most one GET per manual lookup. They use the fixed
+send at most one GET per manual lookup. They use the seven fixed
 [provider endpoints](providers.md#provider-usage). They do not use proxies,
 follow redirects, retry, refresh OAuth, or write credentials. Each lookup
 has a ten-second deadline and a 64 KiB decoded body limit. A local file
