@@ -37,8 +37,8 @@ func TestCLIUsageOpenCodeGoEligibilityAndReport(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				models := &config.ModelsFile{Providers: map[string]config.ProviderMeta{"opencode-go": tc.meta}}
-				_, eligible := usageCaptureForModels(models, t.TempDir(), "opencode-go")
-				got := eligible
+				capture, eligible := usageCaptureForModels(models, t.TempDir(), "opencode-go")
+				got := eligible && !capture.routes.custom
 				if got != tc.want {
 					t.Fatalf("eligible=%t want=%t", got, tc.want)
 				}

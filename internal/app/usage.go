@@ -64,6 +64,7 @@ const (
 // report. Workers receive only these values and never read the runtime.
 type usageCapture struct {
 	routes          usageRoutes
+	consent         bool
 	providerID      string
 	authPath        string
 	models          *config.ModelsFile // non-active lookups require this catalog to stay current
@@ -388,9 +389,10 @@ func (r *runtime) manualUsagePlanCheck() func(context.Context, string, string, t
 // activeUsagePolicy compares the current catalog route against the installed
 // client, including when the model picker has reloaded the catalog alone.
 func (r *runtime) activeUsagePolicy(providerID string) (provider.APIKeyInput, bool, bool) {
+	// Footer polling must never inherit manual consent.
 	var routes usageRoutes
 	key, missing, ok := r.installedUsagePolicy(providerID, &routes)
-	return key, missing, ok
+	return key, missing, ok && !routes.custom
 }
 
 func (r *runtime) installedDetailRoute() bool {
@@ -539,6 +541,9 @@ func usageReportFromResult(providerID string, result provider.QuotaUsageResult, 
 // lookupUsage shares the credential checks between manual API-key reports and
 // account balance polls. Rejected samples keep bounded HTTP metadata.
 func lookupUsage(ctx context.Context, capture usageCapture, notBefore time.Time) (provider.QuotaUsageResult, usageReason) {
+	if capture.routes.custom && !capture.consent {
+		return provider.QuotaUsageResult{Outcome: provider.QuotaUsageUnsupported}, usageReasonIneligible
+	}
 	key, keySHA, reason := checkedUsageKey(ctx, capture)
 	if reason != "" {
 		return provider.QuotaUsageResult{Outcome: provider.QuotaUsageNoCredential}, reason

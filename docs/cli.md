@@ -50,7 +50,7 @@ psi usage --provider zai --json
 psi usage --help
 ```
 
-`psi usage --provider <id> [--json] [--help]` runs
+`psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]` runs
 before terminal and session setup. Select one provider: `zai`, `deepseek`, `opencode-go`.
 The ID is case-insensitive. The report uses the canonical ID. The command
 does not discover accounts, query every provider, or accept a model argument.
@@ -61,6 +61,12 @@ The command loads provider configuration from `<agentDir>/models.json` and
 uses the local credential. The API key has this
 precedence: stored `auth.json`, configured `models.json`, then the provider
 environment variable. A malformed stored credential does not fall back.
+
+**Custom inference endpoints:** A gateway key can belong to another service.
+Use `--allow-custom-endpoint` only to send the credential directly to the
+named official provider, not the gateway. This option applies to one lookup.
+Without the option, the command refuses the request without a prompt.
+The option cannot override authentication headers or an incompatible API.
 
 The command makes at most one bounded GET to the provider's fixed endpoint. It
 uses a ten-second operation deadline, a 64 KiB response-body limit, no proxy,

@@ -182,6 +182,11 @@ Local discovery and moving the highlight do not send requests. After resizing,
 wait until the full account name appears before pressing Enter. The active
 model and footer do not change.
 
+A custom inference endpoint requires separate confirmation. A gateway key
+can belong to another service. Select **Send once** only to send the credential
+directly to the named official provider. Press Enter to confirm. The default
+is **Cancel**. A clipped warning cancels the request.
+
 Z.AI shows the five-hour and weekly plan quota separately. DeepSeek shows
 account availability when reported, plus the total and any reported granted
 or topped-up amounts for each usable currency. The footer shows only Z.AI's
@@ -202,8 +207,10 @@ OpenCode Go with all three windows and Codex with a primary window.
 
 ## Query provider usage from the CLI
 
-Use `psi usage --provider <id> [--json]` for one account.
-The CLI does not discover other accounts or start a session. The CLI never prompts.
+Use `psi usage --provider <id> [--json] [--allow-custom-endpoint]` for one account.
+The CLI does not discover other accounts or start a session. For a custom
+inference endpoint, `--allow-custom-endpoint` gives the same permission as
+**Send once**. It applies to one command. The CLI never prompts.
 
 Both interfaces use these fixed endpoints:
 

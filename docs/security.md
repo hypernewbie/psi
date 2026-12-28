@@ -174,12 +174,17 @@ file. These requests bypass proxies, refuse redirects, and send no conversation
 content. Header strings and copies inside the HTTP stack cannot be wiped by
 psi; no response body or credential is logged.
 
-The `/usage` panel and `psi usage --provider <id> [--json]`
+The `/usage` panel and `psi usage --provider <id> [--json] [--allow-custom-endpoint]`
 send at most one GET per manual lookup. They use the fixed
 [provider endpoints](providers.md#provider-usage). They do not use proxies,
 follow redirects, retry, refresh OAuth, or write credentials. Each lookup
 has a ten-second deadline and a 64 KiB decoded body limit. A local file
 operation can finish after the deadline. Psi discards late results.
+
+**Protect gateway credentials.** A gateway key can belong to another service.
+For a custom inference URL, confirm only if the official provider can receive
+the selected credential. The **Send once** choice and `--allow-custom-endpoint`
+authorize one lookup. Neither option sends a request to the gateway.
 
 Reports omit credentials, headers, raw bodies, account IDs and key labels.
 The panel does not send reports to the model. Protect redirected CLI output
