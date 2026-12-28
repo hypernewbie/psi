@@ -15,7 +15,7 @@ embedded resource, but psi does not fetch its URI.
 
 See [Providers](providers.md) for supported providers and protocols. Unsupported provider/API pairs and compatibility features remain unavailable.
 
-Cloud credential discovery, routing, virtual models, and automatic catalog refresh are excluded. Google Vertex and OAuth, Kimi For Coding OAuth, OpenCode Zen, MiniMax China, and Z.AI China endpoints are not included. The CLI reads one provider. It does not discover other accounts.
+Cloud credential discovery, routing, virtual models, and automatic catalog refresh are excluded. Google Vertex and OAuth, Kimi For Coding OAuth, OpenCode Zen, MiniMax China, and Z.AI China endpoints are not included. Manual usage supports seven built-in providers. The CLI reads one provider. It does not discover other accounts.
 Background provider jobs, cache warming, classifier models, and image/audio/video generation are excluded.
 Clipboard access, image paste, external editors, prompt templates, and browser automation are excluded.
 The `read` tool can read supported image files.
@@ -192,7 +192,7 @@ Pi also labels a retried response that the user cancels
 `Retry failed after n attempts: Retry cancelled`. The Phi bridge shows a retry
 as a busy run and has no retry indicator.
 
-Providers can omit optional fields or reject a local credential. MiniMax uses the global M Plan endpoint only. Kimi requires the `usages` ratio format. A custom inference endpoint requires consent for each manual lookup. Consent does not enable footer polling.
+Providers can omit optional fields or reject a local credential. MiniMax uses the global M Plan endpoint only. Kimi requires the `usages` ratio format. OpenRouter reports key limits, not account credits. A custom inference endpoint requires consent for each manual lookup. Consent does not enable footer polling.
 
 On `anthropic-messages`, ordinary chat can include [prompt-cache markers](providers.md#prompt-cache-markers).
 Compaction summaries omit explicit markers but still use a system array.

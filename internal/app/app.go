@@ -394,7 +394,7 @@ Pi-compatible options:
   --version, -v              Show version, commit, and build
 
 Non-interactive usage: psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]
-Usage IDs: zai, deepseek, opencode-go, openai-codex, minimax, kimi-coding
+Usage IDs: zai, deepseek, opencode-go, openai-codex, minimax, kimi-coding, openrouter
 
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.

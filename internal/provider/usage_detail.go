@@ -32,6 +32,8 @@ type UsageWindow struct {
 }
 
 type UsageDetail struct {
+	Money        []UsageMoney
+	FreeRequests *UsageFreeRequests
 	Windows      []UsageWindow
 	LimitReached bool
 	LowestModel  bool
@@ -42,6 +44,9 @@ type UsageDetail struct {
 func (detail *UsageDetail) Usable() bool {
 	if detail == nil {
 		return false
+	}
+	if len(detail.Money) > 0 || detail.FreeRequests != nil {
+		return true
 	}
 	for _, window := range detail.Windows {
 		if window.Used != nil || window.Unlimited {

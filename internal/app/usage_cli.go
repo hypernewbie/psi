@@ -360,7 +360,18 @@ type usageCLIJSONEnvelope struct {
 	Providers     map[string]usageCLIJSONResult `json:"providers"`
 }
 
+type usageCLIJSONFreeRequests struct {
+	Remaining int64 `json:"remaining"`
+	Limit     int64 `json:"limit"`
+}
+
 type usageCLIJSONResult struct {
+	BudgetRemainingUSD   string                             `json:"budgetRemainingUsd,omitempty"`
+	KeyLimitRemainingUSD string                             `json:"keyLimitRemainingUsd,omitempty"`
+	DailySpendUSD        string                             `json:"dailySpendUsd,omitempty"`
+	WeeklySpendUSD       string                             `json:"weeklySpendUsd,omitempty"`
+	MonthlySpendUSD      string                             `json:"monthlySpendUsd,omitempty"`
+	FreeRequests         *usageCLIJSONFreeRequests          `json:"freeRequests,omitempty"`
 	Name                 string                             `json:"name"`
 	Status               string                             `json:"status"`
 	Code                 string                             `json:"code,omitempty"`
@@ -469,6 +480,24 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 					w.RemainingPercent = usageRemainingPercent(*window.Used)
 				}
 				providerResult.Windows = append(providerResult.Windows, w)
+			}
+		case "openrouter":
+			for _, money := range report.detail.Money {
+				switch money.Kind {
+				case provider.UsageMoneyBudget:
+					providerResult.BudgetRemainingUSD = money.Amount
+				case provider.UsageMoneyKeyLimit:
+					providerResult.KeyLimitRemainingUSD = money.Amount
+				case provider.UsageMoneyDailySpend:
+					providerResult.DailySpendUSD = money.Amount
+				case provider.UsageMoneyWeeklySpend:
+					providerResult.WeeklySpendUSD = money.Amount
+				case provider.UsageMoneyMonthlySpend:
+					providerResult.MonthlySpendUSD = money.Amount
+				}
+			}
+			if free := report.detail.FreeRequests; free != nil {
+				providerResult.FreeRequests = &usageCLIJSONFreeRequests{Remaining: free.Remaining, Limit: free.Limit}
 			}
 		case "openai-codex":
 			providerResult.Plan = report.codex.Plan

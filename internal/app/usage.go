@@ -21,7 +21,7 @@ import (
 const usageLookupTimeout = 10 * time.Second
 
 // usageProviders lists the supported lookups in Accounts order.
-var usageProviders = []string{"zai", "deepseek", "opencode-go", "openai-codex", "minimax", "kimi-coding"}
+var usageProviders = []string{"zai", "deepseek", "opencode-go", "openai-codex", "minimax", "kimi-coding", "openrouter"}
 
 func usageSupported(providerID string) bool {
 	for _, id := range usageProviders {
@@ -127,7 +127,7 @@ func (report usageReport) readingRows() []usageRow {
 		rows = append(rows, usageWindowRow("5 hour", report.plan.FiveHour), usageWindowRow("Weekly", report.plan.Weekly))
 	case "openai-codex":
 		return codexUsageRows(report.codex)
-	case "opencode-go", "minimax", "kimi-coding":
+	case "opencode-go", "minimax", "kimi-coding", "openrouter":
 		rows = append(rows, usageDetailRows(report.detail)...)
 	case "deepseek":
 		rows = append(rows, deepSeekBalanceRows(report.balance)...)
@@ -161,10 +161,38 @@ func usageDetailRows(detail *provider.UsageDetail) []usageRow {
 		}
 		rows = append(rows, usageWindowRow(label, window.Used))
 	}
+	for _, money := range detail.Money {
+		rows = append(rows, usageMoneyRow(money))
+	}
+	if free := detail.FreeRequests; free != nil {
+		token := terminal.TokenText
+		if free.Remaining == 0 {
+			token = terminal.TokenError
+		}
+		rows = append(rows, usageRow{text: fmt.Sprintf("Free requests: %d/%d left", free.Remaining, free.Limit), token: token})
+	}
 	if detail.LimitReached {
 		rows = append(rows, usageRow{text: "Limit reached", token: terminal.TokenError})
 	}
 	return rows
+}
+
+func usageMoneyRow(money provider.UsageMoney) usageRow {
+	token := terminal.TokenText
+	var label string
+	switch money.Kind {
+	case provider.UsageMoneyBudget:
+		label, token = "Budget", usageMoneyToken(money.Amount)
+	case provider.UsageMoneyKeyLimit:
+		label, token = "Key limit", usageMoneyToken(money.Amount)
+	case provider.UsageMoneyDailySpend:
+		label = "Spend (day)"
+	case provider.UsageMoneyWeeklySpend:
+		label = "Spend (week)"
+	case provider.UsageMoneyMonthlySpend:
+		label = "Spend (month)"
+	}
+	return usageRow{text: label + ": USD " + money.Amount, token: token}
 }
 
 func deepSeekBalanceRows(balance *provider.DeepSeekBalance) []usageRow {
@@ -633,6 +661,8 @@ func lookupUsage(ctx context.Context, capture usageCapture, notBefore time.Time)
 		result = provider.FetchOpenCodeGoUsage(ctx, key, notBefore, capture.detailTransport)
 	case "minimax":
 		result = provider.FetchMiniMaxUsage(ctx, key, notBefore, capture.detailTransport)
+	case "openrouter":
+		result = provider.FetchOpenRouterKeyUsage(ctx, key, notBefore, capture.detailTransport)
 	case "kimi-coding":
 		result = provider.FetchKimiUsage(ctx, key, notBefore, capture.detailTransport)
 	case "zai":
