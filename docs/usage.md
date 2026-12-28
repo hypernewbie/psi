@@ -221,6 +221,7 @@ Both interfaces use these fixed endpoints:
 | `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | Rolling, weekly, and monthly quota. One valid window is sufficient. A valid rate-limited window sets `limitReached: true`. |
 | `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Plan, primary/secondary windows, optional credits, spend control, additional limits, and reached reason. |
 | `minimax` | `https://api.minimax.io/v1/token_plan/remains` | Five-hour and weekly quota. Psi prefers `general`. Otherwise it uses one model with the least quota and sets `lowestModel: true`. |
+| `kimi-coding` | `https://api.kimi.com/coding/v1/usages` | Five-hour, weekly and monthly quota from `usages` ratios. |
 
 Quota windows show the remaining percentage. Codex individual spend can
 include both `usedPercent` and `remainingPercent`. Text shows a positive

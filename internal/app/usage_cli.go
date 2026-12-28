@@ -446,7 +446,7 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 			if report.plan.Weekly != nil {
 				providerResult.Windows = append(providerResult.Windows, usageCLIJSONWindow{Name: "weekly", RemainingPercent: usageRemainingPercent(*report.plan.Weekly)})
 			}
-		case "opencode-go", "minimax":
+		case "opencode-go", "minimax", "kimi-coding":
 			providerResult.LowestModel = report.detail.LowestModel
 			providerResult.LimitReached = report.detail.LimitReached
 			for _, window := range report.detail.Windows {
