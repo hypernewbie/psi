@@ -7,52 +7,56 @@ import (
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/config"
-	"github.com/hypernewbie/psi/internal/providerregistry"
 	"github.com/hypernewbie/psi/internal/terminal"
 	"github.com/hypernewbie/psi/internal/theme"
 )
 
-// usageOtherCapture admits a provider only when its route is unambiguous
-// without choosing a model. The catalog is immutable once published.
 func (r *runtime) usageOtherCapture(id string) (usageCapture, bool) {
 	if r.models == nil || !usageSupported(id) || id == r.ov.Provider {
 		return usageCapture{}, false
 	}
-	api := providerregistry.DefaultAPI(id)
-	base := providerregistry.DefaultEndpoint(id, api)
-	configured := r.models.Providers[id]
-	if base == "" || (configured.API != "" && configured.API != api) ||
-		(configured.BaseURL != "" && !usageDirectRoute(id, api, configured.BaseURL)) ||
-		configured.AuthHeader || usageAuthHeader(configured.Headers) {
+	capture, ok := usageCaptureForModels(r.models, r.agentDir, id)
+	if ok {
+		capture.checkPlan = r.manualUsagePlanCheck()
+		capture.checkBalance = r.usageBalanceCheck
+		capture.detailTransport = r.usageDetailTransport
+	}
+	return capture, ok
+}
+
+// usageCaptureForModels classifies a built-in account without choosing an
+// active inference model. It is shared by /usage and the headless CLI.
+func usageCaptureForModels(models *config.ModelsFile, agentDir, id string) (usageCapture, bool) {
+	if models == nil || !usageSupported(id) {
 		return usageCapture{}, false
 	}
-	isDirect := func(modelID string) bool {
+	configured := models.Providers[id]
+	var routes usageRoutes
+	if !routes.provider(id, configured) {
+		return usageCapture{}, false
+	}
+	addModel := func(modelID string) bool {
 		if strings.TrimSpace(modelID) == "" {
 			return false
 		}
-		meta, err := r.models.SelectModel(id, modelID)
-		return err == nil && !meta.Custom && usageDirectRoute(id, meta.API, meta.BaseURL) &&
-			!meta.AuthHeader && !usageAuthHeader(meta.Headers)
+		meta, err := models.SelectModel(id, modelID)
+		return err == nil && routes.model(id, configured, meta)
 	}
 	declared := make(map[string]bool, len(configured.Models))
 	for _, model := range configured.Models {
-		if declared[model.ID] || !isDirect(model.ID) {
+		if declared[model.ID] || !addModel(model.ID) {
 			return usageCapture{}, false
 		}
 		declared[model.ID] = true
 	}
 	for modelID := range configured.ModelOverrides {
-		if !declared[modelID] && !isDirect(modelID) {
+		if !declared[modelID] && !addModel(modelID) {
 			return usageCapture{}, false
 		}
 	}
-	// The direct route excludes keyless/custom policies, and built-in model
-	// metadata uses the provider's API key rather than a model-specific one.
-	keyInput, allowMissing := apiKeyPolicy(id, config.ModelMeta{}, configured)
-	return usageCapture{
-		providerID: id, models: r.models, authPath: filepath.Join(r.agentDir, "auth.json"),
-		keyInput: keyInput, allowMissing: allowMissing, checkPlan: r.manualUsagePlanCheck(), checkBalance: r.usageBalanceCheck,
-	}, true
+	capture := usageCapture{providerID: id, routes: routes, models: models, authPath: filepath.Join(agentDir, "auth.json")}
+	capture.keyInput, capture.allowMissing = apiKeyPolicy(id, config.ModelMeta{}, configured)
+	return capture, true
 }
 
 func (r *runtime) usageAccountCandidates(shown string) []usageCapture {
@@ -109,12 +113,13 @@ type usageView struct {
 }
 
 func (v *usageView) setDetail(id string, rows []usageRow) {
+	changed := v.providerID != id
 	v.providerID = id
 	v.usagePanel = usagePanel{rows: rows}
-	if v.picker != nil {
-		for i, account := range v.accounts {
-			v.picker.Options[i].Current = account == id
-		}
+	if changed && v.picker != nil {
+		highlighted := v.accounts[v.picker.Selected]
+		v.showAccounts(v.accounts)
+		v.picker.Selected = slices.Index(v.accounts, highlighted)
 	}
 }
 
@@ -127,18 +132,22 @@ func (v *usageView) showAccountStatus(text string, token terminal.ThemeToken) {
 }
 
 func (v *usageView) showAccounts(ids []string) {
-	v.accounts, v.picker = ids, nil
-	if len(ids) == 0 {
+	v.accounts, v.picker = nil, nil
+	if slices.Contains(ids, v.providerID) {
+		v.accounts = append(v.accounts, v.providerID)
+	}
+	for _, id := range usageProviders {
+		if id != v.providerID && slices.Contains(ids, id) {
+			v.accounts = append(v.accounts, id)
+		}
+	}
+	if len(v.accounts) == 0 {
 		v.showAccountStatus("no eligible accounts · Esc close", terminal.TokenMuted)
 		return
 	}
 	v.picker = &terminal.ChoicePicker{Title: "Accounts", Hint: "↑↓ highlight · Enter load · PgUp/PgDn scroll · Esc close"}
-	for i, id := range ids {
-		current := id == v.providerID
-		if current {
-			v.picker.Selected = i
-		}
-		v.picker.Options = append(v.picker.Options, terminal.ChoiceOption{Label: usageProviderName(id), Current: current})
+	for _, id := range v.accounts {
+		v.picker.Options = append(v.picker.Options, terminal.ChoiceOption{Label: usageProviderName(id), Current: id == v.providerID})
 	}
 }
 
@@ -164,7 +173,10 @@ func (v *usageView) view(width, budget int, noColor bool, palette *theme.Theme) 
 		if budget == 1 && v.oneRowDetail {
 			return v.usagePanel.view(width, 1, noColor, palette)
 		}
-		v.selectionVisible = true
+		if option, ok := v.picker.SelectedOption(); ok {
+			// Leave the last column empty to avoid wrapping a clipped choice.
+			v.selectionVisible = terminal.CellWidth("→   ")+terminal.CellWidth(option.Label) < width
+		}
 		// Keep up to two detail rows before investing in more choice rows.
 		// BoundedRows always keeps the selection in the remaining space.
 		choices := v.picker.BoundedRows(width, max(1, budget-2), noColor, palette)
