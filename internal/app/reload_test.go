@@ -685,12 +685,12 @@ func TestListLoopReloadClarification(t *testing.T) {
 }
 
 func TestListLoopReloadKeepsSettledOutcome(t *testing.T) {
-	for _, outcome := range []string{"pause", "completion", "safety"} {
+	for _, outcome := range []string{"pause", "stop after pause", "completion", "safety"} {
 		t.Run(outcome, func(t *testing.T) {
 			response := &provider.Response{StopReason: "toolUse"}
 			var notice string
 			switch outcome {
-			case "pause":
+			case "pause", "stop after pause":
 				response.ToolCalls = []provider.Block{{Type: "toolCall", Name: "loop_pause", ID: "pause", Arguments: map[string]any{"reason": "CLARIFICATION_PENDING"}}}
 				notice = "List loop paused: CLARIFICATION_PENDING"
 			case "completion":
@@ -731,19 +731,26 @@ func TestListLoopReloadKeepsSettledOutcome(t *testing.T) {
 			armed.Store(true)
 			close(gate.release)
 			waitBumpSettlement(t, atSync)
+			if outcome == "stop after pause" {
+				send("/loop-stop\r")
+				waitBumpOutput(t, out, "Loop stopped")
+			}
 			send("AFTER_SETTLEMENT\r")
 			waitBumpOutput(t, out, "Steering: AFTER_SETTLEMENT")
 			send("/reload\r")
 			waitBumpOutput(t, out, "Cancelling the run for reload.")
 			release()
 			waitBumpOutput(t, out, "Reloaded themes")
-			waitBumpOutput(t, out, notice)
 			send("\x1b[1;5H#")
 			waitBumpOutput(t, out, "#AFTER_SETTLEMENT")
 			send("\x03/quit\r")
 			finish()
-			if p.CallCount() != 1 || strings.Count(out.String(), notice) != 1 || len(rpcStoredUserTexts(store)) != 2 {
-				t.Fatalf("outcome retried or notice duplicated: calls=%d notices=%d", p.CallCount(), strings.Count(out.String(), notice))
+			wantNotices := 1
+			if outcome == "stop after pause" {
+				wantNotices = 0
+			}
+			if got := strings.Count(out.String(), notice); p.CallCount() != 1 || got != wantNotices || len(rpcStoredUserTexts(store)) != 2 {
+				t.Fatalf("calls=%d, notices=%d (want %d), users=%d", p.CallCount(), got, wantNotices, len(rpcStoredUserTexts(store)))
 			}
 		})
 	}

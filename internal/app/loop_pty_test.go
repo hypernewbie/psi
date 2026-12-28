@@ -155,22 +155,13 @@ func TestActualAppGoalLoopConfirmsClaimBeforeClosing(t *testing.T) {
 	}
 }
 
-func TestActualAppListLoopTwoItems(t *testing.T) {
-	testActualAppListLoop(t, "/loop [alpha,beta] Review {}", []string{"Review alpha", "Review beta"}, false)
-}
-
 func TestActualAppListLoopQuotedItems(t *testing.T) {
-	testActualAppListLoop(t, `/loop [correctness, "timeouts, retries", tests] Review {} in the current diff.`, []string{
+	const command = `/loop [correctness, "timeouts, retries", tests] Review {} in the current diff.`
+	tasks := []string{
 		"Review correctness in the current diff.", "Review timeouts, retries in the current diff.", "Review tests in the current diff.",
-	}, true)
-}
-
-func testActualAppListLoop(t *testing.T, command string, tasks []string, readHistory bool) {
-	t.Helper()
-	requestTasks := tasks
-	if readHistory {
-		requestTasks = append([]string{tasks[0]}, tasks...)
 	}
+	// Reading history must leave the first task active for the next request.
+	requestTasks := append([]string{tasks[0]}, tasks...)
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	var mu sync.Mutex
@@ -194,7 +185,7 @@ func testActualAppListLoop(t *testing.T, command string, tasks []string, readHis
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "event: message_start\ndata: {\"message\":{\"id\":\"list-%d\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n", turn)
 		name, args := "loop_next", `{}`
-		if readHistory && turn == 1 {
+		if turn == 1 {
 			name, args = "read_session", `{"action":"list"}`
 		}
 		fmt.Fprintf(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"control-%d\",\"name\":%q,\"input\":%s}}\n\n", turn, name, args)
@@ -231,7 +222,7 @@ func testActualAppListLoop(t *testing.T, command string, tasks []string, readHis
 				t.Fatalf("request %d exposed the future task %q", index+1, futureTask)
 			}
 		}
-		if readHistory && index == 1 {
+		if index == 1 {
 			last := request["messages"].([]any)
 			encoded, _ := json.Marshal(last[len(last)-1])
 			if !strings.Contains(string(encoded), "tool_result") || strings.Contains(string(encoded), "is_error\":true") {

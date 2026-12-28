@@ -3222,10 +3222,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if err != nil {
 					return true, fmt.Errorf("list loop settlement: %w", err)
 				}
-				if paused {
-					listNotice = listPauseNotice(pauseReason)
-				}
-				listYield = true
+				listYield = paused
 				return true, nil
 			}
 			stop, text, err := r.loops.AdvanceList(ctx, listTurn)
@@ -4140,8 +4137,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.reloadInputBytes = 0
 			reloadRequested := reloadLaunch != nil
 			listRun := finished != nil && finished.listID != ""
-			stopListDispatch := listYield || r.listPaused() ||
-				(listRun && (err != nil || r.loops.Snapshot().ListTurn().ID != finished.listID))
+			listState := r.loops.Snapshot()
+			_, pauseReason := listState.ListPause()
+			stopListDispatch := listYield || pauseReason != "" ||
+				(listRun && (err != nil || listState.ListTurn().ID != finished.listID))
 			answerSaved, yieldNotice := listAnswerSaved, listYield
 			listAnswerSaved, listYield = false, false
 			// A bump that never reached RunStart failed admission asynchronously.
@@ -4221,6 +4220,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 				toolSpacing.pending = true
 			}
 			finishTools()
+			// /loop-stop can clear a saved pause before the worker returns.
+			if yieldNotice && pauseReason != "" {
+				listNotice = listPauseNotice(pauseReason)
+			}
 			if listNotice != "" && err == nil && r.store.WriteError() == nil {
 				kind := terminal.NoticeSuccess
 				if yieldNotice {
