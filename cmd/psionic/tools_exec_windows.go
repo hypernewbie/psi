@@ -95,7 +95,7 @@ func execChildEnv(environ []string, limits execLimits) []string {
 		if !ok {
 			continue
 		}
-		if name == "PATH" || limits.passEnv[name] {
+		if strings.EqualFold(name, "PATH") || limits.passEnv[name] {
 			out = append(out, item)
 		}
 	}
