@@ -36,14 +36,17 @@ reset time, and is not retried.
 ## Provider usage
 
 `/usage [provider]` and `psi usage --provider <id> [--json]`
-use the same two providers. Each manual lookup sends at most one GET:
+use the same three providers. Each manual lookup sends at most one GET:
 
 | ID | Usage endpoint | Local credential |
 |---|---|---|
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | API key from the normal stored/configured/environment precedence |
 | `deepseek` | `https://api.deepseek.com/user/balance` | API key from the normal stored/configured/environment precedence |
+| `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | API key from the normal stored/configured/environment precedence |
 
 An authentication header override or an incompatible API blocks the lookup.
+OpenCode Go accepts a recognized official base without a provider-level API.
+This rule does not select an inference API.
 
 See [Usage](usage.md#query-provider-usage-from-the-cli)
 for text, JSON, exit-status, and failure-code details.

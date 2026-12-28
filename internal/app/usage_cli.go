@@ -205,12 +205,13 @@ type usageCLIJSONEnvelope struct {
 }
 
 type usageCLIJSONResult struct {
-	Name      string                `json:"name"`
-	Status    string                `json:"status"`
-	Code      string                `json:"code,omitempty"`
-	Windows   []usageCLIJSONWindow  `json:"windows,omitempty"`
-	Available *bool                 `json:"available,omitempty"`
-	Balances  []usageCLIJSONBalance `json:"balances,omitempty"`
+	Name         string                `json:"name"`
+	Status       string                `json:"status"`
+	Code         string                `json:"code,omitempty"`
+	LimitReached bool                  `json:"limitReached,omitempty"`
+	Windows      []usageCLIJSONWindow  `json:"windows,omitempty"`
+	Available    *bool                 `json:"available,omitempty"`
+	Balances     []usageCLIJSONBalance `json:"balances,omitempty"`
 }
 
 type usageCLIJSONWindow struct {
@@ -241,6 +242,29 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 			}
 			if report.plan.Weekly != nil {
 				providerResult.Windows = append(providerResult.Windows, usageCLIJSONWindow{Name: "weekly", RemainingPercent: usageRemainingPercent(*report.plan.Weekly)})
+			}
+		case "opencode-go":
+			providerResult.LimitReached = report.detail.LimitReached
+			for _, window := range report.detail.Windows {
+				if window.Used == nil {
+					continue
+				}
+				var name string
+				switch window.Kind {
+				case provider.UsageWindowFiveHour:
+					name = "five_hour"
+				case provider.UsageWindowRolling:
+					name = "rolling"
+				case provider.UsageWindowWeekly:
+					name = "weekly"
+				case provider.UsageWindowMonthly:
+					name = "monthly"
+				}
+				w := usageCLIJSONWindow{Name: name}
+				if window.Used != nil {
+					w.RemainingPercent = usageRemainingPercent(*window.Used)
+				}
+				providerResult.Windows = append(providerResult.Windows, w)
 			}
 		case "deepseek":
 			providerResult.Available = report.balance.Available

@@ -61,7 +61,7 @@ func TestUsageDetailTransport(t *testing.T) {
 			body = resp.Body.(*detailUsageBody)
 			return resp, nil
 		})
-		got := fetchFixtureUsage(context.Background(), "synthetic-key", time.Time{}, transport)
+		got := FetchOpenCodeGoUsage(context.Background(), "synthetic-key", time.Time{}, transport)
 		if calls != 1 || got.Outcome != QuotaUsageSupported || got.Detail == nil || !got.Detail.Usable() {
 			t.Fatalf("calls=%d result=%+v", calls, got)
 		}
@@ -102,7 +102,7 @@ func TestUsageDetailTransport(t *testing.T) {
 				body = resp.Body.(*detailUsageBody)
 				return resp, nil
 			})
-			got := fetchFixtureUsage(context.Background(), "synthetic-key", time.Time{}, transport)
+			got := FetchOpenCodeGoUsage(context.Background(), "synthetic-key", time.Time{}, transport)
 			if calls != 1 || got.Outcome != tc.want || got.Detail != nil || got.Sample || got.Plan != nil || got.Balance != nil {
 				t.Fatalf("calls=%d result=%+v", calls, got)
 			}
@@ -135,7 +135,7 @@ func TestUsageDetailTransport(t *testing.T) {
 					responseBody = resp.Body.(*detailUsageBody)
 					return resp, nil
 				})
-				got := fetchFixtureUsage(context.Background(), "synthetic-key", time.Time{}, transport)
+				got := FetchOpenCodeGoUsage(context.Background(), "synthetic-key", time.Time{}, transport)
 				if got.Outcome != tc.want || (tc.want == QuotaUsageSupported) != (got.Detail != nil) {
 					t.Fatalf("size %d result=%+v", tc.size, got)
 				}
@@ -152,7 +152,7 @@ func TestUsageDetailTransport(t *testing.T) {
 			calls++
 			return nil, errors.New("synthetic transport failure")
 		})
-		got := fetchFixtureUsage(context.Background(), "synthetic-key", time.Time{}, transport)
+		got := FetchOpenCodeGoUsage(context.Background(), "synthetic-key", time.Time{}, transport)
 		if calls != 1 || got.Outcome != QuotaUsageTemporarilyUnavailable || got.Detail != nil {
 			t.Fatalf("calls=%d result=%+v", calls, got)
 		}
@@ -166,7 +166,7 @@ func TestUsageDetailTransport(t *testing.T) {
 			body = resp.Body.(*detailUsageBody)
 			return resp, nil
 		})
-		got := fetchFixtureUsage(context.Background(), "synthetic-key", time.Time{}, transport)
+		got := FetchOpenCodeGoUsage(context.Background(), "synthetic-key", time.Time{}, transport)
 		if got.Outcome != QuotaUsageTemporarilyUnavailable || got.Detail != nil || !body.closed {
 			t.Fatalf("result=%+v closed=%t", got, body.closed)
 		}
@@ -180,7 +180,7 @@ func TestUsageDetailTransport(t *testing.T) {
 			calls++
 			return nil, errors.New("must not be called")
 		})
-		got := fetchFixtureUsage(ctx, "synthetic-key", time.Time{}, transport)
+		got := FetchOpenCodeGoUsage(ctx, "synthetic-key", time.Time{}, transport)
 		if calls != 0 || got.Outcome != QuotaUsageTemporarilyUnavailable || got.Detail != nil {
 			t.Fatalf("calls=%d result=%+v", calls, got)
 		}
@@ -194,7 +194,7 @@ func TestUsageDetailTransport(t *testing.T) {
 			cancel()
 			return resp, nil
 		})
-		got := fetchFixtureUsage(ctx, "synthetic-key", time.Time{}, transport)
+		got := FetchOpenCodeGoUsage(ctx, "synthetic-key", time.Time{}, transport)
 		if got.Outcome != QuotaUsageTemporarilyUnavailable || got.Detail != nil || !resp.Body.(*detailUsageBody).closed {
 			t.Fatalf("canceled response was not discarded and closed: %+v", got)
 		}
@@ -207,7 +207,7 @@ func TestUsageDetailTransport(t *testing.T) {
 			return detailUsageResponse(t, http.StatusOK, []string{"application/json"},
 				&cancelingDetailReader{cancel: cancel, data: []byte(goUsageFixture)}), nil
 		})
-		got := fetchFixtureUsage(ctx, "synthetic-key", time.Time{}, transport)
+		got := FetchOpenCodeGoUsage(ctx, "synthetic-key", time.Time{}, transport)
 		if got.Outcome != QuotaUsageTemporarilyUnavailable || got.Detail != nil {
 			t.Fatalf("result=%+v", got)
 		}
@@ -219,7 +219,7 @@ func TestUsageDetailTransport(t *testing.T) {
 			calls++
 			return nil, errors.New("must not be called")
 		})
-		got := fetchFixtureUsage(context.Background(), "synthetic-key", time.Now().Add(time.Hour), transport)
+		got := FetchOpenCodeGoUsage(context.Background(), "synthetic-key", time.Now().Add(time.Hour), transport)
 		if calls != 0 || got.Outcome != QuotaUsageTemporarilyUnavailable || got.Detail != nil {
 			t.Fatalf("calls=%d result=%+v", calls, got)
 		}
@@ -248,7 +248,7 @@ func TestUsageDetailTransportBlockedRead(t *testing.T) {
 		body = resp.Body.(*detailUsageBody)
 		return resp, nil
 	})
-	go func() { result <- fetchFixtureUsage(ctx, "synthetic-key", time.Time{}, transport) }()
+	go func() { result <- FetchOpenCodeGoUsage(ctx, "synthetic-key", time.Time{}, transport) }()
 	select {
 	case <-started:
 		cancel()
@@ -276,9 +276,110 @@ func (reader *cancelingDetailReader) Read(p []byte) (int, error) {
 	return copy(p, reader.data), nil
 }
 
-func fetchFixtureUsage(ctx context.Context, key string, notBefore time.Time, transport http.RoundTripper) QuotaUsageResult {
-	return fetchKeyUsageDetail(ctx, openCodeGoUsageEndpoint, openCodeGoUsageAgent, key, notBefore, transport, func([]byte) *UsageDetail {
-		used := 12.5
-		return &UsageDetail{Windows: []UsageWindow{{Kind: UsageWindowRolling, Used: &used}}}
-	})
+func TestOpenCodeGoUsageDetail(t *testing.T) {
+	percent := func(value float64) *float64 { return &value }
+	for _, tc := range []struct {
+		name  string
+		body  []byte
+		want  []*float64
+		limit bool
+		nil   bool
+	}{
+		{
+			name:  "all windows as numbers and strings",
+			body:  []byte(`{"usage":{"rolling":{"percent":12.5,"status":"ok"},"weekly":{"percent":"40","status":"ok"},"monthly":{"percent":99.5,"status":"rate-limited"}}}`),
+			want:  []*float64{percent(12.5), percent(40), percent(99.5)},
+			limit: true,
+		},
+		{
+			name: "valid sibling beside missing and malformed windows",
+			body: []byte(`{"usage":{"rolling":{"percent":27.5},"weekly":{"percent":"bad"},"monthly":null}}`),
+			want: []*float64{percent(27.5), nil, nil},
+		},
+		{
+			name:  "unknown status does not hide a percentage",
+			body:  []byte(`{"usage":{"rolling":{"percent":10,"status":"unknown"},"weekly":{"percent":20,"status":"rate-limited"},"monthly":{"percent":30}}}`),
+			want:  []*float64{percent(10), percent(20), percent(30)},
+			limit: true,
+		},
+		{
+			name: "rate limited with an invalid percentage does not set the note",
+			body: []byte(`{"usage":{"rolling":{"percent":"-1","status":"rate-limited"},"weekly":{"percent":20}}}`),
+			want: []*float64{nil, percent(20), nil},
+		},
+		{
+			name: "preserves unrounded percentages",
+			body: []byte(`{"usage":{"rolling":{"percent":33.333},"weekly":{"percent":"100"},"monthly":{"percent":99.999}}}`),
+			want: []*float64{percent(33.333), percent(100), percent(99.999)},
+		},
+		{
+			name: "invalid spellings leave only the valid sibling",
+			body: []byte(`{"usage":{"rolling":{"percent":12.5},"weekly":{"percent":"1e2"},"monthly":{"percent":-1}}}`),
+			want: []*float64{percent(12.5), nil, nil},
+		},
+		{
+			name: "whitespace in a string is rejected",
+			body: []byte(`{"usage":{"rolling":{"percent":" 5"},"weekly":{"percent":"5 "},"monthly":{"percent":null}}}`),
+			nil:  true,
+		},
+		{
+			name: "no usable percentage rejects the document",
+			body: []byte(`{"usage":{"rolling":{"percent":101},"weekly":{"percent":"x"},"monthly":{"percent":null}}}`),
+			nil:  true,
+		},
+		{
+			name: "null usage",
+			body: []byte(`{"usage":null}`),
+			nil:  true,
+		},
+		{
+			name: "usage is not an object",
+			body: []byte(`{"usage":[]}`),
+			nil:  true,
+		},
+		{
+			name: "wrong case keys",
+			body: []byte(`{"usage":{"Rolling":{"percent":12.5},"weekly":{"Percent":40}}}`),
+			nil:  true,
+		},
+		{
+			name: "invalid utf8",
+			body: []byte("{\"usage\":{\"rolling\":{\"percent\":\"\xff\"}}}"),
+			nil:  true,
+		},
+		{
+			name: "nested duplicate keys",
+			body: []byte(`{"usage":{"rolling":{"percent":12.5,"percent":13}}}`),
+			nil:  true,
+		},
+		{
+			name: "trailing JSON",
+			body: []byte(goUsageFixture + ` {}`),
+			nil:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := parseOpenCodeGoUsageDetail(tc.body)
+			if tc.nil {
+				if detail != nil {
+					t.Fatalf("detail = %+v, want nil", detail)
+				}
+				return
+			}
+			if detail == nil {
+				t.Fatal("no detail")
+			}
+			if detail.LimitReached != tc.limit {
+				t.Fatalf("LimitReached=%t, want %t", detail.LimitReached, tc.limit)
+			}
+			if len(detail.Windows) != 3 {
+				t.Fatalf("windows = %d, want 3", len(detail.Windows))
+			}
+			for i, window := range detail.Windows {
+				if window.Kind != UsageWindowKind(i) || !samePercent(window.Used, tc.want[i]) {
+					t.Fatalf("window %d = %+v, want %v", i, window, tc.want[i])
+				}
+			}
+		})
+	}
 }

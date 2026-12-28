@@ -180,3 +180,28 @@ func TestPlanUsageFailsClosed(t *testing.T) {
 		t.Fatalf("rate limit = %+v", got)
 	}
 }
+
+type trackingRejectedBody struct{ reads int }
+
+func (body *trackingRejectedBody) Read([]byte) (int, error) {
+	body.reads++
+	return 0, io.EOF
+}
+
+func (*trackingRejectedBody) Close() error { return nil }
+
+func TestOpenCodeGoUsageManualTransport(t *testing.T) {
+	const partial = `{"usage":{"rolling":{"percent":12.5},"weekly":{"percent":"bad"}}}`
+	if _, ok := parsePlanUsage("opencode-go", []byte(partial)); ok {
+		t.Fatal("partial sample reached the footer")
+	}
+	calls := 0
+	transport := codexUsageTransportFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return detailUsageResponse(t, http.StatusOK, []string{"application/json"}, strings.NewReader(partial)), nil
+	})
+	got := FetchOpenCodeGoUsage(context.Background(), "synthetic-key", time.Time{}, transport)
+	if calls != 1 || got.Sample || got.Outcome != QuotaUsageSupported || !got.Detail.Usable() {
+		t.Fatalf("manual lookup failed: calls=%d outcome=%s", calls, got.Outcome)
+	}
+}

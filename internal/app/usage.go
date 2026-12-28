@@ -21,7 +21,7 @@ import (
 const usageLookupTimeout = 10 * time.Second
 
 // usageProviders lists the supported lookups in Accounts order.
-var usageProviders = []string{"zai", "deepseek"}
+var usageProviders = []string{"zai", "deepseek", "opencode-go"}
 
 func usageSupported(providerID string) bool {
 	for _, id := range usageProviders {
@@ -90,13 +90,14 @@ type usageRow struct {
 type usageReport struct {
 	providerID string
 	plan       *provider.PlanWindows
+	detail     *provider.UsageDetail
 	balance    *provider.DeepSeekBalance
 	reason     usageReason
 }
 
 // usable reports whether the provider returned any validated account data.
 func (report usageReport) usable() bool {
-	return report.balance != nil || report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
+	return report.balance != nil || report.detail.Usable() || report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
 }
 
 func (report usageReport) title() string {
@@ -119,10 +120,38 @@ func (report usageReport) readingRows() []usageRow {
 	switch report.providerID {
 	case "zai":
 		rows = append(rows, usageWindowRow("5 hour", report.plan.FiveHour), usageWindowRow("Weekly", report.plan.Weekly))
+	case "opencode-go":
+		rows = append(rows, usageDetailRows(report.detail)...)
 	case "deepseek":
 		rows = append(rows, deepSeekBalanceRows(report.balance)...)
 	default:
 		rows = append(rows, usageRow{text: string(usageReasonUnsupported) + ".", token: terminal.TokenError})
+	}
+	return rows
+}
+
+func usageWindowLabel(kind provider.UsageWindowKind) string {
+	switch kind {
+	case provider.UsageWindowFiveHour:
+		return "5 hour"
+	case provider.UsageWindowRolling:
+		return "Rolling"
+	case provider.UsageWindowWeekly:
+		return "Weekly"
+	case provider.UsageWindowMonthly:
+		return "Monthly"
+	}
+	return "Window"
+}
+
+func usageDetailRows(detail *provider.UsageDetail) []usageRow {
+	rows := make([]usageRow, 0, len(detail.Windows)+1)
+	for _, window := range detail.Windows {
+		label := usageWindowLabel(window.Kind)
+		rows = append(rows, usageWindowRow(label, window.Used))
+	}
+	if detail.LimitReached {
+		rows = append(rows, usageRow{text: "Limit reached", token: terminal.TokenError})
 	}
 	return rows
 }
@@ -446,6 +475,16 @@ func usageDirectRoute(providerID, api, base string) bool {
 	if base == "" || strings.ContainsAny(base, "?#") {
 		return false
 	}
+	// Go has no default API. Match its explicit provider base without selecting a protocol.
+	if providerID == "opencode-go" && api == "" {
+		spec, _ := providerregistry.Lookup(providerID)
+		for candidate := range spec.Endpoints {
+			if usageDirectRoute(providerID, candidate, base) {
+				return true
+			}
+		}
+		return false
+	}
 	base = strings.TrimSuffix(base, "/")
 	endpoint := providerregistry.DefaultEndpoint(providerID, api)
 	return endpoint != "" && (base == endpoint || providerregistry.TrustedCachedEndpoint(providerID, api, base))
@@ -481,6 +520,12 @@ func usageReportFromResult(providerID string, result provider.QuotaUsageResult, 
 	if providerID == "deepseek" {
 		return usageReport{providerID: providerID, balance: result.Balance}
 	}
+	if providerID != "zai" {
+		if result.Detail.Usable() {
+			return usageReport{providerID: providerID, detail: result.Detail}
+		}
+		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
+	}
 	sample := result.Plan
 	if sample == nil && result.Sample {
 		// A legacy injection only carries the footer percentage; the panel
@@ -506,6 +551,8 @@ func lookupUsage(ctx context.Context, capture usageCapture, notBefore time.Time)
 			check = provider.FetchDeepSeekBalance
 		}
 		result = check(ctx, key, notBefore)
+	case "opencode-go":
+		result = provider.FetchOpenCodeGoUsage(ctx, key, notBefore, capture.detailTransport)
 	case "zai":
 		if capture.checkPlan != nil {
 			result = capture.checkPlan(ctx, capture.providerID, key, notBefore)
