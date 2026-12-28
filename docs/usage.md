@@ -205,11 +205,12 @@ OpenCode Go with all three windows and Codex with a primary window.
 Use `psi usage --provider <id> [--json]` for one account.
 The CLI does not discover other accounts or start a session. The CLI never prompts.
 
-The CLI uses this fixed endpoint:
+Both interfaces use these fixed endpoints:
 
 | Provider | Endpoint | Report |
 |---|---|---|
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. Missing windows are unavailable in text and omitted from JSON. |
+| `deepseek` | `https://api.deepseek.com/user/balance` | Account availability and validated currency balances. `available: false` is a valid result. Amounts remain decimal strings. |
 
 Quota windows show the remaining percentage. Text shows a positive
 remainder below 1% as `<1%`. JSON preserves fractional values. Missing
