@@ -4,7 +4,6 @@ package argv
 
 import (
 	"flag"
-	"fmt"
 	"strings"
 )
 
@@ -52,23 +51,23 @@ func Parse(fs *flag.FlagSet, args []string, rules Rules) (Remainder, error) {
 			continue
 		}
 		if arg == "-" {
-			return Remainder{}, fmt.Errorf(`lone "-" is not a valid option`)
+			return Remainder{}, &SyntaxError{kind: loneDash}
 		}
 
 		hyphens := leadingHyphens(arg)
 		if hyphens > 2 {
-			return Remainder{}, fmt.Errorf("malformed option")
+			return Remainder{}, &SyntaxError{kind: malformedOption}
 		}
 		if rules.LongOnly && hyphens != 2 {
-			return Remainder{}, fmt.Errorf("single-dash options are not accepted")
+			return Remainder{}, &SyntaxError{kind: singleDashOption}
 		}
 		name, _, hasInline := strings.Cut(arg[hyphens:], "=")
 		if name == "" {
-			return Remainder{}, fmt.Errorf("malformed option")
+			return Remainder{}, &SyntaxError{kind: malformedOption}
 		}
 		definition := fs.Lookup(name)
 		if definition == nil {
-			return Remainder{}, fmt.Errorf("unknown option %s", optionSpelling(hyphens, name))
+			return Remainder{}, &SyntaxError{kind: unknownOption, option: optionSpelling(hyphens, name)}
 		}
 
 		// Boolean flags take no separate operand, but keep inline values.
@@ -83,7 +82,7 @@ func Parse(fs *flag.FlagSet, args []string, rules Rules) (Remainder, error) {
 
 		if acceptsNext, optional := rules.Optional[name]; optional {
 			if hyphens != 2 {
-				return Remainder{}, fmt.Errorf("flag %s needs an explicit =value or --%s", optionSpelling(hyphens, name), name)
+				return Remainder{}, &SyntaxError{kind: optionalNeedsInline, option: optionSpelling(hyphens, name)}
 			}
 			options = append(options, arg)
 			if i+1 < len(args) && args[i+1] != "--" && acceptsNext(args[i+1]) {
@@ -98,7 +97,7 @@ func Parse(fs *flag.FlagSet, args []string, rules Rules) (Remainder, error) {
 		}
 
 		if i+1 >= len(args) || valueBoundary(fs, rules, args[i+1]) {
-			return Remainder{}, fmt.Errorf("flag %s needs a value", optionSpelling(hyphens, name))
+			return Remainder{}, &SyntaxError{kind: missingValue, option: optionSpelling(hyphens, name)}
 		}
 		options = append(options, arg, args[i+1])
 		i++
@@ -108,7 +107,7 @@ func Parse(fs *flag.FlagSet, args []string, rules Rules) (Remainder, error) {
 		return Remainder{}, err
 	}
 	if fs.NArg() != 0 {
-		return Remainder{}, fmt.Errorf("flag parsing left %d unexpected arguments", fs.NArg())
+		return Remainder{}, &SyntaxError{kind: unexpectedArguments, count: fs.NArg()}
 	}
 	return remainder, nil
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/hypernewbie/psi/internal/buildinfo"
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/event"
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/loop"
 	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/pibridge"
@@ -51,7 +52,7 @@ import (
 type Options struct {
 	Help, Version, Continue, Resume                                      bool
 	SessionPath, SessionID, Provider, Model, Thinking, SessionDir, Tools string
-	Name, ExcludeTools, Mode, TUIMode, SystemPrompt                      string
+	Name, ExcludeTools, Mode, TUIMode, SystemPrompt, Language            string
 	AppendSystemPrompts                                                  []string
 	ListModels                                                           bool
 	ListModelsFilter                                                     string
@@ -93,7 +94,7 @@ func normalizeModelOption(o *Options) error {
 		for _, providerID := range providerregistry.IDs() {
 			if strings.EqualFold(prefix, providerID) {
 				if o.Provider != "" && !strings.EqualFold(o.Provider, providerID) {
-					return fmt.Errorf("--model provider %q conflicts with --provider %q", providerID, o.Provider)
+					return badOption("model-conflict", providerID, o.Provider)
 				}
 				o.Provider, o.Model = providerID, o.Model[i+1:]
 				break
@@ -101,7 +102,7 @@ func normalizeModelOption(o *Options) error {
 		}
 	}
 	if strings.TrimSpace(o.Model) == "" {
-		return fmt.Errorf("--model requires a model ID")
+		return badOption("no-model")
 	}
 	if o.Provider != "" {
 		for _, providerID := range providerregistry.IDs() {
@@ -170,6 +171,18 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 		o.AppendSystemPrompts = append(o.AppendSystemPrompts, value)
 		return nil
 	})
+	var callbackError *cliOptionError
+	rejectOption := func(key i18n.Key) error {
+		callbackError = badOption(key)
+		return callbackError
+	}
+	fs.Func("language", "language for built-in prompts and supported interface text: en or zh (Psi-only, this run only)", func(value string) error {
+		if !config.ValidLanguage(value) {
+			return rejectOption("language")
+		}
+		o.Language = value
+		return nil
+	})
 	registerOptional("list-models", "list models from the local Pi catalog (optional search text)", func(value string) error {
 		o.ListModels, o.ListModelsFilter = true, value
 		return nil
@@ -181,34 +194,35 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 	fs.StringVar(&o.UseTheme, "use-theme", "", "select a Pi theme for this invocation")
 	fs.Func("theme", "load an additional local theme file or directory (repeatable)", func(value string) error {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("--theme path must not be empty")
+			return rejectOption("theme-path")
 		}
 		o.ThemePaths = append(o.ThemePaths, value)
 		return nil
 	})
-	printUnsupportedErr := errors.New("Pi print mode is not supported; psi requires an interactive terminal")
-	printRequested := false
-	unsupportedPrint := func(string) error {
-		printRequested = true
-		return printUnsupportedErr
-	}
+	unsupportedPrint := func(string) error { return rejectOption("print") }
 	fs.BoolFunc("print", "unsupported Pi print mode", unsupportedPrint)
 	fs.BoolFunc("p", "unsupported Pi print mode (Pi alias)", unsupportedPrint)
 	remainder, err := argv.Parse(fs, args, rules)
 	if err != nil {
-		if printRequested {
-			return o, fs, printUnsupportedErr
+		if callbackError != nil {
+			// Keep the historical standalone print-mode error. For the
+			// other callbacks preserve flag.FlagSet's English diagnostic.
+			option := *callbackError
+			if option.key != "print" {
+				option.cause = err
+			}
+			return o, fs, &option
 		}
 		return o, fs, err
 	}
 	o.Messages = append(remainder.Positionals, remainder.Tail...)
 	for _, message := range o.Messages {
 		if strings.HasPrefix(message, "@") {
-			return o, fs, fmt.Errorf("Pi @file arguments are not supported; pass file content in a message or use the read tool")
+			return o, fs, badOption("at-file")
 		}
 	}
 	if o.AllowProj && o.DenyProj {
-		return o, fs, fmt.Errorf("--approve/--allow-project and --no-approve/--deny-project conflict")
+		return o, fs, badOption("trust-conflict")
 	}
 	count := 0
 	for _, selected := range []bool{o.Continue, o.Resume, o.SessionPath != "", o.SessionID != ""} {
@@ -217,24 +231,24 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 		}
 	}
 	if count > 1 {
-		return o, fs, fmt.Errorf("choose only one of --continue, --resume, --session, and --session-id")
+		return o, fs, badOption("session-choice")
 	}
 	if o.SessionID != "" {
 		if err := session.AssertValidSessionID(o.SessionID); err != nil {
-			return o, fs, fmt.Errorf("--session-id: %v", err)
+			return o, fs, badOption("session-id", err)
 		}
 	}
 	if o.Name != "" {
 		o.Name = strings.TrimSpace(o.Name)
 		if o.Name == "" {
-			return o, fs, fmt.Errorf("--name requires a non-empty value")
+			return o, fs, badOption("no-name")
 		}
 	}
 	if o.Mode != "text" && o.Mode != "rpc" {
-		return o, fs, fmt.Errorf("psi supports only --mode text and --mode rpc; print and JSON modes are not supported")
+		return o, fs, badOption("mode")
 	}
 	if o.TUIMode != "regular" {
-		return o, fs, fmt.Errorf("psi uses the regular inline terminal; --tui-mode fullscreen is not supported")
+		return o, fs, badOption("tui-mode")
 	}
 	if err := normalizeModelOption(&o); err != nil {
 		return o, fs, err
@@ -279,66 +293,75 @@ func formatModelTokenCount(count int) string {
 
 // printDocs writes one docs topic, or the topic list when topic is empty or
 // "list". It reads embedded bytes only: no terminal, settings, or network.
-func printDocs(w io.Writer, topic string) error {
+func printDocs(w io.Writer, topic, language string) error {
 	if topic == "" || topic == "list" {
-		_, err := io.WriteString(w, docs.List())
+		_, err := io.WriteString(w, docs.ListForLanguage(language))
 		return err
 	}
-	body, ok := docs.Get(topic)
+	body, ok := docs.GetForLanguage(topic, language)
 	if !ok {
-		return fmt.Errorf("unknown docs topic %q\n%s", topic, docs.List())
+		if language == config.LanguageChinese {
+			return fmt.Errorf("未知文档主题 %q\n%s", topic, docs.ListForLanguage(language))
+		}
+		return fmt.Errorf("unknown docs topic %q\n%s", topic, docs.ListForLanguage(language))
 	}
 	_, err := io.WriteString(w, body)
 	return err
 }
 
-func listAvailableModels(output io.Writer, agentDir, filter string) error {
+func listAvailableModels(output io.Writer, agentDir, filter, language string) error {
 	models, err := config.LoadModels(filepath.Join(agentDir, "models.json"))
 	if err != nil {
 		return err
 	}
-	type row struct {
-		provider, model, context, maxOutput, thinking, images string
+	chinese := language == config.LanguageChinese
+	yes, no := noticeText(chinese, "models.yes"), noticeText(chinese, "models.no")
+	header := [6]string{
+		noticeText(chinese, "models.provider"), noticeText(chinese, "models.model"),
+		noticeText(chinese, "models.context"), noticeText(chinese, "models.max-output"),
+		noticeText(chinese, "models.thinking"), noticeText(chinese, "models.images"),
 	}
-	var rows []row
+	var rows [][6]string
 	for _, providerID := range models.ProviderIDs() {
 		for _, option := range models.ModelOptions(providerID) {
 			if !option.Available || !fuzzyMatch(providerID+" "+option.Model.ID, filter) {
 				continue
 			}
-			thinking, images := "no", "no"
+			thinking, images := no, no
 			if option.Model.Reasoning {
-				thinking = "yes"
+				thinking = yes
 			}
 			if option.Model.InputImage {
-				images = "yes"
+				images = yes
 			}
-			rows = append(rows, row{providerID, option.Model.ID, formatModelTokenCount(option.Model.ContextWindow), formatModelTokenCount(option.Model.MaxTokens), thinking, images})
+			rows = append(rows, [6]string{providerID, option.Model.ID, formatModelTokenCount(option.Model.ContextWindow), formatModelTokenCount(option.Model.MaxTokens), thinking, images})
 		}
 	}
 	if len(rows) == 0 {
+		text := noticeText(chinese, "models.empty")
 		if filter != "" {
-			_, err = fmt.Fprintf(output, "No models matching %q\n", filter)
-			return err
+			text = noticeText(chinese, "models.no-match", filter)
 		}
-		_, err = fmt.Fprintln(output, "No models available in the local catalog.")
+		_, err = fmt.Fprintln(output, text)
 		return err
 	}
-	widths := []int{len("provider"), len("model"), len("context"), len("max-out"), len("thinking"), len("images")}
-	for _, item := range rows {
-		values := []string{item.provider, item.model, item.context, item.maxOutput, item.thinking, item.images}
-		for i, value := range values {
-			if len(value) > widths[i] {
-				widths[i] = len(value)
+	rows = append([][6]string{header}, rows...)
+	var widths [6]int
+	for _, row := range rows {
+		for i, value := range row {
+			widths[i] = max(widths[i], terminal.CellWidth(value))
+		}
+	}
+	for _, row := range rows {
+		var line strings.Builder
+		for i, value := range row {
+			if i > 0 {
+				line.WriteString("  ")
 			}
+			line.WriteString(value)
+			line.WriteString(strings.Repeat(" ", widths[i]-terminal.CellWidth(value)))
 		}
-	}
-	format := fmt.Sprintf("%%-%ds  %%-%ds  %%-%ds  %%-%ds  %%-%ds  %%-%ds\n", widths[0], widths[1], widths[2], widths[3], widths[4], widths[5])
-	if _, err := fmt.Fprintf(output, format, "provider", "model", "context", "max-out", "thinking", "images"); err != nil {
-		return err
-	}
-	for _, item := range rows {
-		if _, err := fmt.Fprintf(output, format, item.provider, item.model, item.context, item.maxOutput, item.thinking, item.images); err != nil {
+		if _, err := fmt.Fprintln(output, line.String()); err != nil {
 			return err
 		}
 	}
@@ -396,6 +419,10 @@ Pi-compatible options:
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
 
+Psi-only options:
+  --language <en|zh>         Language for built-in prompts, tool descriptions, and supported interface text
+  Option errors use the saved user language or English if parsing fails before a valid --language takes effect.
+
 Positional messages are sent in order after the terminal starts. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
@@ -442,13 +469,121 @@ Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --mode
 `, version, config.DefaultToolsCSV())
 }
 
+// offlineOutputLanguage does not load project settings or initialize the app.
+func offlineOutputLanguage(override string) string {
+	if override != "" {
+		return override
+	}
+	path := filepath.Join(session.AgentDir(), "settings.json")
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return config.LanguageEnglish
+	}
+	loaded, err := config.LoadSettings(path, "", false)
+	if err != nil {
+		return config.LanguageEnglish
+	}
+	return loaded.Settings.Language
+}
+
+func localizedHelpText(version, language string) string {
+	if language != config.LanguageChinese {
+		return helpText(version)
+	}
+	return fmt.Sprintf(`psi %s — 极简 Go 编程智能体
+
+用法：psi [options] [messages...]
+
+Pi 兼容选项：
+  --continue, -c             继续最近的会话
+  --resume, -r               选择要继续的会话
+  --session <path|id>        打开指定会话文件，或按 ID 前缀从会话目录查找
+  --session-id <id>          使用当前目录中具有该 ID 的会话；如果不存在，则创建它
+  --session-dir <dir>        指定会话目录
+  --provider <name>          选择提供商；省略时使用已配置的模型
+  --model <id|provider/id>   选择模型；支持 :thinking 后缀
+  --thinking <level>         启动时覆盖已保存的默认思考级别
+  --system-prompt <text|file> 设置系统提示词，或从文件加载
+  --append-system-prompt <text|file> 追加系统提示词文本或文件（可重复）
+  --name, -n <name>          设置会话显示名称
+  --no-session               只在内存中保留此会话
+  --tools, -t <list>         选择工具（%s）
+  --exclude-tools, -xt <list> 禁用指定工具
+  --no-tools, -nt            禁用所有可选工具
+  --no-builtin-tools, -nbt   --no-tools 的别名
+  --no-mcp                   禁止 MCP 读取配置、启动进程和发出网络请求
+  --approve, -a              允许使用项目资源
+  --no-approve, -na          拒绝使用项目资源
+  --theme <path>             加载主题（可重复）
+  --use-theme <name>         选择主题
+  --no-themes                禁止加载主题
+  --no-skills, -ns           禁用技能
+  --no-context-files, -nc    禁用 AGENTS.md 和 CLAUDE.md
+  --mode text|rpc            选择交互文本模式或无界面的 JSONL RPC 模式
+  --tui-mode regular         选择内联终端模式
+  --offline                  不改变行为；psi 不刷新 Pi 的模型缓存
+  --list-models [search]     离线列出缓存、内置和 models.json 中的模型（不按凭据筛选）
+  --docs [topic]             输出 psi 文档；省略主题时列出主题
+  --help, -h                 显示此帮助
+  --version, -v              显示版本、提交和构建信息
+
+交互式凭据设置：/login 选择提供商。OpenAI 打开 ChatGPT 登录；OpenAI Codex 在专用面板中提供浏览器登录和设备代码登录；其他受支持的提供商使用掩码 API 密钥输入框。Codex 浏览器登录接受掩码输入的重定向 URL 或代码；设备代码模式下按 Enter 打开验证页面。Esc 取消 Codex 登录；Ctrl+D 取消并退出。/logout 删除选定的已保存 API 密钥或 OAuth 凭据，并尝试撤销 OAuth 授权。凭据处理说明见 docs/security.md。
+会话存储（Unix）：新建目录和缺失的父目录使用 0700 权限。已有目录权限保持不变。
+
+Psi 专用选项：
+  --language <en|zh>         设置内置提示词、工具描述和受支持界面文本的语言
+  若解析选项时出错且有效的 --language 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。
+
+终端启动后按顺序发送位置参数中的消息。选项可出现在消息之前或之后。需要值的选项不能将 -- 或其他已注册选项作为独立的值；请使用 --name=--version 这样的内联形式。
+交互模式下按 Enter 提交；空闲时直接按 Enter 可重试未完成的轮次。/b 和 /bump 请求根据当前上下文再次回复。运行 shell 命令时，拒绝的请求退回草稿。其他拒绝不显示通知；忙碌时丢弃这类请求；已经启动的运行照常报告失败。
+只提交 quit 或 exit 会要求确认；再次提交其中任一命令即可退出。提交其他内容会取消确认。要立即退出，或终端无法显示确认提示时，请用 /quit。
+运行期间，/session、/hotkeys、/name、/dequeue、/usage 和 /context 不会取消运行。/dequeue 将排队消息退回编辑器。未知的斜杠命令会作为普通输入排队。命令和队列行为见 --docs keyboard。
+交互式 /usage [provider] 检查当前或指定的 Z.AI 或 DeepSeek 直连账户。Accounts 位于详情下方：上键和下键高亮账户，Enter 加载详情，Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型不变。
+交互式 /context 打开本地只读上下文快照。它显示概要和估算依据、各类开销（包括有用的零开销记录和窄终端的纵向布局）、提示词组成、工具定义（各 MCP 服务器和工具的开销）、消息类别和图像、原生自动压缩的预留量、阈值与余量、编辑内容以及隐藏或未发送的条数。上键和下键选择；Enter 或右键打开类别、组或条目；左键或 Backspace 返回；Page Up 和 Page Down 滚动；Esc、Ctrl+C 或 Ctrl+D 仅关闭面板。面板不会向提供商或 MCP 发出请求、写入会话条目或打断运行及 shell 命令。关闭后重新打开即可刷新。/context <text> 仍作为普通提示词处理。
+消息以连字符开头时，请在它前面加 --。-- 之后的参数都是提示词，不按选项解析。若单独使用 --docs 或 --list-models，仅当下一个值不以 - 或 @ 开头时，才将其作为参数。单连字符形式不能单独使用，但支持 -docs=cli 等内联形式。
+工具选择选项只影响 --tools 中列出的工具。
+可选的 powershell 工具默认关闭，仅在 Windows 上可用。可使用 --tools 或 defaultTools 启用，例如 ["-bash", "+powershell"]。
+内联搜索内容要求选择并启用 fetch_content。
+可读模式的 fetch_content 在直接抓取失败后可使用配置的 Crawl4AI 作为备用（crawl4aiBaseUrl）；原始模式仅使用直接 HTTP。
+read_session 不受工具选择选项限制。loop_next、loop_done、loop_approve 和 syncboard 分别检查是否可用。
+/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已交付排队输入，则从历史记录继续。桥接重新加载要求窗格空闲。详见 --docs keyboard。
+模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
+如需查看省略的输出，请在有效期内使用提示中的 shell 输出文件路径或网页 responseId。
+
+页脚上下文说明：contextUsageDisplay 可设为 "percent"（默认）或 "tokens"。
+在 /settings 中更改，或者编辑 settings.json 后运行 /reload。这是设置键，不是命令行选项。
+OpenAI 可使用 /login openai（在 psi 中登录 ChatGPT 订阅）、已保存的 API 密钥或 OPENAI_API_KEY。OpenAI Codex 使用 /login openai-codex，不会改用 API 密钥。
+使用 openai-completions、openai-responses 或 anthropic-messages 的自定义提供商可以省略 API 密钥。内置的 openai 和 anthropic 只有在明确指定非默认 baseUrl 时才可省略。省略密钥时不生成身份验证请求头。authHeader: true 仍要求密钥；显式设置的请求头仍然生效。
+符合条件的内置 openai-codex、zai 和 opencode-go 模型在页脚空余处显示剩余配额。Codex 显示 ChatGPT 主配额；Go 显示滚动（R）、每周（W）和每月（M）百分比。读取不保证成功，失败后会延长重试间隔。
+MCP 工具来自 <agentDir>/mcp.json（通常为 ~/.pi/agent/mcp.json）以及受信任的 .pi/mcp.json。MCP 支持 stdio 和可流式传输的 HTTP。--no-mcp 禁用 MCP。
+MCP 列表：psi mcp 或 psi mcp list 启动获准的服务器以检查状态，并显示作用域和传输方式。
+不启动不受信任的项目服务器，但会列出它们。不检查已在本项目中禁用的服务器。
+MCP 管理：psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
+          psi mcp add --scope user|project --transport http <name> <url>
+          psi mcp add --scope user --transport http --oauth <name> <url>
+          psi mcp login <name>
+          psi mcp logout <name>
+          psi mcp remove --scope user|project <name>
+如果名称以连字符开头，请使用 --name=<name> 代替位置参数。
+服务器名称、stdio 命令和 HTTP URL 不能为空。stdio 参数可以为空。
+/mcp 打开服务器列表；/mcp status 输出文本；/mcp add 和 /mcp remove 管理条目。/mcp enable|disable <name> 和 /mcp reconnect <name|all> 无需打开面板。
+项目禁用设置按规范化的工作目录存储在 <agentDir>/mcp-disabled.json 中。配置中的 enabled:false 始终禁用服务器。删除服务器时也会尝试删除其项目设置。配置键、安全显示的详情和信任规则见 --docs mcp。
+/mcp login <name> 和 /mcp logout <name> 管理用户 HTTP 服务器的 OAuth 授权。
+MCP 登录需要终端，并遵守项目禁用设置。项目配置不能启用用户已禁用的 MCP 服务器。Esc 或 Ctrl+C 请求取消，但不会撤销已保存的授权。
+MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭据，再尝试撤销。
+在用户 settings.json 的 timeouts.mcpOAuth 中设置 MCP OAuth 超时。
+交互式编辑器：!command 运行本地 shell 命令，实时显示输出并支持召回命令。!!command 还会将保存的命令和输出排除在模型上下文之外。Ctrl+O 展开保留的输出。shell 命令可与一次普通模型运行重叠；完成的结果在模型运行边界追加。
+RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
+不支持：--print/-p、JSON 模式、全屏模式、@file、--api-key、--models、--fork、--export、扩展和提示词模板。
+`, version, config.DefaultToolsCSV())
+}
+
 func Run(args []string, version string) error {
 	if handled, err := runMCPCLI(args, version, os.Stdout, os.Stderr); handled {
 		return err
 	}
 	o, _, err := Parse(args)
 	if err != nil {
-		return err
+		return displayCLIError(offlineOutputLanguage(o.Language), err)
 	}
 	if o.Version {
 		// The release number alone cannot tell two builds apart, so the report adds
@@ -459,20 +594,20 @@ func Run(args []string, version string) error {
 		return nil
 	}
 	if o.Help {
-		fmt.Print(helpText(version))
+		fmt.Print(localizedHelpText(version, offlineOutputLanguage(o.Language)))
 		return nil
 	}
 	if o.ListModels {
-		return listAvailableModels(os.Stdout, session.AgentDir(), o.ListModelsFilter)
+		return listAvailableModels(os.Stdout, session.AgentDir(), o.ListModelsFilter, offlineOutputLanguage(o.Language))
 	}
 	if o.Docs {
-		return printDocs(os.Stdout, o.DocsTopic)
+		return printDocs(os.Stdout, o.DocsTopic, offlineOutputLanguage(o.Language))
 	}
 	if o.Mode == "rpc" {
 		return runRPC(o, version)
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return fmt.Errorf("noninteractive input: psi needs a terminal (no print/RPC mode)")
+		return errors.New(noticeText(offlineOutputLanguage(o.Language) == config.LanguageChinese, "startup.no-terminal"))
 	}
 	tty, _, err := terminal.Acquire()
 	if err != nil {
@@ -501,6 +636,9 @@ func Run(args []string, version string) error {
 	if err != nil {
 		return err
 	}
+	bootstrap := console.GetPresentation()
+	bootstrap.Language = effectivePromptLanguage(o, userSettings.Settings)
+	console.SetPresentation(bootstrap)
 	var preparedStore *session.Store
 	if o.SessionPath != "" {
 		if info, statErr := os.Stat(o.SessionPath); statErr == nil && info.Mode().IsRegular() {
@@ -533,7 +671,7 @@ func Run(args []string, version string) error {
 	userCatalog := pitheme.LoadCatalog(themeCatalogOptions(userSettings.Settings, o, agentDir, cwd, false, themeMode))
 	userTheme, _, _ := resolveThemeSnapshot(userCatalog, selectedThemeSetting(userSettings.Settings, o), colorAppearance, pitheme.TerminalColors{}, 0, themeMode)
 	_, noColor := os.LookupEnv("NO_COLOR")
-	console.SetPresentation(terminal.PresentationSnapshot{WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: userTheme, NoColor: noColor, Display: presentationDisplay(userSettings.Settings)})
+	console.SetPresentation(terminal.PresentationSnapshot{Language: bootstrap.Language, WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: userTheme, NoColor: noColor, Display: presentationDisplay(userSettings.Settings)})
 	trust, err := resolveProjectTrust(o, cwd, agentDir, userSettings.Settings.DefaultProjectTrust, console, lifecycle)
 	if err != nil {
 		return err
@@ -550,7 +688,7 @@ func Run(args []string, version string) error {
 	themeCatalog := pitheme.LoadCatalog(themeCatalogOptions(st, o, agentDir, cwd, consent, themeMode))
 	themeSetting := selectedThemeSetting(st, o)
 	activeTheme, activeThemeName, themeFallback := resolveThemeSnapshot(themeCatalog, themeSetting, colorAppearance, pitheme.TerminalColors{}, 0, themeMode)
-	console.SetPresentation(terminal.PresentationSnapshot{WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: activeTheme, NoColor: noColor, Display: presentationDisplay(st)})
+	console.SetPresentation(terminal.PresentationSnapshot{Language: effectivePromptLanguage(o, st), WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: activeTheme, NoColor: noColor, Display: presentationDisplay(st)})
 	web, webDiagnostics := loadWebAccess()
 	defer web.CloseIdle()
 	models, sk, diagnostics, prompt, sections, _, store, err := activateSessionWithStore(o, cwd, agentDir, &st, consent, console, lifecycle, preparedStore, web)
@@ -564,7 +702,7 @@ func Run(args []string, version string) error {
 	// model picker use the same provider as the startup selection.
 	o, err = resolveConfiguredModelOption(o, models)
 	if err != nil {
-		return err
+		return displayCLIError(effectivePromptLanguage(o, st), err)
 	}
 	if err := store.TryLock(); err != nil {
 		return err
@@ -592,9 +730,10 @@ func Run(args []string, version string) error {
 	if err := r.loops.Reconstruct(); err != nil {
 		return err
 	}
+	language := effectivePromptLanguage(o, st)
 	if o.Name != "" {
 		if _, err := r.store.AppendSessionInfo(o.Name); err != nil {
-			return fmt.Errorf("set session name: %w", err)
+			return startupError(language, "session.set-name", err)
 		}
 	}
 	r.startMCP()
@@ -603,37 +742,26 @@ func Run(args []string, version string) error {
 	r.queryTerminalColors(console, 100*time.Millisecond)
 	console.SetDeferDraw(true)
 	startupOut := terminal.RawOutput{W: console}
-	writeThemeDiagnostics(startupOut, r.themeDiagnostics, r.themeFallback)
-	for _, line := range webDiagnosticsLines(webDiagnostics) {
+	writeThemeDiagnostics(startupOut, language, r.themeDiagnostics, r.themeFallback)
+	for _, line := range webDiagnosticsLines(language, webDiagnostics) {
 		fmt.Fprintln(startupOut, terminal.Sanitize(line))
 	}
-	grouped := map[string]int{}
-	for _, d := range diagnostics {
-		grouped[d.Message]++
-	}
 	if !st.QuietStartup {
-		for _, line := range terminal.PsiBanner(version, "esc interrupt · ctrl+c/ctrl+d clear/exit · / commands", console.StatusWidth(), r.theme, noColorEnvironment()) {
+		hint := startupText(language, "banner.hint")
+		if language == config.LanguageChinese {
+			hint = terminal.FitHint(console.StatusWidth(), hint, startupText(language, "banner.hint-short"), "/")
+		}
+		for _, line := range terminal.PsiBanner(version, hint, console.StatusWidth(), r.theme, noColorEnvironment()) {
 			fmt.Fprintln(startupOut, line)
 		}
-		for msg, n := range grouped {
-			if n > 1 {
-				fmt.Fprintln(startupOut, terminal.Sanitize(fmt.Sprintf("note: %s (x%d, see /session)", msg, n)))
-			} else {
-				for _, d := range diagnostics {
-					if d.Message == msg {
-						fmt.Fprintln(startupOut, terminal.Sanitize("note: skill "+d.Path+": "+d.Message))
-						break
-					}
-				}
-			}
-		}
+		writeSkillDiagnostics(startupOut, language, diagnostics)
 		if r.authErr != nil {
-			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error()+" (offline commands still work; /login [provider], /logout, /model to select, /session for status)", 80, noColorEnvironment(), r.theme) {
+			for _, line := range r.noticeRows(terminal.NoticeWarning, r.localized("notice.auth-offline-suffix", r.authFailureText()), 80) {
 				fmt.Fprintln(startupOut, line)
 			}
 		}
 	} else if r.authErr != nil {
-		for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error(), 80, noColorEnvironment(), r.theme) {
+		for _, line := range r.noticeRows(terminal.NoticeWarning, r.authFailureText(), 80) {
 			fmt.Fprintln(startupOut, line)
 		}
 	}
@@ -849,7 +977,7 @@ func (r *runtime) liveToolRow(console *terminal.Console) (string, bool) {
 		return "", false
 	}
 	active := r.activeTools[len(r.activeTools)-1]
-	return terminal.FormatToolRowWithDisplay(active.summary, active.name, "running", console.StatusWidth(), noColorEnvironment(), presentationDisplay(r.settings), r.theme), true
+	return terminal.FormatToolRowForPresentation(active.summary, active.name, "running", console.StatusWidth(), console.GetPresentation()), true
 }
 
 // liveToolCard reports the newest active web call's structured card. Web
@@ -926,11 +1054,11 @@ func (r *runtime) applyWebProgress(console *terminal.Console, ev event.Event) {
 
 // webPhaseRank orders the web partial phases so a late worker cannot move the
 // card back to an earlier operation.
-func webPhaseRank(phase string) int {
+func webPhaseRank(phase event.WebProgressPhase) int {
 	switch phase {
-	case "fetching pages":
+	case event.WebProgressFetchPages:
 		return 2
-	case "searching", "fetching page", "fetching URLs":
+	case event.WebProgressSearch, event.WebProgressFetchPage, event.WebProgressFetchURLs:
 		return 1
 	}
 	return 0
@@ -1063,7 +1191,8 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	// model or the level changes, so a model that does not advertise the
 	// current level takes the nearest level it supports.
 	ov.Thinking = provider.ClampThinkingLevel(pm, ov.Thinking)
-	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: append(tools.Definitions(r.settings.DefaultTools), r.webDefinitions()...), System: r.prompt, Sections: r.sections,
+	language := effectivePromptLanguage(r.options, r.settings)
+	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Language: language, Tools: r.selectedToolDefinitions(language), System: r.prompt, Sections: r.sections,
 		AutoCompact: r.settings.Compaction.Enabled, ReserveTokens: r.settings.Compaction.ReserveForModel(ov.Provider, ov.Model), KeepRecentTokens: r.settings.Compaction.KeepRecentTokens,
 		RetryAttempts: r.settings.MaxRetries, RetryBaseDelayMs: r.settings.RetryBaseDelayMs,
 		RetryMaxAgentDelayMs: r.settings.RetryMaxAgentDelayMs, ServiceTier: r.currentServiceTier()}
@@ -1278,12 +1407,14 @@ func envMap() map[string]string {
 }
 
 func confirmMissingSessionCwd(console *terminal.Console, lifecycle *terminalLifecycle, sessionCwd, fallbackCwd string) (bool, error) {
+	language := console.GetPresentation().Language
 	picker := &terminal.ChoicePicker{
-		Title:   "Session cwd not found",
-		Context: fmt.Sprintf("cwd from session file does not exist\n%s\n\ncontinue in current cwd\n%s", sessionCwd, fallbackCwd),
+		Language: language,
+		Title:    startupText(language, "cwd.missing"),
+		Context:  startupText(language, "cwd.context", sessionCwd, fallbackCwd),
 		Options: []terminal.ChoiceOption{
-			{Label: "Yes"},
-			{Label: "No", Current: true},
+			{Label: startupText(language, "yes")},
+			{Label: startupText(language, "no"), Current: true},
 		},
 		Selected: 1,
 	}
@@ -1317,6 +1448,7 @@ func findSessionID(dir, cwd, id string, discover func(string, string) ([]session
 func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.StartupOverrides, console *terminal.Console, lifecycle *terminalLifecycle) (*session.Store, error) {
 	dir := session.SessionDirOverride(ov.SessionDir, "", "", cwd, agentDir)
 	persist := !ov.NoSession
+	language := effectivePromptLanguage(o, st)
 	// Pi --session-id semantics: use the current directory's existing
 	// session with the ID, creating it otherwise.
 	if o.SessionID != "" {
@@ -1332,7 +1464,7 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			// The candidate may have been replaced between the header
 			// probe and the full open. Recheck the opened identity.
 			if store.Header().ID != o.SessionID || !session.SameDir(store.Header().Cwd, cwd) {
-				return nil, fmt.Errorf("session file %s no longer matches ID %q", path, o.SessionID)
+				return nil, errors.New(startupText(language, "session.id-changed", path, o.SessionID))
 			}
 			return store, nil
 		}
@@ -1356,11 +1488,11 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			}
 			switch len(matches) {
 			case 0:
-				return nil, fmt.Errorf("session %q was not found in %s", path, dir)
+				return nil, errors.New(startupText(language, "session.not-found", path, dir))
 			case 1:
 				path = matches[0].Path
 			default:
-				return nil, fmt.Errorf("session ID %q is ambiguous; use a longer prefix", path)
+				return nil, errors.New(startupText(language, "session.ambiguous", path))
 			}
 		} else if err != nil {
 			return nil, err
@@ -1376,9 +1508,10 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			return nil, err
 		}
 		if len(infos) == 0 {
-			return nil, fmt.Errorf("no sessions found in %s", dir)
+			return nil, errors.New(startupText(language, "session.none-in", dir))
 		}
 		selector := NewSelector(infos, "")
+		selector.Chinese = language == config.LanguageChinese
 		selected, cancelled, err := runSessionPicker(console, lifecycle, selector)
 		if err != nil {
 			return nil, err
@@ -1625,6 +1758,7 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 		display.ExpandWeb = r.skillExpanded
 		display.ExpandShell = r.skillExpanded
 		snapshot := terminal.PresentationSnapshot{
+			Language:         effectivePromptLanguage(r.options, r.settings),
 			Display:          display,
 			WorkingDirectory: r.store.Cwd(), HomeDirectory: home, SessionName: sessionName, GitBranch: branch,
 			Provider: r.ov.Provider, ProviderCount: footerProviderCount(r.models), Model: r.displayModelName(),
@@ -1873,7 +2007,7 @@ func (r *runtime) cloneSession(print func(string)) error {
 		return err
 	}
 	r.generation++
-	print("Cloned to new session")
+	print(r.localized("session.cloned"))
 	return nil
 }
 
@@ -1968,7 +2102,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		themeChanges = watch.changes
 		defer watch.Close()
 	} else {
-		notice(terminal.NoticeWarning, "Theme file watching is unavailable; use /reload to apply theme changes.")
+		notice(terminal.NoticeWarning, r.localized("notice.theme-watch-unavailable"))
 	}
 	stream := terminal.NewStreamer(terminal.StreamOutput{Console: console}, true)
 	thinkingStream := terminal.NewStreamer(terminal.ThinkingOutput{Console: console}, true)
@@ -2116,13 +2250,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 		lastSpinner = time.Now()
 		console.Status(activityFrame())
 	}
+	setWorking := func() {
+		setActivity(startupText(effectivePromptLanguage(r.options, r.settings), "activity.working"))
+	}
 	// retryCountdown is the retry indicator while a backoff wait runs. Pi's
 	// RetryStatusIndicator counts the wait down until the retried response
 	// replaces it with the working indicator.
 	var retryCountdown *retryIndicator
 	showRetry := func(attempt, maximum int, delay time.Duration) {
 		retryCountdown = &retryIndicator{attempt: attempt, maximum: maximum, delay: delay, started: time.Now()}
-		setActivity(formatRetryActivity(attempt, maximum, delay))
+		setActivity(formatRetryActivity(r.chineseUI(), attempt, maximum, delay))
 	}
 	cancelRun := func() {
 		if !busy || cancel == nil {
@@ -2168,13 +2305,15 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 	}
 	buildShellPreview := func() {
+		language := effectivePromptLanguage(r.options, r.settings)
 		rows := []string{}
 		for i, pending := range pendingShells {
 			if i > 0 {
 				rows = append(rows, "")
 			}
 			rows = append(rows, terminal.FormatShellBlock(terminal.ShellDisplay{
-				Command: pending.lifetime.command, Output: pending.result.output,
+				Language: language,
+				Command:  pending.lifetime.command, Output: pending.result.output,
 				State: shellOutcome(pending.result), ExitCode: pending.result.exitCode,
 				Excluded: pending.lifetime.exclude, Truncated: pending.result.truncated,
 				FullOutputPath: pending.result.fullOutputPath, Expanded: r.skillExpanded,
@@ -2187,7 +2326,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				rows = append(rows, "")
 			}
 			rows = append(rows, terminal.FormatShellBlock(terminal.ShellDisplay{
-				Command: shell.command, Output: text, State: "running",
+				Language: language,
+				Command:  shell.command, Output: text, State: "running",
 				Excluded: shell.exclude, Expanded: r.skillExpanded,
 			}, console.StatusWidth(), noColorEnvironment(), r.theme)...)
 		}
@@ -2202,7 +2342,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		lifetime, result := pending.lifetime, pending.result
 		appendErr := error(nil)
 		if lifetime == nil || lifetime.generation != r.generation || lifetime.store != r.store {
-			appendErr = fmt.Errorf("the session changed before the shell result could be saved")
+			appendErr = r.localizedError("notice.shell-session-changed")
 		} else if _, err := lifetime.store.AppendMessage(bashExecutionMessage(lifetime.command, result, lifetime.exclude)); err != nil {
 			appendErr = err
 		}
@@ -2228,11 +2368,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if lifetime != nil {
 			summary := tools.SummarizeArguments("bash", map[string]any{"command": lifetime.command}, lifetime.store.Cwd(), "")
-			status.UpdateSummary("bash", lifetime.callID, summary, state, presentationDisplay(r.settings), r.theme, noColorEnvironment())
+			status.UpdateSummary("bash", lifetime.callID, summary, state, console.GetPresentation())
 		}
 		_ = out.AppendDocumentBlock(shellDocumentBlock(lifetime.command, result, lifetime.exclude, r.skillExpanded))
 		if appendErr != nil {
-			notice(terminal.NoticeError, "UNSAVED shell output. Storage is blocked; do not continue this session. "+appendErr.Error())
+			notice(terminal.NoticeError, r.localized("notice.shell-unsaved", appendErr.Error()))
 		} else if !lifetime.exclude {
 			r.bumpContextRev()
 		}
@@ -2249,7 +2389,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			pendingShells = pendingShells[1:]
 			if !settleCompletedShell(pending) {
 				if len(pendingShells) > 0 {
-					notice(terminal.NoticeError, "The remaining shell results are UNSAVED and will not be retried.")
+					notice(terminal.NoticeError, r.localized("notice.shell-remaining-unsaved"))
 					for _, unsaved := range pendingShells {
 						_ = out.AppendDocumentBlock(shellDocumentBlock(unsaved.lifetime.command, unsaved.result, unsaved.lifetime.exclude, r.skillExpanded))
 					}
@@ -2272,7 +2412,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	showLoginStatus := func(text string) {
 		if login.panel != nil {
-			*login.panel = codexLoginPanel{status: text}
+			*login.panel = codexLoginPanel{status: text, chinese: login.panel.chinese}
 		} else {
 			console.Status(text)
 		}
@@ -2311,9 +2451,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.codexLogin = nil
 			console.ClearPickerRows()
 		}
-		cancelledText := owned.label + " sign-in cancelled."
+		cancelledText := r.localized("notice.signin-cancelled", owned.label)
 		if owned.closeBrowser {
-			cancelledText += " Close the browser tab."
+			cancelledText += " " + r.localized("notice.close-browser-tab")
 		}
 		wasSecret := owned.secretActive
 		if owned.secretActive {
@@ -2328,7 +2468,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		switch {
 		case owned.cancelled && result.err == nil:
-			notice(terminal.NoticeWarning, owned.label+" sign-in saved, but model activation was skipped after cancel. Use /model to select a model.")
+			notice(terminal.NoticeWarning, r.localized("notice.signin-saved-activation-skipped", owned.label))
 		case owned.cancelled && errors.Is(result.err, context.Canceled):
 			notice(terminal.NoticeInfo, cancelledText)
 		case owned.cancelled:
@@ -2336,7 +2476,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			notice(terminal.NoticeError, result.err.Error())
 		case result.err == nil:
 			if r.store != owned.store {
-				notice(terminal.NoticeWarning, owned.label+" sign-in saved, but the session changed. Use /model to select a model.")
+				notice(terminal.NoticeWarning, r.localized("notice.signin-saved-session-changed", owned.label))
 			} else {
 				kind, text := owned.activate()
 				notice(kind, text)
@@ -2357,7 +2497,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	var pickerRecovery []string
 	noticeQueuedRecovery := func(restored int) {
 		if remaining := len(r.queuedTextRecovery); remaining > 0 {
-			notice(terminal.NoticeInfo, fmt.Sprintf("Restored %d queued messages; %d remain. Make room and run /dequeue again.", restored, remaining))
+			notice(terminal.NoticeInfo, r.localized("notice.queue-partial", restored, remaining))
 		}
 	}
 	restoreQueuedDraft := func(messages []string) {
@@ -2378,7 +2518,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	recoverOriginal := func(input agent.UserInput, messages []string) []string {
 		if input.Structured() {
 			if r.noteRecovery(input) > 0 {
-				notice(terminal.NoticeWarning, "An interrupted attachment prompt was not retried. Phi keeps a saved copy you can restore.")
+				notice(terminal.NoticeWarning, r.localized("notice.attachment-interrupted"))
 			}
 			return messages
 		}
@@ -2388,6 +2528,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		return messages
 	}
 	openSelector := func(selector *Selector, draft string, cursor int, query string, restoreOnSuccess bool) {
+		selector.Chinese = r.chineseUI()
 		r.selector = selector
 		r.selectorDraft, r.selectorCursor = draft, cursor
 		r.selectorRestoreOnSuccess = restoreOnSuccess
@@ -2445,23 +2586,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 		trustStore := newProjectTrustStore(r.agentDir)
 		savedDecision, savedPath, hasSavedDecision := trustStore.getEntry(cwd)
 		trustPath := canonicalTrustPath(cwd)
-		savedText := "none"
+		language := effectivePromptLanguage(r.options, r.settings)
+		savedText := startupText(language, "trust.none")
 		if hasSavedDecision {
-			label := "untrusted"
-			if savedDecision {
-				label = "trusted"
-			}
+			label := trustDecisionLabel(language, savedDecision)
 			if trustPathsEqual(savedPath, trustPath) {
-				savedText = label + " (" + savedPath + ")"
+				savedText = startupText(language, "trust.saved-local", label, savedPath)
 			} else {
-				savedText = label + " (inherited from " + savedPath + ")"
+				savedText = startupText(language, "trust.inherited", label, savedPath)
 			}
 		}
-		currentText := "untrusted"
-		if r.projectTrust == projectTrusted {
-			currentText = "trusted"
-		}
-		trustOptions := projectTrustOptions(cwd)
+		currentText := trustDecisionLabel(language, r.projectTrust == projectTrusted)
+		trustOptions := projectTrustOptions(cwd, language)
 		choices := make([]terminal.ChoiceOption, len(trustOptions))
 		selected := 0
 		for i, option := range trustOptions {
@@ -2472,9 +2608,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			choices[i] = terminal.ChoiceOption{Label: option.label, Current: current}
 		}
 		picker := &terminal.ChoicePicker{
-			Title:   "Project trust",
-			Context: fmt.Sprintf("%s\nSaved decision: %s\nCurrent session: %s", cwd, savedText, currentText),
-			Options: choices, Selected: selected,
+			Language: language,
+			Title:    startupText(language, "trust.panel"),
+			Context:  startupText(language, "trust.panel-context", cwd, savedText, currentText),
+			Options:  choices, Selected: selected,
 		}
 		index, cancelled, err := runChoicePicker(console, r.lifecycle, picker)
 		if err != nil {
@@ -2487,11 +2624,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if err := trustStore.setMany(option.updates); err != nil {
 				notice(terminal.NoticeError, err.Error())
 			} else {
-				decision := "untrusted"
-				if option.trusted {
-					decision = "trusted"
-				}
-				printStatusText(out, "Saved trust decision: "+decision+". Restart psi for this to take effect.")
+				printStatusText(out, startupText(language, "trust.saved", trustDecisionLabel(language, option.trusted)))
 			}
 		}
 		r.draw(console)
@@ -2515,20 +2648,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		r.draw(console)
 	}
 	console.Commands = terminal.CommandNames()
-	console.CompletionDescriptions = terminal.CommandDescriptions()
-	for command, description := range map[string]string{
-		"help": "show AC help and session status", "status": "show context and compaction settings",
-		"compact": "compact; resume unfinished work", "threshold": "set the adaptive target",
-		"end-turn": "set the completed-run threshold", "end-turn-delay": "set the delay in minutes",
-		"compactor": "select or clear the summary model", "enable": "enable proactive compaction",
-		"disable": "disable proactive compaction",
-	} {
-		console.CompletionDescriptions[command] = description
-	}
-	for _, skill := range r.skills {
-		console.Skills = append(console.Skills, skill.Name)
-		console.CompletionDescriptions["/skill:"+skill.Name] = skill.Description
-	}
+	r.refreshCompletion(console)
 	emitReplayBlock := func(block terminal.DocumentBlock) bool {
 		for checked := 0; checked < 64; checked++ {
 			select {
@@ -2589,14 +2709,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 	// Startup activation: display current view before the next editable prompt (P2-035).
 	// Same projector + replay engine as /resume (P2-036).
 	if act, err := PrepareActivation(r.store); err == nil {
-		replayActivationDocument(emitReplayBlock, act, true, "")
+		replayActivationDocument(emitReplayBlock, act, true, "", effectivePromptLanguage(r.options, r.settings))
 		r.renderProjectTrustWarningIfNeeded(console)
-		if count := r.store.CompactionCount(); count > 0 {
-			times := "1 time"
-			if count != 1 {
-				times = fmt.Sprintf("%d times", count)
-			}
-			printStatusText(out, "Session compacted "+times)
+		switch count := r.store.CompactionCount(); {
+		case count == 1:
+			printStatusText(out, r.localized("notice.compacted-once"))
+		case count > 1:
+			printStatusText(out, r.localized("notice.compacted-times", count))
 		}
 		if act.Offline {
 			r.state = StateOffline
@@ -2604,7 +2723,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.state = StateIdle
 		}
 	} else {
-		print("error: " + err.Error())
+		print(r.localized("notice.error-prefix") + err.Error())
 		r.state = StateIdle
 	}
 	recordEventFrames := func(update func()) {
@@ -2631,7 +2750,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			texts = append(texts, activeLoop.ClearFollowUp()...)
 		}
 		if len(texts) == 0 && len(r.queuedTextRecovery) == 0 {
-			console.Status("No queued messages to restore")
+			console.Status(r.localized("notice.queue-empty"))
 			return
 		}
 		count := r.restoreQueuedText(console.Editor, texts, true)
@@ -2641,11 +2760,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			noticeQueuedRecovery(count)
 			return
 		}
-		plural := ""
-		if count != 1 {
-			plural = "s"
+		if count == 1 {
+			console.Status(r.localized("notice.queue-restored-one"))
+		} else {
+			console.Status(r.localized("notice.queue-restored", count))
 		}
-		console.Status(fmt.Sprintf("Restored %d queued message%s to editor", count, plural))
 	}
 	applyEvent := func(ev event.Event) {
 		if ev.Generation != 0 && ev.Generation != r.generation {
@@ -2674,7 +2793,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					// The retried response is streaming: the working indicator
 					// replaces the retry indicator.
 					retryCountdown = nil
-					setActivity("Working")
+					setWorking()
 				}
 				console.SetThinking(true)
 			}
@@ -2759,7 +2878,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// notice, because the retried response is already on screen.
 			retryCountdown = nil
 			if ev.Err != nil {
-				retryFailure = fmt.Sprintf("Retry failed after %d attempts: %s", ev.RetryAttempt, ev.Err.Error())
+				retryFailure = r.localized("notice.retry-failed", ev.RetryAttempt, r.responseFailureText(ev.Err))
 			}
 		case event.SummarizationRetryScheduled:
 			notice(terminal.NoticeError, ev.Text)
@@ -2771,7 +2890,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if r.state != StateCancelling {
 				retryCountdown = nil
 				r.state = StateCompacting
-				setActivity(compactionActivity(ev.State))
+				setActivity(compactionActivity(ev.State, r.chineseUI()))
 			}
 		case event.SummarizationRetryFinished:
 			// CompactionEnd clears the active status after the summary settles.
@@ -2781,11 +2900,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			stream.Close()
 			r.state = StateRunningTool
 			r.activeTools = append(r.activeTools, activeTool{name: ev.ToolName, callID: ev.ToolCallID, summary: ev.Summary})
-			display := presentationDisplay(r.settings)
 			r.syncLiveTool(console)
 			console.Draw()
-			setActivity("Working")
-			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, "running", display, r.theme, noColorEnvironment())
+			setWorking()
+			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, "running", console.GetPresentation())
 		case event.ToolEnd:
 			for i, active := range r.activeTools {
 				if active.callID == ev.ToolCallID {
@@ -2801,14 +2919,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 			} else {
 				console.ClearToolRow()
 			}
-			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, ev.State, presentationDisplay(r.settings), r.theme, noColorEnvironment())
+			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, ev.State, console.GetPresentation())
 			if loop.IsTool(ev.ToolName) && r.loops != nil {
 				console.SetLoopStatus(r.loops.StatusLine())
 			}
 			toolSpacing.pending = true
 			if r.state != StateCancelling {
 				r.state = StateWaiting
-				setActivity("Working")
+				setWorking()
 			}
 		case event.CompactionStart:
 			if launch != nil {
@@ -2819,7 +2937,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			stream.Close()
 			r.state = StateCompacting
 			r.compactActive = true
-			setActivity(compactionActivity(ev.State))
+			setActivity(compactionActivity(ev.State, r.chineseUI()))
 			r.syncBridge()
 		case event.CompactionEnd:
 			if launch != nil {
@@ -2829,11 +2947,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if ev.Err != nil && r.state != StateCancelling && ev.State != event.CompactionManual && ev.State != event.CompactionOverflow {
 				// Pi reports a failed auto-compaction and keeps the session alive;
 				// manual and overflow failures surface through the run error path.
-				notice(terminal.NoticeWarning, "Auto-compaction failed: "+ev.Err.Error())
+				notice(terminal.NoticeWarning, r.localized("notice.auto-compaction-failed", ev.Err.Error()))
 			}
 			if r.state != StateCancelling {
 				r.state = StateWaiting
-				setActivity("Working")
+				setWorking()
 			}
 			r.syncBridge()
 		}
@@ -2883,7 +3001,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if login != nil {
 			if !silent {
-				notice(terminal.NoticeError, "Finish or cancel the "+login.label+" sign-in before submitting.")
+				notice(terminal.NoticeError, r.localized("notice.finish-signin-first", login.label))
 			}
 			return false, "login"
 		}
@@ -2893,7 +3011,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if err := r.store.WriteError(); err != nil {
 			r.state = StateStorageBlocked
 			if !silent {
-				notice(terminal.NoticeError, "Storage is blocked: "+err.Error()+" (open a checked copy or /new)")
+				notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", err.Error()))
 			}
 			return false, "storage"
 		}
@@ -2901,7 +3019,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// A compaction resolves its provider after the preparation, like
 			// Pi: the session is checked before credentials are needed.
 			if !silent {
-				notice(terminal.NoticeError, r.authErr.Error())
+				notice(terminal.NoticeError, r.authFailureText())
 			}
 			return false, "unavailable"
 		}
@@ -2927,7 +3045,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// r.prov directly; production always publishes via install.
 		r.publishLive()
 		r.state = StateWaiting
-		setActivity("Working")
+		setWorking()
 		if compact {
 			r.state = StateCompacting
 		}
@@ -2945,8 +3063,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// run goroutine never reads r.settings while the settings picker
 		// writes it.
 		compactionSettings := r.settings
-		defaultTools := r.settings.DefaultTools
-		webDefinitions := r.webDefinitions()
+		language := effectivePromptLanguage(r.options, compactionSettings)
+		cfg.Language = language
+		selectedDefinitions := r.selectedToolDefinitions(language)
+		baseSections := r.sections
 		setRetryObserver := func(prov provider.Provider) {
 			if observable, ok := prov.(interface {
 				SetRetryObserver(func(provider.RetryInfo))
@@ -2991,18 +3111,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 		var mcpToolsAtRequest []mcp.Tool
 		cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
 			state := r.loops.Snapshot()
-			definitions := append(tools.Definitions(defaultTools), webDefinitions...)
-			definitions = append(definitions, loop.ToolDefinitions(state)...)
+			definitions := append([]provider.ToolDef(nil), selectedDefinitions...)
+			definitions = append(definitions, loop.ToolDefinitions(state, language)...)
 			if r.syncboardAvailable() {
-				definitions = append(definitions, syncboardToolDefinition())
+				definitions = append(definitions, syncboardToolDefinition(language))
 			}
-			definitions = append(definitions, readSessionToolDefinition())
+			definitions = append(definitions, readSessionToolDefinition(language))
 			var mcpDefinitions []provider.ToolDef
 			mcpToolsAtRequest, mcpDefinitions = requestMCPSnapshot(mcpManager)
 			definitions = append(definitions, mcpDefinitions...)
-			sections := r.sections
-			sections = r.mcpSections(sections, mcpToolsAtRequest)
-			if addition := strings.TrimSpace(loop.SystemPromptAddition(state)); addition != "" {
+			sections := mcpSections(baseSections, mcpToolsAtRequest, language)
+			if addition := strings.TrimSpace(loop.SystemPromptAddition(state, language)); addition != "" {
 				sections = append(append([]config.PromptSection(nil), sections...), config.PromptSection{Name: "loop", Body: "<loop>\n" + addition + "\n</loop>"})
 			}
 			return config.RenderSections(sections), sections, definitions
@@ -3012,15 +3131,15 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		cfg.InternalTools = map[string]agent.InternalToolHandler{
 			loop.DoneToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
-				result := r.loops.HandleDone(invocation.Arguments)
+				result := r.loops.HandleDone(invocation.Arguments, language)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
 			loop.ApproveToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
-				result := r.loops.HandleApprove(invocation.Arguments)
+				result := r.loops.HandleApprove(invocation.Arguments, language)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
 			loop.NextToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
-				result := r.loops.HandleNext(invocation.Arguments)
+				result := r.loops.HandleNext(invocation.Arguments, language)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
 			syncboardToolName:   r.syncboardInternalHandler,
@@ -3038,31 +3157,33 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// A completed count loop announces itself once; otherwise the
 				// same run starts working on the iteration it advanced to.
 				if state := r.loops.Snapshot(); state.Done {
-					_, err := r.store.AppendCustomMessage(loop.CompleteMessageType, loop.CompletionText(state), true, nil)
+					_, err := r.store.AppendCustomMessage(loop.CompleteMessageType, loop.CompletionText(state, language), true, nil)
 					return err
 				}
-				if content, ok := r.loops.IterationPrompt(); ok {
+				if content, ok := r.loops.IterationPrompt(language); ok {
 					_, err := r.store.AppendCustomMessage(loop.IterationMessageType, content, false, nil)
 					return err
 				}
 			case loop.DoneToolName:
 				// A recorded claim is checked in the same run: the next request
 				// must carry the confirmation prompt.
-				if content, ok := r.loops.EvaluationPrompt(); ok {
+				if content, ok := r.loops.EvaluationPrompt(language); ok {
 					_, err := r.store.AppendCustomMessage(loop.EvaluationMessageType, content, false, nil)
 					return err
 				}
 			case loop.ApproveToolName:
 				// A rejected claim resumes the work in the same run.
 				reason, _ := invocation.Arguments["reason"].(string)
-				if content, ok := r.loops.ResumePrompt(reason); ok {
+				if content, ok := r.loops.ResumePrompt(reason, language); ok {
 					_, err := r.store.AppendCustomMessage(loop.ResumeMessageType, content, false, nil)
 					return err
 				}
 			}
 			return nil
 		}
-		cfg.ContinueOnEnd = r.loops.ContinuePrompt
+		cfg.ContinueOnEnd = func() (string, string, bool, error) {
+			return r.loops.ContinuePrompt(language)
+		}
 		setRetryObserver(r.prov)
 		activeConfig = cfg
 		loop := r.newLoop(func(e event.Event) {
@@ -3134,10 +3255,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return err
 		}
 		if r.loops != nil && r.loops.Snapshot().Active {
-			return fmt.Errorf("stop the active loop before signing in")
+			return r.localizedError("login.stop-loop")
 		}
 		if r.queuedInputs != nil && r.queuedInputs() > 0 {
-			return fmt.Errorf("finish the queued input before signing in")
+			return r.localizedError("login.finish-queued")
 		}
 		cancelACEndTurn()
 		ctx, stop := context.WithCancel(context.Background())
@@ -3162,13 +3283,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	startCodexBrowserLogin := func() error {
 		req := oauthLoginRequest{agentDir: r.agentDir, transport: r.codexTransport, codexBind: r.codexBind, browser: r.codexBrowser, rename: r.codexRename}
-		return startOAuthLogin("OpenAI Codex", true, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
+		return startOAuthLogin("OpenAI Codex", true, &codexLoginPanel{chinese: r.chineseUI()}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
 			return runCodexLogin(ctx, req, updates)
 		})
 	}
 	startCodexDeviceLogin := func() error {
 		req := oauthLoginRequest{agentDir: r.agentDir, transport: r.codexTransport, browser: r.codexBrowser, rename: r.codexRename, wait: r.codexWait}
-		return startOAuthLogin("OpenAI Codex", false, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
+		return startOAuthLogin("OpenAI Codex", false, &codexLoginPanel{chinese: r.chineseUI()}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
 			return runCodexDeviceLogin(ctx, req, updates)
 		})
 	}
@@ -3189,7 +3310,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		expanded, err := skills.Invoke(r.skills, name, cmd.Arg)
 		if err != nil {
-			print("error: " + err.Error())
+			print(r.localized("notice.error-prefix") + err.Error())
 			console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 			console.RefreshCompletion()
 			r.draw(console)
@@ -3258,10 +3379,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return errors.New("cannot compact while exiting")
 		}
 		if login != nil {
-			return errors.New("finish or cancel the " + login.label + " sign-in before compacting")
+			return r.localizedError("login.before-compacting", login.label)
 		}
 		if r.reloadPending {
-			return errors.New("wait for the pending reload before compacting")
+			return r.localizedError("error.wait-reload")
 		}
 		if writeErr := r.store.WriteError(); writeErr != nil {
 			return writeErr
@@ -3279,7 +3400,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			return nil
 		}
-		notice(terminal.NoticeInfo, "Cancelling the run for compaction.")
+		notice(terminal.NoticeInfo, r.localized("notice.cancelling-for-compaction"))
 		cancelRun()
 		return nil
 	}
@@ -3290,7 +3411,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return admitted
 		}
 		if err := r.checkBump(false, false); err != nil {
-			notice(terminal.NoticeError, "Bump could not restart after reload: "+err.Error())
+			notice(terminal.NoticeError, r.localized("notice.bump-reload", err.Error()))
 			return false
 		}
 		admitted, _ := startInputMode(agent.UserInput{}, "", inputBump, false)
@@ -3299,14 +3420,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 	bridge.reloadRun = func() error {
 		_, err := r.handleReloadCommand("", io.Discard)
 		if err != nil {
-			notice(terminal.NoticeWarning, "Resource reload failed. "+err.Error())
+			notice(terminal.NoticeWarning, r.localized("notice.resource-reload-failed", err.Error()))
 		}
 		r.draw(console)
 		return err
 	}
 	checkAndStartEndTurnCompact := func() {
 		if writeErr := r.store.WriteError(); writeErr != nil {
-			notice(terminal.NoticeError, "Storage is blocked: "+writeErr.Error()+" (open a checked copy or /new)")
+			notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", writeErr.Error()))
 			return
 		}
 		checker := agent.New(r.store, r.reg, r.prov, nil)
@@ -3350,7 +3471,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		r.handleACCommand(args, out, func(focus string) {
 			if err := startManualCompact(focus, true, false); err != nil {
 				if errors.Is(err, compactionInProgress) {
-					notice(terminal.NoticeInfo, "Compaction is already running.")
+					notice(terminal.NoticeInfo, r.localized("notice.compaction-already-running"))
 				} else {
 					notice(terminal.NoticeError, err.Error())
 				}
@@ -3368,11 +3489,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		state, stopped, err := r.loops.Stop("Stopped by user")
 		if err != nil {
-			notice(terminal.NoticeError, "Could not stop loop: "+err.Error())
+			notice(terminal.NoticeError, r.localized("notice.loop-stop-failed", err.Error()))
 		} else if !stopped {
-			notice(terminal.NoticeInfo, "No active loop")
+			notice(terminal.NoticeInfo, r.localized("notice.no-active-loop"))
 		} else {
-			notice(terminal.NoticeWarning, fmt.Sprintf("Loop stopped after %d iteration(s)", state.CurrentStep+1))
+			notice(terminal.NoticeWarning, r.localized("notice.loop-stopped", state.CurrentStep+1))
 		}
 		console.SetLoopStatus(r.loops.StatusLine())
 		r.draw(console)
@@ -3448,12 +3569,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		snapshot, err := r.store.ContextSnapshot()
 		if err != nil {
 			retireContext()
-			notice(terminal.NoticeError, "Context unavailable: cannot read the active session path.")
+			notice(terminal.NoticeError, contextText(r.chineseUI(), "unavailable"))
 			r.draw(console)
 			return
 		}
 		breakdown := agent.ContextBreakdown(snapshot, cfg)
-		r.contextPanel = newContextView(breakdown)
+		r.contextPanel = newLocalizedContextView(breakdown, r.chineseUI())
 		r.draw(console)
 	}
 	startUsage := func(arg string, fromPicker bool) {
@@ -3464,12 +3585,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		view := r.usagePanel
 		if !fromPicker {
-			view = &usageView{}
+			view = &usageView{chinese: r.chineseUI()}
 			r.usagePanel = view
 		}
 		if usage != nil {
 			if !fromPicker {
-				view.setDetail("", []usageRow{{text: "Usage request already in progress.", token: terminal.TokenWarning}})
+				view.setDetail("", []usageRow{{text: usageText(view.chinese, "busy"), token: terminal.TokenWarning}})
 				r.draw(console)
 			}
 			return
@@ -3484,7 +3605,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				view.removeAccount(arg)
 			}
 		} else {
-			view.setDetail(capture.providerID, usageLoadingRows(capture.providerID))
+			view.setDetail(capture.providerID, usageLoadingRows(view.chinese, capture.providerID))
 		}
 		var accounts chan usageAccountsResult
 		var candidates []usageCapture
@@ -3495,7 +3616,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if discover == nil {
 				discover = discoverUsageAccounts
 			}
-			view.showAccountStatus("checking local credentials…", terminal.TokenMuted)
+			view.showAccountStatus(usageText(view.chinese, "accounts.checking"), terminal.TokenMuted)
 		}
 		r.draw(console)
 		if accounts == nil && refusal != "" {
@@ -3520,18 +3641,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 		view := r.usagePanel
 		switch {
 		case result.completedAt.After(usage.cutoff):
-			view.showAccountStatus("request timed out.", terminal.TokenError)
+			view.showAccountStatus(usageReasonSentence(view.chinese, usageReasonTimeout), terminal.TokenError)
 		case r.models != usage.models:
-			view.showAccountStatus("model configuration changed.", terminal.TokenError)
+			view.showAccountStatus(usageReasonSentence(view.chinese, usageReasonChangedConfig), terminal.TokenError)
 		case result.reason != "":
-			view.showAccountStatus(string(result.reason)+".", terminal.TokenError)
+			view.showAccountStatus(usageReasonSentence(view.chinese, result.reason), terminal.TokenError)
 		default:
 			view.showAccounts(result.ids)
 		}
 	}
 	showUsageTimeout := func(request *usageRequest) {
 		if request.accounts != nil {
-			r.usagePanel.showAccountStatus("request timed out.", terminal.TokenError)
+			view := r.usagePanel
+			view.showAccountStatus(usageReasonSentence(view.chinese, usageReasonTimeout), terminal.TokenError)
 		}
 		if id := request.capture.providerID; id != "" {
 			r.usagePanel.showReport(usageReport{providerID: id, reason: usageReasonTimeout})
@@ -3667,7 +3789,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if exiting && !operationActive() && login == nil {
 			if count := len(r.recovery); count > 0 {
-				fmt.Fprintln(out, terminal.Sanitize(fmt.Sprintf("%d undelivered attachment prompt(s) were not sent; Phi keeps a saved copy.", count)))
+				fmt.Fprintln(out, terminal.Sanitize(r.localized("notice.exit-undelivered", count)))
 			}
 			return console.Err()
 		}
@@ -3726,7 +3848,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		case <-themeChanges:
 			if err := r.reloadTheme(); err != nil {
 				if err.Error() != lastThemeWatchError {
-					notice(terminal.NoticeWarning, "Theme reload failed; the last valid theme remains active. "+err.Error())
+					notice(terminal.NoticeWarning, r.localized("notice.theme-reload-failed", err.Error()))
 					lastThemeWatchError = err.Error()
 				}
 				continue
@@ -3753,7 +3875,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			thinkingStream.Flush()
 			stream.Flush()
 			if retryCountdown != nil {
-				if text := retryCountdown.text(time.Now()); text != activityText {
+				if text := retryCountdown.text(time.Now(), r.chineseUI()); text != activityText {
 					activityText = text
 					console.Status(activityFrame())
 				}
@@ -3841,10 +3963,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 			} else {
 				if update.link != "" {
-					notice(terminal.NoticeInfo, "Complete "+login.label+" sign-in in your browser: "+update.link)
+					notice(terminal.NoticeInfo, r.localized("notice.signin-browser", login.label, update.link))
 				}
 				if update.manualOpen {
-					notice(terminal.NoticeInfo, "The browser did not open automatically. Open the sign-in link above on this machine.")
+					notice(terminal.NoticeInfo, r.localized("notice.signin-browser-manual"))
 				}
 			}
 			r.draw(console)
@@ -3968,7 +4090,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			var lateQueueLoop *agent.Loop
 			recoveredInFlight := r.recoverInFlight()
 			if recoveredInFlight > 0 {
-				notice(terminal.NoticeWarning, "An attachment prompt was not delivered. Phi keeps a saved copy you can restore.")
+				notice(terminal.NoticeWarning, r.localized("notice.attachment-undelivered"))
 			}
 			if activeLoop != nil {
 				pendingSteering := activeLoop.PendingSteering()
@@ -4003,7 +4125,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			for _, active := range r.activeTools {
 				// A result append can fail after execution. Keep its identity,
 				// but never claim success or leave a queued start running.
-				status.UpdateSummary(active.name, active.callID, active.summary, "interrupted", presentationDisplay(r.settings), r.theme, noColorEnvironment())
+				status.UpdateSummary(active.name, active.callID, active.summary, "interrupted", console.GetPresentation())
 			}
 			if len(r.activeTools) > 0 {
 				toolSpacing.pending = true
@@ -4026,47 +4148,48 @@ func (r *runtime) repl(console *terminal.Console) error {
 			} else if errors.Is(err, context.Canceled) {
 				if runOutcome == event.OutcomeUnsaved {
 					r.state = StateStorageBlocked
-					notice(terminal.NoticeError, "UNSAVED output. Storage is blocked; do not continue this session. Open a checked copy or use /new.")
+					notice(terminal.NoticeError, r.localized("notice.unsaved-output"))
 				} else if retryFailure != "" {
 					// Pi reports an aborted retry as a failed one.
 					notice(terminal.NoticeError, retryFailure)
 				} else if visibleRunText && runOutcome == event.OutcomeInterrupted {
-					notice(terminal.NoticeWarning, "The run was interrupted. Any streamed partial response was saved with an interrupted outcome; review it before continuing.")
+					notice(terminal.NoticeWarning, r.localized("notice.run-interrupted"))
 				} else if visibleRunText {
-					notice(terminal.NoticeWarning, "Visible output was saved, but the operation was cancelled.")
+					notice(terminal.NoticeWarning, r.localized("notice.visible-saved-cancelled"))
 				} else {
-					notice(terminal.NoticeWarning, "Request cancelled.")
+					notice(terminal.NoticeWarning, r.localized("notice.request-cancelled"))
 				}
 			} else if err != nil {
 				var noWork *agent.CompactionNoWorkError
 				// Retries that ended in failure report their own outcome, like
 				// Pi's auto_retry_end message.
-				failureText := err.Error()
+				detail := r.responseFailureText(err)
+				failureText := detail
 				if retryFailure != "" {
 					failureText = retryFailure
 				}
 				switch {
 				case errors.As(err, &noWork):
-					message := "Nothing to compact yet. Recent conversation is already within the retained budget."
+					message := r.localized("notice.nothing-to-compact-recent")
 					switch noWork.Disposition {
 					case agent.CompactionEmpty:
-						message = "Nothing to compact yet. The session has no conversation history."
+						message = r.localized("notice.nothing-to-compact-empty")
 					case agent.CompactionAlreadyDone:
-						message = "Nothing to compact yet. This session is already compacted."
+						message = r.localized("notice.nothing-to-compact-done")
 					}
 					if acManual {
 						if proj, projErr := r.store.Projection(); projErr == nil && session.CanBump(proj.Flat) {
-							message += " Use /bump to continue the unfinished task."
+							message += r.localized("notice.compaction-use-bump")
 						}
 					}
 					notice(terminal.NoticeInfo, message)
 				case runOutcome == event.OutcomeUnsaved:
 					r.state = StateStorageBlocked
-					notice(terminal.NoticeError, "UNSAVED output. Storage is blocked; do not continue this session. Open a checked copy or use /new. "+err.Error())
+					notice(terminal.NoticeError, r.localized("notice.unsaved-output-detail", detail))
 				case runOutcome == event.OutcomeInterrupted && visibleRunText:
 					notice(terminal.NoticeError, failureText)
 				case visibleRunText && runOutcome == event.OutcomeDurable:
-					notice(terminal.NoticeWarning, "The visible response was saved, but the operation did not complete. "+err.Error())
+					notice(terminal.NoticeWarning, r.localized("notice.visible-saved-incomplete", detail))
 				default:
 					notice(terminal.NoticeError, failureText)
 				}
@@ -4083,9 +4206,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 					}
 				}
-				for _, line := range terminal.FormatMetadataMessage("[compaction] ", session.CompactionCollapsedText(tokens), console.StatusWidth(), noColorEnvironment(), presentationDisplay(r.settings), r.theme) {
-					fmt.Fprintln(out, line)
-				}
+				language := effectivePromptLanguage(r.options, r.settings)
+				_ = out.AppendDocumentBlock(terminal.DocumentBlock{
+					Kind: terminal.DocumentMetadata, Label: startupText(language, "replay.compaction-label"),
+					Text: startupText(language, "replay.compacted", session.LocaleNumber(tokens)),
+				})
 			}
 			if compacting {
 				// A finished compaction rewrote history: move the fence even
@@ -4123,7 +4248,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// unavailable until reload finishes, before admitting a retry.
 				if !skipDispatch {
 					if _, reloadErr := r.handleReloadCommand("", out); reloadErr != nil {
-						notice(terminal.NoticeError, "Resource reload failed. "+reloadErr.Error())
+						notice(terminal.NoticeError, r.localized("notice.resource-reload-failed", reloadErr.Error()))
 						skipDispatch = true
 					} else if watch != nil {
 						watch.SetSelected(r.selectedUserThemePath())
@@ -4142,11 +4267,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 						switch {
 						case retryCompact:
 							if compactErr := startManualCompact(settledCompact.focus, settledCompact.resumeUnfinished, settledCompact.mini); compactErr != nil {
-								notice(terminal.NoticeError, "Compaction could not restart after reload: "+compactErr.Error())
+								notice(terminal.NoticeError, r.localized("notice.compact-reload", compactErr.Error()))
 								skipDispatch = true
 							}
 						case manualCompleted:
-							notice(terminal.NoticeInfo, "Kept the saved compaction checkpoint.")
+							notice(terminal.NoticeInfo, r.localized("notice.checkpoint-kept"))
 						case retry:
 							if restartPromptOrBump(finished) {
 								// If admission fails before RunStart, the original must
@@ -4175,13 +4300,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 			manualStarted := false
 			if manualCompact != nil && !manualCompact.started {
 				if manualCompact.cancelled {
-					notice(terminal.NoticeInfo, "Compaction cancelled.")
+					notice(terminal.NoticeInfo, r.localized("notice.compaction-cancelled"))
 					finishManualCompact(context.Canceled)
 				} else if startErr := startManualCompactWorker(); startErr != nil {
-					notice(terminal.NoticeError, "Compaction could not start. "+startErr.Error())
+					notice(terminal.NoticeError, r.localized("notice.compaction-not-started", startErr.Error()))
 					if writeErr := r.store.WriteError(); writeErr != nil {
 						r.state = StateStorageBlocked
-						notice(terminal.NoticeError, "Storage is blocked: "+writeErr.Error()+" (open a checked copy or /new)")
+						notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", writeErr.Error()))
 					}
 					finishManualCompact(startErr)
 				} else {
@@ -4198,7 +4323,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					busy = true
 					compacting = false
 					r.state = StateWaiting
-					setActivity("Working")
+					setWorking()
 					activeLoop = lateQueueLoop
 					bridge.runStarting = true
 					compactionCountAtStart = r.ac.Snapshot().CompactionCount
@@ -4327,7 +4452,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cancelled {
 					cancelLogin()
-					showLoginStatus("Cancelling " + login.label + " sign-in…")
+					showLoginStatus(r.localized("login.codex-cancelling", login.label))
 					r.draw(console)
 					continue
 				}
@@ -4337,16 +4462,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 					submit := login.submit
 					var submitErr error
 					if submit == nil {
-						submitErr = errors.New("OpenAI Codex sign-in input is unavailable; cancel and start again")
+						submitErr = r.localizedError("login.codex-input-unavailable")
 					} else {
 						submitErr = submit(secret)
 					}
 					secretmem.Wipe(secret[:cap(secret)])
 					switch {
 					case submitErr == nil:
-						showLoginStatus("OpenAI Codex sign-in accepted; finishing…")
+						showLoginStatus(r.localized("login.codex-accepted"))
 					case errors.Is(submitErr, provider.ErrCodexLoginClaimed):
-						showLoginStatus("OpenAI Codex sign-in is already completing.")
+						showLoginStatus(r.localized("login.codex-completing"))
 					default:
 						// Invalid input does not cancel the listener. Reopen the
 						// masked field so another paste can still finish.
@@ -4409,7 +4534,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					case key == "\x1b" || key == "\x03":
 						if !login.cancelled {
 							cancelLogin()
-							showLoginStatus("Cancelling " + login.label + " sign-in…")
+							showLoginStatus(r.localized("login.codex-cancelling", login.label))
 							r.draw(console)
 						}
 					case key == "\x04":
@@ -4571,17 +4696,27 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.settingsPicker.Index = index
 					} else if path != nil {
 						if err := r.persistSettingsValue(path, value.Value); err != nil {
-							notice(terminal.NoticeError, "Saved for this session only: "+err.Error())
+							notice(terminal.NoticeError, r.localized("notice.saved-session-only", err.Error()))
+						} else if item.ID == "language" && r.options.Language != "" {
+							notice(terminal.NoticeInfo, r.localized("notice.language-default-stored"))
 						}
 					}
 					if err == nil {
+						// A language change rebuilds every label, description, and
+						// hint; keep the selected row under the cursor.
+						if item.ID == "language" && r.options.Language == "" {
+							r.refreshCompletion(console)
+							index := r.settingsPicker.Index
+							r.settingsPicker = r.newSettingsPicker()
+							r.settingsPicker.Index = index
+						}
 						if item.ID == "theme" || item.ID == "color-mode" {
 							if watch != nil {
 								watch.SetSelected(r.selectedUserThemePath())
 							}
 						}
 						if item.ID == "theme" && r.options.UseTheme != "" {
-							notice(terminal.NoticeInfo, "Stored the default theme; --use-theme keeps the current display.")
+							notice(terminal.NoticeInfo, r.localized("notice.theme-default-stored"))
 						}
 					}
 					console.RequestFullRedraw()
@@ -4632,7 +4767,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							closeSelector(false)
 							continue
 						}
-						notice(terminal.NoticeInfo, "Saved default thinking level: "+selected.ID)
+						notice(terminal.NoticeInfo, r.localized("notice.thinking-default-saved", selected.ID))
 						closeSelector(false)
 						continue
 					case "\r":
@@ -4645,7 +4780,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							providerID, modelID, found := strings.Cut(target, "/")
 							providerID, modelID = strings.TrimSpace(providerID), strings.TrimSpace(modelID)
 							if !found || providerID == "" || modelID == "" {
-								notice(terminal.NoticeError, "invalid model "+target)
+								notice(terminal.NoticeError, r.localized("notice.invalid-model", target))
 								r.modelThinkingTarget = ""
 								closeSelector(false)
 								openSettings()
@@ -4695,7 +4830,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 						// Only model and thinking pickers can apply changes during a run.
 						if busy {
-							notice(terminal.NoticeInfo, "Finish or cancel the run before using this picker.")
+							notice(terminal.NoticeInfo, r.localized("notice.finish-run-first"))
 							continue
 						}
 						if r.selector.AuthMode == AuthCodexMethods {
@@ -4708,7 +4843,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							case "device":
 								err = startCodexDeviceLogin()
 							default:
-								err = fmt.Errorf("unsupported OpenAI Codex sign-in method: %s", method)
+								err = r.localizedError("login.unsupported-codex-method", method)
 							}
 							if err != nil {
 								notice(terminal.NoticeError, err.Error())
@@ -4735,7 +4870,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							}
 							spec, ok := providerregistry.Lookup(selected.ID)
 							if !ok || spec.Auth != providerregistry.AuthAPIKey {
-								notice(terminal.NoticeError, "unsupported login provider: "+selected.ID)
+								notice(terminal.NoticeError, r.localized("notice.unsupported-login-provider", selected.ID))
 								closeSelector(true)
 								continue
 							}
@@ -4748,7 +4883,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							continue
 						}
 						if selected.ID == r.store.Header().ID {
-							print("already on session " + selected.ID)
+							print(r.localized("session.already-current", selected.ID))
 							closeSelector(false)
 							continue
 						}
@@ -4770,9 +4905,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 							closeSelector(true)
 							continue
 						}
-						print("resumed " + r.store.Header().ID)
+						print(r.localized("session.resumed", r.store.Header().ID))
 						r.generation++
-						replayActivationDocument(emitReplayBlock, act, false, oldID)
+						replayActivationDocument(emitReplayBlock, act, false, oldID, effectivePromptLanguage(r.options, r.settings))
 						closeSelector(false)
 						continue
 					}
@@ -4816,16 +4951,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// Ctrl+T toggles Pi's reasoning visibility, also during a run.
 				r.settings.HideThinkingBlock = !r.settings.HideThinkingBlock
 				if err := r.persistSettingsValue([]string{"hideThinkingBlock"}, r.settings.HideThinkingBlock); err != nil {
-					notice(terminal.NoticeError, "Saved for this session only: "+err.Error())
+					notice(terminal.NoticeError, r.localized("notice.saved-session-only", err.Error()))
 				}
 				r.footerKey = ""
 				console.RequestFullRedraw()
 				r.draw(console)
-				state := "visible"
 				if r.settings.HideThinkingBlock {
-					state = "hidden"
+					console.Status(r.localized("notice.thinking-hidden"))
+				} else {
+					console.Status(r.localized("notice.thinking-visible"))
 				}
-				console.Status("Thinking blocks: " + state)
 				continue
 			}
 			if !input.Paste && len(input.Key) == 1 && input.Key[0] == 15 {
@@ -4837,11 +4972,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 				shellPreviewDirty = true
 				console.RequestFullRedraw()
 				r.draw(console)
-				state := "collapsed"
 				if r.skillExpanded {
-					state = "expanded"
+					console.Status(r.localized("notice.output-expanded"))
+				} else {
+					console.Status(r.localized("notice.output-collapsed"))
 				}
-				console.Status("Shell, skill and web output: " + state)
 				continue
 			}
 			if !operationActive() && !input.Paste && string(input.Key) == "\x1b[Z" {
@@ -4871,7 +5006,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if !exitPending {
 					// The first keyword only arms the confirmation. It never
 					// interrupts a run or reaches the provider.
-					exitPending = console.SetExitHint(terminal.ExitHintText)
+					exitPending = console.SetExitHint(r.localized("notice.exit-confirm"))
 					continue
 				}
 				// The second keyword uses the ordinary /quit path: idle exits the
@@ -4919,7 +5054,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// Unknown slash text follows the normal prompt path. Native
 				// skills and queue editing do not mutate the session settings.
 				if trimmed == "/" || (known && !strings.HasPrefix(cmd.Name, "skill:")) {
-					notice(terminal.NoticeInfo, "Finish or cancel the shell command before changing the session.")
+					notice(terminal.NoticeInfo, r.localized("notice.shell-session-change-blocked"))
 					console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 					console.RefreshCompletion()
 					r.draw(console)
@@ -4943,17 +5078,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 				}
 				if shell != nil {
-					refuseShell("Finish or cancel the running shell command before starting another.")
+					refuseShell(r.localized("notice.shell-already-running"))
 					continue
 				}
 				if len(pendingShells) >= maxShellSlots {
-					refuseShell("Wait for the pending shell results to settle before running another shell command.")
+					refuseShell(r.localized("notice.shell-pending"))
 					continue
 				}
 				if compacting || manualCompact != nil || login != nil || exiting || r.state == StateCancelling ||
 					bridge.busy() || r.reloadPending || r.store.WriteError() != nil || r.selector != nil || r.settingsPicker != nil ||
 					(!busy && r.state != StateIdle && r.state != StateOffline) {
-					refuseShell("Finish or cancel the current operation before running a shell command.")
+					refuseShell(r.localized("notice.shell-blocked"))
 					continue
 				}
 				cancelACEndTurn()
@@ -4966,7 +5101,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if !busy {
 					r.state = StateRunningTool
 					console.ClearToolRow()
-					setActivity("Running shell")
+					setActivity(startupText(effectivePromptLanguage(r.options, r.settings), "activity.shell"))
 				}
 				lastShellRevision = 0
 				shellPreviewDirty = true
@@ -5008,7 +5143,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "settings" {
 						if strings.TrimSpace(cmd.Arg) != "" {
-							notice(terminal.NoticeError, "use /settings")
+							notice(terminal.NoticeError, r.localized("notice.use-settings"))
 						} else {
 							openSettings()
 						}
@@ -5029,7 +5164,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "loop-stop" {
 						if strings.TrimSpace(cmd.Arg) != "" {
-							notice(terminal.NoticeError, "use /loop-stop")
+							notice(terminal.NoticeError, r.localized("notice.use-loop-stop"))
 							r.draw(console)
 						} else {
 							stopLoopCommand()
@@ -5052,7 +5187,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						arg := strings.TrimSpace(cmd.Arg)
 						if arg != "" && r.modelArgumentKnown(arg) {
 							if _, err := r.command(cmd, out); err != nil {
-								print("error: " + err.Error())
+								print(r.localized("notice.error-prefix") + err.Error())
 							}
 							r.draw(console)
 							continue
@@ -5068,7 +5203,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							continue
 						}
 						if _, err := r.command(cmd, out); err != nil {
-							print("error: " + err.Error())
+							print(r.localized("notice.error-prefix") + err.Error())
 						}
 						r.draw(console)
 						continue
@@ -5087,26 +5222,26 @@ func (r *runtime) repl(console *terminal.Console) error {
 						case "reload":
 							switch {
 							case strings.TrimSpace(cmd.Arg) != "":
-								notice(terminal.NoticeError, "use /reload")
+								notice(terminal.NoticeError, r.localized("error.use-reload"))
 							case r.reloadPending || bridge.runCancelling || bridge.busy() || (manualCompact != nil && !manualCompact.started) || r.store.WriteError() != nil:
-								notice(terminal.NoticeWarning, "Reload is not available while another operation is pending.")
+								notice(terminal.NoticeWarning, r.localized("notice.reload-pending"))
 							case launch != nil:
 								if !launch.input.Structured() && !terminal.DraftMessageFits(launch.input.RecoveryText()) {
-									notice(terminal.NoticeWarning, "Reload cannot interrupt input that is too large to recover in the editor.")
+									notice(terminal.NoticeWarning, r.localized("notice.reload-too-large"))
 									break
 								}
 								reloadLaunch = launch
 								reloadAborted = false
 								r.reloadPending = true
 								r.syncBridge()
-								notice(terminal.NoticeInfo, "Cancelling the run for reload.")
+								notice(terminal.NoticeInfo, r.localized("notice.reload-cancelling"))
 								cancelRun()
 								r.draw(console)
 								continue
 							}
 						case "session", "hotkeys", "name":
 							if _, err := r.command(cmd, out); err != nil {
-								print("error: " + err.Error())
+								print(r.localized("notice.error-prefix") + err.Error())
 							}
 							r.draw(console)
 							continue
@@ -5129,7 +5264,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						activeLoop.Steer(text)
 					}
 					if activeLoop.Compacting() {
-						console.Status("Queued message for after compaction")
+						console.Status(r.localized("notice.queue-compaction"))
 					}
 					showQueuedMessages()
 					r.bumpContextRev()
@@ -5163,14 +5298,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "loop" {
 					if err := r.store.WriteError(); err != nil {
-						notice(terminal.NoticeError, "Storage is blocked: "+err.Error())
+						notice(terminal.NoticeError, r.localized("notice.storage-blocked", err.Error()))
 						console.Editor.RestoreDraft(text, len([]rune(text)))
 						console.RefreshCompletion()
 						r.draw(console)
 						continue
 					}
 					if r.authErr != nil {
-						notice(terminal.NoticeError, r.authErr.Error())
+						notice(terminal.NoticeError, r.authFailureText())
 						console.Editor.RestoreDraft(text, len([]rune(text)))
 						console.RefreshCompletion()
 						r.draw(console)
@@ -5183,7 +5318,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						console.RefreshCompletion()
 						r.draw(console)
 					} else {
-						prompt := loop.BuildPrompt(state)
+						prompt := loop.BuildPrompt(state, effectivePromptLanguage(r.options, r.settings))
 						console.SetLoopStatus(r.loops.StatusLine())
 						start(prompt, prompt, "", "", "", false)
 					}
@@ -5191,7 +5326,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "loop-stop" {
 					if strings.TrimSpace(cmd.Arg) != "" {
-						notice(terminal.NoticeError, "use /loop-stop")
+						notice(terminal.NoticeError, r.localized("notice.use-loop-stop"))
 						r.draw(console)
 					} else {
 						stopLoopCommand()
@@ -5227,7 +5362,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.refreshModelsForPicker(notice)
 						selector := modelSelector(r)
 						if len(selector.Items) == 0 {
-							notice(terminal.NoticeInfo, "No credentialed models. Run /login or set a provider API key.")
+							notice(terminal.NoticeInfo, r.localized("notice.no-credentialed-models"))
 							r.draw(console)
 							continue
 						}
@@ -5246,7 +5381,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 						console.RefreshCompletion()
 					} else if len(infos) == 0 {
-						print("no sessions found")
+						print(r.localized("session.none"))
 						console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 						console.RefreshCompletion()
 					} else {
@@ -5266,7 +5401,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "settings" {
 					if strings.TrimSpace(cmd.Arg) != "" {
-						notice(terminal.NoticeError, "use /settings")
+						notice(terminal.NoticeError, r.localized("notice.use-settings"))
 						r.draw(console)
 						continue
 					}
@@ -5280,7 +5415,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					watch.SetSelected(r.selectedUserThemePath())
 				}
 				if err != nil {
-					print("error: " + err.Error())
+					print(r.localized("notice.error-prefix") + err.Error())
 				}
 				if quit {
 					return nil
@@ -5356,7 +5491,7 @@ func (r *runtime) command(cmd *terminal.Command, out io.Writer) (bool, error) {
 	case "thinking":
 		return r.handleThinkingCommand(cmd.Arg, out)
 	default:
-		return false, fmt.Errorf("unknown command")
+		return false, r.localizedError("error.unknown-command")
 	}
 }
 
@@ -5389,7 +5524,7 @@ func (r *runtime) handleQuitCommand(arg string, out io.Writer) (bool, error) {
 }
 
 func (r *runtime) handleHotkeysCommand(arg string, out io.Writer) (bool, error) {
-	fmt.Fprintln(out, terminal.Sanitize(terminal.HotkeysText()))
+	fmt.Fprintln(out, terminal.Sanitize(terminal.HotkeysTextForLanguage(effectivePromptLanguage(r.options, r.settings))))
 	return false, nil
 }
 
@@ -5405,28 +5540,33 @@ func (r *runtime) handleSessionCommand(arg string, out io.Writer) (bool, error) 
 	}
 	returned := accounting.ReturnedModel
 	if returned == "" {
-		returned = "unknown (no stored response)"
+		returned = r.localized("session.no-returned-model")
 	}
 	nameLine := ""
 	if name := r.store.SessionName(); name != "" {
-		nameLine = "name " + name + "\n"
+		nameLine = r.localized("session.status-name", name)
 	}
 	usage, usageID, hasUsage := r.store.LastContextUsage()
-	print(fmt.Sprintf("session %s\n%sfile %s\ncwd %s\nprovider %s api %s\nrequested model %s\nlast returned model %s\nthinking %s\ncontext messages %d, estimated context tokens %d\nstored usage: input %g, output %g, cache read %g, cache write %g, total %g (%d attempts)\nprice unknown (no cost calculation)\ncontinuation: %s", r.store.Header().ID, nameLine, r.store.File(), r.store.Cwd(), r.ov.Provider, r.cfg.Model.API, r.ov.Model, returned, provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking), len(proj.Flat), agent.ProjectedContextTokens(proj, r.cfg, usage, usageID, hasUsage), accounting.Usage.Input, accounting.Usage.Output, accounting.Usage.CacheRead, accounting.Usage.CacheWrite, accounting.Usage.TotalTokens, accounting.Attempts, continuable(proj)))
-	themeSource := "built-in"
+	print(r.localized("session.status",
+		r.store.Header().ID, nameLine, r.store.File(), r.store.Cwd(), r.ov.Provider, r.cfg.Model.API,
+		r.ov.Model, returned, provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking),
+		len(proj.Flat), agent.ProjectedContextTokens(proj, r.cfg, usage, usageID, hasUsage),
+		accounting.Usage.Input, accounting.Usage.Output, accounting.Usage.CacheRead, accounting.Usage.CacheWrite,
+		accounting.Usage.TotalTokens, accounting.Attempts, r.continuationText(proj)))
+	themeSource := r.localized("session.theme-builtin")
 	if r.theme != nil && r.theme.SourcePath != "" {
 		themeSource = r.theme.SourcePath
 	}
-	print(fmt.Sprintf("theme %s (%s, %s, %s; %s)", r.themeName, r.themeAppearance, r.themeMode, themeSource, r.themeSetting))
+	print(r.localized("session.theme", r.themeName, r.themeAppearance, r.themeMode, themeSource, r.themeSetting))
 	if r.themeFallback != "" {
-		print("theme fallback: " + r.themeFallback)
+		print(r.localized("session.theme-fallback", r.themeFallback))
 	}
 	return false, nil
 }
 
 func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) != "" {
-		return false, fmt.Errorf("use /reload")
+		return false, r.localizedError("error.use-reload")
 	}
 	if err := r.reloadTheme(); err != nil {
 		return false, err
@@ -5438,13 +5578,14 @@ func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {
 		return false, err
 	}
 	if r.lifecycle != nil && r.lifecycle.console != nil {
+		r.refreshCompletion(r.lifecycle.console)
 		r.lifecycle.console.SetTerminalColorSchemeNotifications(r.themeFollowsAppearance() && !noColorEnvironment())
 	}
-	status := "Reloaded themes, display settings, prompt inputs, skills, and queue modes"
+	status := r.localized("notice.reloaded-resources")
 	if modelsErr != nil {
-		printWarningText(out, "models.json error: "+modelsErr.Error())
+		printWarningText(out, r.localized("notice.models-json-error", modelsErr.Error()))
 	} else {
-		status += "; refreshed model catalog"
+		status += r.localized("notice.reloaded-model-catalog")
 	}
 	printStatusText(out, status)
 	return false, nil
@@ -5461,12 +5602,13 @@ func (r *runtime) handleNewCommand(arg string, out io.Writer) (bool, error) {
 	r.generation++
 	// Reset recall and session-local state; keep prior scrollback (P2-048).
 	// New sessions start with empty recall.
+	message := r.localized("session.new")
 	if structured, ok := out.(interface {
 		AppendDocumentBlock(terminal.DocumentBlock) error
 	}); ok {
-		_ = structured.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentAccent, Text: "✓ New session started"})
+		_ = structured.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentAccent, Text: message})
 	} else {
-		fmt.Fprintln(out, terminal.Sanitize("✓ New session started"))
+		fmt.Fprintln(out, terminal.Sanitize(message))
 	}
 	return false, nil
 }
@@ -5477,9 +5619,9 @@ func (r *runtime) handleNameCommand(arg string, out io.Writer) (bool, error) {
 	arg = strings.TrimSpace(arg)
 	if arg == "" {
 		if current := r.store.SessionName(); current != "" {
-			printStatusText(out, "Session name: "+current)
+			printStatusText(out, r.localized("session.name", current))
 		} else {
-			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, "Usage: /name <name>", 80, noColorEnvironment(), r.theme) {
+			for _, line := range r.noticeRows(terminal.NoticeWarning, r.localized("notice.usage-name"), 80) {
 				fmt.Fprintln(out, line)
 			}
 		}
@@ -5490,26 +5632,26 @@ func (r *runtime) handleNameCommand(arg string, out io.Writer) (bool, error) {
 		return false, err
 	}
 	if sanitized != arg {
-		for _, line := range terminal.FormatNotice(terminal.NoticeWarning, fmt.Sprintf("Session name was normalized from %q to %q", arg, sanitized), 80, noColorEnvironment(), r.theme) {
+		for _, line := range r.noticeRows(terminal.NoticeWarning, r.localized("notice.session-name-normalized", arg, sanitized), 80) {
 			fmt.Fprintln(out, line)
 		}
 	}
-	printStatusText(out, "Session name set: "+r.store.SessionName())
+	printStatusText(out, r.localized("session.name-set", r.store.SessionName()))
 	return false, nil
 }
 
 func (r *runtime) handleCloneCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) != "" {
-		return false, fmt.Errorf("use /clone")
+		return false, r.localizedError("error.use-clone")
 	}
 	// Pi's /clone forks at the current leaf into a new session file and
 	// reports the outcome as a status message.
 	if r.store.File() == "" || (len(r.store.Entries()) == 0 && r.store.EntryCount() == 0) {
-		printStatusText(out, "Nothing to clone yet")
+		printStatusText(out, r.localized("session.clone-empty"))
 		return false, nil
 	}
 	if _, err := os.Stat(r.store.File()); os.IsNotExist(err) {
-		printStatusText(out, "Nothing to clone yet")
+		printStatusText(out, r.localized("session.clone-empty"))
 		return false, nil
 	} else if err != nil {
 		return false, err
@@ -5517,7 +5659,7 @@ func (r *runtime) handleCloneCommand(arg string, out io.Writer) (bool, error) {
 	if err := r.cloneSession(func(string) {}); err != nil {
 		return false, err
 	}
-	printStatusText(out, "Cloned to new session")
+	printStatusText(out, r.localized("session.cloned"))
 	return false, nil
 }
 
@@ -5530,7 +5672,7 @@ func (r *runtime) renderProjectTrustWarningIfNeeded(console *terminal.Console) {
 	// Pi renders warning-colored chat text without the showWarning prefix.
 	_ = console.AppendTranscriptBlock(terminal.DocumentBlock{
 		Kind: terminal.DocumentWarning,
-		Text: "This project is not trusted. Project .pi resources and packages are ignored. Use /trust to save a trust decision, then restart " + terminal.AppName + ".",
+		Text: startupText(effectivePromptLanguage(r.options, r.settings), "trust.warning", terminal.AppName),
 	})
 }
 
@@ -5539,7 +5681,7 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) == "" {
 		// The interactive loop opens the searchable picker for an empty
 		// argument, so this fallback never prints another result page.
-		print(fmt.Sprintf("current %s/%s thinking %s (use /model with a provider/model name)", r.ov.Provider, r.displayModelName(), provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking)))
+		print(r.localized("model.current", r.ov.Provider, r.displayModelName(), provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking)))
 		return false, nil
 	}
 	next := r.ov
@@ -5554,10 +5696,10 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 	} else if len(parts) == 2 {
 		next.Provider, next.Model = parts[0], parts[1]
 	} else {
-		return false, fmt.Errorf("use /model [provider/]model")
+		return false, r.localizedError("error.use-model")
 	}
 	if strings.TrimSpace(next.Model) == "" {
-		return false, fmt.Errorf("use /model [provider/]model")
+		return false, r.localizedError("error.use-model")
 	}
 	next.ThinkingExplicit = false
 	candidate := *r
@@ -5575,14 +5717,14 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 		r.ac.ResetGrowth()
 	}
 	// Pi names the selected model as a status message.
-	printStatusText(out, "Model: "+candidate.displayModelName())
+	printStatusText(out, r.localized("model.selected", candidate.displayModelName()))
 	return false, nil
 }
 
 func (r *runtime) handleThinkingCommand(arg string, out io.Writer) (bool, error) {
 	print := func(s string) { fmt.Fprintln(out, terminal.Sanitize(s)) }
 	if strings.TrimSpace(arg) == "" {
-		print(fmt.Sprintf("thinking %s (supported: %s)", provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking), provider.ThinkingChoices(r.cfg.Model)))
+		print(r.localized("thinking.current", provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking), provider.ThinkingChoices(r.cfg.Model)))
 		return false, nil
 	}
 	// Pi matches the level case-insensitively against the levels the current
@@ -5597,10 +5739,10 @@ func (r *runtime) handleThinkingCommand(arg string, out io.Writer) (bool, error)
 		}
 	}
 	if level == "" {
-		return false, fmt.Errorf("Unknown thinking level %q. Available levels: %s.", strings.TrimSpace(arg), strings.Join(levels, ", "))
+		return false, r.localizedError("error.unknown-thinking-level", strings.TrimSpace(arg), strings.Join(levels, ", "))
 	}
 	if level == r.ov.Thinking {
-		print("Thinking level: " + level)
+		print(r.localized("thinking.selected", level))
 		return false, nil
 	}
 	next := r.ov
@@ -5618,6 +5760,6 @@ func (r *runtime) handleThinkingCommand(arg string, out io.Writer) (bool, error)
 		return false, err
 	}
 	r.adoptConfiguration(&candidate)
-	printStatusText(out, "Thinking level: "+level)
+	printStatusText(out, r.localized("thinking.selected", level))
 	return false, nil
 }

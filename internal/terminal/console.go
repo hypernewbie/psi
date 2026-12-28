@@ -679,7 +679,7 @@ func (c *Console) Handle(input Input, busy bool) (text string, submitted, quit, 
 			if input.Rejected || len(c.pasteBuf)+len(c.Editor.Text()) > editorBudget {
 				c.resetPaste()
 				if !busy {
-					_, _ = c.Write([]byte("Paste exceeds 256 KiB. Draft unchanged.\r\n"))
+					_, _ = c.Write([]byte(chromeText(c.presentation.Language, "editor.paste-too-large") + "\r\n"))
 					c.Draw()
 				}
 				return "", false, false, false
@@ -918,7 +918,7 @@ func (c *Console) inputLimit() {
 		return
 	}
 	c.inputLimitShown = true
-	_, _ = c.Write([]byte("Input exceeds 256 KiB. Draft unchanged.\r\n"))
+	_, _ = c.Write([]byte(chromeText(c.presentation.Language, "editor.input-too-large") + "\r\n"))
 	c.Draw()
 }
 
@@ -1283,7 +1283,7 @@ func (c *Console) ThinkingWrite(p []byte) (int, error) {
 		c.thinkingRows = nil
 		if !c.thinkingLabelShown {
 			c.thinkingLabelShown = true
-			appendText += rowsAppend(FormatThinkingLabel(c.currentWidth(), c.presentation.NoColor, c.presentation.Display, c.presentation.Theme))
+			appendText += rowsAppend(formatThinkingLabel(c.currentWidth(), c.presentation.NoColor, c.presentation.Display, c.presentation.Language, c.presentation.Theme))
 		}
 	} else {
 		committed, tail, redraw := c.thinkingStream.SplitRows(liveThinkingTailRows)
@@ -1484,10 +1484,12 @@ func (c *Console) emitComposed(appendText string) error {
 		fragmentRows = append(append([]string(nil), c.thinkingRows...), fragmentRows...)
 	}
 	if c.thinking {
-		fragmentRows = append(append([]string(nil), fragmentRows...), FormatThinkingRow(width, c.presentation.NoColor, c.presentation.Display, c.presentation.Theme))
+		fragmentRows = append(append([]string(nil), fragmentRows...), formatThinkingRow(width, c.presentation.NoColor, c.presentation.Display, c.presentation.Language, c.presentation.Theme))
 	}
 	if c.toolCard != nil {
-		rows := FormatWebCardRows(c.toolCard.Name, c.toolCard.State, c.toolCard.Web, c.toolCard.Progress, width, c.presentation.NoColor, c.presentation.Display, c.presentation.Theme)
+		card := c.toolCard
+		rows := formatWebCardRows(card.Web.Call, card.Web.Result, card.Name, card.State, card.Progress, width,
+			c.presentation.NoColor, c.presentation.Display, c.presentation.Language, c.presentation.Theme)
 		fragmentRows = append(append([]string(nil), fragmentRows...), clipWebCardRows(rows, EditorComponentRowBudget(height)-len(c.completionRows))...)
 	} else if c.toolRow != "" {
 		fragmentRows = append(append([]string(nil), fragmentRows...), c.toolRow)

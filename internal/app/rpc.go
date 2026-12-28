@@ -30,7 +30,6 @@ import (
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/skills"
-	"github.com/hypernewbie/psi/internal/tools"
 )
 
 // rpcScannerBuffer is the longest accepted stdin line: a 10 MiB JSONL bound.
@@ -196,21 +195,25 @@ func (s *rpcRunner) runConfig() agent.Config {
 	// Fast mode can change between runs, so the live setting, not the copy
 	// configure made at startup, decides the next request's tier.
 	cfg.ServiceTier = r.currentServiceTier()
+	language := effectivePromptLanguage(r.options, r.settings)
+	cfg.Language = language
+	selectedDefinitions := r.selectedToolDefinitions(language)
+	basePrompt, baseSections := r.prompt, r.sections
 	mcpManager := r.mcpManager()
 	var mcpToolsAtRequest []mcp.Tool
 	cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
-		definitions := append(tools.Definitions(r.settings.DefaultTools), r.webDefinitions()...)
+		definitions := append([]provider.ToolDef(nil), selectedDefinitions...)
 		if r.syncboardAvailable() {
-			definitions = append(definitions, syncboardToolDefinition())
+			definitions = append(definitions, syncboardToolDefinition(language))
 		}
-		definitions = append(definitions, readSessionToolDefinition())
+		definitions = append(definitions, readSessionToolDefinition(language))
 		var mcpDefinitions []provider.ToolDef
 		mcpToolsAtRequest, mcpDefinitions = requestMCPSnapshot(mcpManager)
 		definitions = append(definitions, mcpDefinitions...)
 		if len(mcpToolsAtRequest) == 0 {
-			return r.prompt, r.sections, definitions
+			return basePrompt, baseSections, definitions
 		}
-		sections := r.mcpSections(r.sections, mcpToolsAtRequest)
+		sections := mcpSections(baseSections, mcpToolsAtRequest, language)
 		return config.RenderSections(sections), sections, definitions
 	}
 	cfg.ConcurrentTools = func(name string) (agent.InternalToolHandler, bool) {

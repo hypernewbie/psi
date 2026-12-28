@@ -109,7 +109,7 @@ func TestWebPageResultDisplayBounds(t *testing.T) {
 	if got := pagePreview(atCR + "\r\nmore"); got != atCR+" " {
 		t.Fatalf("preview cut inside CRLF: length=%d, suffix=%q; want %d units ending in a space", len(got), strings.TrimPrefix(got, atCR), event.WebMaxPreviewUnits)
 	}
-	if empty := client.pageResultDisplay(pageData{Text: "body"}, false, 0); empty.Title != "Untitled" {
+	if empty := client.pageResultDisplay(pageData{Text: "body"}, false, 0); empty.Title != "" {
 		t.Fatalf("title fallback = %q", empty.Title)
 	}
 }
@@ -222,7 +222,7 @@ func TestWebResultDisplayFacts(t *testing.T) {
 	}
 
 	content := contentResultDisplay("", 12, 2, 5, false, nil)
-	if content.Title != "Content" || content.Chars != 12 || !content.HasChars || !content.HasRange || content.RangeStart != 2 || content.RangeEnd != 5 {
+	if content.Title != "" || content.Chars != 12 || !content.HasChars || !content.HasRange || content.RangeStart != 2 || content.RangeEnd != 5 {
 		t.Fatalf("retrieval display = %+v", content)
 	}
 	if whole := contentResultDisplay("Page", 12, 0, 12, false, nil); whole.HasRange {

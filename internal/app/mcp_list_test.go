@@ -196,6 +196,16 @@ func TestMCPListCLIShowsUntrustedProjectWithoutStartingIt(t *testing.T) {
 	if requests.Load() != 0 {
 		t.Fatal("contacted an untrusted server")
 	}
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"language":"zh"}`)
+	writeAppFile(t, filepath.Join(cwd, ".pi", "settings.json"), `{"language":"en"}`)
+	out.Reset()
+	if err := runMCPListCLI(cwd, agentDir, "test", &out); err != nil {
+		t.Fatal(err)
+	}
+	line := requireMCPHealthRow(t, out.String(), "project", "demo", "http", "untrusted")
+	if !strings.Contains(line, "（未检查）") || !strings.Contains(out.String(), "mcp：正在检查服务器状态") || requests.Load() != 0 {
+		t.Fatalf("saved language changed the health check boundary or was ignored: %q", out.String())
+	}
 	trustMCPProject(t, cwd, agentDir)
 	out.Reset()
 	if err := runMCPListCLI(cwd, agentDir, "test", &out); err != nil {

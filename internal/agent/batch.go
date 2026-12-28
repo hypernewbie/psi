@@ -7,7 +7,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/event"
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/tools"
@@ -28,10 +30,15 @@ import (
 //     finishes.
 
 const (
-	notStartedText    = "Tool was not started because the run was cancelled."
 	outcomeNotStarted = "not_started"
 	outcomeCancelled  = "cancelled"
 )
+
+var batchResultCatalog = i18n.Catalog{
+	"overflow-gap": {English: overflowTextGap, Chinese: "\n[…… 上下文超限，已省略部分工具输出 ……]\n"},
+	"disabled":     {English: "Tool is not enabled in this session", Chinese: "本会话未启用此工具"},
+	"not-started":  {English: "Tool was not started because the run was cancelled.", Chinese: "运行已取消，未启动此工具。"},
+}
 
 type batchKind int
 
@@ -103,7 +110,7 @@ func (l *Loop) runBatch(ctx context.Context, calls []provider.Block, cfg Config,
 	// Preflight phase: populate plans, prepare builtin tools, and emit ToolStart in call order.
 	for i, tc := range calls {
 		plan := &batchPlan{
-			invocation: tools.Invocation{ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments},
+			invocation: tools.Invocation{ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments, Language: cfg.Language},
 			summary:    tools.SummarizeArguments(tc.Name, tc.Arguments, l.store.Cwd(), home),
 		}
 		if call, ok := webCalls[tc.ID]; ok {
@@ -124,7 +131,7 @@ func (l *Loop) runBatch(ctx context.Context, calls []provider.Block, cfg Config,
 			}
 		} else {
 			plan.kind = batchDisabled
-			plan.result = tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Tool is not enabled in this session"}}}
+			plan.result = batchToolFailure(cfg.Language, "disabled")
 			plan.completed = true
 		}
 		b.plans[i] = plan
@@ -212,7 +219,7 @@ func (b *batch) runBuiltinCall(ctx context.Context, plan *batchPlan, runner func
 		if runner != nil && plan.kind == batchBuiltin {
 			_ = runner(ctx)
 		}
-		b.completions <- batchCompletion{index: index, started: false, result: notStartedResult()}
+		b.completions <- batchCompletion{index: index, started: false, result: batchToolFailure(plan.invocation.Language, "not-started")}
 		return
 	}
 	res := runner(ctx)
@@ -238,7 +245,7 @@ func (b *batch) runInternalCall(ctx context.Context, plan *batchPlan, wait, done
 	}()
 	<-wait
 	if err := ctx.Err(); err != nil {
-		b.completions <- batchCompletion{index: index, started: false, result: notStartedResult()}
+		b.completions <- batchCompletion{index: index, started: false, result: batchToolFailure(plan.invocation.Language, "not-started")}
 		return
 	}
 	res := plan.internal(ctx, invocationWithProgress(b.webDisplay, plan.invocation, b.progress, ctx))
@@ -266,8 +273,9 @@ func invocationWithProgress(webDisplay bool, inv tools.Invocation, progress chan
 	return inv
 }
 
-func notStartedResult() tools.Result {
-	return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: notStartedText}}}
+func batchToolFailure(language string, key i18n.Key) tools.Result {
+	text := batchResultCatalog.Text(language == config.LanguageChinese, key)
+	return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: text}}}
 }
 
 // coordinate receives worker completions, settles contiguous results in call

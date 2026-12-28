@@ -198,7 +198,7 @@ func TestMCPOAuthCancelSettlesWorker(t *testing.T) {
 			}
 			var out bytes.Buffer
 			lifecycle := &terminalLifecycle{console: console}
-			if err := runMCPOAuthConsent(lifecycle, "demo", login, &out, (config.MCPOAuthTimeouts{}).WithDefaults()); !errors.Is(err, tc.result) {
+			if err := runMCPOAuthConsent("en", lifecycle, "demo", login, &out, (config.MCPOAuthTimeouts{}).WithDefaults()); !errors.Is(err, tc.result) {
 				t.Fatalf("sign-in returned %v, want worker result %v", err, tc.result)
 			}
 			if confirmed := out.String() == "Signed in to MCP server demo.\n"; confirmed != (tc.result == nil) {
@@ -233,8 +233,8 @@ func TestMCPOAuthStopsWaitingForUnresponsiveWorker(t *testing.T) {
 				timeouts := config.MCPOAuthTimeouts{Consent: 2 * time.Second, Cleanup: 3 * time.Second}
 				start := time.Now()
 				var out bytes.Buffer
-				err := runMCPOAuthConsent(&terminalLifecycle{console: console}, "demo", login, &out, timeouts)
-				if !errors.Is(err, errMCPOAuthUnconfirmed) || out.Len() != 0 {
+				err := runMCPOAuthConsent("zh", &terminalLifecycle{console: console}, "demo", login, &out, timeouts)
+				if !errors.Is(err, errMCPOAuthUnconfirmed) || err.Error() != "MCP 登录未完成清理；结果尚未确认" || out.Len() != 0 {
 					t.Fatalf("unresponsive login returned %v, confirmation = %t", err, out.Len() != 0)
 				}
 				want := timeouts.Cleanup
@@ -262,6 +262,12 @@ func TestMCPManagementCLILogoutWithoutGrant(t *testing.T) {
 	}
 	if want := "MCP server demo is already signed out.\n"; out.String() != want {
 		t.Fatalf("logout output = %q, want %q", out.String(), want)
+	}
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"language":"zh"}`)
+	out.Reset()
+	handled, err = runMCPCLI([]string{"mcp", "logout", "demo"}, "test", &out, io.Discard)
+	if !handled || err != nil || out.String() != "MCP 服务器 demo 已退出登录。\n" {
+		t.Fatalf("Chinese logout handled=%v err=%v output=%q", handled, err, out.String())
 	}
 	if _, err := os.Stat(filepath.Join(agentDir, "mcp-auth.json")); !os.IsNotExist(err) {
 		t.Fatalf("logout must not create a missing grant store: %v", err)
@@ -323,6 +329,40 @@ func TestMCPManagementCLIRejectsBadSyntax(t *testing.T) {
 			t.Fatalf("args %q: invalid invocation touched the project config directory: %v", args, err)
 		}
 	}
+	t.Run("saved Chinese preference", func(t *testing.T) {
+		agentDir := filepath.Join(t.TempDir(), "agent")
+		t.Setenv("PSI_CODING_AGENT_DIR", agentDir)
+		settingsPath := filepath.Join(agentDir, "settings.json")
+		configPath := filepath.Join(agentDir, "mcp.json")
+		const settings = `{"language":"zh"}`
+		const servers = `{"mcpServers":{}}`
+		writeAppFile(t, settingsPath, settings)
+		writeAppFile(t, configPath, servers)
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"mcp", "remove", "--scope=project", "fixture", "--headers=" + privateArgument}, "MCP 管理参数无效"},
+			{[]string{"mcp", "add", "--scope=user", "--transport=stdio", "fixture"}, "添加 stdio 服务器需要名称和 -- command [args...]"},
+		} {
+			var stdout, stderr bytes.Buffer
+			handled, err := runMCPCLI(tc.args, "test", &stdout, &stderr)
+			if !handled || err == nil || !strings.HasPrefix(err.Error(), tc.want+"\n用法：\n") {
+				t.Fatal("expected a fixed Chinese syntax diagnostic and usage")
+			}
+			if strings.Contains(err.Error(), privateArgument) || stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatal("invalid invocation exposed input or wrote an output stream")
+			}
+		}
+		for path, want := range map[string]string{settingsPath: settings, configPath: servers} {
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Fatalf("invalid invocation changed %s: %v", filepath.Base(path), err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(cwd, ".pi")); !os.IsNotExist(err) {
+			t.Fatalf("invalid invocation touched the project config directory: %v", err)
+		}
+	})
 }
 
 func TestMCPRemovalConfirmationRechecksSizeAfterResize(t *testing.T) {

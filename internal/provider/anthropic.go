@@ -186,7 +186,14 @@ func (c *Client) doOnce(ctx context.Context, raw []byte, onDelta func(Delta), re
 	if err != nil {
 		// Once HTTP streaming starts, never invisibly replay an incomplete turn.
 		// Deliberately do not wrap a retryable ProviderError here.
-		serr := fmt.Errorf("provider stream interrupted: %s", c.redact(err.Error()))
+		const interrupted = "provider stream interrupted: "
+		detail := c.redact(err.Error())
+		serr := errors.New(interrupted + detail)
+		// Only the fixed incomplete-stream sentinel may cross this boundary
+		// as a cause. Keep the redacted text if it changed even that detail.
+		if err == ErrIncompleteAnthropicStream && detail == err.Error() {
+			serr = fmt.Errorf(interrupted+"%w", err)
+		}
 		if result != nil {
 			return result, &StreamInterrupt{Partial: result, Err: serr}
 		}
@@ -657,7 +664,7 @@ func parseSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func
 		}
 	}
 	if !started || !stopped || resp.StopReason == "" {
-		return resp, fmt.Errorf("incomplete provider response: missing message_start, stop reason, or message_stop")
+		return resp, ErrIncompleteAnthropicStream
 	}
 	var respText, respThinking strings.Builder
 	for _, idx := range order {
@@ -713,6 +720,10 @@ func mergeUsage(out *Usage, u map[string]any) {
 }
 
 func usageFrom(u map[string]any) Usage { var out Usage; mergeUsage(&out, u); return out }
+
+// ErrIncompleteAnthropicStream marks an Anthropic response that ended without
+// the start, stop reason, or terminal event required to accept it as complete.
+var ErrIncompleteAnthropicStream = errors.New("incomplete provider response: missing message_start, stop reason, or message_stop")
 
 func mapStop(sr string, hasTools bool) string {
 	switch sr {

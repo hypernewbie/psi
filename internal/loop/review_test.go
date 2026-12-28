@@ -23,14 +23,14 @@ func TestContinueDoesNotAdvanceWhenStateCannotBeSaved(t *testing.T) {
 				t.Fatal(err)
 			}
 			if checking {
-				if result := controller.HandleDone(map[string]any{"reason": "claim"}); result.Error {
+				if result := controller.HandleDone(map[string]any{"reason": "claim"}, "en"); result.Error {
 					t.Fatal(result.Text)
 				}
 			}
 			before := controller.Snapshot()
 			storageErr := errors.New("injected storage failure")
 			store.FailWritesForTest(storageErr)
-			_, _, ok, err := controller.ContinuePrompt()
+			_, _, ok, err := controller.ContinuePrompt("en")
 			if ok || !errors.Is(err, storageErr) {
 				t.Fatalf("ContinuePrompt: ok=%v err=%v", ok, err)
 			}

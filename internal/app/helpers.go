@@ -136,7 +136,7 @@ func (r *runtime) refreshModelsForPicker(notice func(terminal.NoticeKind, string
 		return
 	}
 	if err := r.reloadModels(); err != nil {
-		notice(terminal.NoticeError, "models.json error: "+err.Error())
+		notice(terminal.NoticeError, r.localized("notice.models-json-error", err.Error()))
 	}
 }
 
@@ -191,27 +191,27 @@ func thinkingSelector(r *runtime) *Selector {
 	return selector
 }
 
-func continuable(proj *session.Projection) string {
+func (r *runtime) continuationText(proj *session.Projection) string {
 	if err := session.CheckContinuable(proj.Flat, proj.Entries); err != nil {
-		return "blocked: " + err.Error()
+		return r.localized("session.continuation-blocked", err.Error())
 	}
-	return "ok"
+	return r.localized("session.continuation-ok")
 }
 
 // formatRetryActivity returns Pi's RetryStatusIndicator text for the start
 // of a retry: the backoff as a countdown in seconds with the default
 // interrupt binding.
-func formatRetryActivity(attempt, maximum int, delay time.Duration) string {
-	return formatRetryCountdown(attempt, maximum, int(math.Ceil(delay.Seconds())))
+func formatRetryActivity(chinese bool, attempt, maximum int, delay time.Duration) string {
+	return formatRetryCountdown(chinese, attempt, maximum, int(math.Ceil(delay.Seconds())))
 }
 
 // formatRetryCountdown is Pi's retry line with seconds left in the wait. Pi's
 // CountdownTimer shows zero once the wait is over.
-func formatRetryCountdown(attempt, maximum, seconds int) string {
+func formatRetryCountdown(chinese bool, attempt, maximum, seconds int) string {
 	if seconds < 0 {
 		seconds = 0
 	}
-	return fmt.Sprintf("Retrying (%d/%d) in %ds... (escape to cancel)", attempt, maximum, seconds)
+	return noticeText(chinese, "activity.retry", attempt, maximum, seconds)
 }
 
 // retryIndicator is the state of Pi's RetryStatusIndicator while a backoff
@@ -225,20 +225,20 @@ type retryIndicator struct {
 // text is the retry line at now. Pi's CountdownTimer starts at the rounded-up
 // wait and drops one second at each full second, then stays at zero until the
 // retried response replaces the indicator.
-func (c *retryIndicator) text(now time.Time) string {
+func (c *retryIndicator) text(now time.Time, chinese bool) string {
 	seconds := int(math.Ceil(c.delay.Seconds())) - int(now.Sub(c.started)/time.Second)
-	return formatRetryCountdown(c.attempt, c.maximum, seconds)
+	return formatRetryCountdown(chinese, c.attempt, c.maximum, seconds)
 }
 
 // compactionActivity returns Pi's compaction indicator text. Pi distinguishes
 // a manual compaction from an automatic one and names the overflow reason.
-func compactionActivity(state string) string {
+func compactionActivity(state string, chinese bool) string {
 	switch state {
 	case event.CompactionThreshold, event.CompactionAdaptive, event.CompactionEndTurn:
-		return "Auto-compacting... (escape to cancel)"
+		return noticeText(chinese, "activity.compact-auto")
 	case event.CompactionOverflow:
-		return "Context overflow detected, Auto-compacting... (escape to cancel)"
+		return noticeText(chinese, "activity.compact-overflow")
 	default:
-		return "Compacting context... (escape to cancel)"
+		return noticeText(chinese, "activity.compact-manual")
 	}
 }

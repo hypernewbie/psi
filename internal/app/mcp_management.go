@@ -72,32 +72,34 @@ func runMCPCLI(args []string, version string, out, stderr io.Writer) (bool, erro
 		return true, runMCPListCLI(cwd, agentDir, version, out)
 	}
 
+	language := offlineOutputLanguage("")
+	usage := mcpText(language, "cli.usage")
 	subcommand := args[1]
-	parsed, err := parseMCPManagementFlags(args[2:])
+	parsed, err := parseMCPManagementFlags(args[2:], language)
 	if err != nil {
-		return true, fmt.Errorf("%s\n%s", err, mcpManagementUsage)
+		return true, fmt.Errorf("%s\n%s", err, usage)
 	}
 	if parsed.name != "" {
 		parsed.position = append([]string{parsed.name}, parsed.position...)
 	}
-	if err := validateMCPManagementArgs(subcommand, parsed); err != nil {
-		return true, err
+	if err := validateMCPManagementArgs(subcommand, parsed, language); err != nil {
+		return true, fmt.Errorf("%s\n%s", err, usage)
 	}
 	switch subcommand {
 	case "login":
-		return true, runMCPLoginCLI(cwd, agentDir, parsed.position[0])
+		return true, runMCPLoginCLI(language, cwd, agentDir, parsed.position[0])
 	case "logout":
-		return true, runMCPLogoutCLI(cwd, agentDir, parsed.position[0], out)
+		return true, runMCPLogoutCLI(language, cwd, agentDir, parsed.position[0], out)
 	}
 	if parsed.scope != "user" && parsed.scope != "project" {
-		return true, fmt.Errorf("--scope must be user or project\n%s", mcpManagementUsage)
+		return true, fmt.Errorf("%s\n%s", mcpText(language, "cli.scope"), usage)
 	}
-	path, err := mcpManagementPath(parsed.scope, cwd, agentDir)
+	path, err := mcpManagementPath(language, parsed.scope, cwd, agentDir)
 	if err != nil {
 		return true, err
 	}
 	if subcommand == "add" {
-		if err := ensureMCPManagementParent(parsed.scope, cwd, agentDir); err != nil {
+		if err := ensureMCPManagementParent(language, parsed.scope, cwd, agentDir); err != nil {
 			return true, err
 		}
 	}
@@ -115,57 +117,57 @@ func runMCPCLI(args []string, version string, out, stderr io.Writer) (bool, erro
 		if err := mcp.AddServer(context.Background(), path, server); err != nil {
 			return true, err
 		}
-		fmt.Fprintf(out, "Saved MCP server %s in %s scope.\n", server.Name, parsed.scope)
+		fmt.Fprint(out, mcpText(language, "cli.saved", server.Name, parsed.scope))
 	case "remove":
 		name := parsed.position[0]
 		if err := mcp.RemoveServer(context.Background(), path, name); err != nil {
 			return true, err
 		}
-		fmt.Fprintf(out, "Removed MCP server %s from %s scope.\n", name, parsed.scope)
+		fmt.Fprint(out, mcpText(language, "cli.removed", name, parsed.scope))
 		if err := newMCPDisabledStore(agentDir).set(cwd, name, false); err != nil {
-			fmt.Fprintln(stderr, mcpPreferenceCleanupWarn)
+			fmt.Fprintln(stderr, mcpText(language, "cli.cleanup-warning"))
 		}
 	}
 	return true, nil
 }
 
-func validateMCPManagementArgs(command string, parsed mcpManagementFlags) error {
+func validateMCPManagementArgs(command string, parsed mcpManagementFlags, language string) error {
 	if len(parsed.position) == 0 || parsed.position[0] == "" {
-		return fmt.Errorf("MCP server name is required\n%s", mcpManagementUsage)
+		return errors.New(mcpText(language, "cli.name-required"))
 	}
 	switch command {
 	case "add":
 		switch parsed.transport {
 		case "stdio":
 			if parsed.oauth {
-				return fmt.Errorf("--oauth requires --transport http and user scope\n%s", mcpManagementUsage)
+				return errors.New(mcpText(language, "cli.oauth-transport"))
 			}
 			if len(parsed.position) != 1 || !parsed.hasDash || len(parsed.command) == 0 || parsed.command[0] == "" {
-				return fmt.Errorf("stdio add requires a name and -- command [args...]\n%s", mcpManagementUsage)
+				return errors.New(mcpText(language, "cli.stdio-syntax"))
 			}
 		case "http":
 			if len(parsed.position) != 2 || parsed.position[1] == "" || parsed.hasDash {
-				return fmt.Errorf("http add requires a name and URL\n%s", mcpManagementUsage)
+				return errors.New(mcpText(language, "cli.http-syntax"))
 			}
 			if parsed.oauth && parsed.scope != "user" {
-				return fmt.Errorf("--oauth requires user scope\n%s", mcpManagementUsage)
+				return errors.New(mcpText(language, "cli.oauth-scope"))
 			}
 		default:
-			return fmt.Errorf("--transport must be stdio or http\n%s", mcpManagementUsage)
+			return errors.New(mcpText(language, "cli.transport"))
 		}
 	case "login", "logout":
 		if parsed.scope != "" || parsed.transport != "" || parsed.oauth || parsed.hasDash || len(parsed.position) != 1 {
-			return fmt.Errorf("%s requires one server name and no options\n%s", command, mcpManagementUsage)
+			return errors.New(mcpText(language, "cli.one-name-no-options", command))
 		}
 	case "remove":
 		if parsed.transport != "" || parsed.oauth || parsed.hasDash || len(parsed.position) != 1 {
-			return fmt.Errorf("remove requires one server name\n%s", mcpManagementUsage)
+			return errors.New(mcpText(language, "cli.remove-syntax"))
 		}
 	}
 	return nil
 }
 
-func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
+func parseMCPManagementFlags(args []string, language string) (mcpManagementFlags, error) {
 	var parsed mcpManagementFlags
 	var setErr error
 	fs := flag.NewFlagSet("psi mcp", flag.ContinueOnError)
@@ -174,11 +176,11 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 		return func(value string) error {
 			// Only non-empty values are stored, so an empty destination is unset.
 			if *destination != "" {
-				setErr = fmt.Errorf("%s specified more than once", option)
+				setErr = errors.New(mcpText(language, "cli.duplicate-option", option))
 				return setErr
 			}
 			if value == "" {
-				setErr = fmt.Errorf("%s needs a value", option)
+				setErr = errors.New(mcpText(language, "cli.required-option-value", option))
 				return setErr
 			}
 			*destination = value
@@ -190,11 +192,11 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 	fs.Func("name", "server name", setOnce(&parsed.name, "--name"))
 	fs.BoolFunc("oauth", "enable OAuth", func(value string) error {
 		if value != "true" {
-			setErr = errors.New("--oauth only enables OAuth")
+			setErr = errors.New(mcpText(language, "cli.oauth-enable-only"))
 			return setErr
 		}
 		if parsed.oauth {
-			setErr = errors.New("--oauth specified more than once")
+			setErr = errors.New(mcpText(language, "cli.duplicate-option", "--oauth"))
 			return setErr
 		}
 		parsed.oauth = true
@@ -207,7 +209,7 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 		}
 		// Do not forward parser diagnostics: they can include a supplied token
 		// or value, which MCP management errors must never disclose.
-		return parsed, fmt.Errorf("invalid MCP management arguments")
+		return parsed, errors.New(mcpText(language, "cli.bad-arguments"))
 	}
 	parsed.position = remainder.Positionals
 	parsed.command = remainder.Tail
@@ -215,7 +217,7 @@ func parseMCPManagementFlags(args []string) (mcpManagementFlags, error) {
 	return parsed, nil
 }
 
-func mcpManagementPath(scope, cwd, agentDir string) (string, error) {
+func mcpManagementPath(language, scope, cwd, agentDir string) (string, error) {
 	var dir string
 	switch scope {
 	case "user":
@@ -223,24 +225,24 @@ func mcpManagementPath(scope, cwd, agentDir string) (string, error) {
 	case "project":
 		dir = filepath.Join(cwd, ".pi")
 	default:
-		return "", fmt.Errorf("--scope must be user or project")
+		return "", errors.New(mcpText(language, "cli.scope"))
 	}
 	if info, err := os.Lstat(dir); err == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
-		return "", fmt.Errorf("MCP config directory is not a regular directory")
+		return "", errors.New(mcpText(language, "config.not-directory"))
 	} else if err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("cannot inspect MCP config directory")
+		return "", errors.New(mcpText(language, "config.inspect-failed"))
 	}
 	return filepath.Join(dir, "mcp.json"), nil
 }
 
-func ensureMCPManagementParent(scope, cwd, agentDir string) error {
+func ensureMCPManagementParent(language, scope, cwd, agentDir string) error {
 	dir := agentDir
 	if scope == "project" {
 		dir = filepath.Join(cwd, ".pi")
 	}
 	if scope == "user" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("cannot create user MCP config directory")
+			return errors.New(mcpText(language, "config.mkdir-failed"))
 		}
 	}
 	return mcp.EnsureConfigDirectory(dir)
@@ -249,39 +251,39 @@ func ensureMCPManagementParent(scope, cwd, agentDir string) error {
 func (r *runtime) runMCPPanel(parts []string, out io.Writer) (bool, error) {
 	named := parts[0] == "login" || parts[0] == "logout"
 	if (named && len(parts) != 2) || (!named && len(parts) != 1) {
-		fmt.Fprintln(out, mcpSlashUsage)
+		fmt.Fprintln(out, r.mcpUI("panel.usage"))
 		return false, nil
 	}
 	if named && mcpReservedTargetName(parts[1]) {
-		fmt.Fprintln(out, "MCP server name is reserved for an /mcp subcommand.")
+		fmt.Fprintln(out, r.mcpUI("panel.reserved-name"))
 		return false, nil
 	}
 	if r.mcpEditPending {
-		fmt.Fprintln(out, mcpPendingEditNotice)
+		fmt.Fprintln(out, r.mcpUI("panel.edit-pending"))
 		return false, nil
 	}
 	if parts[0] == "login" {
 		if !r.state.CanSubmit() {
-			fmt.Fprintln(out, "Finish the current run before signing in to MCP.")
+			fmt.Fprintln(out, r.mcpUI("panel.finish-run"))
 			return false, nil
 		}
 		if r.lifecycle == nil || r.lifecycle.console == nil {
-			return false, fmt.Errorf("MCP OAuth login requires the interactive terminal")
+			return false, errors.New(r.mcpUI("panel.login-need-terminal"))
 		}
 		manager := r.mcpManager()
 		if manager == nil {
-			return false, fmt.Errorf("MCP is not available in this session")
+			return false, errors.New(r.mcpUI("panel.unavailable"))
 		}
-		err := runMCPOAuthLogin(manager, parts[1], r.lifecycle, out, r.settings.MCPOAuthTimeouts)
+		err := runMCPOAuthLogin(r.mcpLanguage(), manager, parts[1], r.lifecycle, out, r.settings.MCPOAuthTimeouts)
 		// The callback can win even before the queued PasteStart is read.
 		r.suppressPaste = true
 		switch {
 		case errors.Is(err, errTerminalShutdown):
 			return true, nil
 		case errors.Is(err, context.Canceled):
-			fmt.Fprintln(out, "MCP sign-in cancelled.")
+			fmt.Fprintln(out, r.mcpUI("panel.sign-in-cancelled"))
 		case errors.Is(err, context.DeadlineExceeded):
-			fmt.Fprintln(out, "MCP sign-in timed out.")
+			fmt.Fprintln(out, r.mcpUI("panel.sign-in-timed-out"))
 		case err != nil:
 			fmt.Fprintln(out, terminal.Sanitize(err.Error()))
 		}
@@ -291,13 +293,13 @@ func (r *runtime) runMCPPanel(parts []string, out io.Writer) (bool, error) {
 	if parts[0] == "logout" {
 		manager := r.mcpManager()
 		if manager == nil {
-			return false, fmt.Errorf("MCP is not available in this session")
+			return false, errors.New(r.mcpUI("panel.unavailable"))
 		}
 		status, err := manager.Logout(context.Background(), parts[1])
 		if err != nil {
 			fmt.Fprintln(out, terminal.Sanitize(err.Error()))
 		} else {
-			printMCPLogoutStatus(out, parts[1], status)
+			printMCPLogoutStatus(r.mcpLanguage(), out, parts[1], status)
 		}
 		if r.lifecycle != nil && r.lifecycle.console != nil {
 			r.draw(r.lifecycle.console)
@@ -305,7 +307,7 @@ func (r *runtime) runMCPPanel(parts []string, out io.Writer) (bool, error) {
 		return false, nil
 	}
 	if r.lifecycle == nil || r.lifecycle.console == nil {
-		return false, fmt.Errorf("MCP management requires the interactive terminal")
+		return false, errors.New(r.mcpUI("panel.manage-need-terminal"))
 	}
 	var err error
 	if parts[0] == "add" {
@@ -320,13 +322,14 @@ func (r *runtime) runMCPPanel(parts []string, out io.Writer) (bool, error) {
 }
 
 func (r *runtime) chooseMCPOption(picker *terminal.ChoicePicker) (int, bool, error) {
+	picker.Language = r.mcpLanguage()
 	return runChoicePickerWithViewport(r.lifecycle.console, r.lifecycle, picker, true)
 }
 
 func (r *runtime) chooseMCPScope() (string, bool, error) {
-	picker := &terminal.ChoicePicker{Title: "MCP configuration scope", Options: []terminal.ChoiceOption{
-		{Label: "user — available in all projects"},
-		{Label: "project — saved in this project's .pi directory"},
+	picker := &terminal.ChoicePicker{Title: r.mcpUI("panel.scope"), Options: []terminal.ChoiceOption{
+		{Label: r.mcpUI("panel.user-scope")},
+		{Label: r.mcpUI("panel.project-scope")},
 	}}
 	selected, cancelled, err := r.chooseMCPOption(picker)
 	if err != nil || cancelled {
@@ -343,17 +346,17 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 	if err != nil || !ok {
 		return err
 	}
-	nameBytes, ok, err := readMCPSecretField(r.lifecycle.console, r.lifecycle, "MCP server name")
+	nameBytes, ok, err := r.readMCPSecretField(r.mcpUI("panel.server-name"))
 	if err != nil || !ok {
 		return err
 	}
 	name := strings.TrimSpace(string(nameBytes)) // MCP config requires a string name; wipe the masked input below.
 	secretmem.Wipe(nameBytes)
 	if name == "" {
-		fmt.Fprintln(out, "MCP server name cannot be empty.")
+		fmt.Fprintln(out, r.mcpUI("panel.empty-name"))
 		return nil
 	}
-	transportPicker := &terminal.ChoicePicker{Title: "MCP transport", Options: []terminal.ChoiceOption{{Label: "stdio"}, {Label: "HTTP"}}}
+	transportPicker := &terminal.ChoicePicker{Title: r.mcpUI("panel.transport"), Options: []terminal.ChoiceOption{{Label: "stdio"}, {Label: "HTTP"}}}
 	selected, cancelled, err := r.chooseMCPOption(transportPicker)
 	if err != nil || cancelled {
 		return err
@@ -361,7 +364,7 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 	var server mcp.Server
 	server.Name = name
 	if selected == 0 {
-		command, submitted, err := readMCPSecretField(r.lifecycle.console, r.lifecycle, "Command (one executable path or name)")
+		command, submitted, err := r.readMCPSecretField(r.mcpUI("panel.command"))
 		if err != nil || !submitted {
 			return err
 		}
@@ -369,11 +372,11 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 		server.Command = string(command) // MCP config stores command strings; the masked editor buffer is wiped after conversion.
 		secretmem.Wipe(command)
 		if server.Command == "" {
-			fmt.Fprintln(out, "Command cannot be empty.")
+			fmt.Fprintln(out, r.mcpUI("panel.empty-command"))
 			return nil
 		}
 		for {
-			picker := &terminal.ChoicePicker{Title: "Stdio arguments", Options: []terminal.ChoiceOption{{Label: "Add one argument"}, {Label: "Finish and save"}}, Selected: 1}
+			picker := &terminal.ChoicePicker{Title: r.mcpUI("panel.stdio-args"), Options: []terminal.ChoiceOption{{Label: r.mcpUI("panel.arg-add")}, {Label: r.mcpUI("panel.arg-save")}}, Selected: 1}
 			choice, cancelled, err := r.chooseMCPOption(picker)
 			if err != nil || cancelled {
 				return err
@@ -381,7 +384,7 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 			if choice == 1 {
 				break
 			}
-			argument, submitted, err := readMCPSecretField(r.lifecycle.console, r.lifecycle, "One literal argument")
+			argument, submitted, err := r.readMCPSecretField(r.mcpUI("panel.arg-input"))
 			if err != nil || !submitted {
 				return err
 			}
@@ -389,7 +392,7 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 			secretmem.Wipe(argument)
 		}
 	} else {
-		url, submitted, err := readMCPSecretField(r.lifecycle.console, r.lifecycle, "Streamable HTTP URL")
+		url, submitted, err := r.readMCPSecretField(r.mcpUI("panel.http-url"))
 		if err != nil || !submitted {
 			return err
 		}
@@ -397,7 +400,7 @@ func (r *runtime) addMCPFromPanel(out io.Writer) error {
 		server.URL = string(url) // MCP config stores URL strings; never echo this value.
 		secretmem.Wipe(url)
 		if scope == "user" {
-			authPicker := &terminal.ChoicePicker{Title: "MCP authentication", Options: []terminal.ChoiceOption{{Label: "None"}, {Label: "OAuth (browser sign-in)"}}}
+			authPicker := &terminal.ChoicePicker{Title: r.mcpUI("panel.auth"), Options: []terminal.ChoiceOption{{Label: r.mcpUI("panel.auth-none")}, {Label: r.mcpUI("panel.auth-oauth")}}}
 			selected, cancelled, err := r.chooseMCPOption(authPicker)
 			if err != nil || cancelled {
 				return err
@@ -414,18 +417,19 @@ func mcpRemovalScopeValid(scope string) bool {
 	return scope == "user" || scope == "project"
 }
 
-func mcpRemovalConfirmation(scope, name string) (*terminal.ChoicePicker, string, []string) {
+func (r *runtime) mcpRemovalConfirmation(scope, name string) (*terminal.ChoicePicker, string, []string) {
 	display := terminal.SanitizeStatusRow(name)
-	title := "Remove " + display + "?"
+	title := r.mcpUI("panel.remove-title", display)
 	contextLines := []string{
-		"scope: " + scope + " mcp.json",
-		"removal also attempts to clear this project's disable preference for " + display,
-		"a same-name server in another scope can become active",
+		r.mcpUI("panel.remove-scope", scope),
+		r.mcpUI("panel.remove-preference", display),
+		r.mcpUI("panel.remove-shadow"),
 	}
 	picker := &terminal.ChoicePicker{
+		Language: r.mcpLanguage(),
 		Title:    title,
 		Context:  strings.Join(contextLines, "\n"),
-		Options:  []terminal.ChoiceOption{{Label: "Remove"}, {Label: "Cancel", Current: true}},
+		Options:  []terminal.ChoiceOption{{Label: r.mcpUI("panel.remove")}, {Label: r.mcpUI("panel.cancel"), Current: true}},
 		Selected: 1,
 	}
 	return picker, title, contextLines
@@ -459,14 +463,14 @@ func mcpRemoveConfirmationFits(console *terminal.Console, picker *terminal.Choic
 
 func (r *runtime) confirmMCPRemoval(scope, name string) (confirmed bool, notice string, err error) {
 	if !mcpRemovalScopeValid(scope) {
-		return false, mcpRemovalStaleNotice, nil
+		return false, r.mcpUI("panel.remove-stale"), nil
 	}
 	if r.lifecycle == nil || r.lifecycle.console == nil {
-		return false, "", fmt.Errorf("MCP management requires the interactive terminal")
+		return false, "", errors.New(r.mcpUI("panel.manage-need-terminal"))
 	}
-	picker, title, contextLines := mcpRemovalConfirmation(scope, name)
+	picker, title, contextLines := r.mcpRemovalConfirmation(scope, name)
 	if !mcpRemoveConfirmationFits(r.lifecycle.console, picker, title, contextLines) {
-		return false, mcpRemovalTooSmallNotice, nil
+		return false, r.mcpUI("panel.remove-small"), nil
 	}
 	selected, cancelled, err := r.chooseMCPOption(picker)
 	if err != nil || cancelled {
@@ -476,7 +480,7 @@ func (r *runtime) confirmMCPRemoval(scope, name string) (confirmed bool, notice 
 		return false, "", nil
 	}
 	if !mcpRemoveConfirmationFits(r.lifecycle.console, picker, title, contextLines) {
-		return false, mcpRemovalTooSmallNotice, nil
+		return false, r.mcpUI("panel.remove-small"), nil
 	}
 	return true, "", nil
 }
@@ -486,7 +490,7 @@ func (r *runtime) removeMCPFromPanel(out io.Writer) error {
 	if err != nil || !ok {
 		return err
 	}
-	path, err := mcpManagementPath(scope, r.store.Cwd(), r.agentDir)
+	path, err := mcpManagementPath(r.mcpLanguage(), scope, r.store.Cwd(), r.agentDir)
 	if err != nil {
 		return err
 	}
@@ -495,14 +499,14 @@ func (r *runtime) removeMCPFromPanel(out io.Writer) error {
 		return err
 	}
 	if len(names) == 0 {
-		fmt.Fprintln(out, "No saved MCP servers in that scope.")
+		fmt.Fprintln(out, r.mcpUI("panel.no-saved-servers"))
 		return nil
 	}
 	options := make([]terminal.ChoiceOption, len(names))
 	for i, name := range names {
 		options[i] = terminal.ChoiceOption{Label: terminal.Sanitize(name)}
 	}
-	picker := &terminal.ChoicePicker{Title: "Remove MCP server from " + scope + " scope", Options: options}
+	picker := &terminal.ChoicePicker{Title: r.mcpUI("panel.remove-from", scope), Options: options}
 	selected, cancelled, err := r.chooseMCPOption(picker)
 	if err != nil || cancelled || selected < 0 || selected >= len(names) {
 		return err
@@ -524,22 +528,22 @@ func (r *runtime) removeMCPFromPanel(out io.Writer) error {
 
 func (r *runtime) startMCPManagementEdit(scope, name string, server mcp.Server, remove bool) error {
 	if r.mcpEditResults == nil {
-		return fmt.Errorf("MCP management is unavailable")
+		return errors.New(r.mcpUI("panel.manage-unavailable"))
 	}
 	cwd := r.store.Cwd()
 	agentDir := r.agentDir
-	path, err := mcpManagementPath(scope, cwd, agentDir)
+	path, err := mcpManagementPath(r.mcpLanguage(), scope, cwd, agentDir)
 	if err != nil {
 		return err
 	}
 	if !remove {
-		if err := ensureMCPManagementParent(scope, cwd, agentDir); err != nil {
+		if err := ensureMCPManagementParent(r.mcpLanguage(), scope, cwd, agentDir); err != nil {
 			return err
 		}
 	}
 	manager := r.mcpManager()
 	if manager == nil {
-		return fmt.Errorf("MCP is not available in this session")
+		return errors.New(r.mcpUI("panel.unavailable"))
 	}
 	result := mcpManagementResult{manager: manager, session: r.store.Header().ID, cwd: cwd, scope: scope, name: name, remove: remove}
 	results := r.mcpEditResults
@@ -568,20 +572,20 @@ func (r *runtime) settleMCPEdit(result mcpManagementResult) (terminal.NoticeKind
 	r.mcpEditPending = false
 	warning := ""
 	if result.remove && result.err == nil && !result.preferenceCleared {
-		warning = mcpPreferenceCleanupWarn
+		warning = r.mcpUI("cli.cleanup-warning")
 	}
 	var kind terminal.NoticeKind
 	var text string
 	switch {
 	case result.err != nil:
 		kind = terminal.NoticeError
-		text = "MCP config edit failed (" + mcp.ErrorClass(result.err) + ")."
+		text = r.mcpUI("panel.edit-failed", mcp.ErrorClass(result.err))
 	case r.store == nil || result.session != r.store.Header().ID || result.cwd != r.store.Cwd() || result.manager != r.mcpManager():
 		kind = terminal.NoticeInfo
-		text = "Saved, not activated: the session changed before the edit completed."
+		text = r.mcpUI("panel.edit-session-changed")
 	case result.scope == "project" && !r.projectTrust.allowsMCP():
 		kind = terminal.NoticeInfo
-		text = "Saved, not activated: this project is not trusted."
+		text = r.mcpUI("panel.edit-project-untrusted")
 	default:
 		kind = terminal.NoticeInfo
 		if result.remove {
@@ -589,7 +593,7 @@ func (r *runtime) settleMCPEdit(result mcpManagementResult) (terminal.NoticeKind
 		} else {
 			result.manager.ReloadManagement(r.mcpInput())
 		}
-		text = "Saved. MCP live configuration is updating; use /mcp to check connection status."
+		text = r.mcpUI("panel.edit-saved")
 	}
 	if warning != "" {
 		return kind, warning + "\n" + text
@@ -597,9 +601,11 @@ func (r *runtime) settleMCPEdit(result mcpManagementResult) (terminal.NoticeKind
 	return kind, text
 }
 
-func readMCPSecretField(console *terminal.Console, lifecycle *terminalLifecycle, title string) ([]byte, bool, error) {
+func (r *runtime) readMCPSecretField(title string) ([]byte, bool, error) {
+	lifecycle := r.lifecycle
+	console := lifecycle.console
 	console.BeginSecret()
-	console.SetPicker([]string{title, "Enter submits • Esc cancels • input is masked and not recalled"}, terminal.PickerSecret)
+	console.SetPicker([]string{title, r.mcpUI("panel.secret-hint")}, terminal.PickerSecret)
 	console.Draw()
 	defer func() {
 		console.DiscardSecret()
@@ -613,7 +619,7 @@ func readMCPSecretField(console *terminal.Console, lifecycle *terminalLifecycle,
 		select {
 		case input, ok := <-console.Inputs:
 			if !ok {
-				return nil, false, fmt.Errorf("terminal input closed during MCP edit")
+				return nil, false, errors.New(r.mcpUI("panel.secret-input-closed"))
 			}
 			submitted, cancelled, err := console.HandleSecret(input)
 			input.Release()

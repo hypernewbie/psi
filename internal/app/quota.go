@@ -65,6 +65,19 @@ type quotaResult struct {
 	completedAt time.Time
 }
 
+type quotaAccountBadge struct {
+	text        string // provider name and validated amount, if any
+	token       terminal.ThemeToken
+	unavailable bool
+}
+
+func (b quotaAccountBadge) label(chinese bool) string {
+	if b.unavailable {
+		return usageText(chinese, "quota.deepseek-unavailable")
+	}
+	return b.text
+}
+
 type quotaOwner struct {
 	check        quotaCheck
 	checkPlan    func(context.Context, string, string, time.Time) provider.QuotaUsageResult
@@ -80,8 +93,7 @@ type quotaOwner struct {
 	generation uint64
 
 	displayValid bool
-	accountText  string
-	accountToken terminal.ThemeToken
+	accountBadge quotaAccountBadge
 	accountNext  time.Time // shared completion floor for balance sources
 	used         float64
 	windows      provider.QuotaWindows
@@ -241,7 +253,7 @@ func (q *quotaOwner) invalidate() {
 	q.nextPoll = time.Time{}
 	q.stopped = false
 	q.displayValid = false
-	q.accountText, q.accountToken = "", ""
+	q.accountBadge = quotaAccountBadge{}
 	q.used = 0
 	q.windows = provider.QuotaWindows{}
 	q.deadline = time.Time{}
@@ -259,7 +271,7 @@ func (q *quotaOwner) close() {
 	q.running = false
 	q.nextPoll = time.Time{}
 	q.displayValid = false
-	q.accountText, q.accountToken = "", ""
+	q.accountBadge = quotaAccountBadge{}
 	q.used = 0
 	q.deadline = time.Time{}
 }
@@ -517,12 +529,11 @@ func (q *quotaOwner) retiredSuccessDue(kind string, completed time.Time) time.Ti
 
 func (q *quotaOwner) publish(now time.Time, usage provider.QuotaUsageResult) bool {
 	deadline := usage.StartedAt.Add(quotaSampleTTL)
-	var text string
-	var token terminal.ThemeToken
+	var badge quotaAccountBadge
 	if q.active.kind == "deepseek" {
 		deadline = usage.StartedAt.Add(accountQuotaTTL)
-		text, token = deepSeekQuotaSuffix(usage.Balance)
-		if text == "" {
+		badge = deepSeekQuotaBadge(usage.Balance)
+		if badge == (quotaAccountBadge{}) {
 			return q.clearDisplay(now)
 		}
 	}
@@ -533,8 +544,8 @@ func (q *quotaOwner) publish(now time.Time, usage provider.QuotaUsageResult) boo
 		return q.clearDisplay(now)
 	}
 	changed := !q.displayValid || !now.Before(q.deadline) || q.used != usage.UsedPercent || q.windows != usage.Windows ||
-		q.accountText != text || q.accountToken != token || (text != "" && q.deadline != deadline)
-	q.accountText, q.accountToken = text, token
+		q.accountBadge != badge || (q.active.kind == "deepseek" && q.deadline != deadline)
+	q.accountBadge = badge
 	q.displayValid = true
 	q.used = usage.UsedPercent
 	q.windows = usage.Windows
@@ -547,7 +558,7 @@ func (q *quotaOwner) clearDisplay(now time.Time) bool {
 		return false
 	}
 	visible := q.active.kind == "deepseek" || now.Before(q.deadline)
-	q.accountText, q.accountToken = "", ""
+	q.accountBadge = quotaAccountBadge{}
 	q.displayValid = false
 	q.used = 0
 	q.deadline = time.Time{}
@@ -675,27 +686,28 @@ func (q *quotaOwner) presentation(r *runtime) (string, terminal.ThemeToken, time
 	if !eligible || identity != q.active || !q.now().Before(q.deadline) {
 		return "", "", time.Time{}
 	}
+	chinese := r.chineseUI()
 	switch identity.kind {
 	case "deepseek":
-		return q.accountText, q.accountToken, q.deadline
+		return q.accountBadge.label(chinese), q.accountBadge.token, q.deadline
 	case "zai":
-		return zaiQuotaSuffix(q.used), terminal.TokenMuted, q.deadline
+		return zaiQuotaSuffix(chinese, q.used), terminal.TokenMuted, q.deadline
 	case "opencode-go":
-		return "Go R" + quotaRemaining(q.windows.Rolling) + " W" + quotaRemaining(q.windows.Weekly) + " M" + quotaRemaining(q.windows.Monthly), terminal.TokenMuted, q.deadline
+		return usageText(chinese, "quota.opencode-go", quotaRemaining(q.windows.Rolling), quotaRemaining(q.windows.Weekly), quotaRemaining(q.windows.Monthly)), terminal.TokenMuted, q.deadline
 	default:
-		return codexQuotaSuffix(q.used), terminal.TokenMuted, q.deadline
+		return codexQuotaSuffix(chinese, q.used), terminal.TokenMuted, q.deadline
 	}
 }
 
-func deepSeekQuotaSuffix(balance *provider.DeepSeekBalance) (string, terminal.ThemeToken) {
+func deepSeekQuotaBadge(balance *provider.DeepSeekBalance) quotaAccountBadge {
 	if balance == nil {
-		return "", ""
+		return quotaAccountBadge{}
 	}
 	if balance.Available != nil && !*balance.Available {
-		return "DeepSeek unavailable", terminal.TokenError
+		return quotaAccountBadge{token: terminal.TokenError, unavailable: true}
 	}
 	if len(balance.Balances) == 0 {
-		return "", ""
+		return quotaAccountBadge{}
 	}
 	amount := balance.Balances[0]
 	for _, candidate := range balance.Balances {
@@ -704,7 +716,7 @@ func deepSeekQuotaSuffix(balance *provider.DeepSeekBalance) (string, terminal.Th
 			break
 		}
 	}
-	return "DeepSeek " + amount.Currency + " " + amount.Total, usageMoneyToken(amount.Total)
+	return quotaAccountBadge{text: "DeepSeek " + amount.Currency + " " + amount.Total, token: usageMoneyToken(amount.Total)}
 }
 
 func quotaRemaining(used float64) string {
@@ -715,31 +727,31 @@ func quotaRemaining(used float64) string {
 	return fmt.Sprintf("%d%%", int(math.Floor(remaining)))
 }
 
-func codexQuotaSuffix(used float64) string {
+func codexQuotaSuffix(chinese bool, used float64) string {
 	remaining := 100 - used
-	label := "100% Left"
+	label := "100%"
 	if used > 0 {
 		floor := int(math.Floor(remaining))
 		switch {
 		case floor >= 100:
-			label = "99% Left"
+			label = "99%"
 		case floor >= 1:
-			label = fmt.Sprintf("%d%% Left", floor)
+			label = fmt.Sprintf("%d%%", floor)
 		case remaining > 0:
-			label = "<1% Left"
+			label = "<1%"
 		default:
-			label = "0% Left"
+			label = "0%"
 		}
 	}
 	filled, empty := terminal.FooterBarCells(terminal.FooterBarEighths(remaining, codexQuotaTrackCells), codexQuotaTrackCells)
-	return "[" + filled + empty + "] Codex: " + label
+	return usageText(chinese, "quota.codex", "["+filled+empty+"]", label)
 }
 
 // zaiQuotaSuffix matches the Codex track direction: the bar starts full and
 // drains as the five-hour plan quota is used, while the caption states what is
 // left. Z.AI reports used percentage, so the track receives the remainder.
-func zaiQuotaSuffix(used float64) string {
+func zaiQuotaSuffix(chinese bool, used float64) string {
 	remaining := 100 - used
 	filled, empty := terminal.FooterBarCells(terminal.FooterBarEighths(remaining, codexQuotaTrackCells), codexQuotaTrackCells)
-	return "[" + filled + empty + "] GLM 5h " + quotaRemaining(used) + " Left"
+	return usageText(chinese, "quota.zai", "["+filled+empty+"]", quotaRemaining(used))
 }

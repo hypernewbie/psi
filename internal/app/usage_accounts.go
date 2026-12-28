@@ -100,6 +100,7 @@ func discoverUsageAccounts(ctx context.Context, candidates []usageCapture) ([]st
 // usageView keeps the report and account choices in the same editor region.
 type usageView struct {
 	usagePanel
+	chinese          bool
 	providerID       string
 	picker           *terminal.ChoicePicker
 	accounts         []string
@@ -119,20 +120,23 @@ func (v *usageView) setDetail(id string, rows []usageRow) {
 }
 
 func (v *usageView) showReport(report usageReport) {
-	v.setDetail(report.providerID, report.panelRows())
+	v.setDetail(report.providerID, report.panelRows(v.chinese))
 }
 
 func (v *usageView) showAccountStatus(text string, token terminal.ThemeToken) {
-	v.accountRow = usageRow{text: "Accounts: " + text, token: token}
+	v.accountRow = usageRow{text: usageText(v.chinese, "accounts.status", text), token: token}
 }
 
 func (v *usageView) showAccounts(ids []string) {
 	v.accounts, v.picker = ids, nil
 	if len(ids) == 0 {
-		v.showAccountStatus("no eligible accounts · Esc close", terminal.TokenMuted)
+		v.showAccountStatus(usageText(v.chinese, "accounts.empty"), terminal.TokenMuted)
 		return
 	}
-	v.picker = &terminal.ChoicePicker{Title: "Accounts", Hint: "↑↓ highlight · Enter load · PgUp/PgDn scroll · Esc close"}
+	v.picker = &terminal.ChoicePicker{
+		Title: usageText(v.chinese, "accounts"),
+		Hint:  usageText(v.chinese, "accounts.hint"),
+	}
 	for i, id := range ids {
 		current := id == v.providerID
 		if current {

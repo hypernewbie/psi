@@ -7,7 +7,7 @@ import (
 	"github.com/hypernewbie/psi/internal/terminal"
 )
 
-func transcriptDocumentBlock(it session.TranscriptItem) terminal.DocumentBlock {
+func transcriptDocumentBlock(it session.TranscriptItem, language string) terminal.DocumentBlock {
 	block := terminal.DocumentBlock{Text: it.Text, ToolName: it.ToolName, ToolState: it.ToolState,
 		Summary: it.ToolSummary, Historical: it.Historical, CallID: it.SourceID}
 	switch it.Kind {
@@ -25,13 +25,21 @@ func transcriptDocumentBlock(it session.TranscriptItem) terminal.DocumentBlock {
 	case session.KindCompaction:
 		// Pi labels every compaction entry the same way, collapsed by default.
 		block.Kind = terminal.DocumentMetadata
-		block.Label = "[compaction] "
+		block.Label = startupText(language, "replay.compaction-label")
+		if language == "zh" {
+			block.Text = startupText(language, "replay.compacted", session.LocaleNumber(it.TokensBefore))
+		}
 	case session.KindBranchSummary:
-		block.Kind, block.Label = terminal.DocumentMetadata, "[branch] "
+		block.Kind, block.Label = terminal.DocumentMetadata, startupText(language, "replay.branch-label")
+		if language == "zh" {
+			block.Text = startupText(language, "replay.branch", it.BranchSummary)
+		}
 	case session.KindSystemMarker:
-		block.Kind, block.Label = terminal.DocumentMetadata, "[session] "
+		block.Kind, block.Label = terminal.DocumentMetadata, startupText(language, "replay.session-label")
+		block.Text = startupText(language, "replay.context-edited")
 	case session.KindHistoryBoundary:
 		block.Kind = terminal.DocumentBoundary
+		block.Text = startupText(language, "replay.history-boundary")
 	case session.KindShell:
 		block.Kind = terminal.DocumentShell
 		block.Shell = &terminal.ShellDisplay{
@@ -55,15 +63,15 @@ func invisibleTranscriptItem(it session.TranscriptItem) bool {
 
 // replayActivationDocument retains only occurrences that reach the event-loop
 // callback. A resize rebuild cannot expose entries from an interrupted walk.
-func replayActivationDocument(add func(terminal.DocumentBlock) bool, act *Activation, isNew bool, activeID string) bool {
+func replayActivationDocument(add func(terminal.DocumentBlock) bool, act *Activation, isNew bool, activeID, language string) bool {
 	if act.Store.Header().ID == activeID && !isNew {
 		return true
 	}
-	if !add(terminal.DocumentBlock{Kind: terminal.DocumentBoundary, Text: "session " + terminal.Sanitize(act.Store.Header().ID)}) {
+	if !add(terminal.DocumentBlock{Kind: terminal.DocumentBoundary, Text: startupText(language, "replay.session", terminal.Sanitize(act.Store.Header().ID))}) {
 		return false
 	}
 	if act.Offline && act.OfflineErr != nil {
-		text := "Offline: " + act.OfflineErr.Error() + " (history readable, continuation blocked)"
+		text := startupText(language, "replay.offline", authFailureText(language, act.OfflineErr))
 		if !add(terminal.DocumentBlock{Kind: terminal.DocumentNotice, Text: text, NoticeKind: terminal.NoticeWarning}) ||
 			!add(terminal.DocumentBlock{Kind: terminal.DocumentGap}) {
 			return false
@@ -84,10 +92,10 @@ func replayActivationDocument(add func(terminal.DocumentBlock) bool, act *Activa
 		if it.Kind == session.KindTool {
 			toolPending = true
 		}
-		return add(transcriptDocumentBlock(it))
+		return add(transcriptDocumentBlock(it, language))
 	})
 	if err != nil {
-		add(terminal.DocumentBlock{Kind: terminal.DocumentNotice, Text: "History unavailable: " + err.Error(), NoticeKind: terminal.NoticeError})
+		add(terminal.DocumentBlock{Kind: terminal.DocumentNotice, Text: startupText(language, "replay.unavailable", err.Error()), NoticeKind: terminal.NoticeError})
 		return false
 	}
 	if !complete {

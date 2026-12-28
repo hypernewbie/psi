@@ -129,8 +129,8 @@ func TestRunEndReportsVisibleTextSettlement(t *testing.T) {
 		fake := &provider.Fake{Responses: []*provider.Response{{Text: "truncated", StopReason: "length", ToolCalls: []provider.Block{{Type: "toolCall", ID: "unfinished", Name: "bash", Arguments: map[string]any{"command": "true"}}}}}, TextDeltas: [][]string{{"truncated"}}}
 		var events []event.Event
 		err := New(store, tools.NewRegistry(store.Cwd()), fake, func(e event.Event) { events = append(events, e) }).Submit(context.Background(), "hi", cfg)
-		if err == nil || !strings.Contains(err.Error(), "output limit") {
-			t.Fatalf("expected visible output-limit error, got %v", err)
+		if !errors.Is(err, ErrOutputLimit) {
+			t.Fatalf("expected output-limit cause, got %v", err)
 		}
 		if got := outcomeOf(events); got != event.OutcomeDurable {
 			t.Fatalf("saved output-limit outcome=%q", got)

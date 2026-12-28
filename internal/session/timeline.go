@@ -39,6 +39,9 @@ type TranscriptItem struct {
 	BlockIDs    []string
 	Historical  bool
 	Note        string
+	// Metadata values let the UI translate wrappers without parsing Text.
+	TokensBefore  float64
+	BranchSummary string
 	// Shell executions carry display-safe command and outcome data. Text is
 	// the retained output; none of these fields enter provider context.
 	Command        string
@@ -325,9 +328,11 @@ func timelineEntry(e *Entry, tools map[string]*displayTool, inputs map[string]st
 	case "compaction":
 		// Pi renders every compaction entry as a collapsed summary box with the
 		// token count; the summary itself only appears when expanded.
-		add(e, KindCompaction, CompactionCollapsedText(e.Compaction.TokensBefore))
+		out = append(out, TranscriptItem{Kind: KindCompaction, Text: CompactionCollapsedText(e.Compaction.TokensBefore),
+			TokensBefore: e.Compaction.TokensBefore, SourceID: e.ID(), Historical: historical})
 	case "branch_summary":
-		add(e, KindBranchSummary, "Branch: "+e.BranchSummary.Summary)
+		out = append(out, TranscriptItem{Kind: KindBranchSummary, Text: "Branch: " + e.BranchSummary.Summary,
+			BranchSummary: e.BranchSummary.Summary, SourceID: e.ID(), Historical: historical})
 	case "custom_message":
 		if e.CustomMessage.Display {
 			add(e, KindAssistant, "["+e.CustomMessage.CustomType+"] "+timelineUserText(e.CustomMessage.Content, nil))

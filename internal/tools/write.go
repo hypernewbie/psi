@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/base64"
-	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -50,11 +49,11 @@ func (t *WriteTool) doWriteFile(abs, content string) error {
 func (t *WriteTool) Prepare(inv Invocation) func(context.Context) Result {
 	path, ok := argString(inv.Arguments, "path")
 	if !ok || path == "" {
-		return func(ctx context.Context) Result { return errResult("write: path is required") }
+		return func(ctx context.Context) Result { return errResult(resultText(inv.Language, "write.path-required")) }
 	}
 	content, ok := argString(inv.Arguments, "content")
 	if !ok {
-		return func(ctx context.Context) Result { return errResult("write: content is required (string)") }
+		return func(ctx context.Context) Result { return errResult(resultText(inv.Language, "write.content-required")) }
 	}
 	slot, err := t.Mutations.register(t.Cwd, path)
 	if err != nil {
@@ -63,11 +62,11 @@ func (t *WriteTool) Prepare(inv Invocation) func(context.Context) Result {
 	return func(ctx context.Context) Result {
 		if err := ctx.Err(); err != nil {
 			return slot.run(func() Result {
-				return errResult(fmt.Sprintf("write: cancelled before start: %v", err))
+				return errResult(resultText(inv.Language, "mutation.before-start", Write, cancellationText(inv.Language, err)))
 			})
 		}
 		return slot.run(func() Result {
-			return t.writeChecked(ctx, path, content)
+			return t.writeChecked(ctx, path, content, inv.Language)
 		})
 	}
 }
@@ -82,28 +81,28 @@ func (t *WriteTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 	return t.Prepare(inv)(ctx)
 }
 
-func (t *WriteTool) writeChecked(ctx context.Context, path, content string) Result {
+func (t *WriteTool) writeChecked(ctx context.Context, path, content, language string) Result {
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("write: cancelled while waiting, before mkdir: %v", err))
+		return errResult(resultText(language, "write.wait-cancelled", cancellationText(language, err)))
 	}
 	abs := resolvePath(t.Cwd, path)
 	if err := t.doMkdirAll(filepath.Dir(abs)); err != nil {
-		return errResult(fmt.Sprintf("write: %v", err))
+		return errResult(resultText(language, "file.io", Write, err))
 	}
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("write: cancelled after mkdir, before write (no file change by this call): %v", err))
+		return errResult(resultText(language, "write.after-mkdir-cancelled", cancellationText(language, err)))
 	}
 	if t.AfterMkdir != nil {
 		t.AfterMkdir()
 	}
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("write: cancelled before write (no file change by this call): %v", err))
+		return errResult(resultText(language, "mutation.before-write", Write, cancellationText(language, err)))
 	}
 	if err := t.doWriteFile(abs, content); err != nil {
-		return errResult(fmt.Sprintf("write: %v", err))
+		return errResult(resultText(language, "file.io", Write, err))
 	}
 	if err := ctx.Err(); err != nil {
-		return errResult(fmt.Sprintf("write: cancelled after write completed (file was modified): %v", err))
+		return errResult(resultText(language, "mutation.after-write", Write, cancellationText(language, err)))
 	}
-	return textResult(fmt.Sprintf("Successfully wrote to %s", path))
+	return textResult(resultText(language, "write.success", path))
 }

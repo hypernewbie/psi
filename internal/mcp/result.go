@@ -3,7 +3,7 @@ package mcp
 import (
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"mime"
 	"os"
 	"slices"
@@ -26,6 +26,7 @@ type ConvertOptions struct {
 	Server        string
 	Tool          string
 	ReadAvailable bool
+	Language      string
 }
 
 type toolDetails struct {
@@ -38,11 +39,12 @@ type toolDetails struct {
 // or session types. Images that the existing provider paths cannot persist
 // become bounded text notices instead.
 func Convert(result *sdk.CallToolResult, opts ConvertOptions) tools.Result {
+	language := opts.Language
 	if result == nil {
-		return textError("MCP tool returned an empty result")
+		return textError(resultText(language, "empty"))
 	}
 	if result.NeedsInput() {
-		return textError(fmt.Sprintf("MCP tool %s/%s requires interactive input, which psi does not support", opts.Server, opts.Tool))
+		return textError(resultText(language, "interactive", opts.Server, opts.Tool))
 	}
 	out := tools.Result{IsError: result.IsError}
 	var textParts []string
@@ -56,12 +58,12 @@ func Convert(result *sdk.CallToolResult, opts ConvertOptions) tools.Result {
 			if converted, ok := imageBlock(item.Data, baseMediaType(item.MIMEType)); ok {
 				content = append(content, converted)
 			} else {
-				notice := fmt.Sprintf("MCP image omitted: unsupported MIME type %q or image larger than 3 MiB", safeMIME(item.MIMEType))
+				notice := resultText(language, "image", safeMIME(item.MIMEType))
 				textParts = append(textParts, notice)
 				content = append(content, tools.Block{Type: "text", Text: notice})
 			}
 		case *sdk.EmbeddedResource:
-			block, notice, err := convertResource(item.Resource)
+			block, notice, err := convertResource(item.Resource, language)
 			if notice != "" {
 				textParts = append(textParts, notice)
 				if block == nil {
@@ -69,7 +71,7 @@ func Convert(result *sdk.CallToolResult, opts ConvertOptions) tools.Result {
 				}
 			}
 			if err != nil {
-				notice := "MCP embedded resource could not be converted: " + err.Error()
+				notice := resultText(language, "resource.error", err.Error())
 				textParts = append(textParts, notice)
 				content = append(content, tools.Block{Type: "text", Text: notice})
 				continue
@@ -81,15 +83,15 @@ func Convert(result *sdk.CallToolResult, opts ConvertOptions) tools.Result {
 				}
 			}
 		case *sdk.ResourceLink:
-			notice := resourceLinkText(item)
+			notice := resourceLinkText(item, language)
 			textParts = append(textParts, notice)
 			content = append(content, tools.Block{Type: "text", Text: notice})
 		case *sdk.AudioContent:
-			notice := "MCP audio content is not supported"
+			notice := resultText(language, "audio")
 			textParts = append(textParts, notice)
 			content = append(content, tools.Block{Type: "text", Text: notice})
 		default:
-			notice := "MCP returned unsupported content"
+			notice := resultText(language, "unsupported")
 			textParts = append(textParts, notice)
 			content = append(content, tools.Block{Type: "text", Text: notice})
 		}
@@ -97,24 +99,24 @@ func Convert(result *sdk.CallToolResult, opts ConvertOptions) tools.Result {
 	if len(content) == 0 && result.StructuredContent != nil {
 		data, err := json.Marshal(result.StructuredContent)
 		if err != nil {
-			return textError("MCP structured result could not be encoded")
+			return textError(resultText(language, "structured"))
 		}
 		textParts = append(textParts, string(data))
 		content = append(content, tools.Block{Type: "text", Text: string(data)})
 	}
 	if result.IsError && !slices.ContainsFunc(textParts, func(text string) bool { return strings.TrimSpace(text) != "" }) {
-		text := fmt.Sprintf("MCP tool %s/%s returned an error", opts.Server, opts.Tool)
+		text := resultText(language, "tool.error", opts.Server, opts.Tool)
 		textParts = append(textParts, text)
 		content = append(content, tools.Block{Type: "text", Text: text})
 	} else if len(content) == 0 {
-		content = append(content, tools.Block{Type: "text", Text: "(no output)"})
+		content = append(content, tools.Block{Type: "text", Text: resultText(language, "tool.no-output")})
 	}
 	combined := strings.Join(textParts, "\n")
 	details := toolDetails{Server: opts.Server, Tool: opts.Tool}
 	var noticeBlocks []tools.Block
 	if len(combined) > maxResultText {
 		fullPath, pathErr := writeFullOutput(combined)
-		truncated := truncateMiddle(combined)
+		truncated := truncateMiddle(combined, language)
 		var kept []tools.Block
 		for _, block := range content {
 			if block.Type == "image" {
@@ -124,9 +126,9 @@ func Convert(result *sdk.CallToolResult, opts ConvertOptions) tools.Result {
 		content = append([]tools.Block{{Type: "text", Text: truncated}}, kept...)
 		if pathErr == nil {
 			details.FullOutputPath = fullPath
-			noticeBlocks = append(noticeBlocks, tools.Block{Type: "text", Text: fullOutputNotice(fullPath, opts.ReadAvailable)})
+			noticeBlocks = append(noticeBlocks, tools.Block{Type: "text", Text: fullOutputNotice(fullPath, opts.ReadAvailable, language)})
 		} else {
-			noticeBlocks = append(noticeBlocks, tools.Block{Type: "text", Text: "MCP output was truncated and the full output could not be saved."})
+			noticeBlocks = append(noticeBlocks, tools.Block{Type: "text", Text: resultText(language, "unsaved")})
 		}
 	}
 	for _, block := range noticeBlocks {
@@ -170,27 +172,27 @@ func imageBlock(data []byte, mime string) (tools.Block, bool) {
 	return tools.Block{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mime}, true
 }
 
-func convertResource(resource *sdk.ResourceContents) (*tools.Block, string, error) {
+func convertResource(resource *sdk.ResourceContents, language string) (*tools.Block, string, error) {
 	if resource == nil {
-		return nil, "", fmt.Errorf("missing resource")
+		return nil, "", errors.New(resultText(language, "resource.missing"))
 	}
 	if resource.Text != "" {
 		block := &tools.Block{Type: "text", Text: resource.Text}
 		return block, "", nil
 	}
 	if len(resource.Blob) == 0 {
-		return nil, "", fmt.Errorf("empty resource")
+		return nil, "", errors.New(resultText(language, "resource.empty"))
 	}
 	mime := baseMediaType(resource.MIMEType)
 	if strings.HasPrefix(mime, "image/") {
 		if block, ok := imageBlock(resource.Blob, mime); ok {
 			return &block, "", nil
 		}
-		return nil, "MCP embedded image omitted: unsupported MIME type or image larger than 3 MiB", nil
+		return nil, resultText(language, "resource.image"), nil
 	}
 	if isTextMIME(mime) {
 		if !utf8.Valid(resource.Blob) {
-			return nil, "MCP text resource was not valid UTF-8 and was omitted", nil
+			return nil, resultText(language, "resource.utf8"), nil
 		}
 		text := string(resource.Blob)
 		return &tools.Block{Type: "text", Text: text}, "", nil
@@ -199,7 +201,7 @@ func convertResource(resource *sdk.ResourceContents) (*tools.Block, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	notice := "MCP binary resource saved to " + path
+	notice := resultText(language, "resource.saved", path)
 	return &tools.Block{Type: "text", Text: notice}, notice, nil
 }
 
@@ -214,16 +216,16 @@ func isTextMIME(mime string) bool {
 	return strings.HasSuffix(mime, "+json") || strings.HasSuffix(mime, "+xml")
 }
 
-func resourceLinkText(link *sdk.ResourceLink) string {
+func resourceLinkText(link *sdk.ResourceLink, language string) string {
 	name := strings.TrimSpace(link.Name)
 	if name == "" {
 		name = strings.TrimSpace(link.Title)
 	}
 	if name == "" {
-		name = "resource"
+		name = resultText(language, "resource.name")
 	}
 	const maxURIPreviewBytes = 512
-	text := fmt.Sprintf("MCP resource link: %s (%s)", name, utf8Prefix(link.URI, maxURIPreviewBytes))
+	text := resultText(language, "resource.link", name, utf8Prefix(link.URI, maxURIPreviewBytes))
 	return boundNotice(text)
 }
 
@@ -246,11 +248,11 @@ func utf8Prefix(text string, limit int) string {
 	return text[:limit]
 }
 
-func truncateMiddle(text string) string {
+func truncateMiddle(text, language string) string {
 	if len(text) <= maxResultText {
 		return text
 	}
-	const marker = "\n\n[... output truncated ...]\n\n"
+	marker := resultText(language, "truncated")
 	budget := maxResultText - len(marker)
 	startBudget := budget / 2
 	endBudget := budget - startBudget
@@ -320,9 +322,9 @@ func writeResourceFile(data []byte, mime string) (string, error) {
 	return path, nil
 }
 
-func fullOutputNotice(path string, readAvailable bool) string {
+func fullOutputNotice(path string, readAvailable bool, language string) string {
 	if readAvailable {
-		return boundNotice(fmt.Sprintf("Full output saved to %s. Read it with offset/limit to view the complete text.", path))
+		return boundNotice(resultText(language, "full.read", path))
 	}
-	return boundNotice(fmt.Sprintf("Full output saved to %s, but the read tool is not enabled in this session.", path))
+	return boundNotice(resultText(language, "full.no-read", path))
 }

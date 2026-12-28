@@ -47,6 +47,13 @@ func TestACStatusLeadsWithEffectiveState(t *testing.T) {
 	if !strings.Contains(got, "Pi auto-compaction: enabled") {
 		t.Fatalf("native protection must stay visible while paused: %q", got)
 	}
+	r.options.Language = config.LanguageChinese
+	got = r.acStatusText()
+	if !strings.HasPrefix(got, "pi-ac：自动压缩出错后已暂停；使用 /ac enable 重试\n") ||
+		!strings.Contains(got, "Pi 自动压缩：开启") || !strings.Contains(got, "50% 或 230,000 个令牌") {
+		t.Fatalf("Chinese status lost the pause, native threshold, or bounds: %q", got)
+	}
+	r.options.Language = ""
 	// Explicit disable and the native gate take precedence over the pause in
 	// the headline; the separate detail still explains the latched error.
 	r.ac.SetEnabled(false)

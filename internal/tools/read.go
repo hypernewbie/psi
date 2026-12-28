@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -29,7 +28,7 @@ var imageExts = map[string]string{
 func (t *ReadTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 	path, ok := argString(inv.Arguments, "path")
 	if !ok || path == "" {
-		return errResult("read: path is required")
+		return errResult(resultText(inv.Language, "read.required"))
 	}
 	offset, limit := 1, DefaultMaxLines
 	for name, target := range map[string]*int{"offset": &offset, "limit": &limit} {
@@ -38,30 +37,30 @@ func (t *ReadTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 		}
 		f, ok := argFloat(inv.Arguments, name)
 		if !ok || !isFinite(f) || f < 1 || f > 1<<53-1 || math.Trunc(f) != f {
-			return errResult("read: offset and limit must be positive safe integers")
+			return errResult(resultText(inv.Language, "read.range"))
 		}
 		*target = int(f)
 	}
 	abs := resolvePath(t.Cwd, path)
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return errResult(fmt.Sprintf("read: %v", err))
+		return errResult(resultText(inv.Language, "file.io", Read, err))
 	}
 	if !fi.Mode().IsRegular() {
-		return errResult("read: path must be a regular file")
+		return errResult(resultText(inv.Language, "read.regular"))
 	}
 	if mime, ok := imageExts[strings.ToLower(filepath.Ext(abs))]; ok {
 		if t.BlockImages {
-			return errResult("read: the selected model does not support image input")
+			return errResult(resultText(inv.Language, "read.no-images"))
 		}
 		if mime == "image/bmp" {
-			return errResult("read: BMP images are unsupported by the Anthropic provider; convert to PNG first")
+			return errResult(resultText(inv.Language, "read.no-bmp"))
 		}
-		return t.readImage(abs, mime)
+		return t.readImage(abs, mime, inv.Language)
 	}
 	f, err := os.Open(abs)
 	if err != nil {
-		return errResult(fmt.Sprintf("read: %v", err))
+		return errResult(resultText(inv.Language, "file.io", Read, err))
 	}
 	defer f.Close()
 	if t.AfterOpen != nil {
@@ -73,7 +72,7 @@ func (t *ReadTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 	truncated := false
 	for {
 		if err := ctx.Err(); err != nil {
-			return errResult(err.Error())
+			return errResult(cancellationText(inv.Language, err))
 		}
 		// Consume only complete skipped lines already in the reader. Leave
 		// partial lines and selected output to ReadSlice so the byte cap
@@ -92,7 +91,7 @@ func (t *ReadTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 					}
 				}
 				if _, err := br.Discard(consumed); err != nil {
-					return errResult(fmt.Sprintf("read: %v", err))
+					return errResult(resultText(inv.Language, "file.io", Read, err))
 				}
 				lineNumber += skipped
 				continue
@@ -100,11 +99,11 @@ func (t *ReadTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 		}
 		part, err := br.ReadSlice('\n')
 		if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
-			return errResult(fmt.Sprintf("read: %v", err))
+			return errResult(resultText(inv.Language, "file.io", Read, err))
 		}
 		if lineNumber >= offset {
 			if !isText(part) {
-				return errResult("read: file contains binary data")
+				return errResult(resultText(inv.Language, "read.binary"))
 			}
 			remaining := DefaultMaxBytes - out.Len()
 			if len(part) > remaining {
@@ -130,33 +129,33 @@ func (t *ReadTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 	}
 	if out.Len() == 0 && !truncated {
 		if lineNumber > 1 || offset > 1 {
-			return errResult(fmt.Sprintf("read: offset %d is beyond end of file", offset))
+			return errResult(resultText(inv.Language, "read.eof", offset))
 		}
-		return textResult("(empty file)")
+		return textResult(resultText(inv.Language, "read.empty"))
 	}
 	text := out.String()
 	if truncated {
-		text += fmt.Sprintf("\n\n[Output truncated. Use offset=%d to continue; use bash for a line larger than 50 KiB.]", offset+kept)
+		text += resultText(inv.Language, "read.truncated", offset+kept)
 	}
 	return Result{Content: []Block{{Type: "text", Text: text}}, Details: map[string]any{"truncated": truncated}}
 }
 
-func (t *ReadTool) readImage(abs, mime string) Result {
+func (t *ReadTool) readImage(abs, mime, language string) Result {
 	// Base64 expands by 4/3. Keep new image payloads below Anthropic's 5 MiB bound.
 	const maxImageBytes = 3 * 1024 * 1024
 	f, err := os.Open(abs)
 	if err != nil {
-		return errResult(fmt.Sprintf("read: %v", err))
+		return errResult(resultText(language, "file.io", Read, err))
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxImageBytes+1))
 	if err != nil {
-		return errResult(fmt.Sprintf("read: %v", err))
+		return errResult(resultText(language, "file.io", Read, err))
 	}
 	if len(data) > maxImageBytes {
-		return errResult("read: image exceeds the 3 MiB raw-image limit; resize it first")
+		return errResult(resultText(language, "read.image-limit"))
 	}
-	return Result{Content: []Block{{Type: "text", Text: fmt.Sprintf("Read image file [%s]", mime)}, {Type: "image", Data: encodeBase64(data), MimeType: mime}}}
+	return Result{Content: []Block{{Type: "text", Text: resultText(language, "read.image", mime)}, {Type: "image", Data: encodeBase64(data), MimeType: mime}}}
 }
 
 func isText(data []byte) bool {
