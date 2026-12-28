@@ -22,7 +22,7 @@ import (
 const usageLookupTimeout = 10 * time.Second
 
 // usageProviders lists the supported lookups in Accounts order.
-var usageProviders = []string{"zai", "deepseek"}
+var usageProviders = []string{"zai", "deepseek", "openai-codex"}
 
 func usageSupported(providerID string) bool {
 	for _, id := range usageProviders {
@@ -92,13 +92,14 @@ type usageReport struct {
 	providerID string
 	plan       *provider.PlanWindows
 	detail     *provider.UsageDetail
+	codex      *provider.CodexUsageDetail
 	balance    *provider.DeepSeekBalance
 	reason     usageReason
 }
 
 // usable reports whether the provider returned any validated account data.
 func (report usageReport) usable() bool {
-	if report.balance != nil || report.detail.Usable() {
+	if report.balance != nil || report.detail.Usable() || report.codex.Usable() {
 		return true
 	}
 	return report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
@@ -124,6 +125,8 @@ func (report usageReport) readingRows() []usageRow {
 	switch report.providerID {
 	case "zai":
 		rows = append(rows, usageWindowRow("5 hour", report.plan.FiveHour), usageWindowRow("Weekly", report.plan.Weekly))
+	case "openai-codex":
+		return codexUsageRows(report.codex)
 	case "deepseek":
 		rows = append(rows, deepSeekBalanceRows(report.balance)...)
 	default:
@@ -384,6 +387,19 @@ func (r *runtime) usageActiveCapture(providerID string) (usageCapture, usageReas
 		return usageCapture{}, usageReasonInactive, false
 	}
 	var routes usageRoutes
+	if providerID == "openai-codex" {
+		client, ok := r.prov.(*provider.CodexClient)
+		path := filepath.Join(r.agentDir, "auth.json")
+		if !ok || client == nil || client.Client == nil || client.Auth == nil || client.Auth.Path != path || r.authErr != nil || r.quotaAuthOverride || r.cfg.Model.Custom || usageAuthHeader(client.Headers) || r.models == nil {
+			return usageCapture{}, usageReasonIneligible, false
+		}
+		meta, err := r.models.SelectModel(providerID, r.ov.Model)
+		configured := r.models.Providers[providerID]
+		if err != nil || meta.ID != r.cfg.Model.ID || meta.API != r.cfg.Model.API || strings.TrimSuffix(meta.BaseURL, "/") != client.BaseURL || !routes.provider(providerID, configured) || !routes.model(providerID, configured, meta) {
+			return usageCapture{}, usageReasonIneligible, false
+		}
+		return usageCapture{providerID: providerID, authPath: path, routes: routes, detailTransport: r.usageDetailTransport}, "", true
+	}
 	keyInput, allowMissing, ok := r.installedUsagePolicy(providerID, &routes)
 	if !ok || !r.installedDetailRoute() {
 		return usageCapture{}, usageReasonIneligible, false
@@ -529,9 +545,15 @@ func usageReportFromResult(providerID string, result provider.QuotaUsageResult, 
 	if providerID == "deepseek" {
 		return usageReport{providerID: providerID, balance: result.Balance}
 	}
-	if providerID != "zai" {
+	if providerID != "zai" && providerID != "openai-codex" {
 		if result.Detail.Usable() {
 			return usageReport{providerID: providerID, detail: result.Detail}
+		}
+		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
+	}
+	if providerID == "openai-codex" {
+		if result.Codex != nil && result.Codex.Usable() {
+			return usageReport{providerID: providerID, codex: result.Codex}
 		}
 		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
 	}
@@ -545,11 +567,55 @@ func usageReportFromResult(providerID string, result provider.QuotaUsageResult, 
 	return usageReport{providerID: providerID, plan: sample}
 }
 
+func checkedCodexUsageCredential(ctx context.Context, path string) (provider.CodexUsageCredential, usageReason) {
+	if ctx.Err() != nil {
+		return provider.CodexUsageCredential{}, usageReasonTimeout
+	}
+	cred, ok := provider.ReadCodexUsageCredential(path, time.Now())
+	if ctx.Err() != nil {
+		return provider.CodexUsageCredential{}, usageReasonTimeout
+	}
+	if !ok {
+		return provider.CodexUsageCredential{}, usageReasonNoCredential
+	}
+	return cred, ""
+}
+
+func lookupCodexUsage(ctx context.Context, capture usageCapture, notBefore time.Time) (provider.QuotaUsageResult, usageReason) {
+	credential, reason := checkedCodexUsageCredential(ctx, capture.authPath)
+	if reason != "" {
+		return provider.QuotaUsageResult{Outcome: provider.QuotaUsageNoCredential}, reason
+	}
+	result := provider.FetchCodexUsageDetail(ctx, credential, notBefore, capture.detailTransport)
+	if ctx.Err() != nil {
+		return discardUsageResult(result, provider.QuotaUsageTemporarilyUnavailable), usageReasonTimeout
+	}
+	if result.Codex == nil || !result.Codex.Usable() {
+		return result, usageFailureReason(result, ctx)
+	}
+	if capture.refresh != nil {
+		if _, reason := capture.refresh(ctx); reason != "" {
+			return discardUsageResult(result, provider.QuotaUsageNoCredential), reason
+		}
+	}
+	current, reason := checkedCodexUsageCredential(ctx, capture.authPath)
+	if reason == "" && current.EntryHash != credential.EntryHash {
+		reason = usageReasonChangedKey
+	}
+	if reason != "" {
+		return discardUsageResult(result, provider.QuotaUsageNoCredential), reason
+	}
+	return result, ""
+}
+
 // lookupUsage shares the credential checks between manual API-key reports and
 // account balance polls. Rejected samples keep bounded HTTP metadata.
 func lookupUsage(ctx context.Context, capture usageCapture, notBefore time.Time) (provider.QuotaUsageResult, usageReason) {
 	if capture.routes.custom && !capture.consent {
 		return provider.QuotaUsageResult{Outcome: provider.QuotaUsageUnsupported}, usageReasonIneligible
+	}
+	if capture.providerID == "openai-codex" {
+		return lookupCodexUsage(ctx, capture, notBefore)
 	}
 	key, keySHA, reason := checkedUsageKey(ctx, capture)
 	if reason != "" {

@@ -178,7 +178,7 @@ it as soon as local credential checks finish. Use Up/Down to highlight an
 account and Enter to load it in the same panel. You can also open an account
 by ID with `/usage <id>`, for example `/usage deepseek`.
 
-Accounts lists eligible Z.AI and DeepSeek accounts with a usable local credential.
+Accounts lists eligible Z.AI, DeepSeek, and OpenAI Codex accounts with a usable local credential.
 Local discovery and moving the highlight do not send requests. After resizing,
 wait until the full account name appears before pressing Enter. The active
 model and footer do not change.
@@ -194,7 +194,8 @@ with consent.
 
 Z.AI shows the five-hour and weekly plan quota separately. DeepSeek shows
 account availability when reported, plus the total and any reported granted
-or topped-up amounts for each usable currency. The footer shows only Z.AI's
+or topped-up amounts for each usable currency. OpenAI Codex shows its plan,
+rate limits, credits, spend control, and additional limits. The footer shows only Z.AI's
 five-hour reading or DeepSeek's USD balance (the first usable currency if
 there is no USD balance). It shows `DeepSeek unavailable` if the account is
 explicitly unavailable.
@@ -223,6 +224,7 @@ Both interfaces use these fixed endpoints:
 |---|---|---|
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. |
 | `deepseek` | `https://api.deepseek.com/user/balance` | Account availability and validated currency balances. `available: false` is a valid result. Amounts remain decimal strings. |
+| `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Plan, primary/secondary windows, optional credits, spend control, additional limits, and reached reason. |
 
 `psi usage --provider zai` shows the percentage left in each window.
 For example, if Z.AI returns only the weekly reading:
@@ -236,6 +238,17 @@ Z.AI
 `unavailable` means the reading is missing, not that the quota is exhausted.
 Text shows a positive remainder below 1% as `<1%`. JSON preserves fractional
 values and omits missing windows.
+
+Codex individual spend can include both `usedPercent` and `remainingPercent`.
+Codex windows include a name and `remainingPercent`. Valid window durations and
+reset values are included when present. Text prefers an absolute UTC reset time,
+then a relative reset.
+Codex credit and individual-spend amounts are validated decimal strings; the
+command does not infer missing flags or percentages. Unknown plan or reached
+enums become the fixed string `unknown`. Additional-limit labels, metered
+feature names, and individual-limit `source` are omitted because the service
+can return account-specific text. The arbitrary `approx_local_messages` and
+`approx_cloud_messages` arrays are not included.
 
 JSON has one document with `schemaVersion`, a UTC `checkedAt`, and `providers`
 keyed by the one canonical provider ID. A successful value contains `name`,
@@ -262,8 +275,9 @@ prints `psi usage: Z.AI: request timed out` in text mode or reports the code
 
 The CLI reads local configuration and credentials, makes at most one GET, and
 uses a ten-second operation deadline. It does not use a proxy, follow redirects,
-retry, refresh or write credentials, start a session, or require a TTY.
-The CLI uses the normal API-key precedence. Ineligible routes
+retry, refresh or write credentials, start a session, or require a TTY. Codex
+requires a current local OAuth entry and never falls back to an API key.
+Z.AI uses the normal API-key precedence. Ineligible routes
 or authentication-header overrides are refused before credentials are read.
 
 ## Enter a prompt

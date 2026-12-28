@@ -1,14 +1,18 @@
 package app
 
 import (
+	"context"
 	"io"
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
 )
 
@@ -154,4 +158,123 @@ func TestUsageDetailReporting(t *testing.T) {
 			t.Errorf("Z.AI text = %q, want %q", out.String(), want)
 		}
 	})
+}
+
+func TestUsageCodexThroughREPL(t *testing.T) {
+	for _, tc := range codexUsageCases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearProviderAPIKeys(t)
+			r := newCodexQuotaTestRuntime(t)
+			t.Setenv("NO_COLOR", "1")
+			r.quotaCheck = func(context.Context, string, time.Time) provider.QuotaUsageResult {
+				return provider.QuotaUsageResult{Outcome: provider.QuotaUsageNoCredential}
+			}
+			var calls atomic.Int32
+			r.usageDetailTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				if req.URL.String() != "https://chatgpt.com/backend-api/wham/usage" || req.Method != "GET" || req.Header.Get("Chatgpt-Account-Id") != "stored-account" || req.Header.Get("Authorization") != "Bearer synthetic-access" {
+					t.Error("wrong Codex request")
+				}
+				return usageFixtureResponse(tc.body), nil
+			})
+			reports := make(chan usageReport, 1)
+			r.usageObserved = func(report usageReport, presented bool) {
+				if presented {
+					reports <- report
+				}
+			}
+			_, out, input, result := startLoginTestREPLSize(t, r, 160, 60)
+			writeUsageKeys(t, input, "/usage openai-codex\r")
+			waitAppOutput(t, out, "→ ✓ OpenAI Codex")
+			report := waitUsageLookup(t, reports)
+			if !report.usable() {
+				t.Fatalf("Codex panel lookup failed: %s", report.reason)
+			}
+			waitAppOutput(t, out, tc.rows[0])
+			if tc.name == "full" {
+				// One key per detail row reaches the last page even at minimum height.
+				writeUsageKeys(t, input, strings.Repeat("\x1b[6~", len(report.panelRows())))
+			}
+			waitAppOutput(t, out, tc.rows[len(tc.rows)-1])
+			stopDetailTestREPL(t, input, result)
+			text := out.String()
+			if calls.Load() != 1 || strings.Contains(text, "private-") || strings.Contains(text, "stored-account") {
+				t.Fatal("unsafe Codex report or wrong request count")
+			}
+			if tc.name == "full" && strings.Contains(text, "reset in 0 seconds") {
+				t.Fatal("absolute reset also showed a relative reset")
+			}
+			for _, want := range tc.rows {
+				if !strings.Contains(text, want) {
+					t.Errorf("missing %q", want)
+				}
+			}
+		})
+	}
+	t.Run("expired OAuth", func(t *testing.T) {
+		clearProviderAPIKeys(t)
+		r := newCodexQuotaTestRuntime(t)
+		t.Setenv("OPENAI_API_KEY", "synthetic-decoy")
+		r.quotaCheck = func(context.Context, string, time.Time) provider.QuotaUsageResult {
+			return provider.QuotaUsageResult{Outcome: provider.QuotaUsageNoCredential}
+		}
+		path := filepath.Join(r.agentDir, "auth.json")
+		before := codexQuotaOAuthEntry("synthetic-access", time.Unix(1, 0))
+		writeAppFile(t, path, before)
+		blocked := roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			t.Error("expired OAuth sent a request")
+			return nil, io.ErrUnexpectedEOF
+		})
+		r.prov.(*provider.CodexClient).Auth.HTTP = &http.Client{Transport: blocked}
+		r.usageDetailTransport = blocked
+		_, out, input, result := startLoginTestREPLWidth(t, r, 160)
+		writeUsageKeys(t, input, "/usage\r")
+		waitAppOutput(t, out, "no usable credential.")
+		waitAppOutput(t, out, "Accounts: no eligible accounts")
+		stopDetailTestREPL(t, input, result)
+		if after, err := os.ReadFile(path); err != nil || string(after) != before {
+			t.Fatal("expired OAuth entry changed")
+		}
+	})
+}
+
+func TestUsageCodexRouteGuard(t *testing.T) {
+	r := newCodexQuotaTestRuntime(t)
+	client := r.prov.(*provider.CodexClient)
+	client.Headers = map[string]string{"x-goog-api-key": ""}
+	if _, refusal := r.usageCapture("openai-codex"); refusal == "" {
+		t.Fatal("accepted installed auth override")
+	}
+	client.Headers = nil
+	r.models.Providers["openai-codex"] = config.ProviderMeta{BaseURL: "https://proxy.example"}
+	if _, refusal := r.usageCapture("openai-codex"); refusal == "" {
+		t.Fatal("accepted stale installed route")
+	}
+	var routes usageRoutes
+	if routes.model("openai-codex", config.ProviderMeta{}, config.ModelMeta{ID: "gpt-5.6-luna", API: "openai-codex-responses", BaseURL: codexQuotaBaseURL, APIKey: "synthetic-key"}) {
+		t.Fatal("accepted configured model API key")
+	}
+}
+
+func TestUsageCodexCredentialRecheck(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		dir := t.TempDir()
+		c, ok := usageCaptureForModels(&config.ModelsFile{}, dir, "openai-codex")
+		if !ok {
+			t.Fatal("missing Codex capture")
+		}
+		writeAppFile(t, c.authPath, codexQuotaOAuthEntry("synthetic-access", time.Now().Add(time.Hour)))
+		calls := 0
+		c.detailTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			if replace {
+				writeAppFile(t, c.authPath, codexQuotaOAuthEntry("synthetic-replacement", time.Now().Add(time.Hour)))
+			}
+			return usageFixtureResponse(`{"rate_limit":{"secondary_window":{"used_percent":"61.5"}}}`), nil
+		})
+		got, reason := lookupUsage(context.Background(), c, time.Time{})
+		if calls != 1 || got.Sample || got.Status != http.StatusOK || (replace && (reason != usageReasonChangedKey || got.Codex != nil)) || (!replace && (reason != "" || !got.Codex.Usable())) {
+			t.Fatalf("secondary-only replacement=%t calls=%d reason=%s", replace, calls, reason)
+		}
+	}
 }

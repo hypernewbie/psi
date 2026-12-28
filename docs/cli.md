@@ -51,21 +51,22 @@ See [providers](providers.md) for endpoints, eligibility, and limits.
 
 ```sh
 psi usage --provider zai
-psi usage --provider zai --json
+psi usage --provider openai-codex --json
 psi usage --help
 ```
 
 `psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]` runs
-before terminal and session setup. Select one provider: `zai`, `deepseek`.
+before terminal and session setup. Select one provider: `zai`, `deepseek`, `openai-codex`.
 The ID is case-insensitive. The report uses the canonical ID. The command
 does not discover accounts, query every provider, or accept a model argument.
 `psi -- usage` still sends `usage` as a prompt. Flags before `usage` keep their
 normal prompt-mode meaning.
 
 The command loads provider configuration from `<agentDir>/models.json` and
-uses the local credential. The API key has this
+uses the local credential. Except for Codex, the API key has this
 precedence: stored `auth.json`, configured `models.json`, then the provider
 environment variable. A malformed stored credential does not fall back.
+Codex requires an unexpired local OAuth entry. It never uses an API key.
 
 **Custom inference endpoints:** A gateway key can belong to another service.
 Use `--allow-custom-endpoint` only to send the credential directly to the
