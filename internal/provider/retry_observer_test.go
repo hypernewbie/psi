@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -28,6 +29,25 @@ func TestRetryObserverReportsTheExistingBackoffBeforeRetry(t *testing.T) {
 	if len(observed) != 1 || observed[0].Attempt != 1 || observed[0].Maximum != 2 || observed[0].Delay != time.Millisecond || observed[0].Class != string(ErrRateLimit) {
 		t.Fatalf("retry observer=%+v", observed)
 	}
+}
+
+func TestAttemptDurationExcludesFailedAttemptsAndBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		resp, err := sendWithRetry(t.Context(), 1, func() (*Response, error) {
+			calls++
+			// These timers run on the synctest virtual clock.
+			if calls == 1 {
+				<-time.After(time.Second)
+				return nil, &ProviderError{Kind: ErrRateLimit, RetryAfter: 10 * time.Second}
+			}
+			<-time.After(2 * time.Second)
+			return &Response{Text: "ok"}, nil
+		})
+		if err != nil || resp.AttemptDuration != 2*time.Second {
+			t.Fatalf("want only the successful two-second attempt: response=%+v err=%v", resp, err)
+		}
+	})
 }
 
 func TestRetryObserverDoesNotReportFinalOrNonRetryableErrors(t *testing.T) {

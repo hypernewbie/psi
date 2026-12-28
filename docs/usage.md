@@ -12,6 +12,30 @@ The transcript shows your prompts, psi's responses, tool calls, tool results,
 and errors. You write prompts and slash commands in the editor below it. The
 footer shows the folder, session, model, and context usage.
 
+## Read output speed
+
+When space permits, the bottom row shows output tokens per second (`tok/s`)
+before the quota and model. The speed never replaces those labels or adds a
+row. Each model request starts a new measurement.
+
+- `~87 tok/s` is a live estimate. psi counts streamed text and reasoning
+  bytes over the last three seconds, assuming four bytes per token. It updates
+  at most four times per second and clears a stalled estimate after three
+  seconds. The estimate depends on the language and how the provider groups
+  output. It does not count tool arguments or hidden reasoning.
+- `92 tok/s` uses the provider's final output token count, including any
+  reported reasoning tokens, divided by the time from first output to response
+  completion. If the provider reports reasoning tokens, output spans less than
+  a quarter second, or no deltas arrive, psi times the entire successful request
+  instead. This includes the initial wait because generation may have started
+  before the first visible chunk. A missing count or duration leaves no rate.
+
+Tool execution, retry delays and compaction do not count. The last completed
+rate stays visible during tools and while idle. Starting another request,
+switching sessions or models, or changing the requested speed tier clears it.
+The rate is local to the interactive footer. It is not saved in session history
+and does not tell you which service tier the provider used.
+
 ## Read context usage
 
 When a context estimate and window are available, the second footer row shows

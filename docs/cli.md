@@ -30,6 +30,10 @@ OpenAI Codex from `/login`, or enter `/login openai` / `/login openai-codex`
 directly. Positional messages and RPC `prompt` commands never sign in; they
 keep their existing prompt-data contract.
 
+When space remains, the interactive footer shows [output speed](usage.md#read-output-speed).
+`~87 tok/s` is a live estimate. A final rate such as `92 tok/s` uses the
+provider's reported output count. No setting or extra request is needed.
+
 For eligible built-in `openai-codex`, `zai`, and `opencode-go` models, the
 interactive footer periodically shows best-effort remaining quota when space
 is available. Codex shows its primary window, GLM its token window, and Go

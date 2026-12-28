@@ -4,6 +4,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/hypernewbie/psi/internal/modelmeta"
 	"github.com/hypernewbie/psi/internal/providerregistry"
@@ -132,6 +133,9 @@ type SystemSection struct {
 
 // Response is one authoritative completed assistant message.
 type Response struct {
+	// AttemptDuration measures the successful send only, excluding previous
+	// attempts and retry delays. It is local timing, not provider usage.
+	AttemptDuration time.Duration `json:"-"`
 	// Content retains original block order and opaque thinking signatures.
 	Content       []Block
 	Text          string
