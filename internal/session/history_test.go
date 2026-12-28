@@ -381,6 +381,26 @@ func TestHistoryPageSources(t *testing.T) {
 	}
 }
 
+func TestHistoryPageExactFitAtCursorBoundary(t *testing.T) {
+	// The actual cursor needs one digit, not the five in the total.
+	const first = "界"
+	next := 1
+	page := HistoryPage{Total: 10000, NextOffset: &next}
+	const budget = MinHistoryReadTokens * 4
+	page.EntryID = strings.Repeat("x", budget-len(page.Header())-len(first))
+	entry := &Entry{Kind: "message", Base: entryBase{ID: page.EntryID}, Message: &SessionMessageEntry{
+		Message: historyUser(first + strings.Repeat("a", page.Total-1)),
+	}}
+	got := PageHistory([]*Entry{entry}, entry.ID(), 0, MinHistoryReadTokens)
+	if !got.OK || got.Text != page.Header()+first {
+		t.Fatalf("exact fit: got %d bytes, error %q", len(got.Text), got.Error)
+	}
+	entry.Base.ID += "x"
+	if got := PageHistory([]*Entry{entry}, entry.ID(), 0, MinHistoryReadTokens); got.OK || got.Page != nil {
+		t.Fatal("returned a page when the first character could not fit")
+	}
+}
+
 func TestHistoryPageRoundTrip(t *testing.T) {
 	source := strings.Repeat(" \t中e\u0301😀\r\n{\"offset\":0}\n\n", 1800)
 	runes := []rune(source)

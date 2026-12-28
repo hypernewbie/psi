@@ -322,10 +322,10 @@ func historyPageText(id, text string, offset, budget int) HistoryResult {
 		// Reserve the widest possible cursor, including null for short totals.
 		page.NextOffset = &page.Total
 		space := budget - max(len(header), len(page.Header()))
-		if space <= 0 {
-			return historyFailure(HistoryActionPage, noSpace)
-		}
-		payload = clipHistoryHead(payload, space)
+		// The actual cursor can be shorter. Try at least one whole rune
+		// and check the final header and payload against the budget below.
+		_, firstWidth := utf8.DecodeRuneInString(payload)
+		payload = clipHistoryHead(payload, max(space, firstWidth))
 		next := offset + utf8.RuneCountInString(payload)
 		if next <= offset || next >= page.Total {
 			return historyFailure(HistoryActionPage, noSpace)

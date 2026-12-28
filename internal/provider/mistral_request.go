@@ -285,6 +285,11 @@ func mistralAssistantMessage(message Message, model ModelMeta, sameModel bool, n
 // mistralToolResultText mirrors pi's buildToolResultText, including the
 // error prefix and image placeholders.
 func mistralToolResultText(message Message, text string, hasImage, supportsImages bool) string {
+	// Only pages start with a JSON header. Trimming would drop characters
+	// counted by the cursor, or the blank line before an empty payload.
+	if message.ToolName == "read_session" && !message.IsError && !hasImage && strings.HasPrefix(text, "{") {
+		return text
+	}
 	trimmed := strings.TrimSpace(text)
 	prefix := ""
 	if message.IsError {

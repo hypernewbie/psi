@@ -58,6 +58,28 @@ func TestMistralRequestReasoningEffortAndPromptMode(t *testing.T) {
 	}
 }
 
+func TestMistralPreservesSessionPageText(t *testing.T) {
+	for _, page := range []string{
+		`{"entryId":"record","offset":0,"total":5,"nextOffset":4}` + "\n\n界 \t\n",
+		`{"entryId":"record","offset":5,"total":5,"nextOffset":null}` + "\n\n",
+	} {
+		call := Block{Type: "toolCall", ID: "pagecall1", Name: "read_session", Arguments: map[string]any{"action": "page", "entryId": "record"}}
+		body, err := BuildMistralRequest(Request{Model: mistralTestModel(), Messages: []Message{
+			{Role: "assistant", Content: []Block{call}},
+			{Role: "toolResult", ToolCallID: call.ID, ToolName: call.Name, Content: []Block{{Type: "text", Text: page}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages := toMistralWirePayload(body)["messages"].([]any)
+		result := messages[len(messages)-1].(map[string]any)
+		content := result["content"].([]any)
+		if got := content[0].(map[string]any)["text"]; got != page {
+			t.Errorf("wire text = %q, want %q", got, page)
+		}
+	}
+}
+
 func TestMistralToolCallIDsAreNineAlphanumerics(t *testing.T) {
 	var requests int64
 	var requestBody map[string]any

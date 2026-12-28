@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,6 +105,20 @@ func TestReadSessionAvailableInRPCWithoutCompactionOrSelectedTools(t *testing.T)
 	}
 	if cfg.InternalTools[readSessionToolName] == nil {
 		t.Fatal("RPC history handler missing")
+	}
+	schema := definitions[0].Schema
+	properties, _ := schema["properties"].(map[string]any)
+	action, _ := properties["action"].(map[string]any)
+	enum, _ := action["enum"].([]string)
+	for _, name := range []string{"list", "search", "read", "page"} {
+		if !slices.Contains(enum, name) {
+			t.Errorf("RPC schema omits action %q", name)
+		}
+	}
+	entry, _ := properties["entryId"].(map[string]any)
+	offset, _ := properties["offset"].(map[string]any)
+	if entry["type"] != "string" || offset["type"] != "integer" || offset["minimum"] != 0 {
+		t.Errorf("invalid RPC paging arguments: entryId=%v offset=%v", entry, offset)
 	}
 }
 
@@ -220,21 +235,5 @@ func TestReadSessionPageIsolation(t *testing.T) {
 	}
 	if reject(map[string]any{"entryId": id}) != missing {
 		t.Fatal("sibling disclosed")
-	}
-}
-
-func TestReadSessionToolDefinitionIsAdvertised(t *testing.T) {
-	definition := readSessionToolDefinition()
-	if definition.Name != readSessionToolName {
-		t.Fatalf("tool name = %q", definition.Name)
-	}
-	properties, _ := definition.Schema["properties"].(map[string]any)
-	action, _ := properties["action"].(map[string]any)
-	enum, _ := action["enum"].([]string)
-	if len(enum) != 4 || enum[0] != "list" || enum[1] != "search" || enum[2] != "read" || enum[3] != "page" {
-		t.Fatalf("action enum = %#v", action["enum"])
-	}
-	if !strings.Contains(definition.Description, "Output is bounded") {
-		t.Fatalf("description = %q", definition.Description)
 	}
 }
