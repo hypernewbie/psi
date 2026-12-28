@@ -26,13 +26,15 @@ const (
 // provider omitted the window or its percentage was unusable; it is never
 // zero. The fixed kind selects the panel label.
 type UsageWindow struct {
-	Kind UsageWindowKind
-	Used *float64
+	Kind      UsageWindowKind
+	Used      *float64
+	Unlimited bool
 }
 
 type UsageDetail struct {
 	Windows      []UsageWindow
 	LimitReached bool
+	LowestModel  bool
 }
 
 // Usable reports whether the reading carries any account data. It is nil-safe
@@ -42,7 +44,7 @@ func (detail *UsageDetail) Usable() bool {
 		return false
 	}
 	for _, window := range detail.Windows {
-		if window.Used != nil {
+		if window.Used != nil || window.Unlimited {
 			return true
 		}
 	}
@@ -54,6 +56,11 @@ func (detail *UsageDetail) Usable() bool {
 // credentials and never retries.
 func FetchOpenCodeGoUsage(ctx context.Context, key string, notBefore time.Time, transport http.RoundTripper) QuotaUsageResult {
 	return fetchKeyUsageDetail(ctx, openCodeGoUsageEndpoint, openCodeGoUsageAgent, key, notBefore, transport, parseOpenCodeGoUsageDetail)
+}
+
+func usageInteger(raw json.RawMessage) (int64, bool) {
+	value, err := strconv.ParseInt(string(raw), 10, 64)
+	return value, err == nil
 }
 
 func fetchKeyUsageDetail(ctx context.Context, endpoint, agent, key string, notBefore time.Time, transport http.RoundTripper, parse func([]byte) *UsageDetail) QuotaUsageResult {
