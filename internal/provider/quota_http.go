@@ -56,6 +56,7 @@ type quotaSample struct {
 	ok     bool
 	plan   *PlanWindows
 	detail *UsageDetail
+	codex  *CodexUsageDetail
 }
 
 // QuotaUsageResult carries used percentages and bounded timing data. A sample
@@ -69,6 +70,7 @@ type QuotaUsageResult struct {
 	// weekly-only reading that is not a footer sample.
 	Plan        *PlanWindows
 	Detail      *UsageDetail
+	Codex       *CodexUsageDetail
 	Balance     *DeepSeekBalance
 	Sample      bool
 	StartedAt   time.Time
@@ -157,7 +159,8 @@ func fetchQuotaWith(ctx context.Context, endpoint string, headers http.Header, c
 		result.Outcome = QuotaUsageTemporarilyUnavailable
 		return result
 	}
-	if sample.detail.Usable() {
+	if sample.detail.Usable() || sample.codex.Usable() {
+		result.Codex = sample.codex
 		result.Detail = sample.detail
 		result.Outcome = QuotaUsageSupported
 		return result

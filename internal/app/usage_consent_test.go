@@ -90,6 +90,49 @@ func TestUsageConsentActiveAndClipped(t *testing.T) {
 	}
 }
 
+func TestUsageConsentCodex(t *testing.T) {
+	r := newCodexQuotaTestRuntime(t)
+	r.models.Providers["openai-codex"] = config.ProviderMeta{BaseURL: "https://gateway.example/v1"}
+	if err := r.configure(r.ov); err != nil {
+		t.Fatal(err)
+	}
+	assertUsageConsent(t, r, "https://chatgpt.com/backend-api/wham/usage", codexFullUsage)
+}
+
+func assertUsageConsent(t *testing.T, r *runtime, endpoint, body string) {
+	t.Helper()
+	calls := 0
+	r.usageDetailTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.String() != endpoint || req.Method != "GET" {
+			t.Fatal("wrong destination")
+		}
+		return usageFixtureResponse(body), nil
+	})
+	if _, ok := quotaIdentityFor(r); ok {
+		t.Fatal("custom route activated footer")
+	}
+	for _, allow := range []bool{false, true, false} {
+		c, refusal := r.usageCapture("")
+		if refusal != "" || !c.routes.custom {
+			t.Fatalf("expected consent, got %s", refusal)
+		}
+		if allow {
+			p := newUsageConfirmation(c, false)
+			p.picker.Move(1)
+			p.rows(120, 8, true, nil)
+			c.consent = p.approves(c)
+		}
+		report := fetchUsageReport(context.Background(), c)
+		if report.usable() != allow || !allow && report.reason != usageReasonIneligible {
+			t.Fatalf("allow=%v reason=%s", allow, report.reason)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("custom route sent %d requests", calls)
+	}
+}
+
 func TestCLIUsageConsent(t *testing.T) {
 	const gateway = "https://gateway.example/v1"
 	for _, tc := range []struct {
