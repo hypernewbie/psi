@@ -40,10 +40,9 @@ const (
 	AutoRetryStart Type = "auto_retry_start"
 	AutoRetryEnd   Type = "auto_retry_end"
 
-	// ServiceTierDowngraded reports that a response requested with Fast mode
-	// was served at the standard tier, which OpenAI does under its ramp-rate
-	// limit at the standard price. Text carries the user-facing explanation.
-	// The reply itself is complete and durable; only the speed differed.
+	// ServiceTierDowngraded reports a standard-tier fallback on direct OpenAI
+	// Responses. Codex does not reliably report the tier it used. Text carries
+	// the user-facing explanation.
 	ServiceTierDowngraded Type = "service_tier_downgraded"
 )
 

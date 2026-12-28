@@ -95,7 +95,7 @@ func (r *runtime) handleFastCommand(args string, out io.Writer) {
 			"Fast mode: " + state,
 			applies,
 			"/fast toggles it; /fast on|off sets it; /fast status shows this",
-			"Under OpenAI's ramp-rate limit a Fast request may be served at the standard tier and charged that way; psi warns.",
+			"psi warns about standard-tier fallback on direct OpenAI Responses, not Codex.",
 		}, "\n"))
 	default:
 		report("Usage: /fast [on|off|status]")

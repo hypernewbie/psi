@@ -33,11 +33,9 @@ func validateServiceTier(tier string) error {
 	return nil
 }
 
-// ServiceTierDowngraded reports whether a completed response was served at
-// the standard tier although Fast mode was requested. Under its ramp-rate
-// limit OpenAI serves a Fast request at the standard tier and charges the
-// standard rate; the response then reports "default". A response without a
-// tier is not read as a downgrade.
-func ServiceTierDowngraded(requested, served string) bool {
-	return requested == ServiceTierFast && strings.EqualFold(served, "default")
+// ServiceTierDowngraded reports a confirmed fallback on direct Responses.
+// Codex routes Fast requests server-side and can report "default" even when
+// Fast was applied: https://github.com/openai/codex/issues/14204#issuecomment-4033184620
+func ServiceTierDowngraded(req Request, reported string) bool {
+	return req.Model.API == "openai-responses" && req.ServiceTier == ServiceTierFast && strings.EqualFold(reported, "default")
 }
