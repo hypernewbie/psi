@@ -16,6 +16,9 @@ func main() {
 		if errors.Is(err, app.ErrRPCInterrupted) {
 			os.Exit(143)
 		}
+		if code, handled := app.UsageCLIExitCode(err); handled {
+			os.Exit(code)
+		}
 		fmt.Fprintf(os.Stderr, "psi: %s\n", terminal.Sanitize(err.Error()))
 		os.Exit(1)
 	}

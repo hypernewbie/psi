@@ -33,6 +33,20 @@ pair is rejected at startup, not retried against another endpoint. Z.AI's
 code-1308 plan-limit response keeps its provider message visible, including the
 reset time, and is not retried.
 
+## Provider usage
+
+`/usage [provider]` and `psi usage --provider <id> [--json]`
+both support Z.AI. The panel also supports DeepSeek. Each manual lookup sends at most one GET:
+
+| ID | Usage endpoint | Local credential |
+|---|---|---|
+| `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | API key from the normal stored/configured/environment precedence |
+
+An authentication header override or an incompatible API blocks the lookup.
+
+See [Usage](usage.md#query-provider-usage-from-the-cli)
+for text, JSON, exit-status, and failure-code details.
+
 ## Credentials
 
 psi resolves a credential in this order:
