@@ -108,7 +108,7 @@ func TestUsageAccountPicker(t *testing.T) {
 	}{
 		{name: "missing credential"},
 		{name: "unsafe credential", key: "unsafe key"},
-		{name: "alternate proxy", key: deepSeekUsageKey, config: config.ProviderMeta{BaseURL: "https://proxy.example"}},
+		{name: "malformed alternate proxy", key: deepSeekUsageKey, config: config.ProviderMeta{BaseURL: "https://proxy.example?"}},
 		{name: "alternate auth override", key: deepSeekUsageKey, config: config.ProviderMeta{Headers: map[string]string{"X-Api-Key": "synthetic"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,8 +322,8 @@ func TestUsageSelectedProviderGuard(t *testing.T) {
 		if r.usageStillCurrent(capture) {
 			t.Fatal("accepted a result from the previous catalog")
 		}
-		if _, refusal := r.usageCapture("deepseek"); !strings.Contains(refusal, string(usageReasonIneligible)) {
-			t.Fatalf("selected model override was not rejected: %q", refusal)
+		if c, refusal := r.usageCapture("deepseek"); refusal != "" || !c.routes.custom || fetchUsageReport(context.Background(), c).reason != usageReasonIneligible {
+			t.Fatal("selected override must require separate confirmation")
 		}
 		// A valid local key and direct route do not let an active refusal fall
 		// through to the non-active guard.

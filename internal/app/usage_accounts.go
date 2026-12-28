@@ -103,6 +103,7 @@ func discoverUsageAccounts(ctx context.Context, candidates []usageCapture) ([]st
 
 // usageView keeps the report and account choices in the same editor region.
 type usageView struct {
+	confirmation *usageConfirmation
 	usagePanel
 	providerID   string
 	picker       *terminal.ChoicePicker
@@ -176,6 +177,15 @@ func (v *usageView) selectedAccount() string {
 
 func (v *usageView) view(width, budget int, noColor bool, palette *theme.Theme) []string {
 	v.choiceWidth, v.choiceBudget = 0, 0
+	if pending := v.confirmation; pending != nil {
+		rows := pending.rows(width, budget, noColor, palette)
+		if pending.visible {
+			return rows
+		}
+		// A later resize cannot restore approval for an unseen warning.
+		*v = usageView{}
+		v.setDetail("", []usageRow{{text: "Usage canceled. Enlarge the terminal and try again.", token: terminal.TokenWarning}})
+	}
 	if v.picker != nil {
 		if budget == 1 && v.oneRowDetail {
 			return v.usagePanel.view(width, 1, noColor, palette)
