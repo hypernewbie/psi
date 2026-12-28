@@ -53,6 +53,24 @@ func TestCLIUsageJSONReports(t *testing.T) {
 		}
 		assertUsageProvider(t, stdout, "zai", `{"name":"Z.AI","status":"ok","windows":[{"name":"weekly","remainingPercent":60}]}`)
 	})
+	t.Run("DeepSeek false and money strings", func(t *testing.T) {
+		unavailable := false
+		result := provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Balance: &provider.DeepSeekBalance{Available: &unavailable, Balances: []provider.DeepSeekCurrencyBalance{{Currency: "USD", Total: "10.01", Granted: "0.00", ToppedUp: "10.01"}}}}
+		clockCalls = 0
+		err, stdout, stderr := run("DeepSeek", result, "")
+		if err != nil || stderr != "" || clockCalls != 1 {
+			t.Fatalf("error=%v stderr=%q clockCalls=%d", err, stderr, clockCalls)
+		}
+		assertUsageProvider(t, stdout, "deepseek", `{"name":"DeepSeek","status":"ok","available":false,"balances":[{"currency":"USD","total":"10.01","granted":"0.00","toppedUp":"10.01"}]}`)
+	})
+	t.Run("unavailable without amounts", func(t *testing.T) {
+		available := false
+		err, stdout, stderr := run("deepseek", provider.QuotaUsageResult{Balance: &provider.DeepSeekBalance{Available: &available}}, "")
+		if err != nil || stderr != "" {
+			t.Fatal("unavailable reading failed")
+		}
+		assertUsageProvider(t, stdout, "deepseek", `{"name":"DeepSeek","status":"ok","available":false}`)
+	})
 	t.Run("failure is one canonical report", func(t *testing.T) {
 		result := provider.QuotaUsageResult{Outcome: provider.QuotaUsageTemporarilyUnavailable, Status: http.StatusTooManyRequests}
 		clockCalls = 0
@@ -177,4 +195,18 @@ func TestCLIUsageJSONWriterAndConfigFailuresAreSanitized(t *testing.T) {
 		t.Fatalf("config exit=%v output=%q stderr=%q", err, output.String(), stderr.String())
 	}
 	assertUsageProvider(t, output.String(), "zai", `{"name":"Z.AI","status":"error","code":"unreadable"}`)
+}
+
+func TestCLIUsageDeepSeekText(t *testing.T) {
+	unavailable := false
+	result := provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: 200, Balance: &provider.DeepSeekBalance{Available: &unavailable, Balances: []provider.DeepSeekCurrencyBalance{{Currency: "USD", Total: "1.25"}}}}
+	var stdout, stderr bytes.Buffer
+	err := runUsageCLI([]string{"--provider", "deepseek"}, &stdout, &stderr, t.TempDir(),
+		func(string) (*config.ModelsFile, error) { return &config.ModelsFile{}, nil },
+		func(context.Context, usageCapture, time.Time) (provider.QuotaUsageResult, usageReason) {
+			return result, ""
+		})
+	if err != nil || stderr.Len() != 0 || !strings.Contains(stdout.String(), "Account unavailable") || !strings.Contains(stdout.String(), "Balance: USD 1.25") {
+		t.Fatalf("text error=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
 }
