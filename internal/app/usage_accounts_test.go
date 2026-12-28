@@ -19,6 +19,29 @@ import (
 )
 
 func TestUsageAccountPicker(t *testing.T) {
+	t.Run("inactive Codex requires fresh OAuth", func(t *testing.T) {
+		r := newUsageZAIRuntime(t)
+		t.Setenv("OPENAI_API_KEY", "synthetic-decoy")
+		r.usageDetailTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			t.Fatal("discovery sent request")
+			return nil, io.ErrUnexpectedEOF
+		})
+		path := filepath.Join(r.agentDir, "auth.json")
+		for _, tc := range []struct {
+			expires time.Time
+			want    []string
+		}{{time.Now().Add(time.Hour), []string{"zai", "openai-codex"}}, {time.Unix(1, 0), []string{"zai"}}} {
+			before := strings.TrimSuffix(codexQuotaOAuthEntry("synthetic-access", tc.expires), "}") + `,"zai":{"type":"api_key","key":"` + zaiUsageKey + `"}}`
+			writeAppFile(t, path, before)
+			ids, reason := discoverUsageAccounts(context.Background(), r.usageAccountCandidates("zai"))
+			if reason != "" || !slices.Equal(ids, tc.want) {
+				t.Fatalf("discovery %v: %s", ids, reason)
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != before {
+				t.Fatal("discovery changed synthetic auth")
+			}
+		}
+	})
 	t.Run("switch accounts without switching inference", func(t *testing.T) {
 		r := newUsageZAIRuntime(t)
 		t.Setenv("NO_COLOR", "1")
@@ -108,7 +131,7 @@ func TestUsageAccountPicker(t *testing.T) {
 	}{
 		{name: "missing credential"},
 		{name: "unsafe credential", key: "unsafe key"},
-		{name: "alternate proxy", key: deepSeekUsageKey, config: config.ProviderMeta{BaseURL: "https://proxy.example"}},
+		{name: "malformed alternate proxy", key: deepSeekUsageKey, config: config.ProviderMeta{BaseURL: "https://proxy.example?"}},
 		{name: "alternate auth override", key: deepSeekUsageKey, config: config.ProviderMeta{Headers: map[string]string{"X-Api-Key": "synthetic"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -201,9 +224,33 @@ func TestUsageEnterRequiresVisibleAccountChoice(t *testing.T) {
 	if got := view.selectedAccount(); got != "" {
 		t.Errorf("Enter would load hidden choice %q", got)
 	}
-	view.view(80, 12, true, nil)
+	view.view(12, 12, true, nil)
+	if got := view.selectedAccount(); got != "" {
+		t.Errorf("Enter would load clipped choice %q", got)
+	}
+	view.view(13, 12, true, nil)
 	if got := view.selectedAccount(); got != "deepseek" {
 		t.Errorf("choice after resizing = %q, want deepseek", got)
+	}
+}
+
+func TestUsageAccountsKeepDisplayedProviderFirst(t *testing.T) {
+	view := &usageView{}
+	view.setDetail("opencode-go", usageLoadingRows("opencode-go"))
+	view.showAccounts([]string{"opencode-go", "zai", "deepseek"})
+	view.moveAccount(2)
+	view.setDetail("deepseek", usageLoadingRows("deepseek"))
+	rows := strings.Join(view.view(80, 12, true, nil), "\n")
+	last := -1
+	for _, label := range []string{"→ ✓ DeepSeek", "Z.AI", "OpenCode Go"} {
+		pos := strings.Index(rows, label)
+		if pos <= last {
+			t.Fatalf("account %q missing or out of order:\n%s", label, rows)
+		}
+		last = pos
+	}
+	if got := view.selectedAccount(); got != "deepseek" {
+		t.Errorf("Enter would load %q", got)
 	}
 }
 
@@ -270,8 +317,8 @@ func TestUsageSelectedProviderGuard(t *testing.T) {
 		if r.usageStillCurrent(capture) {
 			t.Fatal("accepted a result from the previous catalog")
 		}
-		if _, refusal := r.usageCapture("deepseek"); !strings.Contains(refusal, string(usageReasonIneligible)) {
-			t.Fatalf("selected model override was not rejected: %q", refusal)
+		if c, refusal := r.usageCapture("deepseek"); refusal != "" || !c.routes.custom || fetchUsageReport(context.Background(), c).reason != usageReasonIneligible {
+			t.Fatal("selected override must require separate confirmation")
 		}
 		// A valid local key and direct route do not let an active refusal fall
 		// through to the non-active guard.

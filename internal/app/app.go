@@ -393,6 +393,9 @@ Pi-compatible options:
   --help, -h                 Show this help
   --version, -v              Show version, commit, and build
 
+Non-interactive usage: psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]
+Usage IDs: zai, deepseek, opencode-go, openai-codex, minimax, kimi-coding, openrouter
+
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
 
@@ -401,7 +404,8 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input is delivered, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
-Interactive /usage [provider] checks the active or named direct Z.AI or DeepSeek account. Accounts appears below the detail: Up/Down highlights, Enter loads, Page Up/Page Down scrolls the detail, and Esc closes the panel. The active model does not change.
+Interactive /usage [provider] shows the active or named account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
+For custom inference endpoints, Send once or --allow-custom-endpoint sends the credential directly to the official provider, not the gateway. Consent applies to one lookup.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
@@ -438,11 +442,14 @@ MCP logout removes the local grant first, then attempts remote revocation when s
 Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
-Not supported: --print/-p, JSON modes, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
+Not supported: --print/-p, Pi JSON event mode, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
 `, version, config.DefaultToolsCSV())
 }
 
 func Run(args []string, version string) error {
+	if len(args) > 0 && args[0] == "usage" {
+		return runUsageCLI(args[1:], os.Stdout, os.Stderr, session.AgentDir(), config.LoadModels, nil)
+	}
 	if handled, err := runMCPCLI(args, version, os.Stdout, os.Stderr); handled {
 		return err
 	}
@@ -731,9 +738,10 @@ type runtime struct {
 	usageObserved func(usageReport, bool)
 	// usagePanel is the REPL-owned read-only view. It is drawn in the editor
 	// region and never written to the transcript or model context.
-	usagePanel     *usageView
-	usagePlanCheck func(context.Context, string, string, time.Time) provider.QuotaUsageResult
-	usageDiscover  func(context.Context, []usageCapture) ([]string, usageReason)
+	usagePanel           *usageView
+	usagePlanCheck       func(context.Context, string, string, time.Time) provider.QuotaUsageResult
+	usageDiscover        func(context.Context, []usageCapture) ([]string, usageReason)
+	usageDetailTransport http.RoundTripper // nil in production: use the bounded usage transport
 	// contextPanel is the read-only context breakdown drawn in the editor
 	// region. It never writes to the transcript or model context.
 	contextPanel *contextView
@@ -1099,8 +1107,16 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	authPath := filepath.Join(r.agentDir, "auth.json")
 	idle := time.Duration(max(r.settings.HTTPIdleTimeoutMs, 0)) * time.Millisecond
 	keyInput, allowMissing := apiKeyPolicy(ov.Provider, meta, r.models.Providers[ov.Provider])
+	var installation quotaInstallation
 	resolveAPIKey := func() (string, error) {
 		key, _, err := provider.SelectProviderAPIKeyInput(envMap(), authPath, ov.Provider, keyInput)
+		// Bind the manual lookup to the installed client without retaining another key copy.
+		if err == nil && usageSupported(ov.Provider) && key != "" {
+			installation = quotaInstallation{provider: ov.Provider, model: ov.Model, api: meta.API, base: strings.TrimRight(meta.BaseURL, "/"), keySHA: sha256.Sum256([]byte(key)), hasKey: true}
+			if ov.Provider == "deepseek" {
+				installation.configuredKeySHA = sha256.Sum256([]byte(keyInput.Value))
+			}
+		}
 		if allowMissing && missingAPIKey(err) {
 			return "", nil
 		}
@@ -1108,7 +1124,6 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	}
 	var client provider.Provider
 	var authErr error
-	var installation quotaInstallation
 	// authHeader adds the resolved key as a bearer header, the way Pi composes
 	// a provider that declares authHeader.
 	applyAuthHeader := func(key string, credentialErr error) {
@@ -1141,17 +1156,6 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	case "openai-completions":
 		key, err := resolveAPIKey()
 		authErr = err
-		// Record the route and a fingerprint of the installed key only for
-		// accounts the usage panel can read. Never retain another key copy.
-		if usageSupported(ov.Provider) && key != "" {
-			installation = quotaInstallation{
-				provider: ov.Provider, model: ov.Model, api: meta.API,
-				base: strings.TrimRight(meta.BaseURL, "/"), keySHA: sha256.Sum256([]byte(key)), hasKey: true,
-			}
-			if ov.Provider == "deepseek" {
-				installation.configuredKeySHA = sha256.Sum256([]byte(keyInput.Value))
-			}
-		}
 		applyAuthHeader(key, err)
 		completions := provider.NewCompletionsClient(meta.BaseURL, key, r.settings.MaxRetries, idle)
 		completions.Headers = headers
@@ -1219,6 +1223,13 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	}
 	r.ov, r.cfg, r.prov, r.authErr = ov, cfg, client, authErr
 	r.quotaAuthOverride = quotaAuthOverride
+	if installation.hasKey {
+		installation.clientBase = installation.base
+		// The Anthropic adapter removes a final /v1. Keep both identities.
+		if anthropic, ok := client.(*provider.Client); ok {
+			installation.clientBase = anthropic.BaseURL
+		}
+	}
 	r.quotaInstall = installation
 	r.reg = tools.NewRegistry(r.store.Cwd())
 	r.reg.Bash.ShellPath = r.settings.ShellPath
@@ -3463,10 +3474,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return
 		}
 		view := r.usagePanel
-		if !fromPicker {
+		if view == nil {
 			view = &usageView{}
 			r.usagePanel = view
 		}
+		pending := view.confirmation
 		if usage != nil {
 			if !fromPicker {
 				view.setDetail("", []usageRow{{text: "Usage request already in progress.", token: terminal.TokenWarning}})
@@ -3478,6 +3490,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 			view.oneRowDetail = true
 		}
 		capture, refusal := r.usageCapture(arg)
+		if pending != nil {
+			view.confirmation = nil
+			if refusal != "" || !pending.approves(capture) {
+				view.setDetail("", []usageRow{{text: "Usage canceled. Account configuration changed.", token: terminal.TokenWarning}})
+				r.draw(console)
+				return
+			}
+			capture.consent = true
+		} else if refusal == "" && capture.routes.custom {
+			view.confirmation = newUsageConfirmation(capture, fromPicker)
+			r.draw(console)
+			return
+		}
 		if refusal != "" {
 			view.setDetail("", []usageRow{{text: refusal, token: terminal.TokenError}})
 			if fromPicker {
@@ -4485,16 +4510,34 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 					continue
 				case "\r", "\n":
-					if id := r.usagePanel.selectedAccount(); id != "" {
+					if pending := r.usagePanel.confirmation; pending != nil {
+						// Recheck terminal dimensions before consuming an affirmative choice.
+						r.draw(console)
+						if pending.visible && pending.picker.Selected == 1 {
+							startUsage(pending.id, pending.fromPicker)
+						} else {
+							retireUsage()
+							console.RefreshCompletion()
+							r.draw(console)
+						}
+					} else if id := r.usagePanel.selectedAccount(); id != "" {
 						startUsage(id, true)
 					}
 					continue
 				case "\x1b[A", "\x1bOA":
-					r.usagePanel.moveAccount(-1)
+					if pending := r.usagePanel.confirmation; pending != nil {
+						pending.picker.Move(-1)
+					} else {
+						r.usagePanel.moveAccount(-1)
+					}
 					r.draw(console)
 					continue
 				case "\x1b[B", "\x1bOB":
-					r.usagePanel.moveAccount(1)
+					if pending := r.usagePanel.confirmation; pending != nil {
+						pending.picker.Move(1)
+					} else {
+						r.usagePanel.moveAccount(1)
+					}
 					r.draw(console)
 					continue
 				case "\x1b[5~":
