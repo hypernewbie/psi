@@ -21,7 +21,7 @@ import (
 const usageLookupTimeout = 10 * time.Second
 
 // usageProviders lists the supported lookups in Accounts order.
-var usageProviders = []string{"zai", "deepseek", "opencode-go", "openai-codex"}
+var usageProviders = []string{"zai", "deepseek", "opencode-go", "openai-codex", "minimax"}
 
 func usageSupported(providerID string) bool {
 	for _, id := range usageProviders {
@@ -104,6 +104,9 @@ func (report usageReport) usable() bool {
 
 func (report usageReport) title() string {
 	name := usageProviderName(report.providerID)
+	if report.detail != nil && report.detail.LowestModel {
+		name += " (lowest model)"
+	}
 	return name
 }
 
@@ -124,7 +127,7 @@ func (report usageReport) readingRows() []usageRow {
 		rows = append(rows, usageWindowRow("5 hour", report.plan.FiveHour), usageWindowRow("Weekly", report.plan.Weekly))
 	case "openai-codex":
 		return codexUsageRows(report.codex)
-	case "opencode-go":
+	case "opencode-go", "minimax":
 		rows = append(rows, usageDetailRows(report.detail)...)
 	case "deepseek":
 		rows = append(rows, deepSeekBalanceRows(report.balance)...)
@@ -152,6 +155,10 @@ func usageDetailRows(detail *provider.UsageDetail) []usageRow {
 	rows := make([]usageRow, 0, len(detail.Windows)+1)
 	for _, window := range detail.Windows {
 		label := usageWindowLabel(window.Kind)
+		if window.Unlimited {
+			rows = append(rows, usageRow{text: label + " unlimited", token: terminal.TokenText})
+			continue
+		}
 		rows = append(rows, usageWindowRow(label, window.Used))
 	}
 	if detail.LimitReached {
@@ -624,6 +631,8 @@ func lookupUsage(ctx context.Context, capture usageCapture, notBefore time.Time)
 		result = check(ctx, key, notBefore)
 	case "opencode-go":
 		result = provider.FetchOpenCodeGoUsage(ctx, key, notBefore, capture.detailTransport)
+	case "minimax":
+		result = provider.FetchMiniMaxUsage(ctx, key, notBefore, capture.detailTransport)
 	case "zai":
 		if capture.checkPlan != nil {
 			result = capture.checkPlan(ctx, capture.providerID, key, notBefore)
