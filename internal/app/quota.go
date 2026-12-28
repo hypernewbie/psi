@@ -38,6 +38,7 @@ type quotaInstallation struct {
 	model            string
 	api              string
 	base             string
+	clientBase       string // Adapter-normalized URL, which can differ from the catalog base.
 	keySHA           [sha256.Size]byte
 	configuredKeySHA [sha256.Size]byte
 	hasKey           bool

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -54,6 +55,8 @@ type quotaSample struct {
 	values [3]float64
 	ok     bool
 	plan   *PlanWindows
+	detail *UsageDetail
+	codex  *CodexUsageDetail
 }
 
 // QuotaUsageResult carries used percentages and bounded timing data. A sample
@@ -66,6 +69,8 @@ type QuotaUsageResult struct {
 	// Plan is set only when a fetcher returns plan windows, including a
 	// weekly-only reading that is not a footer sample.
 	Plan        *PlanWindows
+	Detail      *UsageDetail
+	Codex       *CodexUsageDetail
 	Balance     *DeepSeekBalance
 	Sample      bool
 	StartedAt   time.Time
@@ -75,12 +80,13 @@ type QuotaUsageResult struct {
 	EntryHash   [32]byte
 }
 
-type quotaBodyPolicy bool
+type quotaBodyPolicy int
 
 const (
 	// Preserve the legacy pollers' classification of unreadable error bodies.
-	readRejectedQuotaBody quotaBodyPolicy = true
-	skipRejectedQuotaBody quotaBodyPolicy = false
+	readRejectedQuotaBody quotaBodyPolicy = iota
+	skipRejectedQuotaBody
+	strictUsageJSON
 )
 
 // fetchQuota owns the bounded response buffer; the parser borrows it only for
@@ -95,13 +101,17 @@ func fetchQuota(ctx context.Context, endpoint string, headers http.Header, clien
 // fetchQuotaWith performs the bounded GET and lets one fetcher decode a typed
 // sample. The parser borrows the body only for the call; HTTP and JSON may keep
 // their own copies.
-func fetchQuotaWith(ctx context.Context, endpoint string, headers http.Header, client *http.Client, readRejectedBody quotaBodyPolicy, parse func([]byte) quotaSample) QuotaUsageResult {
+func fetchQuotaWith(ctx context.Context, endpoint string, headers http.Header, client *http.Client, policy quotaBodyPolicy, parse func([]byte) quotaSample) QuotaUsageResult {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, quotaTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return QuotaUsageResult{Outcome: QuotaUsageUnsupported, StartedAt: started}
+	}
+	manual := policy != readRejectedQuotaBody
+	if manual && ctx.Err() != nil {
+		return QuotaUsageResult{Outcome: QuotaUsageTemporarilyUnavailable, StartedAt: started}
 	}
 	req.Header = headers
 	resp, err := client.Do(req)
@@ -111,13 +121,28 @@ func fetchQuotaWith(ctx context.Context, endpoint string, headers http.Header, c
 	defer resp.Body.Close()
 	retryAt, stop := quotaRetry(resp.StatusCode, resp.Header.Values("Retry-After"), time.Now())
 	result := QuotaUsageResult{Status: resp.StatusCode, StartedAt: started, RetryAt: retryAt, StopPolling: stop}
-	if !readRejectedBody && result.Status != http.StatusOK {
+	if manual && ctx.Err() != nil {
+		result.Outcome = QuotaUsageTemporarilyUnavailable
+		return result
+	}
+	if manual && result.Status != http.StatusOK {
 		result.Outcome = quotaStatusOutcome(result.Status)
 		return result
 	}
+	if policy == strictUsageJSON {
+		types := resp.Header.Values("Content-Type")
+		result.Outcome = QuotaUsageUnsupported
+		if len(types) != 1 {
+			return result
+		}
+		media, _, err := mime.ParseMediaType(types[0])
+		if err != nil || media != "application/json" {
+			return result
+		}
+	}
 	body, readErr := readQuotaBody(resp.Body)
 	defer secretmem.Wipe(body[:cap(body)])
-	if readErr != nil {
+	if readErr != nil || (manual && ctx.Err() != nil) {
 		result.Outcome = QuotaUsageTemporarilyUnavailable
 		return result
 	}
@@ -130,6 +155,16 @@ func fetchQuotaWith(ctx context.Context, endpoint string, headers http.Header, c
 		return result
 	}
 	sample := parse(body)
+	if manual && ctx.Err() != nil {
+		result.Outcome = QuotaUsageTemporarilyUnavailable
+		return result
+	}
+	if sample.detail.Usable() || sample.codex.Usable() {
+		result.Codex = sample.codex
+		result.Detail = sample.detail
+		result.Outcome = QuotaUsageSupported
+		return result
+	}
 	result.Plan = sample.plan
 	if !sample.ok {
 		result.Outcome = QuotaUsageUnsupported

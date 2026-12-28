@@ -44,6 +44,18 @@ func deepSeekBalanceSample(start time.Time) provider.QuotaUsageResult {
 }
 
 func TestUsageDeepSeekThroughREPL(t *testing.T) {
+	t.Run("unavailable without amounts", func(t *testing.T) {
+		r := newUsageDeepSeekRuntime(t)
+		r.usageBalanceCheck = func(context.Context, string, time.Time) provider.QuotaUsageResult {
+			available := false
+			return provider.QuotaUsageResult{Status: http.StatusOK, Outcome: provider.QuotaUsageSupported, Sample: true, StartedAt: time.Now(), Balance: &provider.DeepSeekBalance{Available: &available}}
+		}
+		_, out, input, result := startLoginTestREPLWidth(t, r, 160)
+		waitAppOutput(t, out, "DeepSeek unavailable")
+		writeUsageKeys(t, input, "/usage\r")
+		waitAppOutput(t, out, "Account unavailable")
+		stopDetailTestREPL(t, input, result)
+	})
 	r := newUsageDeepSeekRuntime(t)
 	r.usageBalanceCheck = func(_ context.Context, key string, _ time.Time) provider.QuotaUsageResult {
 		if key != deepSeekUsageKey {

@@ -151,12 +151,16 @@ refresh, masking, or history analysis.
 Enter `/usage` to load the active provider's detail. **Accounts** appears below
 it as soon as local credential checks finish. Use Up/Down to highlight an
 account and Enter to load it in the same panel. You can also open an account
-directly with `/usage zai` or `/usage deepseek`.
+by ID with `/usage <id>`, for example `/usage deepseek`.
 
-Accounts lists only Z.AI and DeepSeek with a usable local credential and a
-direct, official route. Finding accounts and moving the highlight do not
-contact either provider. Choosing a different account does not switch the
-active model or footer.
+Accounts lists eligible providers with a usable local credential. Local discovery
+and the highlight do not send requests. Enter requires a fully visible choice.
+The active model and footer do not change.
+
+A custom inference endpoint requires separate confirmation. A gateway key
+can belong to another service. Select **Send once** only to send the credential
+directly to the named official provider. Press Enter to confirm. The default
+is **Cancel**. A clipped warning cancels the request.
 
 Z.AI shows the five-hour and weekly plan quota separately. DeepSeek shows
 account availability when reported, plus the total and any reported granted
@@ -172,6 +176,71 @@ shows the choices and Enter loads and shows the detail for the visible choice.
 Use Page Up/Page Down to move between detail rows. Esc closes the panel. Opening
 or closing the panel does not add a message to the session or interrupt a
 running reply.
+
+The panel and footer use separate requests. The footer also supports
+OpenCode Go with all three windows and Codex with a primary window.
+
+## Query provider usage from the CLI
+
+Use `psi usage --provider <id> [--json] [--allow-custom-endpoint]` for one account.
+The CLI does not discover other accounts or start a session. For a custom
+inference endpoint, `--allow-custom-endpoint` gives the same permission as
+**Send once**. It applies to one command. The CLI never prompts.
+
+Both interfaces use these fixed endpoints:
+
+| Provider | Endpoint | Report |
+|---|---|---|
+| `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. Missing windows are unavailable in text and omitted from JSON. |
+| `deepseek` | `https://api.deepseek.com/user/balance` | Account availability and validated currency balances. `available: false` is a valid result. Amounts remain decimal strings. |
+| `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | Rolling, weekly, and monthly quota. One valid window is sufficient. A valid rate-limited window sets `limitReached: true`. |
+| `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Plan, primary/secondary windows, optional credits, spend control, additional limits, and reached reason. |
+| `minimax` | `https://api.minimax.io/v1/token_plan/remains` | Five-hour and weekly quota. Psi prefers `general`. Otherwise it uses one model with the least quota and sets `lowestModel: true`. |
+| `kimi-coding` | `https://api.kimi.com/coding/v1/usages` | Five-hour, weekly and monthly quota from `usages` ratios. |
+| `openrouter` | `https://openrouter.ai/api/v1/key` | Key budget, key limit, UTC daily, weekly and monthly spend, and free requests. No account-wide credit query. |
+
+Quota windows show the remaining percentage. Codex individual spend can
+include both `usedPercent` and `remainingPercent`. Text shows a positive
+remainder below 1% as `<1%`. JSON preserves fractional values. Missing
+windows show as unavailable in text and do not appear in JSON. Unlimited
+MiniMax windows contain `unlimited: true` instead of a percentage.
+
+OpenRouter reports `budgetRemainingUsd`, `keyLimitRemainingUsd`, `dailySpendUsd`,
+`weeklySpendUsd`, `monthlySpendUsd` and `freeRequests` (`remaining`, `limit`).
+Amounts are decimal strings.
+
+Codex windows include a name
+and `remainingPercent`. Valid window durations and reset values are included
+when present. Text prefers an absolute UTC reset time, then a relative reset.
+Codex credit and individual-spend amounts are validated decimal strings; the
+command does not infer missing flags or percentages. Unknown plan or reached
+enums become the fixed string `unknown`. Additional-limit labels, metered
+feature names, and individual-limit `source` are omitted because the service
+can return account-specific text. The arbitrary `approx_local_messages` and
+`approx_cloud_messages` arrays are not included.
+
+JSON has one document with `schemaVersion`, a UTC `checkedAt`, and `providers`
+keyed by the one canonical provider ID. A successful value contains `name`,
+`status: "ok"`, and available readings. Optional missing or malformed fields
+are omitted. A failure contains only `name`, `status: "error"`, and a fixed
+`code`. Example of a successful report:
+
+```json
+{"schemaVersion":1,"checkedAt":"2026-01-02T03:04:05Z","providers":{"zai":{"name":"Z.AI","status":"ok","windows":[{"name":"five_hour","remainingPercent":50.5}]}}}
+```
+
+Fixed error codes are `no_credential`, `ineligible`, `auth_busy`, `rejected`,
+`rate_limited`, `timeout`, `transient`, and `unreadable`. Exit status is 0 for
+a usable report, 1 for a provider/report failure, and 2 for invalid arguments.
+In JSON mode provider failures still produce one report on stdout and no
+failure message on stderr. Text failures use stderr.
+
+The CLI reads local configuration and credentials, makes at most one GET, and
+uses a ten-second operation deadline. It does not use a proxy, follow redirects,
+retry, refresh or write credentials, start a session, or require a TTY. Codex
+requires a current local OAuth entry and never falls back to an API key.
+The other six providers use the normal API-key precedence. Ineligible routes
+or authentication-header overrides are refused before credentials are read.
 
 ## Enter a prompt
 
