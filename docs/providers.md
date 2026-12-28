@@ -36,7 +36,7 @@ reset time, and is not retried.
 ## Provider usage
 
 `/usage [provider]` and `psi usage --provider <id> [--json] [--allow-custom-endpoint]`
-use the same five providers. Each manual lookup sends at most one GET:
+use the same six providers. Each manual lookup sends at most one GET:
 
 | ID | Usage endpoint | Local credential |
 |---|---|---|
@@ -45,6 +45,7 @@ use the same five providers. Each manual lookup sends at most one GET:
 | `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | API key from the normal stored/configured/environment precedence |
 | `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Current, unexpired local Codex OAuth entry only; no API-key fallback |
 | `minimax` | `https://api.minimax.io/v1/token_plan/remains` | Global M Plan API key |
+| `kimi-coding` | `https://api.kimi.com/coding/v1/usages` | Kimi For Coding API key |
 
 A custom inference URL requires a separate confirmation for each lookup.
 The credential goes to the official endpoint, not the gateway.
