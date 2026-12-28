@@ -92,7 +92,7 @@ psi usage --help
 ```
 
 `psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]` runs
-before terminal and session setup. Select one provider: `zai`, `deepseek`, `openai-codex`, `minimax`.
+before terminal and session setup. Select one provider: `zai`, `deepseek`, `openai-codex`, `minimax`, `kimi-coding`.
 The ID is case-insensitive. The report uses the canonical ID. The command
 does not discover accounts, query every provider, or accept a model argument.
 `psi -- usage` still sends `usage` as a prompt. Flags before `usage` keep their

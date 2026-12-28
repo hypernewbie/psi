@@ -457,7 +457,7 @@ During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work wit
 Use /agents on to enable one background researcher. /agents shows the report and result; /agents stop asks for confirmation. Text read accepts absolute paths and is not sandboxed.
 If researcher cleanup cannot be confirmed, you can still quit, but cannot reuse the slot.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload stops the run after psi saves a checkpoint but before it continues, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
-Interactive /usage [provider] shows the active or named eligible Z.AI, DeepSeek, OpenAI Codex, or MiniMax account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
+Interactive /usage [provider] shows the active or named eligible Z.AI, DeepSeek, OpenAI Codex, MiniMax, or Kimi For Coding account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 For custom inference endpoints, Send once or --allow-custom-endpoint sends the credential directly to the official provider, not the gateway. Consent applies to one lookup.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
@@ -598,7 +598,7 @@ Psi 专用选项：
 交互模式下按 Enter 提交；空闲时直接按 Enter 可重试未完成的轮次。/b 和 /bump 请求根据当前上下文再次回复。运行 shell 命令时，拒绝的请求退回草稿。其他拒绝不显示通知；忙碌时丢弃这类请求；已经启动的运行照常报告失败。
 只提交 quit 或 exit 会要求确认；再次提交其中任一命令即可退出。提交其他内容会取消确认。要立即退出，或终端无法显示确认提示时，请用 /quit。
 运行期间，/session、/hotkeys、/name、/dequeue、/usage 和 /context 不会取消运行。/dequeue 将完整的排队消息退回编辑器，不超过草稿容量。未知的斜杠命令会作为普通输入排队。命令和队列行为见 --docs keyboard。
-交互式 /usage [provider] 检查当前或指定的 Z.AI、DeepSeek、OpenAI Codex 或 MiniMax 账户。账户列表位于详情下方。用上键或下键高亮账户，等选项完整显示后按 Enter 加载。Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型和页脚不变。
+交互式 /usage [provider] 检查当前或指定的 Z.AI、DeepSeek、OpenAI Codex、MiniMax 或 Kimi For Coding 账户。账户列表位于详情下方。用上键或下键高亮账户，等选项完整显示后按 Enter 加载。Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型和页脚不变。
 使用自定义推理端点时，每次查询都需要选择 Send once 或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。
 用 /agents on 启用一个后台研究子代理。/agents 显示报告和结果；/agents stop 需要确认。文本读取接受绝对路径，不受沙箱限制。
 若无法确认研究子代理已清理，仍可退出，但不能再次使用该槽位。
