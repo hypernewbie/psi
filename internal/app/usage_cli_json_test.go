@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -51,6 +53,41 @@ func TestCLIUsageJSONReports(t *testing.T) {
 		}
 		assertUsageProvider(t, stdout, "zai", `{"name":"Z.AI","status":"ok","windows":[{"name":"weekly","remainingPercent":60}]}`)
 	})
+	deepSeekSample := deepSeekBalanceSample(time.Now())
+	unavailable := false
+	for _, tc := range []struct {
+		name       string
+		balance    provider.QuotaUsageResult
+		replaceKey bool
+		want       string
+	}{
+		{
+			name:    "DeepSeek balances",
+			balance: deepSeekSample,
+			want:    `{"name":"DeepSeek","status":"ok","balances":[{"currency":"CNY","total":"0.00","granted":"0.00"},{"currency":"USD","total":"1.23","toppedUp":"1.00"}]}`,
+		},
+		{
+			name:    "DeepSeek false and money strings",
+			balance: provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Balance: &provider.DeepSeekBalance{Available: &unavailable, Balances: []provider.DeepSeekCurrencyBalance{{Currency: "USD", Total: "10.01", Granted: "0.00", ToppedUp: "10.01"}}}},
+			want:    `{"name":"DeepSeek","status":"ok","available":false,"balances":[{"currency":"USD","total":"10.01","granted":"0.00","toppedUp":"10.01"}]}`,
+		},
+		{
+			name:    "unavailable without amounts",
+			balance: provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Balance: &provider.DeepSeekBalance{Available: &unavailable}},
+			want:    `{"name":"DeepSeek","status":"ok","available":false}`,
+		},
+		{
+			name:       "DeepSeek stored key replaced during fetch",
+			balance:    deepSeekSample,
+			replaceKey: true,
+			want:       `{"name":"DeepSeek","status":"error","code":"no_credential"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout := runDeepSeekUsageCLIFixture(t, []string{"--provider", "DeepSeek", "--json"}, tc.balance, tc.replaceKey)
+			assertUsageProvider(t, stdout, "deepseek", tc.want)
+		})
+	}
 	t.Run("failure is one canonical report", func(t *testing.T) {
 		result := provider.QuotaUsageResult{Outcome: provider.QuotaUsageTemporarilyUnavailable, Status: http.StatusTooManyRequests}
 		clockCalls = 0
@@ -174,4 +211,59 @@ func TestCLIUsageJSONWriterAndConfigFailuresAreSanitized(t *testing.T) {
 		t.Fatalf("config exit=%v output=%q stderr=%q", err, output.String(), stderr.String())
 	}
 	assertUsageProvider(t, output.String(), "zai", `{"name":"Z.AI","status":"error","code":"unreadable"}`)
+}
+
+func TestCLIUsageDeepSeekText(t *testing.T) {
+	stdout := runDeepSeekUsageCLIFixture(t, []string{"--provider", "deepseek"}, deepSeekBalanceSample(time.Now()), false)
+	const want = "DeepSeek\n  Balance: CNY 0.00\n    Granted: CNY 0.00\n  Balance: USD 1.23\n    Topped up: USD 1.00\n"
+	if stdout != want {
+		t.Fatalf("text output = %q, want %q", stdout, want)
+	}
+}
+
+func runDeepSeekUsageCLIFixture(t *testing.T, args []string, balance provider.QuotaUsageResult, replaceKey bool) string {
+	t.Helper()
+	clearProviderAPIKeys(t)
+	agentDir := t.TempDir()
+	authPath := filepath.Join(agentDir, "auth.json")
+	var wantAuth string
+	writeAuth := func(key string) {
+		t.Helper()
+		wantAuth = `{"deepseek":{"type":"api_key","key":"` + key + `"}}`
+		writeAppFile(t, authPath, wantAuth)
+	}
+	writeAuth(deepSeekUsageKey)
+	var stdout, stderr bytes.Buffer
+	calls := 0
+	err := runUsageCLI(args, &stdout, &stderr, agentDir, config.LoadModels,
+		func(ctx context.Context, capture usageCapture, notBefore time.Time) (provider.QuotaUsageResult, usageReason) {
+			capture.checkBalance = func(_ context.Context, key string, _ time.Time) provider.QuotaUsageResult {
+				calls++
+				if key != deepSeekUsageKey {
+					t.Fatal("balance lookup used the wrong key")
+				}
+				if replaceKey {
+					writeAuth("synthetic-deepseek-replacement")
+				}
+				return balance
+			}
+			return lookupUsage(ctx, capture, notBefore)
+		})
+	if replaceKey {
+		if code, ok := UsageCLIExitCode(err); !ok || code != 1 {
+			t.Fatalf("exit = %v, want usage exit 1; stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+		}
+	} else if err != nil {
+		t.Fatalf("runUsageCLI error = %v; stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	if calls != 1 || stderr.Len() != 0 {
+		t.Fatalf("calls = %d, stderr = %q", calls, stderr.String())
+	}
+	if got, err := os.ReadFile(authPath); err != nil || string(got) != wantAuth {
+		t.Fatalf("synthetic auth fixture changed unexpectedly: %v", err)
+	}
+	if entries, err := os.ReadDir(agentDir); err != nil || len(entries) != 1 || entries[0].Name() != "auth.json" {
+		t.Fatalf("unexpected profile artifacts: %v, err=%v", entries, err)
+	}
+	return stdout.String()
 }

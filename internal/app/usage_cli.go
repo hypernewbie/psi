@@ -30,8 +30,7 @@ output failure, 2 invalid arguments.
 With a custom inference endpoint, --allow-custom-endpoint sends the credential
 directly to the official provider, not the gateway, for this lookup only.
 
-Providers: zai
-`
+Providers: ` + strings.Join(usageProviders, ", ") + "\n"
 
 type usageCLIOptions struct {
 	allowCustom bool
@@ -78,7 +77,7 @@ func parseUsageCLIArgs(args []string) (usageCLIOptions, error) {
 		return options, nil
 	}
 	options.providerID = strings.ToLower(options.providerID)
-	if options.providerID != "zai" {
+	if !usageSupported(options.providerID) {
 		return usageCLIOptions{}, fmt.Errorf("invalid usage arguments")
 	}
 	return options, nil
@@ -221,15 +220,24 @@ type usageCLIJSONEnvelope struct {
 }
 
 type usageCLIJSONResult struct {
-	Name    string               `json:"name"`
-	Status  string               `json:"status"`
-	Code    string               `json:"code,omitempty"`
-	Windows []usageCLIJSONWindow `json:"windows,omitempty"`
+	Name      string                `json:"name"`
+	Status    string                `json:"status"`
+	Code      string                `json:"code,omitempty"`
+	Windows   []usageCLIJSONWindow  `json:"windows,omitempty"`
+	Available *bool                 `json:"available,omitempty"`
+	Balances  []usageCLIJSONBalance `json:"balances,omitempty"`
 }
 
 type usageCLIJSONWindow struct {
 	Name             string   `json:"name"`
 	RemainingPercent *float64 `json:"remainingPercent,omitempty"`
+}
+
+type usageCLIJSONBalance struct {
+	Currency string `json:"currency"`
+	Total    string `json:"total"`
+	Granted  string `json:"granted,omitempty"`
+	ToppedUp string `json:"toppedUp,omitempty"`
 }
 
 func usageRemainingPercent(used float64) *float64 {
@@ -260,6 +268,13 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 			}
 			if report.plan.Weekly != nil {
 				providerResult.Windows = append(providerResult.Windows, usageCLIJSONWindow{Name: "weekly", RemainingPercent: usageRemainingPercent(*report.plan.Weekly)})
+			}
+		case "deepseek":
+			providerResult.Available = report.balance.Available
+			for _, amount := range report.balance.Balances {
+				providerResult.Balances = append(providerResult.Balances, usageCLIJSONBalance{
+					Currency: amount.Currency, Total: amount.Total, Granted: amount.Granted, ToppedUp: amount.ToppedUp,
+				})
 			}
 		}
 	}

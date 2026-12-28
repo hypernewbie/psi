@@ -217,11 +217,12 @@ The CLI does not discover other accounts or start a session. For a custom
 inference endpoint, `--allow-custom-endpoint` gives the same permission as
 **Send once**. It applies to one command. The CLI never prompts.
 
-The CLI uses this fixed endpoint:
+Both interfaces use these fixed endpoints:
 
 | Provider | Endpoint | Report |
 |---|---|---|
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. |
+| `deepseek` | `https://api.deepseek.com/user/balance` | Account availability and validated currency balances. `available: false` is a valid result. Amounts remain decimal strings. |
 
 `psi usage --provider zai` shows the percentage left in each window.
 For example, if Z.AI returns only the weekly reading:
@@ -245,6 +246,10 @@ are omitted. A failure contains only `name`, `status: "error"`, and a fixed
 ```json
 {"schemaVersion":1,"checkedAt":"2026-01-02T03:04:05Z","providers":{"zai":{"name":"Z.AI","status":"ok","windows":[{"name":"weekly","remainingPercent":60}]}}}
 ```
+
+For DeepSeek, JSON includes `available` when reported and a `balances` array
+when at least one currency has a usable total. Each balance has `currency` and
+`total`, plus `granted` and `toppedUp` when reported and valid.
 
 Fixed error codes are `no_credential`, `ineligible`, `auth_busy`, `rejected`,
 `rate_limited`, `timeout`, `transient`, and `unreadable`. Exit status is 0 for

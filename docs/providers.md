@@ -36,11 +36,12 @@ reset time, and is not retried.
 ## Provider usage
 
 `/usage [provider]` and `psi usage --provider <id> [--json] [--allow-custom-endpoint]`
-both support Z.AI. The panel also supports DeepSeek. Each manual lookup sends at most one GET:
+both support Z.AI and DeepSeek. Each manual lookup sends at most one GET:
 
 | ID | Usage endpoint | Local credential |
 |---|---|---|
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | API key from the normal stored/configured/environment precedence |
+| `deepseek` | `https://api.deepseek.com/user/balance` | API key from the normal stored/configured/environment precedence |
 
 A custom inference URL requires a separate confirmation for each lookup.
 The credential goes to the official endpoint, not the gateway.

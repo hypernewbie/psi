@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,21 +45,37 @@ func deepSeekBalanceSample(start time.Time) provider.QuotaUsageResult {
 }
 
 func TestUsageDeepSeekThroughREPL(t *testing.T) {
+	t.Run("unavailable without amounts", func(t *testing.T) {
+		r := newUsageDeepSeekRuntime(t)
+		r.usageBalanceCheck = func(context.Context, string, time.Time) provider.QuotaUsageResult {
+			available := false
+			return provider.QuotaUsageResult{Status: http.StatusOK, Outcome: provider.QuotaUsageSupported, Sample: true, StartedAt: time.Now(), Balance: &provider.DeepSeekBalance{Available: &available}}
+		}
+		_, out, input, result := startLoginTestREPLWidth(t, r, 160)
+		waitAppOutput(t, out, "DeepSeek unavailable")
+		writeUsageKeys(t, input, "/usage\r")
+		waitAppOutput(t, out, "Account unavailable")
+		stopDetailTestREPL(t, input, result)
+	})
 	r := newUsageDeepSeekRuntime(t)
+	var wrongKey atomic.Bool
 	r.usageBalanceCheck = func(_ context.Context, key string, _ time.Time) provider.QuotaUsageResult {
 		if key != deepSeekUsageKey {
-			t.Error("balance used the wrong key")
+			wrongKey.Store(true)
 		}
 		return deepSeekBalanceSample(time.Now())
 	}
-	_, out, input, _ := startLoginTestREPLWidth(t, r, 160)
+	_, out, input, result := startLoginTestREPLWidth(t, r, 160)
 	waitAppOutput(t, out, "DeepSeek USD 1.23")
-	if _, err := input.Write([]byte("/usage deepseek\r")); err != nil {
-		t.Fatal(err)
-	}
+	writeUsageKeys(t, input, "/usage deepseek\r")
 	waitAppOutput(t, out, "Balance: USD 1.23")
 	waitAppOutput(t, out, "Balance: CNY 0.00")
+	waitAppOutput(t, out, "Granted: CNY 0.00")
 	waitAppOutput(t, out, "Topped up: USD 1.00")
+	stopDetailTestREPL(t, input, result)
+	if wrongKey.Load() {
+		t.Fatal("balance used the wrong key")
+	}
 }
 
 func TestUsageFooterLifecycle(t *testing.T) {
