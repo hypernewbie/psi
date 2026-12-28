@@ -211,6 +211,7 @@ Both interfaces use these fixed endpoints:
 |---|---|---|
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. Missing windows are unavailable in text and omitted from JSON. |
 | `deepseek` | `https://api.deepseek.com/user/balance` | Account availability and validated currency balances. `available: false` is a valid result. Amounts remain decimal strings. |
+| `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | Rolling, weekly, and monthly quota. One valid window is sufficient. A valid rate-limited window sets `limitReached: true`. |
 
 Quota windows show the remaining percentage. Text shows a positive
 remainder below 1% as `<1%`. JSON preserves fractional values. Missing

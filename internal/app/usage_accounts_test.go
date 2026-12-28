@@ -239,6 +239,26 @@ func TestUsageEnterRequiresVisibleAccountChoice(t *testing.T) {
 	}
 }
 
+func TestUsageAccountsKeepDisplayedProviderFirst(t *testing.T) {
+	view := &usageView{}
+	view.setDetail("opencode-go", usageLoadingRows("opencode-go"))
+	view.showAccounts([]string{"opencode-go", "zai", "deepseek"})
+	view.moveAccount(2)
+	view.setDetail("deepseek", usageLoadingRows("deepseek"))
+	rows := strings.Join(view.view(80, 12, true, nil), "\n")
+	last := -1
+	for _, label := range []string{"→ ✓ DeepSeek", "Z.AI", "OpenCode Go"} {
+		pos := strings.Index(rows, label)
+		if pos <= last {
+			t.Fatalf("account %q missing or out of order:\n%s", label, rows)
+		}
+		last = pos
+	}
+	if got := view.selectedAccount(); got != "deepseek" {
+		t.Errorf("Enter would load %q", got)
+	}
+}
+
 func TestUsageSelectedProviderGuard(t *testing.T) {
 	t.Run("credentials lost between highlight and Enter", func(t *testing.T) {
 		r := newUsageZAIRuntime(t)
