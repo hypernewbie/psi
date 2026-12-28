@@ -10,9 +10,8 @@ import (
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
-// Fast mode follows the live settings: a request carries the tier only for a
-// model whose API takes one, and a reply the provider served at the standard
-// tier is reported instead of passing as Fast mode.
+// Fast mode follows the model selected for each request. Only direct
+// Responses can confirm a downgrade with a "default" tier.
 func TestFastModeFollowsLiveSettingsAndReportsDowngrade(t *testing.T) {
 	ws := t.TempDir()
 	store, err := session.New(session.OpenOptions{Cwd: ws, SessionDir: t.TempDir(), Persist: true})
@@ -26,6 +25,7 @@ func TestFastModeFollowsLiveSettingsAndReportsDowngrade(t *testing.T) {
 		{Text: "downgraded", StopReason: "stop", ServiceTier: "default"},
 		{Text: "other model", StopReason: "stop", ServiceTier: "priority"},
 		{Text: "served fast", StopReason: "stop", ServiceTier: "priority"},
+		{Text: "Codex default echo", StopReason: "stop", ServiceTier: "default"},
 	}
 	gpt := provider.ModelMeta{ID: "gpt-6.3-astra", Provider: "openai", API: "openai-responses", MaxTokens: 1000}
 	claude := modelMeta()
@@ -48,11 +48,17 @@ func TestFastModeFollowsLiveSettingsAndReportsDowngrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	requests := fake.Requests()
-	if len(requests) != 3 {
-		t.Fatalf("requests = %d, want 3", len(requests))
+	// Switch the same GPT model to Codex without turning Fast mode off.
+	gpt.Provider, gpt.API = "openai-codex", "openai-codex-responses"
+	if err := loop.Submit(context.Background(), "four", cfg); err != nil {
+		t.Fatal(err)
 	}
-	want := []string{provider.ServiceTierFast, "", provider.ServiceTierFast}
+
+	requests := fake.Requests()
+	want := []string{provider.ServiceTierFast, "", provider.ServiceTierFast, provider.ServiceTierFast}
+	if len(requests) != len(want) {
+		t.Fatalf("requests = %d, want %d", len(requests), len(want))
+	}
 	for i, tier := range want {
 		if requests[i].ServiceTier != tier {
 			t.Errorf("request %d service tier = %q, want %q", i+1, requests[i].ServiceTier, tier)

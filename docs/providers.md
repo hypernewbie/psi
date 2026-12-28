@@ -246,11 +246,15 @@ active model takes the tier its name reads `gpt-6.3-astra fast` in the
 footer, `/model`, and `/session`. On any other model the setting is kept but
 not sent. In `--mode rpc`, `set_fast_mode` changes the setting and
 `get_state` reports it as `fastMode`; over the Phi bridge, `psi.fast-mode.v1`
-exposes the same setting via `SetFastModeRequest` and `StateSnapshot` and emits
-`FastModeDowngraded` on standard-tier fallback. Pi has no Fast mode setting. Under its ramp-rate limit OpenAI serves a Fast request at the
-standard tier and charges the standard rate; the response then reports
-`service_tier: default`, and psi shows a warning for that reply. psi does not
-track cost, and the Ultrafast tier is not available.
+exposes the same setting via `SetFastModeRequest` and `StateSnapshot`.
+Pi has no Fast mode setting. psi does not track cost or offer Ultrafast.
+
+The `fast` suffix shows what psi requests, not the speed of the last reply.
+On direct OpenAI Responses, `service_tier: "default"` after a Fast request
+indicates standard-tier fallback. psi warns for that reply and emits
+`fast_mode_downgraded` over RPC or `FastModeDowngraded` over the Phi bridge.
+[Codex can report `default` even when Fast applies](https://github.com/openai/codex/issues/14204#issuecomment-4033184620),
+so psi sends no downgrade warning or event for Codex.
 
 ## models.json
 

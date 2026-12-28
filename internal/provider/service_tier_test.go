@@ -49,39 +49,48 @@ func TestFastModeServiceTierOnTheWire(t *testing.T) {
 	}
 }
 
-// The completed response reports the tier that served it, so a downgrade
-// from Fast mode is visible instead of silent.
-func TestFastModeReadsTheServedTierFromTheTerminalEvent(t *testing.T) {
+// Preserve the reported tier on both APIs, but only trust "default" as a
+// downgrade on direct Responses.
+func TestFastModeReadsTheReportedTierFromTheTerminalEvent(t *testing.T) {
 	message := map[string]any{"type": "message", "id": "msg_test", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "done"}}}
-	responses := responsesTestModel("gpt-6.3-astra")
+	direct := Request{Model: responsesTestModel("gpt-6.3-astra"), Thinking: "off", ServiceTier: ServiceTierFast}
 	responsesStream := responsesEvent("response.completed", map[string]any{"response": map[string]any{
 		"id": "resp_test", "status": "completed", "service_tier": "default", "output": []any{message}}})
-	resp, err := parseResponsesSSE(strings.NewReader(responsesStream), time.Second, context.Background(), nil, Request{Model: responses, Thinking: "off"})
+	resp, err := parseResponsesSSE(strings.NewReader(responsesStream), time.Second, context.Background(), nil, direct)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ServiceTierDowngraded(ServiceTierFast, resp.ServiceTier) {
+	if !ServiceTierDowngraded(direct, resp.ServiceTier) {
 		t.Fatalf("Responses served tier = %q, want a downgrade from Fast mode", resp.ServiceTier)
 	}
 	codexMessage := map[string]any{"type": "message", "id": "msg_test", "phase": "final_answer", "content": []any{map[string]any{"type": "output_text", "text": "done"}}}
 	codexStream := codexEvent("response.output_item.added", map[string]any{"output_index": 0, "item": codexMessage}) +
 		codexEvent("response.output_text.delta", map[string]any{"output_index": 0, "item_id": "msg_test", "delta": "done"}) +
-		codexEvent("response.output_item.done", map[string]any{"output_index": 0, "item": codexMessage}) +
-		codexEvent("response.done", map[string]any{"response": map[string]any{
-			"id": "resp_test", "status": "completed", "service_tier": "priority", "output": []any{codexMessage}}})
-	resp, err = parseCodexSSE(strings.NewReader(codexStream), 0, context.Background(), nil, Request{Model: testCodexModel()})
-	if err != nil {
-		t.Fatal(err)
+		codexEvent("response.output_item.done", map[string]any{"output_index": 0, "item": codexMessage})
+	codex := Request{Model: testCodexModel(), ServiceTier: ServiceTierFast}
+	for _, tier := range []string{"priority", "default"} {
+		done := codexEvent("response.done", map[string]any{"response": map[string]any{
+			"id": "resp_test", "status": "completed", "service_tier": tier, "output": []any{codexMessage}}})
+		resp, err := parseCodexSSE(strings.NewReader(codexStream+done), 0, context.Background(), nil, codex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ServiceTier != tier || ServiceTierDowngraded(codex, resp.ServiceTier) {
+			t.Fatalf("Codex reported tier = %q, want %q and no downgrade", resp.ServiceTier, tier)
+		}
 	}
-	if resp.ServiceTier != "priority" || ServiceTierDowngraded(ServiceTierFast, resp.ServiceTier) {
-		t.Fatalf("Codex served tier = %q, want priority and no downgrade", resp.ServiceTier)
-	}
-	for _, tc := range []struct{ requested, served string }{
-		{"", "default"}, {ServiceTierFast, ""}, {ServiceTierFast, "fast"}, {ServiceTierFast, "DEFAULT"},
+	for _, tc := range []struct {
+		requested, reported string
+		downgraded          bool
+	}{
+		{"", "default", false},
+		{ServiceTierFast, "", false},
+		{ServiceTierFast, "fast", false},
+		{ServiceTierFast, "DEFAULT", true},
 	} {
-		want := tc.requested == ServiceTierFast && strings.EqualFold(tc.served, "default")
-		if got := ServiceTierDowngraded(tc.requested, tc.served); got != want {
-			t.Errorf("downgraded(%q, %q) = %v, want %v", tc.requested, tc.served, got, want)
+		direct.ServiceTier = tc.requested
+		if got := ServiceTierDowngraded(direct, tc.reported); got != tc.downgraded {
+			t.Errorf("downgraded(%q, %q) = %v, want %v", tc.requested, tc.reported, got, tc.downgraded)
 		}
 	}
 }

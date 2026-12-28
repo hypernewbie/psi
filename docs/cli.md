@@ -86,8 +86,9 @@ boolean `on`, the same setting as `/fast` (see [providers.md](providers.md));
 it is accepted during a run and reaches the next request. Its response and
 `get_state` report `fastMode` as `{enabled, applies}`: `enabled` is the
 setting, `applies` is false while the active model takes no tier, in which
-case the setting is kept but not sent. When the provider serves a Fast request
-at the standard tier, clients receive `fast_mode_downgraded` with `message`.
+case the setting is kept but not sent. Clients receive `fast_mode_downgraded`
+with `message` only when direct OpenAI Responses reports `default` for a Fast
+request. The Codex response does not reliably identify the tier used.
 `prompt` expands a `/skill:<name> [args]` message before any user event, queue,
 store, or provider side effect. An unknown, unreadable, or oversized skill
 returns an error response instead of submitting the unexpanded command.
