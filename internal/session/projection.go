@@ -42,6 +42,11 @@ func BuildPath(entries []*Entry, leafID string) ([]*Entry, error) {
 // buildPathByID walks an already-built identity map. Store keeps byID current,
 // so metadata-only paths do not rebuild a full map on every footer/activation.
 func buildPathByID(byID map[string]*Entry, entries []*Entry, leafID string) ([]*Entry, error) {
+	return buildPathWithSeen(byID, entries, leafID, map[string]bool{})
+}
+
+// Pass an empty set. Only a successful walk establishes branch membership.
+func buildPathWithSeen(byID map[string]*Entry, entries []*Entry, leafID string, seen map[string]bool) ([]*Entry, error) {
 	var leaf *Entry
 	if leafID != "" {
 		var ok bool
@@ -55,7 +60,6 @@ func buildPathByID(byID map[string]*Entry, entries []*Entry, leafID string) ([]*
 		return nil, nil
 	}
 	var rev []*Entry
-	seen := map[string]bool{}
 	cur := leaf
 	for cur != nil {
 		id := cur.ID()

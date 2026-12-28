@@ -42,9 +42,20 @@ func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocat
 	query, _ := invocation.Arguments["query"].(string)
 	startID, _ := invocation.Arguments["startEntryId"].(string)
 	endID, _ := invocation.Arguments["endEntryId"].(string)
+	entryID, _ := invocation.Arguments["entryId"].(string)
 	maxTokens := historyTokenArgument(invocation.Arguments["maxTokens"])
 
-	path, err := r.store.ActivePath()
+	var path []*session.Entry
+	var err error
+	if action == session.HistoryActionPage {
+		var entry *session.Entry
+		entry, err = r.store.ActiveEntry(entryID)
+		if entry != nil {
+			path = []*session.Entry{entry}
+		}
+	} else {
+		path, err = r.store.ActivePath()
+	}
 	if err != nil {
 		result := session.HistoryResult{
 			Error: "the active session branch is unavailable",
@@ -66,8 +77,7 @@ func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocat
 	case session.HistoryActionRead:
 		result = session.ReadHistory(path, startID, endID, maxTokens)
 	case session.HistoryActionPage:
-		id, _ := invocation.Arguments["entryId"].(string)
-		result = session.PageHistory(path, id, historyPageOffset(invocation.Arguments), maxTokens)
+		result = session.PageHistory(path, entryID, historyPageOffset(invocation.Arguments), maxTokens)
 	default:
 		// Do not copy arbitrary input into either the reply or persisted details.
 		const message = "Unknown action. Use list, search, read, or page."

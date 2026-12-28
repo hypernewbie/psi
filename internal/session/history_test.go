@@ -2,6 +2,8 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -39,6 +41,156 @@ func historyToolResult(id, name, text string) AgentMessage {
 		Role: "toolResult", ToolCallID: id, ToolName: name,
 		Content: []UserContentBlock{{Type: "text", Text: &TextContent{Type: "text", Text: text}}},
 	}}
+}
+
+func TestActiveEntryBranchIsolation(t *testing.T) {
+	store := newHistoryStore(t)
+	defer store.Unlock()
+	const unknown = "unknown"
+	check := func(ids ...string) {
+		t.Helper()
+		path, err := store.ActivePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := make(map[string]*Entry)
+		for _, entry := range path {
+			want[entry.ID()] = entry
+		}
+		for _, id := range ids {
+			got, err := store.ActiveEntry(id)
+			if err != nil || got != want[id] {
+				t.Fatalf("leaf %q: ActiveEntry(%q) = %p, %v; want %p", store.LeafID(), id, got, err, want[id])
+			}
+		}
+	}
+	check(unknown)
+	root, err := store.AppendMessage(historyUser("root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := store.AppendMessage(historyUser("A"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(root, a, unknown)
+	if err := store.Branch(root); err != nil {
+		t.Fatal(err)
+	}
+	b, err := store.AppendMessage(historyUser("B"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(root, a, b, unknown)
+	if err := store.Branch(unknown); err == nil {
+		t.Fatal("selected an unknown branch")
+	}
+	if store.LeafID() != b || store.activeIDs == nil {
+		t.Fatal("failed selection changed the leaf or discarded warm membership")
+	}
+	check(root, a, b, unknown)
+	for _, leaf := range []string{a, b} {
+		if err := store.Branch(leaf); err != nil {
+			t.Fatal(err)
+		}
+		check(root, a, b, unknown)
+	}
+}
+
+func TestActiveEntryLifecycle(t *testing.T) {
+	store := newHistoryStore(t)
+	defer store.Unlock()
+	hidden, err := store.AppendMessage(historyUser("hidden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry, err := store.ActiveEntry(hidden); err != nil || entry == nil {
+		t.Fatalf("warm lookup: %v, %v", entry, err)
+	}
+	kept, err := store.AppendMessage(historyUser("kept"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := store.AppendCompaction("summary", kept, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, err := store.AppendContextEdit(kept, json.RawMessage(`{"content":"replacement"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Check before another lookup can hide an unnecessary rebuild.
+	path, err := store.ActivePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool)
+	for _, entry := range path {
+		want[entry.ID()] = true
+	}
+	if !maps.Equal(store.activeIDs, want) {
+		t.Fatalf("after appends: active IDs = %v, want %v", store.activeIDs, want)
+	}
+	for id, text := range map[string]string{hidden: "hidden", kept: "kept", summary: "summary", edit: ""} {
+		entry, err := store.ActiveEntry(id)
+		if err != nil || entry == nil || entry.ID() != id {
+			t.Fatalf("ActiveEntry(%q) = %v, %v", id, entry, err)
+		}
+		if id == edit {
+			continue // Context edits are branch entries, not page sources.
+		}
+		page := PageHistory([]*Entry{entry}, id, 0, DefaultHistoryReadTokens)
+		_, payload, ok := strings.Cut(page.Text, "\n\n")
+		if !page.OK || !ok || payload != text {
+			t.Fatalf("raw page for %q = %q, want payload %q", id, page.Text, text)
+		}
+	}
+
+	if err := store.Branch(hidden); err != nil {
+		t.Fatal(err)
+	}
+	if entry, err := store.ActiveEntry(kept); err != nil || entry != nil {
+		t.Fatalf("descendant visible from ancestor: %v, %v", entry, err)
+	}
+	if !maps.Equal(store.activeIDs, map[string]bool{hidden: true}) {
+		t.Fatalf("ancestor branch IDs = %v, want only %q", store.activeIDs, hidden)
+	}
+	before := maps.Clone(store.activeIDs)
+	count := store.EntryCount()
+	refused := errors.New("write refused")
+	store.FailWritesForTest(refused)
+	if id, err := store.AppendMessage(historyUser("not saved")); id != "" || !errors.Is(err, refused) {
+		t.Fatalf("failed append = %q, %v", id, err)
+	}
+	if store.LeafID() != hidden || store.EntryCount() != count || !maps.Equal(store.activeIDs, before) {
+		t.Fatal("failed append changed the leaf, entry count or active IDs")
+	}
+
+	// Branch selection alone is not saved. Reopen at the last durable edit.
+	reopened, err := OpenFile(store.File(), store.Cwd(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Unlock()
+	if entry, err := reopened.ActiveEntry(edit); err != nil || entry == nil {
+		t.Fatalf("reopened edit: %v, %v", entry, err)
+	}
+	if reopened.LeafID() != edit || !maps.Equal(reopened.activeIDs, want) {
+		t.Fatalf("reopened leaf %q, active IDs %v; want %q, %v", reopened.LeafID(), reopened.activeIDs, edit, want)
+	}
+}
+
+func TestActiveEntryRejectsBrokenChain(t *testing.T) {
+	leaf := &Entry{Kind: "message", Base: entryBase{Type: "message", ID: "leaf", ParentID: strPtr("missing")}}
+	store := &Store{entries: []*Entry{leaf}, leafID: leaf.ID()}
+	store.rebuildIndex()
+	// The first failed walk must not publish the leaf as a valid ancestor.
+	for attempt := range 2 {
+		if entry, err := store.ActiveEntry(leaf.ID()); err == nil || entry != nil {
+			t.Fatalf("lookup %d: got %v, %v; want no entry and an error", attempt+1, entry, err)
+		}
+	}
 }
 
 func TestHistoryListNewestFirstAndSkipsStateOnlyEntries(t *testing.T) {
