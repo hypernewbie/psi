@@ -370,6 +370,7 @@ type usageCLIJSONResult struct {
 	Name                 string                             `json:"name"`
 	Status               string                             `json:"status"`
 	Code                 string                             `json:"code,omitempty"`
+	LowestModel          bool                               `json:"lowestModel,omitempty"`
 	Windows              []usageCLIJSONWindow               `json:"windows,omitempty"`
 	Plan                 string                             `json:"plan,omitempty"`
 	RateLimit            *usageCLICodexRateLimit            `json:"rateLimit,omitempty"`
@@ -384,6 +385,7 @@ type usageCLIJSONResult struct {
 type usageCLIJSONWindow struct {
 	Name             string   `json:"name"`
 	RemainingPercent *float64 `json:"remainingPercent,omitempty"`
+	Unlimited        bool     `json:"unlimited,omitempty"`
 }
 
 type usageCLIJSONBalance struct {
@@ -441,8 +443,15 @@ func usageCLIJSONWindows(windows []provider.UsageWindow) []usageCLIJSONWindow {
 	var rows []usageCLIJSONWindow
 	for _, window := range windows {
 		_, name := usageWindowNames(window.Kind)
+		if name == "" {
+			continue
+		}
+		if window.Unlimited {
+			rows = append(rows, usageCLIJSONWindow{Name: name, Unlimited: true})
+			continue
+		}
 		used := usageDetailDisplayUsed(window.Used)
-		if name != "" && used != nil {
+		if used != nil {
 			rows = append(rows, usageCLIJSONWindow{Name: name, RemainingPercent: usageRemainingPercent(*used)})
 		}
 	}
@@ -479,6 +488,9 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 				})
 			}
 			providerResult.RateLimitReachedType = report.codex.RateLimitReachedType
+		case "minimax":
+			providerResult.LowestModel = report.detail.LowestModel
+			providerResult.Windows = usageCLIJSONWindows(report.detail.Windows)
 		}
 	}
 	return usageCLIJSONEnvelope{

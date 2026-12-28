@@ -21,17 +21,18 @@ const (
 	UsageWindowFiveHour
 )
 
-// UsageWindow is one validated account window. A nil Used value means the
-// provider omitted the window or its percentage was unusable; it is never
-// zero. The fixed kind selects the panel label.
+// UsageWindow is one validated account window. Unlimited windows have no
+// percentage. Otherwise nil Used means missing or unusable, not zero.
 type UsageWindow struct {
-	Kind UsageWindowKind
-	Used *float64
+	Kind      UsageWindowKind
+	Used      *float64
+	Unlimited bool
 }
 
 type UsageDetail struct {
 	Windows      []UsageWindow
 	LimitReached bool
+	LowestModel  bool
 }
 
 // Usable reports whether the reading carries any account data. It is nil-safe
@@ -41,7 +42,7 @@ func (detail *UsageDetail) Usable() bool {
 		return false
 	}
 	for _, window := range detail.Windows {
-		if window.Used != nil {
+		if window.Used != nil || window.Unlimited {
 			return true
 		}
 	}

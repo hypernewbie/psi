@@ -186,7 +186,7 @@ it as soon as local credential checks finish. Use Up/Down to highlight an
 account and Enter to load it in the same panel. You can also open an account
 by ID with `/usage <id>`, for example `/usage deepseek`.
 
-Accounts lists eligible Z.AI, DeepSeek, and OpenAI Codex accounts with a usable local credential.
+Accounts lists eligible Z.AI, DeepSeek, OpenAI Codex, and MiniMax accounts with a usable local credential.
 Local discovery and moving the highlight do not send requests. After resizing,
 wait until the full account name appears before pressing Enter. The active
 model and footer do not change.
@@ -203,7 +203,10 @@ with consent.
 Z.AI shows the five-hour and weekly plan quota separately. DeepSeek shows
 account availability when reported, plus the total and any reported granted
 or topped-up amounts for each usable currency. OpenAI Codex shows its plan,
-rate limits, credits, spend control, and additional limits. The footer shows only Z.AI's
+rate limits, credits, spend control, and additional limits. MiniMax shows its five-hour
+and weekly quota; an unlimited window shows `unlimited`. If the `general`
+model row is unavailable, psi selects one model with the least quota and marks
+the title with `(lowest model)`. The footer shows only Z.AI's
 five-hour reading or DeepSeek's USD balance (the first usable currency if
 there is no USD balance). It shows `DeepSeek unavailable` if the account is
 explicitly unavailable.
@@ -241,6 +244,7 @@ Both interfaces use these fixed endpoints:
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. |
 | `deepseek` | `https://api.deepseek.com/user/balance` | Account availability and validated currency balances. `available: false` is a valid result. Amounts remain decimal strings. |
 | `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Plan, primary/secondary windows, optional credits, spend control, additional limits, and reached reason. |
+| `minimax` | `https://api.minimax.io/v1/token_plan/remains` | Five-hour and weekly quota. Psi prefers `general`. Otherwise it uses one model with the least quota and sets `lowestModel: true`. |
 
 `psi usage --provider zai` shows the percentage left in each window.
 For example, if Z.AI returns only the weekly reading:
@@ -253,7 +257,8 @@ Z.AI
 
 `unavailable` means the reading is missing, not that the quota is exhausted.
 Text shows a positive remainder below 1% as `<1%`. JSON preserves fractional
-values and omits missing windows.
+values and omits missing windows. Unlimited MiniMax windows contain
+`unlimited: true` instead of a percentage.
 
 Codex individual spend can include both `usedPercent` and `remainingPercent`.
 Codex windows include a name and `remainingPercent`. Valid window durations and
