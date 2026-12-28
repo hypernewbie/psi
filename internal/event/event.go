@@ -3,6 +3,8 @@
 // Full tool arguments and result bodies never enter terminal events.
 package event
 
+import "time"
+
 // Type enumerates terminal-consumable events.
 type Type string
 
@@ -10,6 +12,7 @@ const (
 	TextDelta         Type = "text_delta"
 	ThinkingDelta     Type = "thinking_delta"
 	AssistantStart    Type = "assistant_start"
+	ThroughputUpdate  Type = "throughput_update"
 	RunStart          Type = "run_start"
 	RunEnd            Type = "run_end"
 	SteeringDelivered Type = "steering_delivered"
@@ -46,6 +49,14 @@ const (
 	ServiceTierDowngraded Type = "service_tier_downgraded"
 )
 
+// OutputRate belongs to the request, not to a possibly newer model or tier
+// selected while it streamed. Only live estimates have an expiration time.
+type OutputRate struct {
+	Provider, Model, ServiceTier string
+	TokensPerSecond              float64
+	LiveUntil                    time.Time
+}
+
 // Event is one bounded, observable unit with explicit ordering.
 // SessionID + Generation reject stale events after replacement.
 // RunID + AttemptID + Seq order provider/tool actions.
@@ -58,6 +69,7 @@ type Event struct {
 	State        string
 	Summary      ToolSummary
 	Progress     *WebProgress
+	Rate         *OutputRate
 	RetryAttempt int
 	RetryMaximum int
 	RetryDelayMs int64

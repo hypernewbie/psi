@@ -501,6 +501,15 @@ func (c *Console) TakeHeldInputs() []Input {
 	return inputs
 }
 
+// SetThroughput schedules a footer update without rebuilding the active
+// Markdown and thinking tails on each live speed sample.
+func (c *Console) SetThroughput(label string) {
+	if c.presentation.Throughput != label {
+		c.presentation.Throughput = label
+		c.dirty = true
+	}
+}
+
 func (c *Console) SetPresentation(snapshot PresentationSnapshot) {
 	snapshot.Display = snapshot.Display.normalized()
 	c.presentation = snapshot

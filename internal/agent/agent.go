@@ -59,6 +59,8 @@ type Config struct {
 	ReserveTokens    int
 	KeepRecentTokens int
 	ServiceTier      string
+	// MeasureThroughput enables transient output rates for the interactive footer.
+	MeasureThroughput bool
 	// LiveSettings returns the mutable request configuration for the next
 	// provider request. It is called at each turn boundary. A nil callback, or
 	// a snapshot without a provider or model, keeps the submitted
@@ -774,8 +776,15 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		// Transient deltas vs durable completion are distinct; final is authoritative.
 		var streamed strings.Builder
 		var streamedThinking strings.Builder
+		var meter outputMeter
 		l.sink(event.Event{Type: event.AssistantStart})
 		resp, err := l.prov.Send(ctx, req, func(d provider.Delta) {
+			if cfg.MeasureThroughput {
+				now := time.Now()
+				if rate := meter.observe(now, d.Text); rate > 0 {
+					l.reportRate(&req, rate, now.Add(rateWindow))
+				}
+			}
 			switch d.Kind {
 			case provider.DeltaThinking:
 				streamedThinking.WriteString(d.Text)
@@ -785,6 +794,11 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 				l.emitChunked(d.Text, event.TextDelta, event.OutcomeTransient)
 			}
 		})
+		// Stop the clock before transcript reconciliation and storage.
+		var finalRate float64
+		if cfg.MeasureThroughput && err == nil && resp != nil {
+			finalRate = meter.final(time.Now(), resp)
+		}
 		if err != nil {
 			outcome = event.OutcomeInterrupted
 			var pe *provider.ProviderError
@@ -950,6 +964,9 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		// Persistence precedes bookkeeping: a later failure must not make a
 		// saved answer unsaved. Provider failures remain interrupted below.
 		outcome = event.OutcomeDurable
+		if cfg.MeasureThroughput && providerErr == nil && ctx.Err() == nil {
+			l.reportRate(&req, finalRate, time.Time{})
+		}
 		// Pi closes the retries with success as soon as a response is no longer
 		// an error, before any output limit or queue handling can end the run.
 		if resp.StopReason != "error" {

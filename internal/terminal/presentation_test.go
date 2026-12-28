@@ -820,6 +820,30 @@ func TestFooterQuotaSuffixUsesOnlyUnusedGap(t *testing.T) {
 	}
 }
 
+func TestFooterThroughputUsesOnlySpaceLeftAfterQuota(t *testing.T) {
+	const rate = "~87 tok/s"
+	for _, quota := range []string{"", "[████░░] 67%"} {
+		base := PresentationSnapshot{Usage: "↑8k", Model: "模型 fast", Thinking: "high", Quota: quota}
+		with := base
+		with.Throughput = rate
+		want := "↑8k " + rate + " "
+		if quota != "" {
+			want += quota + " "
+		}
+		want += "模型 fast • high"
+		width := CellWidth(want) + 1 // leave the terminal wrap cell unused
+		rows, widths := formatFooter(with, width, 3, true)
+		if len(rows) != 2 || rows[1] != want || widths[1] != width-1 {
+			t.Fatalf("exact fit: rows=%q widths=%v, want %q", rows, widths, want)
+		}
+		narrow, _ := formatFooter(with, width-1, 3, true)
+		without, _ := formatFooter(base, width-1, 3, true)
+		if narrow[1] != without[1] || (quota != "" && !strings.Contains(narrow[1], quota)) {
+			t.Fatalf("rate displaced footer content: %q vs %q", narrow, without)
+		}
+	}
+}
+
 func TestFooterQuotaExpiresAtCompositionTime(t *testing.T) {
 	quota := "[██████████] Codex: 100% Left"
 	base := PresentationSnapshot{

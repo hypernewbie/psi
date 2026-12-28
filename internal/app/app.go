@@ -418,6 +418,7 @@ OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API ke
 A custom provider using openai-completions, openai-responses, or anthropic-messages may omit the API key; built-in openai and anthropic may omit it only on an explicit non-default baseUrl override. An omitted key sends no generated auth header. authHeader: true still requires a key; explicit headers still apply.
 For anthropic-messages, compaction summaries omit explicit cache markers.
 For ordinary chat on this route, set providers.<provider>.compat.supportsCacheControlOnTools to false in models.json to omit only the tool cache marker. See --docs providers.
+When space permits, the interactive footer shows output speed: ~87 tok/s is a live estimate; 92 tok/s uses the provider's final token count. See --docs usage.
 Eligible built-in openai-codex, zai and opencode-go models show remaining quota in unused footer space. Codex shows primary ChatGPT quota; Go shows rolling (R), weekly (W), and monthly (M) percentages. Reads are best effort and back off after failures.
 MCP tools appear from <agentDir>/mcp.json (normally ~/.pi/agent/mcp.json) and trusted .pi/mcp.json; this layer supports stdio and streamable HTTP. --no-mcp disables MCP.
 MCP list: psi mcp or psi mcp list starts permitted servers to check health and shows scope and transport.
@@ -760,6 +761,7 @@ type runtime struct {
 	signals                  chan os.Signal
 	footerKey                string
 	footerSnapshot           terminal.PresentationSnapshot
+	outputRate               *event.OutputRate
 	gitBranchDir             string // working directory the branch cache was built for
 	gitHeadFile              string // HEAD file of the enclosing work tree
 	gitHeadFound             bool   // whether a HEAD file was found
@@ -1607,6 +1609,31 @@ func footerThinkingLabel(model provider.ModelMeta, level string) string {
 	return level
 }
 
+// A live model or Fast mode change can arrive before the previous request
+// finishes. Never put that request's speed next to the new selection.
+func (r *runtime) footerRate(now time.Time) string {
+	rate := r.outputRate
+	if rate == nil {
+		return ""
+	}
+	model := r.cfg.Model
+	live := !rate.LiveUntil.IsZero()
+	if rate.TokensPerSecond <= 0 || (live && !now.Before(rate.LiveUntil)) ||
+		rate.Model != model.ID || rate.Provider != model.ProviderID() ||
+		(provider.SupportsServiceTier(model) && rate.ServiceTier != r.currentServiceTier()) {
+		r.outputRate = nil
+		return ""
+	}
+	prefix := ""
+	if live {
+		prefix = "~"
+	}
+	if rate.TokensPerSecond < 1 {
+		return fmt.Sprintf("%s%.1f tok/s", prefix, rate.TokensPerSecond)
+	}
+	return fmt.Sprintf("%s%.0f tok/s", prefix, rate.TokensPerSecond)
+}
+
 func (r *runtime) refreshPresentation(console *terminal.Console) {
 	if console == nil || r.store == nil {
 		return
@@ -1694,6 +1721,7 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 	}
 	r.footerSnapshot.Theme = r.theme
 	presentation := r.footerSnapshot
+	presentation.Throughput = r.footerRate(time.Now())
 	if r.quota != nil {
 		presentation.Quota, presentation.QuotaToken, presentation.QuotaDeadline = r.quota.presentation(r)
 	}
@@ -1769,6 +1797,7 @@ func (r *runtime) replace(next *session.Store) error {
 	}
 	r.adoptConfiguration(&candidate)
 	r.store = next
+	r.outputRate = nil
 	r.publishLive()
 	r.restartMCP()
 	// Undelivered prompts belonged to the replaced session; keeping them
@@ -2651,6 +2680,20 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if ev.Generation != 0 && ev.Generation != r.generation {
 			return
 		}
+		switch ev.Type {
+		case event.ThroughputUpdate:
+			// A speed update needs neither session accounting nor a bridge sync.
+			r.outputRate = ev.Rate
+			console.SetThroughput(r.footerRate(time.Now()))
+			return
+		case event.AssistantStart:
+			r.outputRate = nil
+		case event.RunEnd, event.AutoRetryStart, event.CompactionStart, event.Retry:
+			// A failed or cancelled attempt has no final reading.
+			if r.outputRate != nil && !r.outputRate.LiveUntil.IsZero() {
+				r.outputRate = nil
+			}
+		}
 		if ev.Type == event.WebProgressUpdate {
 			// Partial web progress is display-only: no footer or session
 			// refresh, and only the call that owns the live fragment redraws.
@@ -2940,6 +2983,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		gen, seq := r.generation, int64(0)
 		cfg := r.cfg
 		cfg.ACPolicy = r.ac
+		cfg.MeasureThroughput = true
 		cfg.SyncModelSelection = r.modelSelectionSync()
 		// Capture the settings, tool list, and selected web tools once so the
 		// run goroutine never reads r.settings while the settings picker
@@ -3749,6 +3793,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if needsPreview {
 					buildShellPreview()
 				}
+			}
+			// Expire stalled streams on the existing activity clock.
+			if rate := r.outputRate; rate != nil && !rate.LiveUntil.IsZero() && !time.Now().Before(rate.LiveUntil) {
+				r.outputRate = nil
+				console.SetThroughput("")
 			}
 			thinkingStream.Flush()
 			stream.Flush()

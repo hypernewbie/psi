@@ -107,8 +107,12 @@ func sendWithRetryObserved(ctx context.Context, maxRetry int, observer func(Retr
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		start := time.Now()
 		resp, err := send()
 		if err == nil {
+			if resp != nil {
+				resp.AttemptDuration = time.Since(start)
+			}
 			return resp, nil
 		}
 		// Retain the typed partial result even when cancellation caused the
