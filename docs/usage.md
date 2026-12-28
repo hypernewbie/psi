@@ -151,12 +151,11 @@ refresh, masking, or history analysis.
 Enter `/usage` to load the active provider's detail. **Accounts** appears below
 it as soon as local credential checks finish. Use Up/Down to highlight an
 account and Enter to load it in the same panel. You can also open an account
-directly with `/usage zai` or `/usage deepseek`.
+by ID with `/usage <id>`, for example `/usage deepseek`.
 
-Accounts lists only Z.AI and DeepSeek with a usable local credential and a
-direct, official route. Finding accounts and moving the highlight do not
-contact either provider. Choosing a different account does not switch the
-active model or footer.
+Accounts lists eligible providers with a usable local credential. Local discovery
+and the highlight do not send requests. Enter requires a fully visible choice.
+The active model and footer do not change.
 
 Z.AI shows the five-hour and weekly plan quota separately. DeepSeek shows
 account availability when reported, plus the total and any reported granted
@@ -172,6 +171,9 @@ shows the choices and Enter loads and shows the detail for the visible choice.
 Use Page Up/Page Down to move between detail rows. Esc closes the panel. Opening
 or closing the panel does not add a message to the session or interrupt a
 running reply.
+
+The panel and footer use separate requests. The footer also supports
+OpenCode Go with all three windows and Codex with a primary window.
 
 ## Enter a prompt
 
