@@ -219,10 +219,22 @@ Both interfaces use these fixed endpoints:
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. Missing windows are unavailable in text and omitted from JSON. |
 | `deepseek` | `https://api.deepseek.com/user/balance` | Account availability and validated currency balances. `available: false` is a valid result. Amounts remain decimal strings. |
 | `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | Rolling, weekly, and monthly quota. One valid window is sufficient. A valid rate-limited window sets `limitReached: true`. |
+| `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Plan, primary/secondary windows, optional credits, spend control, additional limits, and reached reason. |
 
-Quota windows show the remaining percentage. Text shows a positive
+Quota windows show the remaining percentage. Codex individual spend can
+include both `usedPercent` and `remainingPercent`. Text shows a positive
 remainder below 1% as `<1%`. JSON preserves fractional values. Missing
 windows show as unavailable in text and do not appear in JSON.
+
+Codex windows include a name
+and `remainingPercent`. Valid window durations and reset values are included
+when present. Text prefers an absolute UTC reset time, then a relative reset.
+Codex credit and individual-spend amounts are validated decimal strings; the
+command does not infer missing flags or percentages. Unknown plan or reached
+enums become the fixed string `unknown`. Additional-limit labels, metered
+feature names, and individual-limit `source` are omitted because the service
+can return account-specific text. The arbitrary `approx_local_messages` and
+`approx_cloud_messages` arrays are not included.
 
 JSON has one document with `schemaVersion`, a UTC `checkedAt`, and `providers`
 keyed by the one canonical provider ID. A successful value contains `name`,
@@ -242,8 +254,9 @@ failure message on stderr. Text failures use stderr.
 
 The CLI reads local configuration and credentials, makes at most one GET, and
 uses a ten-second operation deadline. It does not use a proxy, follow redirects,
-retry, refresh or write credentials, start a session, or require a TTY.
-The CLI uses the normal API-key precedence. Ineligible routes
+retry, refresh or write credentials, start a session, or require a TTY. Codex
+requires a current local OAuth entry and never falls back to an API key.
+The other providers use the normal API-key precedence. Ineligible routes
 or authentication-header overrides are refused before credentials are read.
 
 ## Enter a prompt
