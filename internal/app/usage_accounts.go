@@ -103,13 +103,14 @@ func discoverUsageAccounts(ctx context.Context, candidates []usageCapture) ([]st
 
 // usageView keeps the report and account choices in the same editor region.
 type usageView struct {
+	confirmation *usageConfirmation
 	usagePanel
 	providerID   string
 	picker       *terminal.ChoicePicker
 	accounts     []string
 	accountRow   usageRow
 	oneRowDetail bool // Give detail the row after paging or confirming a choice.
-	// Geometry of the prepared account rows. A detail-only frame has no selection.
+	// Geometry of the prepared account or confirmation rows.
 	choiceWidth, choiceBudget int
 }
 
@@ -158,6 +159,11 @@ func (v *usageView) removeAccount(id string) {
 	}
 }
 
+func (v *usageView) confirmedSend(console *terminal.Console) bool {
+	return v.confirmation != nil && v.confirmation.picker.Selected == sendOnceChoice &&
+		console.PickerFrameCurrent(v.choiceWidth, v.choiceBudget)
+}
+
 func (v *usageView) confirmedAccount(console *terminal.Console) string {
 	if !console.PickerFrameCurrent(v.choiceWidth, v.choiceBudget) {
 		return ""
@@ -176,6 +182,18 @@ func (v *usageView) selectedAccount() string {
 
 func (v *usageView) view(width, budget int, noColor bool, palette *theme.Theme) []string {
 	v.choiceWidth, v.choiceBudget = 0, 0
+	if pending := v.confirmation; pending != nil {
+		// RowsWithin can omit the warning or an action. Require the title,
+		// warning, both actions and hint. The warning is the widest row.
+		rows, visible := pending.picker.RowsWithin(width, budget, noColor, palette)
+		if visible && len(rows) == 5 && terminal.CellWidth(pending.picker.Context) < width {
+			v.choiceWidth, v.choiceBudget = width, budget
+			return rows
+		}
+		// A later resize cannot restore approval for an unseen warning.
+		*v = usageView{}
+		v.setDetail("", []usageRow{{text: "Usage canceled. Enlarge the terminal and try again.", token: terminal.TokenWarning}})
+	}
 	if v.picker != nil {
 		if budget == 1 && v.oneRowDetail {
 			return v.usagePanel.view(width, 1, noColor, palette)
@@ -199,6 +217,10 @@ func (v *usageView) view(width, budget int, noColor bool, palette *theme.Theme) 
 }
 
 func (v *usageView) moveAccount(delta int) {
+	if v.confirmation != nil {
+		v.confirmation.picker.Move(delta)
+		return
+	}
 	v.oneRowDetail = false
 	v.picker.Move(delta)
 }

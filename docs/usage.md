@@ -178,10 +178,19 @@ it as soon as local credential checks finish. Use Up/Down to highlight an
 account and Enter to load it in the same panel. You can also open an account
 by ID with `/usage <id>`, for example `/usage deepseek`.
 
-Accounts lists direct Z.AI and DeepSeek accounts with a usable local credential.
+Accounts lists eligible Z.AI and DeepSeek accounts with a usable local credential.
 Local discovery and moving the highlight do not send requests. After resizing,
 wait until the full account name appears before pressing Enter. The active
 model and footer do not change.
+
+A custom inference endpoint requires separate confirmation. A gateway key
+can belong to another service. Select **Send once** only to send the credential
+directly to the named official provider. Press Enter to confirm. The default
+is **Cancel**. A clipped warning or a resize before the new selection is drawn
+cancels the request. For the active account, psi checks the selected model's
+effective URL. For other accounts and the CLI, psi checks the provider URL
+and all configured model routes. An invalid route blocks the lookup even
+with consent.
 
 Z.AI shows the five-hour and weekly plan quota separately. DeepSeek shows
 account availability when reported, plus the total and any reported granted
@@ -203,8 +212,10 @@ OpenCode Go with all three windows and Codex with a primary window.
 
 ## Query provider usage from the CLI
 
-Use `psi usage --provider <id> [--json]` for one account.
-The CLI does not discover other accounts or start a session. The CLI never prompts.
+Use `psi usage --provider <id> [--json] [--allow-custom-endpoint]` for one account.
+The CLI does not discover other accounts or start a session. For a custom
+inference endpoint, `--allow-custom-endpoint` gives the same permission as
+**Send once**. It applies to one command. The CLI never prompts.
 
 The CLI uses this fixed endpoint:
 

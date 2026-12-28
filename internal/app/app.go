@@ -422,7 +422,7 @@ Pi-compatible options:
   --help, -h                 Show this help
   --version, -v              Show version, commit, and build
 
-Non-interactive usage: psi usage --provider <id> [--json] [--help]
+Non-interactive usage: psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]
 Usage IDs: zai
 
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
@@ -438,7 +438,8 @@ A bare quit or exit asks for confirmation; submit either word again to leave. An
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list without retrying the item or starting another. Ctrl+X also aborts the active turn. See --docs quickstart.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload interrupts tool result edits after a checkpoint, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
-Interactive /usage [provider] shows the active or named direct Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
+Interactive /usage [provider] shows the active or named eligible Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
+For custom inference endpoints, Send once or --allow-custom-endpoint sends the credential directly to the official provider, not the gateway. Consent applies to one lookup.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
@@ -560,7 +561,7 @@ Pi 兼容选项：
   --help, -h                 显示此帮助
   --version, -v              显示版本、提交和构建信息
 
-非交互式用量查询：psi usage --provider <id> [--json] [--help]
+非交互式用量查询：psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]
 支持的提供商 ID：zai
 
 交互式凭据设置：/login 选择提供商。OpenAI 打开 ChatGPT 登录；OpenAI Codex 在专用面板中提供浏览器登录和设备代码登录；其他受支持的提供商使用掩码 API 密钥输入框。Codex 浏览器登录接受掩码输入的重定向 URL 或代码；设备代码模式下按 Enter 打开验证页面。Esc 取消 Codex 登录；Ctrl+D 取消并退出。/logout 删除选定的已保存 API 密钥或 OAuth 凭据，并尝试撤销 OAuth 授权。凭据处理说明见 docs/security.md。
@@ -574,7 +575,8 @@ Psi 专用选项：
 交互模式下按 Enter 提交；空闲时直接按 Enter 可重试未完成的轮次。/b 和 /bump 请求根据当前上下文再次回复。运行 shell 命令时，拒绝的请求退回草稿。其他拒绝不显示通知；忙碌时丢弃这类请求；已经启动的运行照常报告失败。
 只提交 quit 或 exit 会要求确认；再次提交其中任一命令即可退出。提交其他内容会取消确认。要立即退出，或终端无法显示确认提示时，请用 /quit。
 运行期间，/session、/hotkeys、/name、/dequeue、/usage 和 /context 不会取消运行。/dequeue 将完整的排队消息退回编辑器，不超过草稿容量。未知的斜杠命令会作为普通输入排队。命令和队列行为见 --docs keyboard。
-交互式 /usage [provider] 检查当前或指定的 Z.AI 或 DeepSeek 直连账户。账户列表位于详情下方。用上键或下键高亮账户，等选项完整显示后按 Enter 加载。Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型和页脚不变。
+交互式 /usage [provider] 检查当前或指定的 Z.AI 或 DeepSeek 账户。账户列表位于详情下方。用上键或下键高亮账户，等选项完整显示后按 Enter 加载。Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型和页脚不变。
+使用自定义推理端点时，每次查询都需要选择 Send once 或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。
 交互式 /context 打开本地只读上下文快照。它显示概要和估算依据、各类开销（包括有用的零开销记录和窄终端的纵向布局）、提示词组成、工具定义（各 MCP 服务器和工具的开销）、消息类别和图像、原生自动压缩的预留量、阈值与余量、编辑内容以及隐藏或未发送的条数。上键和下键选择；Enter 或右键打开类别、组或条目；左键或 Backspace 返回；Page Up 和 Page Down 滚动；Esc、Ctrl+C 或 Ctrl+D 仅关闭面板。面板不会向提供商或 MCP 发出请求、写入会话条目或打断运行及 shell 命令。关闭后重新打开即可刷新。/context <text> 仍作为普通提示词处理。
 消息以连字符开头时，请在它前面加 --。-- 之后的参数都是提示词，不按选项解析。若单独使用 --docs 或 --list-models，仅当下一个值不以 - 或 @ 开头时，才将其作为参数。单连字符形式不能单独使用，但支持 -docs=cli 等内联形式。
 工具选择选项只影响 --tools 中列出的工具。
@@ -3919,10 +3921,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return
 		}
 		view := r.usagePanel
-		if !fromPicker {
+		if view == nil {
 			view = &usageView{}
 			r.usagePanel = view
 		}
+		pending := view.confirmation
 		if usage != nil {
 			if !fromPicker {
 				view.setDetail("", []usageRow{{text: "Usage request already in progress.", token: terminal.TokenWarning}})
@@ -3934,6 +3937,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 			view.oneRowDetail = true
 		}
 		capture, refusal := r.usageCapture(arg)
+		if pending != nil {
+			view.confirmation = nil
+			if refusal != "" || !pending.matches(capture) {
+				view.setDetail("", []usageRow{{text: "Usage canceled. Account configuration changed.", token: terminal.TokenWarning}})
+				r.draw(console)
+				return
+			}
+			capture.consent = true
+		} else if refusal == "" && capture.routes.custom {
+			view.confirmation = newUsageConfirmation(capture, fromPicker)
+			r.draw(console)
+			return
+		}
 		if refusal != "" {
 			view.setDetail("", []usageRow{{text: refusal, token: terminal.TokenError}})
 			if fromPicker {
@@ -4978,7 +4994,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 					continue
 				case "\r", "\n":
-					if id := r.usagePanel.confirmedAccount(console); id != "" {
+					if pending := r.usagePanel.confirmation; pending != nil {
+						// Check the frame the user saw, not a redraw triggered by Enter.
+						if r.usagePanel.confirmedSend(console) {
+							startUsage(pending.id, pending.fromPicker)
+						} else {
+							retireUsage()
+							console.RefreshCompletion()
+							r.draw(console)
+						}
+					} else if id := r.usagePanel.confirmedAccount(console); id != "" {
 						startUsage(id, true)
 					}
 					continue

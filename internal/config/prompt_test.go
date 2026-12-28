@@ -140,7 +140,7 @@ func TestNoToolsKeepsOnlyFixedRules(t *testing.T) {
 	if !strings.Contains(rendered, "- Be concise in your responses") || !strings.Contains(rendered, "- Show file paths clearly when working with files") || !strings.Contains(rendered, "- OpenAI ChatGPT and Codex sign-in are user-only: choose them from /login") || !strings.Contains(rendered, "Direct the user to /logout to remove a stored credential") {
 		t.Fatalf("fixed rules missing: %s", rendered)
 	}
-	if !strings.Contains(rendered, "Accounts lists eligible direct Z.AI and DeepSeek accounts below the detail. Up/Down highlights an account. Enter loads a fully visible choice without changing the active model") || !strings.Contains(rendered, "Only the user runs live account checks.") || !strings.Contains(rendered, "psi usage --provider <id> [--json] for zai") {
+	if !strings.Contains(rendered, "Accounts lists eligible Z.AI and DeepSeek accounts below the detail. Up/Down highlights an account. Enter loads a fully visible choice without changing the active model") || !strings.Contains(rendered, "Only the user runs live account checks.") || !strings.Contains(rendered, "psi usage --provider <id> [--json] for zai.") || !strings.Contains(rendered, "Send once or --allow-custom-endpoint for each lookup.") || !strings.Contains(rendered, "credential goes directly to the official provider, not the gateway.") {
 		t.Fatal("missing provider usage guidance without tools")
 	}
 }
