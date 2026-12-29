@@ -5,11 +5,12 @@ package app
 import (
 	"context"
 	"fmt"
-	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/config"
@@ -41,22 +42,42 @@ func TestCheckpointEvictionComparison(t *testing.T) {
 }
 
 func measureCheckpointInput(t *testing.T, enabled bool, keep int, recall bool) int {
-	source := strings.Repeat("sampled tool output with detail\n", 50) + "EXACT_RECALL"
+	// Only the target contains the missing fact. Keep all results the same size.
+	prefix := strings.Repeat("sampled tool output with detail\n", 50)
+	const fact = "EXACT_RECALL"
+	source := prefix + fact
+	other := prefix + "OTHER_RESULT"
+	prompt := config.AssemblePrompt("/workspace", nil, nil, promptToolNames(nil, nil))
+	const olderResults, newestBatch = 24, 6
+	const totalResults = olderResults + newestBatch
+	wantEdits := 0
+	if enabled {
+		// A count smaller than the newest batch still protects that whole batch.
+		wantEdits = totalResults - max(keep, newestBatch)
+	}
 	var store *session.Store
 	var cfg agent.Config
-	var cut, target string
+	type recordedResult struct{ callID, entryID, text string }
+	var recorded []recordedResult
+	var beforeRecall []provider.Message
 	var summaries, sends, firstInput, cumulative int
-	var recovered bool
 	reference := regexp.MustCompile(`entryId="([0-9a-f]+)"`)
 	answer := &provider.Response{Text: "finished", StopReason: "stop"}
 	p := evictionComparisonProvider(func(req provider.Request) (*provider.Response, error) {
 		if req.CompactionSummary {
+			if len(req.Tools) != 0 || len(req.Messages) != 1 {
+				return nil, fmt.Errorf("summary estimate requires one message and no tools")
+			}
 			summaries++
-			text := req.Messages[0].Content[0].Text
+			text := rpcLastUserText(t, req)
 			summaryInput := agent.EstimatedContext(&session.Projection{Flat: []session.AgentMessage{agentMessageUser(text)}}, agent.Config{System: req.System})
 			cumulative += summaryInput
 			t.Logf("summary input estimate=%d (no normal tools)", summaryInput)
 			return &provider.Response{Text: "checkpoint summary", StopReason: "stop"}, nil
+		}
+		// Even the control must pay for the same prompt and paging tool.
+		if req.System != prompt || len(req.Tools) != 1 || req.Tools[0].Name != readSessionToolName {
+			return nil, fmt.Errorf("expected the comparison prompt and only %s", readSessionToolName)
 		}
 		sends++
 		snap, err := store.ContextSnapshot()
@@ -64,51 +85,88 @@ func measureCheckpointInput(t *testing.T, enabled bool, keep int, recall bool) i
 			return nil, err
 		}
 		b := agent.ContextBreakdown(snap, cfg)
+		if b.Incomplete {
+			return nil, fmt.Errorf("incomplete context estimate on send %d", sends)
+		}
 		cumulative += b.CompositionTotal
 		t.Logf("send %d: tool-results=%d prompt=%d schemas=%d total=%d", sends, b.ToolResults,
 			b.CategoryTokens(agent.ContextCategorySystemPrompt), b.ToolDefinitions, b.CompositionTotal)
-		switch sends {
-		case 1:
+		if sends == 1 {
 			firstInput = b.CompositionTotal
+			var recallID string
+			results := 0
+			for _, msg := range req.Messages {
+				for _, block := range msg.Content {
+					if enabled && strings.Contains(block.Text, fact) {
+						return nil, fmt.Errorf("first request still contains the evicted fact")
+					}
+				}
+				if msg.Role != "toolResult" {
+					continue
+				}
+				if results >= len(recorded) || msg.IsError || len(msg.Content) != 1 || msg.Content[0].Type != "text" {
+					return nil, fmt.Errorf("invalid result for %s", msg.ToolCallID)
+				}
+				// Equal edit counts can hide a swap across the retention boundary.
+				want := recorded[results]
+				if msg.ToolCallID != want.callID {
+					return nil, fmt.Errorf("got result for %s, want %s", msg.ToolCallID, want.callID)
+				}
+				if results < wantEdits {
+					match := reference.FindStringSubmatch(msg.Content[0].Text)
+					if len(match) != 2 || match[1] != want.entryID {
+						return nil, fmt.Errorf("wrong or missing reference for %s", msg.ToolCallID)
+					}
+					if results == 0 {
+						recallID = match[1]
+					}
+				} else if msg.Content[0].Text != want.text {
+					return nil, fmt.Errorf("protected result %s changed", msg.ToolCallID)
+				}
+				results++
+			}
+			if results != totalResults {
+				return nil, fmt.Errorf("got %d tool results, want %d", results, totalResults)
+			}
 			if !recall {
 				return answer, nil
 			}
-			for _, msg := range req.Messages {
-				if msg.Role != "toolResult" || msg.ToolCallID != "old-0" || len(msg.Content) != 1 {
-					continue
-				}
-				match := reference.FindStringSubmatch(msg.Content[0].Text)
-				if len(match) == 2 && match[1] == target {
-					return &provider.Response{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", ID: "recall", Name: "read_session", Arguments: map[string]any{
-						"action": "page", "entryId": match[1], "maxTokens": 1000,
-					}}}}, nil
-				}
-			}
-		case 2:
-			last := req.Messages[len(req.Messages)-1]
-			if last.Role == "toolResult" && last.ToolCallID == "recall" && !last.IsError && len(last.Content) == 1 {
-				_, text, ok := strings.Cut(last.Content[0].Text, "\n\n")
-				recovered = ok && text == source
-				if recovered {
-					return answer, nil
-				}
-			}
+			beforeRecall = req.Messages
+			call := provider.Block{Type: "toolCall", ID: "recall", Name: readSessionToolName, Arguments: map[string]any{
+				"action": session.HistoryActionPage, "entryId": recallID, "maxTokens": 1000,
+			}}
+			return &provider.Response{StopReason: "toolUse", ToolCalls: []provider.Block{call}}, nil
 		}
-		return nil, fmt.Errorf("unexpected request or missing exact recall on send %d", sends)
+		if !recall || sends != 2 {
+			return nil, fmt.Errorf("unexpected request on send %d", sends)
+		}
+		// The follow-up estimate includes the same history plus the call and its result.
+		if len(req.Messages) != len(beforeRecall)+2 || !reflect.DeepEqual(req.Messages[:len(beforeRecall)], beforeRecall) {
+			return nil, fmt.Errorf("recall request did not preserve the edited history")
+		}
+		assistant := req.Messages[len(beforeRecall)]
+		if assistant.Role != "assistant" || len(assistant.Content) != 1 {
+			return nil, fmt.Errorf("expected one replayed recall call")
+		}
+		call := assistant.Content[0]
+		page := session.HistoryPage{EntryID: recorded[0].entryID, Total: utf8.RuneCountInString(source)}
+		if call.Type != "toolCall" || call.ID != "recall" || call.Name != readSessionToolName ||
+			call.Arguments["action"] != session.HistoryActionPage || call.Arguments["entryId"] != page.EntryID {
+			return nil, fmt.Errorf("wrong replayed recall call for %s", page.EntryID)
+		}
+		last := req.Messages[len(req.Messages)-1]
+		if last.Role != "toolResult" || last.ToolCallID != call.ID || last.ToolName != call.Name || last.IsError ||
+			len(last.Content) != 1 || last.Content[0].Type != "text" || last.Content[0].Text != page.Header()+source {
+			return nil, fmt.Errorf("expected the exact page for %s", page.EntryID)
+		}
+		return answer, nil
 	})
-	s, st, _ := newRPCTestRunner(t, p, nil, 15000)
-	store = st
-	settingsPath := filepath.Join(s.r.agentDir, "settings.json")
-	writeAppFile(t, settingsPath, fmt.Sprintf(`{"compaction":{"evictToolResults":%t,"keepRecentToolResults":%d}}`, enabled, keep))
-	loaded, err := config.LoadSettings(settingsPath, "", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.r.settings = loaded.Settings
+	// Keep all tool results but leave the older turn outside the cut.
+	s, store, _ := newRPCTestRunner(t, p, nil, 15_000)
 	s.r.settings.DefaultTools = nil
-	s.r.cfg.EvictToolResults = loaded.Settings.Compaction.EvictToolResults
-	s.r.cfg.KeepRecentToolResults = loaded.Settings.Compaction.KeepRecentToolResults
-	s.r.prompt = config.AssemblePrompt("/workspace", nil, nil, promptToolNames(nil, nil))
+	s.r.cfg.EvictToolResults = enabled
+	s.r.cfg.KeepRecentToolResults = keep
+	s.r.prompt = prompt
 	cfg = s.runConfig()
 	appendMessage := func(m session.AgentMessage) string {
 		id, err := store.AppendMessage(m)
@@ -118,13 +176,15 @@ func measureCheckpointInput(t *testing.T, enabled bool, keep int, recall bool) i
 		return id
 	}
 	appendMessage(agentMessageUser("older turn to summarize"))
-	cut = appendMessage(agentMessageUser(strings.Repeat("x", 20000)))
-	const olderResults, newestBatch = 24, 6
+	cut := appendMessage(agentMessageUser(strings.Repeat("x", 20_000)))
 	for i := range olderResults {
-		_, id := seedHistoryPairWithID(t, store, fmt.Sprintf("old-%d", i), source)
+		callID := fmt.Sprintf("old-%d", i)
+		text := other
 		if i == 0 {
-			target = id
+			text = source
 		}
+		_, entryID := seedHistoryPairWithID(t, store, callID, text)
+		recorded = append(recorded, recordedResult{callID, entryID, text})
 	}
 	var calls []session.ContentBlock
 	for i := range newestBatch {
@@ -135,10 +195,11 @@ func measureCheckpointInput(t *testing.T, enabled bool, keep int, recall bool) i
 		Role: "assistant", API: "anthropic-messages", Provider: "anthropic", Model: cfg.Model.ID, StopReason: "toolUse", Content: calls,
 	}})
 	for _, b := range calls {
-		appendMessage(session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+		entryID := appendMessage(session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
 			Role: "toolResult", ToolCallID: b.Call.ID, ToolName: "read",
-			Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: source}}},
+			Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: other}}},
 		}})
+		recorded = append(recorded, recordedResult{b.Call.ID, entryID, other})
 	}
 	var committed time.Time
 	s.loop = s.r.newLoop(func(e event.Event) {
@@ -154,28 +215,29 @@ func measureCheckpointInput(t *testing.T, enabled bool, keep int, recall bool) i
 	}
 	editCost := time.Since(committed)
 	var edits int
+	var cuts []string
 	for _, e := range store.Entries() {
 		if e.ContextEdit != nil {
 			edits++
 		}
-		if e.Compaction != nil && e.Compaction.FirstKeptEntryID != cut {
-			t.Fatal("comparison used a different cut")
+		if e.Compaction != nil {
+			cuts = append(cuts, e.Compaction.FirstKeptEntryID)
 		}
+	}
+	if len(cuts) != 1 || cuts[0] != cut {
+		t.Fatalf("got checkpoint cuts %v, want one cut at %s", cuts, cut)
 	}
 	if err := s.loop.Submit(t.Context(), "continue", cfg); err != nil {
 		t.Fatal(err)
 	}
-	wantSends, wantEdits := 1, 0
-	if enabled {
-		wantEdits = olderResults + newestBatch - max(keep, newestBatch)
-	}
+	wantSends := 1
 	if recall {
 		wantSends++
 	}
-	if summaries != 1 || edits != wantEdits || sends != wantSends || recovered != recall {
-		t.Fatalf("summaries=%d edits=%d/%d sends=%d/%d recovered=%t", summaries, edits, wantEdits, sends, wantSends, recovered)
+	if summaries != 1 || edits != wantEdits || sends != wantSends {
+		t.Fatalf("summaries=%d edits=%d/%d sends=%d/%d", summaries, edits, wantEdits, sends, wantSends)
 	}
-	t.Logf("enabled=%t cumulative estimate=%d extra normal sends=%d edits=%d post-checkpoint cost=%s exact recall=%t", enabled, cumulative, sends-1, edits, editCost, recovered)
+	t.Logf("enabled=%t cumulative estimate=%d extra normal sends=%d edits=%d post-checkpoint cost=%s exact recall=%t", enabled, cumulative, sends-1, edits, editCost, sends == 2)
 	return firstInput
 }
 
