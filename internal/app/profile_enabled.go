@@ -1,0 +1,206 @@
+//go:build profile
+
+package app
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime/trace"
+	"strconv"
+	"strings"
+
+	"github.com/hypernewbie/psi/internal/terminal"
+)
+
+const profileHelp = `Profile build: interactive and RPC runs automatically trace to psi-profile-* in the launch directory.
+The trace stops near 64 MiB or at exit. Keep captures private. See --docs cli for limits.
+`
+
+type runProfile struct {
+	dir        string
+	dirInfo    os.FileInfo
+	reportLate bool
+	request    chan struct{}
+	done       chan struct{}
+	traceErr   error // readable after done closes
+}
+
+// The runtime APIs may discard writer errors. Keep the first one until close.
+type capture struct {
+	file    captureFile
+	written int64
+	err     error
+}
+
+type captureFile interface {
+	io.WriteCloser
+	Name() string
+	Stat() (os.FileInfo, error)
+}
+
+func (c *capture) Write(b []byte) (int, error) {
+	if c.err != nil {
+		return 0, c.err
+	}
+	n, err := c.file.Write(b)
+	c.written += int64(n)
+	if n != len(b) && err == nil {
+		err = io.ErrShortWrite
+	}
+	c.err = err
+	return n, err
+}
+
+func (c *capture) finish(apiErr error) (string, error) {
+	path := c.file.Name()
+	info, statErr := c.file.Stat()
+	closeErr := c.file.Close()
+	if err := errors.Join(c.err, apiErr); err != nil {
+		apiErr = fmt.Errorf("write %s: %w", path, err)
+	}
+	if closeErr != nil {
+		closeErr = fmt.Errorf("close %s: %w", path, closeErr)
+	}
+	if err := errors.Join(apiErr, statErr, closeErr); err != nil {
+		return "", err
+	}
+	// A trace can stay open for the whole session. Never publish a path
+	// that no longer names the file we wrote, or a truncated capture.
+	current, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !current.Mode().IsRegular() || !os.SameFile(info, current) || current.Size() != c.written {
+		return "", fmt.Errorf("cannot publish changed capture %s", path)
+	}
+	final := strings.TrimSuffix(path, ".partial")
+	// The run owns this directory. Refuse observed collisions before rename.
+	_, err = os.Lstat(final)
+	if err == nil {
+		err = os.ErrExist
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("publish %s as %s: %w", path, final, err)
+	}
+	if err := os.Rename(path, final); err != nil {
+		return "", err
+	}
+	return final, nil
+}
+
+func profileError(err error) string {
+	return terminal.Sanitize("Profiling error: " + strconv.Quote(err.Error()))
+}
+
+func startProfile(cwd string, rpc bool) *runProfile {
+	if !filepath.IsAbs(cwd) {
+		profileNotice(profileError(errors.New("missing absolute launch directory")))
+		return nil
+	}
+	dir, err := os.MkdirTemp(cwd, "psi-profile-*")
+	if err != nil {
+		profileNotice(profileError(err))
+		return nil
+	}
+	p, err := openProfileDir(dir)
+	if err != nil {
+		profileNotice(profileError(err))
+		return nil
+	}
+	profileNotice(terminal.Sanitize("Profiling directory: " + strconv.Quote(dir)))
+	p.reportLate = rpc
+	if info, err := os.Stderr.Stat(); err == nil && info.Mode()&os.ModeCharDevice == 0 {
+		p.reportLate = true
+	}
+	if err := p.startTrace(); err != nil {
+		profileNotice(profileError(err))
+	}
+	return p
+}
+
+func openProfileDir(dir string) (*runProfile, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("not a profiling directory: %s", dir)
+	}
+	return &runProfile{dir: dir, dirInfo: info}, nil
+}
+
+func (p *runProfile) checkDir() error {
+	current, err := os.Lstat(p.dir)
+	if err != nil {
+		return err
+	}
+	if !current.IsDir() || !os.SameFile(p.dirInfo, current) {
+		return fmt.Errorf("profiling directory changed: %s", p.dir)
+	}
+	return nil
+}
+
+const traceSoftLimit = 64 << 20 // 64 MiB; trace.Stop can flush additional events.
+
+type traceWriter struct {
+	capture *capture
+	owner   *runProfile
+	limit   int64
+}
+
+func (w *traceWriter) Write(data []byte) (int, error) {
+	n, err := w.capture.Write(data)
+	if err != nil || w.capture.written >= w.limit {
+		w.owner.requestStop()
+	}
+	return n, err
+}
+
+func (p *runProfile) requestStop() {
+	select {
+	case p.request <- struct{}{}:
+	default:
+	}
+}
+
+func (p *runProfile) startTrace() error {
+	if err := p.checkDir(); err != nil {
+		return err
+	}
+	path := filepath.Join(p.dir, "trace.out.partial")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	return p.record(&capture{file: f}, traceSoftLimit)
+}
+
+func (p *runProfile) record(c *capture, limit int64) error {
+	p.request = make(chan struct{}, 1)
+	if err := trace.Start(&traceWriter{capture: c, owner: p, limit: limit}); err != nil {
+		return fmt.Errorf("start trace %s: %w", c.file.Name(), errors.Join(err, c.file.Close()))
+	}
+	p.done = make(chan struct{})
+	// Stop waits for the writer, so only this goroutine can stop and close.
+	go func() {
+		<-p.request
+		trace.Stop()
+		_, p.traceErr = c.finish(nil)
+		close(p.done)
+	}()
+	return nil
+}
+
+func (p *runProfile) stop() {
+	if p == nil || p.done == nil {
+		return
+	}
+	p.requestStop()
+	<-p.done
+	if p.traceErr != nil && p.reportLate {
+		profileNotice(profileError(p.traceErr))
+	}
+}

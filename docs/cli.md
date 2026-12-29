@@ -380,6 +380,22 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
   A build with no stamp, for example one made in a Git worktree where `.git` is a
   file rather than a directory, prints `commit unknown (no VCS stamp)`.
 
+## Profiling builds
+
+Build with `go build -tags profile -o psi-profile .` to enable execution traces. The default build does not record traces.
+
+The tagged build starts one execution trace after the editor checks for a terminal, or after RPC checks its arguments. Both modes need a working directory. Help, version, documentation, model lists and MCP management do not start a trace. A later startup failure can leave a capture.
+
+Psi reports the `psi-profile-*` directory on stderr. It creates this directory under the launch directory, even for a session from another directory. Session changes do not restart the trace or move captures. RPC stdout stays JSONL.
+
+### Files and failures
+
+Psi stops the trace at shutdown or requests a stop after writing 64 MiB. The final flush can make `trace.out` larger. The trace never restarts.
+
+Capture errors do not end the session or change the exit status. Psi reports startup errors on stderr. Late trace errors go to RPC stderr or redirected editor stderr, not a released terminal. On Unix, a full or disconnected stderr pipe can lose these notices without stopping the session.
+
+Only successful captures lose the `.partial` suffix. Blocked storage can delay shutdown. Abrupt termination can lose data. Psi does not rotate or delete captures. Check free space and protect these files as described in `--docs security`.
+
 ## Documentation
 
 ```sh

@@ -465,7 +465,7 @@ Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 Not supported: --print/-p, Pi JSON event mode, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
-`, version, config.DefaultToolsCSV())
+`, version, config.DefaultToolsCSV()) + profileHelp
 }
 
 // offlineOutputLanguage does not load project settings or initialize the app.
@@ -524,6 +524,12 @@ func Run(args []string, version string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return fmt.Errorf("noninteractive input: psi needs a terminal (no print/RPC mode)")
 	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	profile := startProfile(cwd, false)
+	defer profile.stop()
 	tty, _, err := terminal.Acquire()
 	if err != nil {
 		return err
@@ -541,10 +547,6 @@ func Run(args []string, version string) error {
 	signal.Notify(signals, handledSignals()...)
 	defer signal.Stop(signals)
 	lifecycle := &terminalLifecycle{tty: tty, console: console, signals: signals}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
 	agentDir := session.AgentDir()
 	userPath := filepath.Join(agentDir, "settings.json")
 	userSettings, err := config.LoadSettings(userPath, "", false)
