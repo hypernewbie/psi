@@ -1210,6 +1210,125 @@ func TestAccessInvariantControls(t *testing.T) {
 	})
 }
 
+func TestAccessInvariantRecovery(t *testing.T) {
+	const (
+		botID         = "999999999999999999"
+		ownerID       = "123456789012345678"
+		guildID       = "223456789012345678"
+		channelID     = "323456789012345678"
+		messageID     = "423456789012345678"
+		interactionID = "523456789012345678"
+		text          = "hello"
+	)
+	settings := mustSettings(t, fmt.Sprintf(`{commands:{ownerAllowFrom:[%q],native:true},
+		channels:{discord:{groupPolicy:"open",guilds:{%q:{}}}}}`, ownerID, guildID))
+	route := inboundMessage{GuildID: guildID, ChannelID: channelID, AuthorID: ownerID}
+	channel := &discordgo.Channel{ID: channelID, GuildID: guildID, Type: discordgo.ChannelTypeGuildText}
+	message := &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID: messageID, GuildID: guildID, ChannelID: channelID, Author: &discordgo.User{ID: ownerID},
+		Content: "<@" + botID + "> " + text, Mentions: []*discordgo.User{{ID: botID}},
+	}}
+	interaction := interactionEvent(interactionID, channelID, guildID, ownerID)
+	channelURL := discordgo.EndpointChannel(channelID)
+	callbackURL := discordgo.EndpointInteractionResponse(interaction.ID, interaction.Token)
+	channelJSON := fmt.Sprintf(`{"id":%q,"guild_id":%q,"type":%d}`, channelID, guildID, discordgo.ChannelTypeGuildText)
+	for _, handler := range []string{"message", "native interaction"} {
+		t.Run(handler, func(t *testing.T) {
+			native := handler == "native interaction"
+			for _, outcome := range []string{"success", "transport error", "invalid JSON", "cancelled"} {
+				t.Run(outcome, func(t *testing.T) {
+					rt := newGuildTestRuntime(t, settings, botID, "")
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					var chat *conversation
+					if !native {
+						chat = seedGuildTestChat(context.Background(), rt, route)
+					}
+					dispatch := func(ctx context.Context, d *discordTransport) {
+						if native {
+							rt.handleInteraction(ctx, d, interaction)
+						} else {
+							rt.handleDiscord(ctx, d, message)
+						}
+					}
+					checkAdmission := func(responses []discordgo.InteractionResponse, admitted bool) {
+						t.Helper()
+						wantKey, wantReply := "", ""
+						if native {
+							key := rt.routeKey(route)
+							rt.mu.Lock()
+							chatCount, routeCreated := len(rt.chats), rt.chats[key] != nil
+							rt.mu.Unlock()
+							if admitted {
+								wantKey, wantReply = botID+"\x00interaction:"+interactionID, guildTestStatus
+								if chatCount != 1 || !routeCreated {
+									t.Errorf("status admission: chats=%d route created=%v", chatCount, routeCreated)
+								}
+							} else if chatCount != 0 {
+								t.Errorf("denied interaction created %d chats", chatCount)
+							}
+						} else {
+							checkGuildTestChat(t, chat)
+							if admitted {
+								wantKey = botID + "\x00" + messageID
+								checkGuildTestTurn(t, chat, messageID, text)
+							} else {
+								checkGuildTestTurn(t, chat, "", "")
+							}
+						}
+						checkGuildNativeResponse(t, responses, wantReply)
+						checkGuildEventReservation(t, rt.state, wantKey)
+					}
+
+					d, responses := newInteractionTransport(t, botID)
+					recordResponse := d.session.Client.Transport
+					var requests []string
+					var requestContextError error
+					d.session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						url := req.URL.String()
+						requests = append(requests, req.Method+" "+url)
+						switch {
+						case req.Method == http.MethodGet && url == channelURL:
+							switch outcome {
+							case "transport error":
+								return nil, fmt.Errorf("metadata transport failed")
+							case "invalid JSON":
+								return jsonHTTPResponse(req, http.StatusOK, `{"id":`), nil
+							case "cancelled":
+								cancel()
+								requestContextError = req.Context().Err()
+							}
+							return jsonHTTPResponse(req, http.StatusOK, channelJSON), nil
+						case native && outcome == "success" && req.Method == http.MethodPost && url == callbackURL:
+							return recordResponse.RoundTrip(req)
+						default:
+							return nil, fmt.Errorf("unexpected Discord request")
+						}
+					})
+					dispatch(ctx, d)
+					wantRequests := []string{"GET " + channelURL}
+					if native && outcome == "success" {
+						wantRequests = append(wantRequests, "POST "+callbackURL)
+					}
+					if !slices.Equal(requests, wantRequests) {
+						t.Errorf("Discord requests = %v, want %v", requests, wantRequests)
+					}
+					if outcome == "cancelled" && requestContextError != context.Canceled {
+						t.Errorf("request context error = %v, want cancellation", requestContextError)
+					}
+					checkAdmission(*responses, outcome == "success")
+					if outcome != "success" {
+						// Redelivery uses the same event ID and state with valid metadata.
+						recovered, replayResponses := newInteractionTransport(t, botID, channel)
+						dispatch(context.Background(), recovered)
+						checkAdmission(*replayResponses, true)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestAccessInvariantContext(t *testing.T) {
 	const (
 		guildA    = "123456789012345678"
