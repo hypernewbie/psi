@@ -59,6 +59,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	printDiscordAccessWarnings(stderr, loaded.settings.Channels.Discord)
 	if opts.check {
 		return printCheck(stdout, loaded)
 	}
@@ -89,6 +90,8 @@ func parseFlags(args []string, stdout, stderr io.Writer) (options, bool, error) 
 		fmt.Fprintln(stderr, "DISCORD_BOT_TOKEN is used only when channels.discord.token is absent.")
 		fmt.Fprintln(stderr, "Store uses --secret-store-db, PSIONIC_SECRET_STORE_DB, or a unique private sibling database.")
 		fmt.Fprintln(stderr, "Owner commands: /new, /reset, /stop, /status, /model, /compact; they require commands.ownerAllowFrom.")
+		fmt.Fprintln(stderr, "Startup and --check report configured open access and access wildcards on stderr without IDs or secrets.")
+		fmt.Fprintln(stderr, "Warnings do not report effective permissions or replace validation errors.")
 		fmt.Fprintln(stderr, "Both native and text commands must pass destination policy before the owner check.")
 		fmt.Fprintln(stderr, "A nonempty guild map denies unlisted guilds even with groupPolicy open. An empty map in open mode admits any guild subject to other checks.")
 		fmt.Fprintln(stderr, "Use numeric guild and channel IDs. An exact entry (even a disabled one) takes precedence over a broad * entry.")
@@ -339,6 +342,48 @@ func botToken(settings *fileSettings, secretStoreDB, settingsPath string) (strin
 		return settings.resolveDiscordToken(os.LookupEnv, secretStoreDB)
 	}
 	return resolveFallbackDiscordToken(os.LookupEnv)
+}
+
+// printDiscordAccessWarnings reports broad settings, including inactive rules.
+// It does not evaluate the permissions of a particular sender or destination.
+func printDiscordAccessWarnings(w io.Writer, discord *discordSettings) {
+	var guildKey, channelKey, guildUsers, guildRoles, channelUsers, channelRoles bool
+	for id, guild := range discord.Guilds {
+		guildKey = guildKey || id == "*"
+		if guild == nil {
+			continue
+		}
+		guildUsers = guildUsers || containsID(guild.Users, "*")
+		guildRoles = guildRoles || containsID(guild.Roles, "*")
+		for id, channel := range guild.Channels {
+			channelKey = channelKey || id == "*"
+			if channel == nil {
+				continue
+			}
+			channelUsers = channelUsers || containsID(channel.Users, "*")
+			channelRoles = channelRoles || containsID(channel.Roles, "*")
+		}
+	}
+	// Keep output independent of map iteration order and input values.
+	for _, warning := range []struct {
+		configured bool
+		message    string
+	}{
+		{discord.DMPolicy == "open", "channels.discord.dmPolicy configures open direct-message access"},
+		{discord.GroupPolicy == "open", "channels.discord.groupPolicy configures open guild access"},
+		{containsID(discord.AllowFrom, "*"), "channels.discord.allowFrom contains a wildcard sender"},
+		{discord.DM != nil && containsID(discord.DM.GroupChannels, "*"), "channels.discord.dm.groupChannels contains a wildcard channel"},
+		{guildKey, "channels.discord.guilds contains a wildcard guild entry"},
+		{channelKey, "channels.discord.guilds[].channels contains a wildcard channel entry"},
+		{guildUsers, "channels.discord.guilds[].users contains a wildcard user"},
+		{guildRoles, "channels.discord.guilds[].roles contains a wildcard role"},
+		{channelUsers, "channels.discord.guilds[].channels[].users contains a wildcard user"},
+		{channelRoles, "channels.discord.guilds[].channels[].roles contains a wildcard role"},
+	} {
+		if warning.configured {
+			fmt.Fprintln(w, "psionic: warning: "+warning.message)
+		}
+	}
 }
 
 func printCheck(w io.Writer, l *loaded) error {
