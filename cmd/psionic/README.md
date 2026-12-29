@@ -52,6 +52,13 @@ register commands, write state, or create a directory. An `exec` token
 provider is run during resolution;
 use only a trusted command with known side effects.
 
+After successful validation, startup and `--check` warn on stderr about open
+DM or guild policy and wildcard access entries, including entries in disabled
+scopes. The warnings name the setting and scope without printing IDs, paths,
+or secrets. They describe what is configured, not who can actually gain
+access. Warnings do not change the `--check` summary on stdout or turn valid
+settings into errors. Invalid settings still fail validation.
+
 Flags:
 
 | Flag | Meaning |
