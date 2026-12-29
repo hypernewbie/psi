@@ -166,11 +166,11 @@ func (c *Client) handleFetch(ctx context.Context, inv tools.Invocation) tools.Re
 }
 
 func (c *Client) handleSingleFetch(ctx context.Context, target, mode, language string, report func(event.WebProgress)) tools.Result {
-	reportWebProgress(report, "fetching page", 0, 1, "")
+	reportWebProgress(report, event.WebProgressFetchPage, 0, 1, "")
 	started := time.Now()
 	page, err := c.fetchPage(ctx, target, mode)
 	duration := time.Since(started)
-	reportWebProgress(report, "fetching page", 1, 1, "")
+	reportWebProgress(report, event.WebProgressFetchPage, 1, 1, "")
 	if err != nil {
 		return webToolFailure(language, ToolFetch, diagnosticText(language, err))
 	}
@@ -208,7 +208,7 @@ func (c *Client) handleFetchBatch(ctx context.Context, urls []string, mode, lang
 			return webToolFailure(language, ToolFetch, fmt.Sprintf("urls[%d]: %s", i+1, diagnosticText(language, err)))
 		}
 	}
-	reportWebProgress(report, "fetching URLs", 0, len(urls), "")
+	reportWebProgress(report, event.WebProgressFetchURLs, 0, len(urls), "")
 	pages := make([]pageData, len(urls))
 	errs := make([]error, len(urls))
 	var completed atomic.Int32
@@ -231,7 +231,7 @@ func (c *Client) handleFetchBatch(ctx context.Context, urls []string, mode, lang
 			} else {
 				pages[i] = page
 			}
-			reportWebProgress(report, "fetching URLs", int(completed.Add(1)), len(urls), "")
+			reportWebProgress(report, event.WebProgressFetchURLs, int(completed.Add(1)), len(urls), "")
 		}(i)
 	}
 	wg.Wait()

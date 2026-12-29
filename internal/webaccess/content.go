@@ -207,6 +207,7 @@ func (c *Client) handleContent(ctx context.Context, inv tools.Invocation) tools.
 		details["url"] = clipMeta(url, maxURLBytes)
 	}
 	display := contentResultDisplay(title, length, start, next, truncated, previewLines(string(runes[start:next]), event.WebMaxPreviewUnits, event.WebMaxPreviewLines))
+	display.SearchOverview = entry.Kind == "search" && pageNumber == 0
 	return tools.Result{Content: []tools.Block{{Type: "text", Text: text}}, Details: details, Web: display}
 }
 

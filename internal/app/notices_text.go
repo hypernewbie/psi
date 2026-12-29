@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/provider"
@@ -14,6 +15,11 @@ import (
 // in the terminal. Entries may contain fmt.Sprintf verbs; callers pass the
 // dynamic values through localized or localizedError.
 var noticesCatalog = i18n.Catalog{
+	"notice.output-limit": {English: agent.ErrOutputLimit.Error(), Chinese: "模型已达到输出上限；回复已保存，未执行工具调用。"},
+	"notice.visible-saved-incomplete": {
+		English: "The visible response was saved, but the operation did not complete. %s",
+		Chinese: "可见回复已保存，但操作未完成。%s",
+	},
 	"fast.suffix":         {English: " fast", Chinese: " 快速"},
 	"fast.on":             {English: "Fast mode on: %s, about twice the token price.", Chinese: "快速模式已开启：%s，词元价格约为标准档的两倍。"},
 	"fast.on-unsupported": {English: "Fast mode on; it reaches GPT models only, not %s.", Chinese: "快速模式已开启。它仅适用于 OpenAI Responses 和 Codex 上的 GPT 模型；%s 不支持服务档。"},
@@ -247,6 +253,13 @@ func noticeText(chinese bool, key i18n.Key, args ...any) string {
 func (r *runtime) noticeRows(kind terminal.NoticeKind, text string, width int) []string {
 	return terminal.FormatDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentNotice, NoticeKind: kind, Text: text}, width,
 		terminal.PresentationSnapshot{Language: effectivePromptLanguage(r.options, r.settings), NoColor: noColorEnvironment(), Theme: r.theme})
+}
+
+func (r *runtime) responseFailureText(err error) string {
+	if err == agent.ErrOutputLimit {
+		return r.localized("notice.output-limit")
+	}
+	return err.Error()
 }
 
 func authFailureText(language string, err error) string {

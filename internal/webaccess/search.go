@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/event"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/tools"
 )
@@ -286,7 +287,7 @@ func (c *Client) handleSearch(ctx context.Context, inv tools.Invocation) tools.R
 	}
 
 	// Phase 1: queries, at most three workers, results kept in input order.
-	reportWebProgress(inv.Report, "searching", 0, len(args.queries), "")
+	reportWebProgress(inv.Report, event.WebProgressSearch, 0, len(args.queries), "")
 	outcomes := make([]searchResponse, len(args.queries))
 	queryErrs := make([]error, len(args.queries))
 	var completed atomic.Int32
@@ -313,7 +314,7 @@ func (c *Client) handleSearch(ctx context.Context, inv tools.Invocation) tools.R
 				}
 				outcomes[i] = response
 			}
-			reportWebProgress(inv.Report, "searching", int(completed.Add(1)), len(args.queries), "\""+c.displayText(query, 64)+"\"")
+			reportWebProgress(inv.Report, event.WebProgressSearch, int(completed.Add(1)), len(args.queries), "\""+c.displayText(query, 64)+"\"")
 		}(i, query)
 	}
 	wg.Wait()
@@ -369,7 +370,7 @@ func (c *Client) handleSearch(ctx context.Context, inv tools.Invocation) tools.R
 		}
 	}
 	if args.includeContent && len(refs) > 0 {
-		reportWebProgress(inv.Report, "fetching pages", 0, len(refs), "")
+		reportWebProgress(inv.Report, event.WebProgressFetchPages, 0, len(refs), "")
 		var fetchWG sync.WaitGroup
 		fetchSem := make(chan struct{}, maxWorkers)
 		var fetched atomic.Int32
@@ -395,7 +396,7 @@ func (c *Client) handleSearch(ctx context.Context, inv tools.Invocation) tools.R
 						Title: page.Title, URL: page.FinalURL, Content: page.Text, Engines: "page", Truncated: page.Truncated,
 					}
 				}
-				reportWebProgress(inv.Report, "fetching pages", int(fetched.Add(1)), len(refs), "")
+				reportWebProgress(inv.Report, event.WebProgressFetchPages, int(fetched.Add(1)), len(refs), "")
 			}(i, outcomes[ref.q].results[ref.r].URL)
 		}
 		fetchWG.Wait()
