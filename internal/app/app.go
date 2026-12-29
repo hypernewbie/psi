@@ -376,8 +376,11 @@ Usage: psi [options] [messages...]
 
 Pi-compatible options:
   --continue, -c             Continue the most recent session
-  --resume, -r               Select a session to resume
+  --resume, -r               Select a session to resume. Enlarge the terminal if only the pointer or no row is visible.
+  --resume and /resume refuse to open a selection if its session ID or stored directory changed.
   --session <path|id>        Open session file or ID prefix in session directory
+  If the stored directory is missing, confirm the current directory in the terminal. Enlarge it if the choice is clipped.
+  Startup stops if the directory check fails or the session ID, stored directory or target path changes during confirmation.
   --session-id <id>          Use the current directory's existing session with the ID, creating it otherwise
   --session-dir <dir>        Session directory
   --provider <name>          Select provider; use configured model if omitted
@@ -394,6 +397,13 @@ Pi-compatible options:
   --no-mcp                   Disable MCP config reads, processes, and network requests
   --approve, -a              Allow project resources
   --no-approve, -na          Deny project resources
+  The startup trust prompt selects Trust. Enter saves a choice unless marked this session only. Esc denies without saving.
+  Enlarge the terminal if the choice is clipped. /trust changes saved decisions for the next start.
+  If psi cannot tell whether a protected resource exists, it applies the same trust policy as if the resource exists.
+  If startup skips the trust prompt because no protected resources exist, /reload does not approve new ones.
+  Saving a trust decision requires a UTF-8 folder path.
+  If trust.json cannot be read or parsed, startup stops unless you override trust for this run.
+  With an inherited denial, /trust highlights Do not trust. Enter saves a denial for this folder.
   --theme <path>             Load a theme (repeatable)
   --use-theme <name>         Select a theme
   --no-themes                Disable theme loading
@@ -497,8 +507,11 @@ func localizedHelpText(version, language string) string {
 
 Pi 兼容选项：
   --continue, -c             继续最近的会话
-  --resume, -r               选择要继续的会话
+  --resume, -r               选择要继续的会话。若只显示指针或看不到选中行，请放大终端。
+  若所选会话的 ID 或已保存的目录发生变化，--resume 和 /resume 将拒绝打开该会话。
   --session <path|id>        打开指定会话文件，或按 ID 前缀从会话目录查找
+  若已保存的工作目录不存在，请在终端中确认是否使用当前目录。若选项显示不全，请放大终端后再确认。
+  若无法检查已保存的工作目录，或确认期间会话 ID、已保存的目录或目标路径发生变化，psi 将停止启动。
   --session-id <id>          使用当前目录中具有该 ID 的会话；如果不存在，则创建它
   --session-dir <dir>        指定会话目录
   --provider <name>          选择提供商；省略时使用已配置的模型
@@ -515,6 +528,13 @@ Pi 兼容选项：
   --no-mcp                   禁止 MCP 读取配置、启动进程和发出网络请求
   --approve, -a              允许使用项目资源
   --no-approve, -na          拒绝使用项目资源
+  启动时信任提示默认选中“信任”。Enter 保存选择，标有“仅本会话”的选项除外。Esc 拒绝且不保存。
+  若选项显示不全，请放大终端后再确认。/trust 只更改保存的决定，重启后生效。
+  若无法确定受保护的项目资源是否存在，psi 将按资源存在时的信任规则处理。
+  若启动时因没有受保护的项目资源而跳过信任提示，/reload 不会加载后来添加的受保护资源。
+  只有文件夹路径是有效的 UTF-8 文本时，才能保存信任决定。
+  若无法读取或解析 trust.json，psi 将停止启动，除非你在本次运行中显式指定信任或拒绝。
+  若继承了上级文件夹的“不信任”决定，/trust 会选中“不信任”。按 Enter 可为当前文件夹保存该决定。
   --theme <path>             加载主题（可重复）
   --use-theme <name>         选择主题
   --no-themes                禁止加载主题
@@ -554,7 +574,7 @@ read_session 不受工具选择选项限制，读取当前分支的原始记录�
 上下文超限时，psi 先保存检查点，再缩短保留的工具输出。见 --docs compaction。
 syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done 声明完成，用 loop_approve 审核声明。定次循环还可使用 loop_next。
 /loop [items] <含 {} 的提示> 在当前会话中逐项执行任务。含逗号的项需加引号。单独成功调用 loop_next 才会推进列表。单独调用 loop_pause 可请求澄清；编辑器空闲时发送非空普通回复即可继续。单项累计十次未调用工具的回复后，列表会停止，该项仍未完成。/loop-stop 停止列表，不重试当前项，也不开始下一项。Ctrl+X 还会中止当前轮次。见 --docs quickstart。
-/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。桥接重新加载要求窗格空闲。详见 --docs keyboard。
+/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。若 /reload 在保存检查点后中断了工具输出的缩短操作，请先查看会话记录，再决定是否重新提交。桥接重新加载要求窗格空闲。详见 --docs keyboard。
 模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
 如需查看省略的输出，请在有效期内使用提示中的 shell 输出文件路径或网页 responseId。
 
@@ -583,6 +603,7 @@ MCP 登录需要终端，并遵守项目禁用设置。项目配置不能启用�
 MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭据，再尝试撤销。
 在用户 settings.json 的 timeouts.mcpOAuth 中设置 MCP OAuth 超时。
 交互式编辑器：!command 运行本地 shell 命令，实时显示输出并支持召回命令。!!command 还会将保存的命令和输出排除在模型上下文之外。Ctrl+O 展开保留的输出。shell 命令可与一次普通模型运行重叠；完成的结果在模型运行边界追加。
+RPC 模式下，上下文超限后的 compaction_end 成功只表示已保存检查点，不表示工具输出已全部更新。即使已发送 abort，也请继续读取到 agent_settled，留意此前报告写入失败的 extension_error。
 RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
 不支持：--print/-p、Pi 的 JSON 事件模式、全屏模式、@file、--api-key、--models、--fork、--export、扩展和提示词模板。
 `, version, config.DefaultToolsCSV())
@@ -660,31 +681,37 @@ func Run(args []string, version string) error {
 	bootstrap := console.GetPresentation()
 	bootstrap.Language = effectivePromptLanguage(o, userSettings.Settings)
 	console.SetPresentation(bootstrap)
-	var preparedStore *session.Store
-	if o.SessionPath != "" {
-		if info, statErr := os.Stat(o.SessionPath); statErr == nil && info.Mode().IsRegular() {
-			preparedStore, err = session.OpenFile(o.SessionPath, "", !o.NoSession)
-			if err != nil {
-				return err
-			}
-			storedCwd := preparedStore.Cwd()
-			info, statErr := os.Stat(storedCwd)
-			if statErr != nil || !info.IsDir() {
-				confirmed, confirmErr := confirmMissingSessionCwd(console, lifecycle, storedCwd, cwd)
-				if confirmErr != nil {
-					return confirmErr
-				}
-				if !confirmed {
-					return nil
-				}
-				preparedStore, err = session.OpenFile(preparedStore.File(), cwd, !o.NoSession)
-				if err != nil {
-					return err
-				}
-			} else {
-				cwd = storedCwd
-			}
+	preparedStore, missingCwd, err := prepareSessionFile(o, bootstrap.Language)
+	if err != nil {
+		return err
+	}
+	if missingCwd {
+		target, err := confirmationTarget(preparedStore)
+		if err != nil {
+			return err
 		}
+		confirmed, err := confirmMissingSessionCwd(console, lifecycle, preparedStore.Cwd(), cwd)
+		if err != nil || !confirmed {
+			return err
+		}
+		// Reopen through the original path so a symlink remains a symlink
+		// for TryLock. Confirmation belongs only to the displayed workspace.
+		reopened, err := session.OpenFile(o.SessionPath, cwd, !o.NoSession)
+		if err != nil {
+			return err
+		}
+		reopenedTarget, err := confirmationTarget(reopened)
+		if err != nil {
+			return err
+		}
+		if reopenedTarget != target ||
+			reopened.Header().ID != preparedStore.Header().ID ||
+			reopened.Header().Cwd != preparedStore.Header().Cwd {
+			return startupError(bootstrap.Language, "cwd.session-changed")
+		}
+		preparedStore = reopened
+	} else if preparedStore != nil {
+		cwd = preparedStore.Cwd()
 	}
 	projectPath := filepath.Join(cwd, ".pi", "settings.json")
 	themeMode := pitheme.DetectColorMode(userSettings.Settings.TerminalTrueColor, envMap(), goruntime.GOOS)
@@ -693,7 +720,7 @@ func Run(args []string, version string) error {
 	userTheme, _, _ := resolveThemeSnapshot(userCatalog, selectedThemeSetting(userSettings.Settings, o), colorAppearance, pitheme.TerminalColors{}, 0, themeMode)
 	_, noColor := os.LookupEnv("NO_COLOR")
 	console.SetPresentation(terminal.PresentationSnapshot{Language: bootstrap.Language, WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: userTheme, NoColor: noColor, Display: presentationDisplay(userSettings.Settings)})
-	trust, err := resolveProjectTrust(o, cwd, agentDir, userSettings.Settings.DefaultProjectTrust, console, lifecycle)
+	trust, err := resolveProjectTrust(o, cwd, agentDir, userSettings.Settings, console, lifecycle)
 	if err != nil {
 		return err
 	}
@@ -705,11 +732,12 @@ func Run(args []string, version string) error {
 		}
 	}
 	st := loaded.Settings
+	language := effectivePromptLanguage(o, st)
 	themeMode = pitheme.DetectColorMode(st.TerminalTrueColor, envMap(), goruntime.GOOS)
 	themeCatalog := pitheme.LoadCatalog(themeCatalogOptions(st, o, agentDir, cwd, consent, themeMode))
 	themeSetting := selectedThemeSetting(st, o)
 	activeTheme, activeThemeName, themeFallback := resolveThemeSnapshot(themeCatalog, themeSetting, colorAppearance, pitheme.TerminalColors{}, 0, themeMode)
-	console.SetPresentation(terminal.PresentationSnapshot{Language: effectivePromptLanguage(o, st), WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: activeTheme, NoColor: noColor, Display: presentationDisplay(st)})
+	console.SetPresentation(terminal.PresentationSnapshot{Language: language, WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: activeTheme, NoColor: noColor, Display: presentationDisplay(st)})
 	web, webDiagnostics := loadWebAccess()
 	defer web.CloseIdle()
 	models, sk, diagnostics, prompt, sections, _, store, err := activateSessionWithStore(o, cwd, agentDir, &st, consent, console, lifecycle, preparedStore, web)
@@ -723,7 +751,7 @@ func Run(args []string, version string) error {
 	// model picker use the same provider as the startup selection.
 	o, err = resolveConfiguredModelOption(o, models)
 	if err != nil {
-		return displayCLIError(effectivePromptLanguage(o, st), err)
+		return displayCLIError(language, err)
 	}
 	if err := store.TryLock(); err != nil {
 		return err
@@ -751,7 +779,6 @@ func Run(args []string, version string) error {
 	if err := r.loops.Reconstruct(); err != nil {
 		return err
 	}
-	language := effectivePromptLanguage(o, st)
 	if o.Name != "" {
 		if _, err := r.store.AppendSessionInfo(o.Name); err != nil {
 			return startupError(language, "session.set-name", err)
@@ -1461,14 +1488,52 @@ func envMap() map[string]string {
 	return m
 }
 
+// prepareSessionFile resolves a file's workspace before project trust. An I/O
+// failure on a network mount does not establish that the directory is missing.
+func prepareSessionFile(o Options, language string) (store *session.Store, missingCwd bool, err error) {
+	if o.SessionPath == "" {
+		return nil, false, nil
+	}
+	if _, err := os.Stat(o.SessionPath); errors.Is(err, os.ErrNotExist) {
+		// The argument may be an ID prefix. openSession resolves those later.
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	store, err = session.OpenFile(o.SessionPath, "", !o.NoSession)
+	if err != nil {
+		return nil, false, err
+	}
+	info, err := os.Stat(store.Cwd())
+	if errors.Is(err, os.ErrNotExist) {
+		return store, true, nil
+	}
+	if err != nil {
+		return nil, false, startupError(language, "cwd.check", err)
+	}
+	return store, !info.IsDir(), nil
+}
+
+// Persistent stores already retain the resolved target. With --no-session,
+// File returns the original spelling, which can still name a different file
+// after confirmation if a symlink changed.
+func confirmationTarget(store *session.Store) (string, error) {
+	if store.Persistent() {
+		return store.File(), nil
+	}
+	return filepath.EvalSymlinks(store.File())
+}
+
 func confirmMissingSessionCwd(console *terminal.Console, lifecycle *terminalLifecycle, sessionCwd, fallbackCwd string) (bool, error) {
 	language := console.GetPresentation().Language
 	picker := &terminal.ChoicePicker{
-		Language: language,
-		Title:    startupText(language, "cwd.missing"),
-		Context:  startupText(language, "cwd.context", sessionCwd, fallbackCwd),
+		RequireFullLabel: true,
+		Language:         language,
+		Title:            startupText(language, "cwd.missing"),
+		Context:          startupText(language, "cwd.context", consentPath(sessionCwd), consentPath(fallbackCwd)),
+		Hint:             startupText(language, "choice.confirm"),
 		Options: []terminal.ChoiceOption{
-			{Label: startupText(language, "yes")},
+			{Label: startupText(language, "cwd.continue")},
 			{Label: startupText(language, "no"), Current: true},
 		},
 		Selected: 1,
@@ -1519,7 +1584,7 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			// The candidate may have been replaced between the header
 			// probe and the full open. Recheck the opened identity.
 			if store.Header().ID != o.SessionID || !session.SameDir(store.Header().Cwd, cwd) {
-				return nil, errors.New(startupText(language, "session.id-changed", path, o.SessionID))
+				return nil, startupError(language, "session.id-changed", path, o.SessionID)
 			}
 			return store, nil
 		}
@@ -1543,11 +1608,11 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			}
 			switch len(matches) {
 			case 0:
-				return nil, errors.New(startupText(language, "session.not-found", path, dir))
+				return nil, startupError(language, "session.not-found", path, dir)
 			case 1:
 				path = matches[0].Path
 			default:
-				return nil, errors.New(startupText(language, "session.ambiguous", path))
+				return nil, startupError(language, "session.ambiguous", path)
 			}
 		} else if err != nil {
 			return nil, err
@@ -1563,7 +1628,7 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			return nil, err
 		}
 		if len(infos) == 0 {
-			return nil, errors.New(startupText(language, "session.none-in", dir))
+			return nil, startupError(language, "session.none-in", dir)
 		}
 		selector := NewSelector(infos, "")
 		selector.Chinese = language == config.LanguageChinese
@@ -1574,9 +1639,23 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 		if cancelled || selected == nil {
 			return nil, errStartupCancelled
 		}
-		return session.OpenFile(selected.Path, cwd, persist)
+		return openSelectedSession(selected, cwd, persist, language)
 	}
 	return session.New(session.OpenOptions{Cwd: cwd, SessionDir: dir, AgentDir: agentDir, Persist: persist})
+}
+
+// Both resume pickers show metadata before opening the transcript. Do not
+// activate a different session or workspace if the file changed in between.
+func openSelectedSession(selected *session.SessionInfo, cwd string, persist bool, language string) (*session.Store, error) {
+	store, err := session.OpenFile(selected.Path, cwd, persist)
+	if err != nil {
+		return nil, err
+	}
+	header := store.Header()
+	if header.ID != selected.ID || header.Cwd != selected.Cwd || !session.SameDir(header.Cwd, cwd) {
+		return nil, startupError(language, "session.selection-changed")
+	}
+	return store, nil
 }
 
 func workspaceSessions(dir, cwd string) ([]session.SessionInfo, error) {
@@ -2675,36 +2754,53 @@ func (r *runtime) repl(console *terminal.Console) error {
 	openTrust := func() {
 		cwd := r.store.Cwd()
 		trustStore := newProjectTrustStore(r.agentDir)
-		savedDecision, savedPath, hasSavedDecision := trustStore.getEntry(cwd)
-		trustPath := canonicalTrustPath(cwd)
 		language := effectivePromptLanguage(r.options, r.settings)
+		data, err := trustStore.read()
+		if err != nil {
+			notice(terminal.NoticeError, startupText(language, "trust.read-error"))
+			r.draw(console)
+			return
+		}
+		savedDecision, savedPath, hasSavedDecision := findNearestTrustEntryWithPath(data, cwd)
+		trustPath := canonicalTrustPath(cwd)
 		savedText := startupText(language, "trust.none")
 		if hasSavedDecision {
 			label := trustDecisionLabel(language, savedDecision)
 			if trustPathsEqual(savedPath, trustPath) {
-				savedText = startupText(language, "trust.saved-local", label, savedPath)
+				savedText = startupText(language, "trust.saved-local", label, consentPath(savedPath))
 			} else {
-				savedText = startupText(language, "trust.inherited", label, savedPath)
+				savedText = startupText(language, "trust.inherited", label, consentPath(savedPath))
 			}
 		}
-		currentText := trustDecisionLabel(language, r.projectTrust == projectTrusted)
-		trustOptions := projectTrustOptions(cwd, language)
+		currentText := trustDecisionLabel(language, r.projectTrust.allowsResources())
+		trustOptions := projectTrustOptions(trustPath, language, false)
 		choices := make([]terminal.ChoiceOption, len(trustOptions))
 		selected := 0
 		for i, option := range trustOptions {
-			current := hasSavedDecision && option.savedPath == savedPath && option.trusted == savedDecision
-			if current {
+			matchesDecision := hasSavedDecision && option.trusted == savedDecision
+			current := matchesDecision && trustPathsEqual(option.savedPath, savedPath)
+			// An ancestor's denial has no matching row. Highlight the folder
+			// denial without marking it as an existing local override.
+			if current || (matchesDecision && !option.trusted) {
 				selected = i
 			}
 			choices[i] = terminal.ChoiceOption{Label: option.label, Current: current}
 		}
 		picker := &terminal.ChoicePicker{
-			Language: language,
-			Title:    startupText(language, "trust.panel"),
-			Context:  startupText(language, "trust.panel-context", cwd, savedText, currentText),
-			Options:  choices, Selected: selected,
+			RequireFullLabel: true,
+			Language:         language,
+			Title:            startupText(language, "trust.panel"),
+			Context:          startupText(language, "trust.panel-context", consentPath(cwd), savedText, currentText),
+			Options:          choices, Selected: selected,
 		}
 		index, cancelled, err := runChoicePicker(console, r.lifecycle, picker)
+		// Suspension replaces the input reader while the picker owns the console.
+		inputs = console.Inputs
+		if errors.Is(err, errTerminalShutdown) {
+			exiting = true
+			cancelAll()
+			return
+		}
 		if err != nil {
 			notice(terminal.NoticeError, err.Error())
 			r.draw(console)
@@ -2712,7 +2808,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if !cancelled && index >= 0 && index < len(trustOptions) {
 			option := trustOptions[index]
-			if err := trustStore.setMany(option.updates); err != nil {
+			if err := trustStore.saveChoice(option, language); err != nil {
 				notice(terminal.NoticeError, err.Error())
 			} else {
 				printStatusText(out, startupText(language, "trust.saved", trustDecisionLabel(language, option.trusted)))
@@ -5120,12 +5216,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 							r.finishLogout(selectedCredential, console, out)
 							continue
 						}
+						if !console.PickerFrameCurrent(r.selector.sessionWidth, r.selector.sessionBudget) {
+							r.draw(console)
+							continue
+						}
 						if selected.ID == r.store.Header().ID {
 							print("already on session " + selected.ID)
 							closeSelector(false)
 							continue
 						}
-						next, err := session.OpenFile(selected.Path, r.store.Cwd(), r.store.Persistent())
+						next, err := openSelectedSession(selected, r.store.Cwd(), r.store.Persistent(), effectivePromptLanguage(r.options, r.settings))
 						if err != nil {
 							notice(terminal.NoticeError, err.Error())
 							closeSelector(true)
@@ -5913,7 +6013,7 @@ func (r *runtime) handleCloneCommand(arg string, out io.Writer) (bool, error) {
 // renderProjectTrustWarningIfNeeded shows Pi's warning when the project is
 // not trusted and holds trust-requiring resources.
 func (r *runtime) renderProjectTrustWarningIfNeeded(console *terminal.Console) {
-	if r.projectTrust == projectTrusted || !hasTrustRequiringProjectResources(r.store.Cwd()) {
+	if r.projectTrust.allowsResources() || !hasTrustRequiringProjectResources(r.store.Cwd()) {
 		return
 	}
 	// Pi renders warning-colored chat text without the showWarning prefix.

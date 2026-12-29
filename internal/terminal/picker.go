@@ -44,12 +44,13 @@ func FitHint(width int, candidates ...string) string {
 // ChoicePicker is used for startup trust and confirmation decisions. It shares
 // psi's bordered editor tail and keyboard precedence without opening an overlay.
 type ChoicePicker struct {
-	Language string
-	Title    string
-	Context  string
-	Hint     string // empty uses the startup save/cancel hint
-	Options  []ChoiceOption
-	Selected int
+	Language         string
+	Title            string
+	Context          string
+	Hint             string // empty uses the startup save/cancel hint
+	Options          []ChoiceOption
+	Selected         int
+	RequireFullLabel bool // Never accept a clipped confirmation choice.
 }
 
 func (p *ChoicePicker) Move(delta int) {
@@ -69,7 +70,10 @@ func (p *ChoicePicker) SelectedOption() (ChoiceOption, bool) {
 // RowsWithin renders a window of choices and reports whether the focused
 // option is visible. Keep its row even when the footer hint does not fit.
 func (p *ChoicePicker) RowsWithin(width, budget int, noColor bool, palette ...*pitheme.Theme) ([]string, bool) {
-	if _, ok := p.SelectedOption(); !ok || budget < 2 || width-1 <= CellWidth("→   ") {
+	option, ok := p.SelectedOption()
+	// Reserve the pointer, current marker and their spaces, as in Rows.
+	labelWidth := width - 1 - CellWidth("→   ")
+	if !ok || budget < 2 || labelWidth <= 0 || (p.RequireFullLabel && CellWidth(SanitizeStatusRow(option.Label)) > labelWidth) {
 		return []string{pickerText(p.Language, "choice.too-small")}, false
 	}
 	view := *p

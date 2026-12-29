@@ -20,8 +20,10 @@ func writeSkillDiagnostics(out io.Writer, language string, diagnostics []skills.
 			continue
 		}
 		delete(counts, diagnostic.Message)
-		text := startupText(language, "skill.note", diagnostic.Path, diagnostic.Message)
-		if count > 1 {
+		var text string
+		if count == 1 {
+			text = startupText(language, "skill.note", diagnostic.Path, diagnostic.Message)
+		} else {
 			text = startupText(language, "skill.repeated-note", diagnostic.Message, count)
 		}
 		fmt.Fprintln(out, terminal.Sanitize(text))

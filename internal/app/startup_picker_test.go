@@ -3,15 +3,14 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,6 +22,7 @@ import (
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
+	"github.com/hypernewbie/psi/internal/testutil"
 	"github.com/hypernewbie/psi/internal/testutil/leakcheck"
 )
 
@@ -79,6 +79,63 @@ func TestInlineProjectTrustPickerOffersPiChoices(t *testing.T) {
 			}
 			q.write("/quit\r")
 			q.finish()
+		})
+	}
+}
+
+func TestChineseTrustRequiresVisibleChoice(t *testing.T) {
+	const down = "\x1b[B"
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		moves         string
+		want          projectTrustDecision
+	}{
+		// Nine columns show the pointer and 信任 but hide （仅本会话）.
+		{"clipped session-only label", 9, 24, down + down, projectUntrusted},
+		{"hidden persistent choice", 80, 5, "", projectUntrusted},
+		{"visible session-only choice", 24, 12, down + down, projectTrusted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, agentDir := t.TempDir(), t.TempDir()
+			writeAppFile(t, filepath.Join(work, ".pi", "settings.json"), `{}`)
+			console, in, lifecycle, cleanup := testPickerConsole(t)
+			t.Cleanup(cleanup)
+			console.SizeFunc = func() (int, int) { return tc.width, tc.height }
+			console.SetPresentation(terminal.PresentationSnapshot{Language: config.LanguageChinese})
+			// Ctrl+C denies if Enter could not confirm the displayed option.
+			if _, err := io.WriteString(in, tc.moves+"\r\x03"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := resolveProjectTrust(Options{}, work, agentDir, config.Settings{DefaultProjectTrust: "ask"}, console, lifecycle)
+			if err != nil || got != tc.want {
+				t.Fatalf("trust = %v, %v; want %v", got, err, tc.want)
+			}
+			if _, _, saved := savedTrust(t, newProjectTrustStore(agentDir), work); saved {
+				t.Fatal("unexpected persistent trust decision")
+			}
+		})
+	}
+}
+
+func TestProjectResourceLookupFailureRequiresTrust(t *testing.T) {
+	for _, resource := range []string{".pi/settings.json", ".agents/skills"} {
+		t.Run(resource, func(t *testing.T) {
+			work, agentDir := t.TempDir(), t.TempDir()
+			path := filepath.Join(work, resource)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// A non-absence error during discovery must not authorize a
+			// later successful read, even when no other resource was found.
+			if err := os.Symlink(path, path); err != nil {
+				t.Fatal(err)
+			}
+			user := config.Settings{DefaultProjectTrust: "ask"}
+			decision, err := resolveProjectTrust(Options{}, work, agentDir, user, nil, nil)
+			if err != nil || decision.allowsResources() {
+				t.Fatalf("headless trust after failed lookup = %v, %v", decision, err)
+			}
 		})
 	}
 }
@@ -159,25 +216,56 @@ func TestProjectTrustIsAskedOnceAndRemembered(t *testing.T) {
 	second.finish()
 }
 
-// A folder without trust-requiring project resources is never asked about.
-func TestProjectTrustIsNotAskedWithoutProjectResources(t *testing.T) {
+// Skipping the startup prompt is not approval. Saving a decision with
+// /trust applies it on restart, not when the current session reloads.
+func TestProjectTrustSkippedUntilRestart(t *testing.T) {
 	home := t.TempDir()
 	work := filepath.Join(home, "work")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	agentDir := filepath.Join(home, "agent")
-	reviewSettings(t, agentDir, "http://127.0.0.1:1")
+	server, requests := newLanguageProvider(t)
+	reviewSettings(t, agentDir, server.URL)
 	if err := os.MkdirAll(filepath.Join(home, ".agents", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	q := startReviewPTY(t, home, work, agentDir, "--no-session")
-	q.prompt()
-	if strings.Contains(q.screen.Text(), "Trust project folder?") {
-		t.Fatalf("trust prompt appeared without project resources: %q", q.screen.Text())
-	}
+	waitLanguageEditorReady(t, q)
+	writeAppFile(t, filepath.Join(work, ".pi", "settings.json"), `{"language":"zh"}`)
+	writeAppFile(t, filepath.Join(work, ".pi", "APPEND_SYSTEM.md"), "LATE_PROJECT_PROMPT")
+	writeAppFile(t, filepath.Join(work, "AGENTS.md"), "LATE_CONTEXT")
+	q.write("/trust\r")
+	q.wait("Project trust")
+	q.write("\r")
+	q.wait("Saved trust decision: trusted")
+	waitLanguageEditorReady(t, q)
+	q.write("/reload\r")
+	q.wait("Reloaded themes")
+	waitLanguageEditorReady(t, q)
+	q.write("after reload\r")
+	q.wait("LANG_DONE_1")
+	waitLanguageEditorReady(t, q)
 	q.write("/quit\r")
 	q.finish()
+	first := requests.system(t, 0)
+	if !strings.Contains(first, "LATE_CONTEXT") || strings.Contains(first, "LATE_PROJECT_PROMPT") {
+		t.Error("reload must refresh ordinary context but exclude newly added protected instructions")
+	}
+	assertPromptLanguage(t, first, config.LanguageEnglish)
+
+	q = startReviewPTY(t, home, work, agentDir, "--no-session")
+	waitLanguageEditorReady(t, q)
+	q.write("after restart\r")
+	q.wait("LANG_DONE_2")
+	waitLanguageEditorReady(t, q)
+	q.write("/quit\r")
+	q.finish()
+	second := requests.system(t, 1)
+	assertPromptLanguage(t, second, config.LanguageChinese)
+	if !strings.Contains(second, "LATE_PROJECT_PROMPT") {
+		t.Fatal("restart did not apply the saved trust decision")
+	}
 }
 
 func TestStartupConfirmationPreservesPendingEditorInput(t *testing.T) {
@@ -251,6 +339,146 @@ func TestExplicitSessionUsesStoredWorkspaceCwd(t *testing.T) {
 	store.Unlock()
 }
 
+func TestSessionCwdLookupFailureStopsStartup(t *testing.T) {
+	home, work, stored := t.TempDir(), t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"language":"zh"}`)
+	store, err := session.New(session.OpenOptions{Cwd: stored, SessionDir: filepath.Join(home, "sessions"), AgentDir: agentDir, Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(agentMessageUser("workspace fixture")); err != nil {
+		t.Fatal(err)
+	}
+	// A symlink loop reliably makes Stat fail without reporting absence,
+	// like an I/O error on a temporarily unavailable network mount.
+	if err := os.Remove(stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stored, stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"text", "rpc"} {
+		t.Run(mode, func(t *testing.T) {
+			q := startReviewPTY(t, home, work, agentDir, "--mode", mode, "--session", store.File())
+			q.wait("无法检查会话工作目录")
+			q.finishExitCode(1)
+		})
+	}
+}
+
+func TestMissingSessionCwdDisplaysPathsAsSingleLines(t *testing.T) {
+	var output strings.Builder
+	console, in, lifecycle, cleanup := testPickerConsoleWithOutput(t, &output)
+	t.Cleanup(cleanup)
+	console.SetPresentation(terminal.PresentationSnapshot{Language: config.LanguageChinese})
+	if _, err := io.WriteString(in, "\r"); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := confirmMissingSessionCwd(console, lifecycle, "项目\n目录", "工作\t目录")
+	if err != nil || confirmed {
+		t.Fatalf("default directory fallback: confirmed=%v, err=%v", confirmed, err)
+	}
+	for _, path := range []string{`"项目\n目录"`, `"工作\t目录"`} {
+		if !strings.Contains(output.String(), path) {
+			t.Errorf("picker did not display %s as a single path: %q", path, output.String())
+		}
+	}
+}
+
+func TestMissingSessionCwdRequiresVisibleAction(t *testing.T) {
+	// Seven rows leave room for the title and one choice, not the question.
+	// The Chinese action needs 20 cells plus the markers and right margin.
+	for _, width := range []int{24, 25} {
+		t.Run(fmt.Sprintf("width %d", width), func(t *testing.T) {
+			console, in, lifecycle, cleanup := testPickerConsole(t)
+			t.Cleanup(cleanup)
+			console.SetPresentation(terminal.PresentationSnapshot{Language: config.LanguageChinese})
+			console.SizeFunc = func() (int, int) { return width, 7 }
+			if _, err := io.WriteString(in, "\x1b[A\r\x03"); err != nil {
+				t.Fatal(err)
+			}
+			confirmed, err := confirmMissingSessionCwd(console, lifecycle, "missing", "current")
+			if err != nil || confirmed != (width == 25) {
+				t.Fatalf("directory fallback: confirmed=%v, err=%v", confirmed, err)
+			}
+		})
+	}
+}
+
+func writePickerSessionHeader(t *testing.T, path string, header session.SessionHeader) {
+	t.Helper()
+	data, err := json.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, path, string(data)+"\n")
+}
+
+func TestMissingSessionCwdRejectsChangedSession(t *testing.T) {
+	// Change just one field after the prompt. A different ID must not
+	// mask a missing check for a changed directory or redirected link.
+	for _, change := range []string{"id", "cwd", "symlink target", "in-memory symlink target"} {
+		t.Run(change, func(t *testing.T) {
+			home, work := t.TempDir(), t.TempDir()
+			agentDir := filepath.Join(home, "agent")
+			reviewSettings(t, agentDir, "http://127.0.0.1:1")
+			header := session.SessionHeader{
+				Type: "session", Version: new(session.CurrentSessionVersion), ID: "original",
+				Timestamp: "2026-01-01T00:00:00Z", Cwd: filepath.Join(home, "missing"),
+			}
+			path := filepath.Join(home, "session.jsonl")
+			writePickerSessionHeader(t, path, header)
+			args := []string{"--session", path, "--deny-project"}
+			if change == "in-memory symlink target" {
+				args = append(args, "--no-session")
+			}
+			q := startReviewPTY(t, home, work, agentDir, args...)
+			q.wait("Continue in current directory")
+			switch change {
+			case "id":
+				header.ID = "replacement"
+				writePickerSessionHeader(t, path, header)
+			case "cwd":
+				header.Cwd = work
+				writePickerSessionHeader(t, path, header)
+			case "symlink target", "in-memory symlink target":
+				// Keep the exact same file and header at a new canonical path.
+				target := filepath.Join(home, "moved.jsonl")
+				if err := os.Rename(path, target); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			q.write("\x1b[A\r")
+			q.wait("Session changed during directory confirmation")
+			q.finishExitCode(1)
+		})
+	}
+}
+
+func TestRPCMissingSessionCwdUsesBootstrapLanguage(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"language":"zh"}`)
+	writeAppFile(t, filepath.Join(work, ".pi", "settings.json"), `{"language":"en"}`)
+	path := filepath.Join(home, "session.jsonl")
+	writePickerSessionHeader(t, path, session.SessionHeader{
+		Type: "session", Version: new(session.CurrentSessionVersion), ID: "missing",
+		Timestamp: "2026-01-01T00:00:00Z", Cwd: filepath.Join(home, "项目\n目录"),
+	})
+	// The RPC error has one line per path. A newline in the stored
+	// directory must not split it into extra diagnostic lines.
+	q := startReviewPTY(t, home, work, agentDir, "--mode", "rpc", "--session", path, "--approve")
+	q.wait("已存会话的工作目录不存在：")
+	q.wait(`项目\n目录"`)
+	q.wait("会话文件：")
+	q.wait("当前工作目录：")
+	q.finishExitCode(1)
+}
+
 func TestMissingSessionCwdOffersCurrentDirectoryFallback(t *testing.T) {
 	home, work, other := t.TempDir(), t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
@@ -267,8 +495,10 @@ func TestMissingSessionCwdOffersCurrentDirectoryFallback(t *testing.T) {
 	}
 	q := startReviewPTY(t, home, work, agentDir, "--session", store.File(), "--deny-project")
 	q.wait("Session cwd not found")
-	q.write("\x1b[A\r") // Select Yes; No is the default.
-	q.prompt()
+	q.wait("Continue in current directory")
+	q.wait("Enter confirm")
+	q.write("\x1b[A\r") // No is the default.
+	waitLanguageEditorReady(t, q)
 	q.write("/session\r")
 	currentCwd, err := filepath.EvalSymlinks(work)
 	if err != nil {
@@ -300,26 +530,37 @@ func TestPickerSuspendResumePreservesQueryAndFocus(t *testing.T) {
 		current = store
 	}
 	q := startReviewPTY(t, home, work, agentDir, "--session", current.File())
-	q.prompt()
+	waitLanguageEditorReady(t, q)
 	q.write("/resume\r")
-	q.wait("Sessions · 2 matches")
-	q.prompt()
+	q.waitScreen("Sessions · 2 matches")
 	q.write("not-a-session")
-	q.prompt()
-	q.write("\x1a")
-	q.wait("\x1b[?2004l")
-	deadline := time.Now().Add(3 * time.Second)
-	stopped := false
-	for time.Now().Before(deadline) {
-		out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(q.cmd.Process.Pid)).Output()
-		if err == nil && len(out) > 0 && out[0] == 'T' {
-			stopped = true
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	queryReady := func(screen *testutil.VTModel) bool {
+		text := screen.Text()
+		return semanticEditorReady(screen) && strings.Contains(text, "Sessions · 0 matches") && strings.Contains(text, "not-a-session")
 	}
-	if !stopped {
-		t.Fatal("picker suspension did not stop the process")
+	waitScreenState(q, "complete query before suspension", queryReady)
+	q.write("\x1a")
+	resumeStoppedPicker(t, q)
+	// Require fresh output after SIGCONT before inspecting the VT model.
+	q.wait("Sessions · 0 matches")
+	waitScreenState(q, "restored query and focus", queryReady)
+	q.write("\x1b")
+	waitScreenState(q, "restored editor draft", func(screen *testutil.VTModel) bool {
+		text := screen.Text()
+		return semanticEditorReady(screen) && strings.Contains(text, "/resume") && !strings.Contains(text, "not-a-session")
+	})
+	q.write("\x15/quit\r")
+	q.finish()
+}
+
+func resumeStoppedPicker(t *testing.T, q *reviewPTY) {
+	t.Helper()
+	q.wait("\x1b[?2004l")
+	// Wait for the kernel stop event, not just the terminal cleanup bytes.
+	watchdog := time.AfterFunc(8*time.Second, func() { _ = q.cmd.Process.Kill() })
+	defer watchdog.Stop()
+	if _, err := syscall.Wait4(q.cmd.Process.Pid, nil, syscall.WUNTRACED, nil); err != nil {
+		t.Fatal(err)
 	}
 	state, err := term.GetState(int(q.tty.Fd()))
 	if err != nil || !sameTermState(state, q.original) {
@@ -328,32 +569,55 @@ func TestPickerSuspendResumePreservesQueryAndFocus(t *testing.T) {
 	if err := q.cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	q.wait("Sessions · 0 matches")
-	q.prompt()
-	if !strings.Contains(q.screen.Text(), "not-a-session") {
-		t.Fatalf("picker query was lost on resume: %q", q.screen.Text())
-	}
-	q.write("\x1b")
-	q.wait("/resume")
-	q.prompt()
-	q.write("\x03")
-	q.prompt()
-	q.write("/quit\r")
-	q.finish()
+	q.wait("\x1b[?2004h")
 }
 
-func TestShutdownDuringPickerRestoresTerminal(t *testing.T) {
+func TestTrustPickerResumeReturnsInputToEditor(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	reviewSettings(t, agentDir, "http://127.0.0.1:1")
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-session")
-	q.prompt()
-	q.write("/model\r")
-	q.wait("Models ·")
-	if err := q.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+	waitLanguageEditorReady(t, q)
+	q.write("/trust\r")
+	q.wait("Project trust")
+	if err := q.cmd.Process.Signal(syscall.SIGTSTP); err != nil {
 		t.Fatal(err)
 	}
+	resumeStoppedPicker(t, q)
+	q.wait("Project trust")
+	q.write("\x03")
+	waitLanguageEditorReady(t, q)
+	q.write("after-resume")
+	q.waitScreen("after-resume")
+	q.write("\x15/quit\r")
 	q.finish()
+}
+
+func TestShutdownDuringPickerRestoresTerminal(t *testing.T) {
+	for _, tc := range []struct{ command, title string }{
+		{"model", "Models ·"},
+		{"trust", "Project trust"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			home, work := t.TempDir(), t.TempDir()
+			agentDir := filepath.Join(home, "agent")
+			reviewSettings(t, agentDir, "http://127.0.0.1:1")
+			q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-session")
+			waitLanguageEditorReady(t, q)
+			q.write("/" + tc.command + "\r")
+			q.wait(tc.title)
+			if err := q.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			q.finish()
+			if tc.command != "trust" {
+				return
+			}
+			if _, err := os.Stat(filepath.Join(agentDir, "trust.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected trust store after shutdown: %v", err)
+			}
+		})
+	}
 }
 
 func TestBootstrapConfigurationErrorRestoresTerminal(t *testing.T) {
@@ -378,6 +642,46 @@ func TestBootstrapConfigurationErrorRestoresTerminal(t *testing.T) {
 		if err != nil || !sameTermState(state, q.original) {
 			t.Fatalf("configuration error left terminal raw: %v", err)
 		}
+	}
+}
+
+func TestResumeRejectsChangedSelection(t *testing.T) {
+	for _, entry := range []string{"--resume", "/resume"} {
+		t.Run(entry, func(t *testing.T) {
+			home, work := t.TempDir(), t.TempDir()
+			agentDir := filepath.Join(home, "agent")
+			reviewSettings(t, agentDir, "http://127.0.0.1:1")
+			dir := filepath.Join(home, "sessions")
+			candidate := shellSessionStore(t, work, agentDir, dir)
+			header := *candidate.Header()
+			candidate.Unlock()
+			args := []string{"--session-dir", dir, "--deny-project", "--language", "zh"}
+			if entry == "--resume" {
+				args = append(args, entry)
+			}
+			q := startReviewPTY(t, home, work, agentDir, args...)
+			if entry == "/resume" {
+				waitLanguageEditorReady(t, q)
+				q.write("/resume\r")
+			}
+			q.waitScreen("›   seed")
+			// Only change one field, after the candidate is visible.
+			if entry == "--resume" {
+				header.ID = "replacement"
+			} else {
+				header.Cwd = home
+			}
+			writePickerSessionHeader(t, candidate.File(), header)
+			q.write("\r")
+			q.wait("所选会话已更改")
+			if entry == "--resume" {
+				q.finishExitCode(1)
+				return
+			}
+			waitLanguageEditorReady(t, q)
+			q.write("\x15/quit\r")
+			q.finish()
+		})
 	}
 }
 
@@ -426,11 +730,16 @@ func TestActualSessionPickerSelectsAndCancelsInWorkspace(t *testing.T) {
 
 func testPickerConsole(t *testing.T) (*terminal.Console, *os.File, *terminalLifecycle, func()) {
 	t.Helper()
+	return testPickerConsoleWithOutput(t, io.Discard)
+}
+
+func testPickerConsoleWithOutput(t *testing.T, out io.Writer) (*terminal.Console, *os.File, *terminalLifecycle, func()) {
+	t.Helper()
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	console := terminal.NewConsole(inR, io.Discard)
+	console := terminal.NewConsole(inR, out)
 	console.SizeFunc = func() (int, int) { return 80, 24 }
 	lifecycle := &terminalLifecycle{console: console, signals: make(chan os.Signal, 10)}
 	cleanup := func() {
@@ -524,7 +833,7 @@ func TestChoicePickerLiveReleasesOwnedInputBeforeTick(t *testing.T) {
 	checked := make(chan []byte, 1)
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := runChoicePickerLive(console, lifecycle, picker, true, tick, func() bool {
+		_, _, err := runChoicePickerLive(console, lifecycle, picker, tick, func() bool {
 			select {
 			case checked <- append([]byte(nil), input.Key...):
 			default:
@@ -562,40 +871,43 @@ func TestChoicePickerLiveReleasesOwnedInputBeforeTick(t *testing.T) {
 	}
 }
 
-func TestStartupPickerResizeReturnsWriteError(t *testing.T) {
+func TestStartupPickerResizeRequiresCurrentFrame(t *testing.T) {
 	type result struct {
 		cancelled bool
 		err       error
 	}
+	choice := func(console *terminal.Console, lifecycle *terminalLifecycle) result {
+		picker := &terminal.ChoicePicker{RequireFullLabel: true, Options: []terminal.ChoiceOption{{Label: "信任"}}}
+		index, cancelled, err := runChoicePicker(console, lifecycle, picker)
+		return result{cancelled && index == -1, err}
+	}
+	resume := func(console *terminal.Console, lifecycle *terminalLifecycle) result {
+		selector := NewSelector([]session.SessionInfo{{ID: "first"}, {ID: "second"}}, "")
+		selected, cancelled, err := runSessionPicker(console, lifecycle, selector)
+		return result{cancelled && selected == nil, err}
+	}
 	for _, tc := range []struct {
-		name string
-		run  func(*terminal.Console, *terminalLifecycle) result
+		name     string
+		run      func(*terminal.Console, *terminalLifecycle) result
+		keys     []string
+		writeErr error
 	}{
-		{"choice", func(console *terminal.Console, lifecycle *terminalLifecycle) result {
-			picker := &terminal.ChoicePicker{Options: []terminal.ChoiceOption{{Label: "Continue"}}}
-			index, cancelled, err := runChoicePicker(console, lifecycle, picker)
-			return result{cancelled && index == -1, err}
-		}},
-		{"session", func(console *terminal.Console, lifecycle *terminalLifecycle) result {
-			selector := NewSelector([]session.SessionInfo{{ID: "synthetic"}}, "")
-			selected, cancelled, err := runSessionPicker(console, lifecycle, selector)
-			return result{cancelled && selected == nil, err}
-		}},
+		{"choice resize fails", choice, nil, io.ErrClosedPipe},
+		{"session resize fails", resume, nil, io.ErrClosedPipe},
+		{"confirm redraw fails", choice, []string{"\r"}, io.ErrClosedPipe},
+		{"navigation redraw fails before confirm", resume, []string{"\x1b[B", "\r"}, io.ErrClosedPipe},
+		// Both sizes fit. Enter must redraw, not confirm, and Ctrl+C must still cancel.
+		{"choice stale frame", choice, []string{"\r", "\x03"}, nil},
+		{"session stale frame", resume, []string{"\r", "\x03"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in, keepOpen, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer in.Close()
-			defer keepOpen.Close()
 			out := &resizeErrorWriter{}
-			console := terminal.NewConsole(in, out)
-			defer console.Close()
+			console, _, _, cleanup := testPickerConsoleWithOutput(t, out)
+			defer cleanup()
 			// Use synthetic input in the fake-clock bubble, with no pipe reads.
 			console.Pause()
 			synctest.Test(t, func(t *testing.T) {
-				inputs := make(chan terminal.Input, 1)
+				inputs := make(chan terminal.Input, max(1, len(tc.keys)))
 				defer close(inputs)
 				console.Inputs = inputs
 				width := 80
@@ -606,15 +918,22 @@ func TestStartupPickerResizeReturnsWriteError(t *testing.T) {
 				synctest.Wait() // Initial draw succeeded and the picker is waiting for input.
 
 				width = 60
-				out.err = io.ErrClosedPipe
-				inputs <- terminal.Input{Resize: true}
+				out.err = tc.writeErr
+				if tc.keys == nil {
+					inputs <- terminal.Input{Resize: true}
+				} else {
+					// A key can force a redraw before the resize event arrives.
+					for _, key := range tc.keys {
+						inputs <- terminal.Input{Key: []byte(key)}
+					}
+				}
 				select {
 				case got := <-finished:
-					if !got.cancelled || !errors.Is(got.err, io.ErrClosedPipe) {
-						t.Fatalf("resize returned %+v; want cancellation with the write error", got)
+					if !got.cancelled || !errors.Is(got.err, tc.writeErr) {
+						t.Fatalf("resize returned %+v; want cancellation with error %v", got, tc.writeErr)
 					}
 				case <-time.After(time.Second):
-					t.Fatal("resize write failed to terminate the picker without further input")
+					t.Fatal("picker still waiting after cancellation or redraw failure")
 				}
 			})
 		})
@@ -686,6 +1005,31 @@ func TestStartupPickerSessionNavigationAndPaging(t *testing.T) {
 			list[i] = session.SessionInfo{ID: fmt.Sprintf("session-%02d", i)}
 		}
 		return list
+	}
+
+	for _, tc := range []struct {
+		width, height int
+		visible       bool
+	}{
+		{80, 5, false}, // No list row below the search field.
+		{6, 6, false},  // One cell remains after the markers, but 中 needs two.
+		{7, 6, true},
+	} {
+		t.Run(fmt.Sprintf("Chinese title at %dx%d", tc.width, tc.height), func(t *testing.T) {
+			console, in, lifecycle, cleanup := testPickerConsole(t)
+			defer cleanup()
+			console.SizeFunc = func() (int, int) { return tc.width, tc.height }
+			selector := NewSelector([]session.SessionInfo{{ID: "first", Name: "中文"}}, "")
+			selector.Chinese = true
+			// Ctrl+C must cancel if Enter could not open the hidden session.
+			if _, err := io.WriteString(in, "\r\x03"); err != nil {
+				t.Fatal(err)
+			}
+			selected, cancelled, err := runSessionPicker(console, lifecycle, selector)
+			if err != nil || cancelled == tc.visible || (selected != nil) != tc.visible {
+				t.Fatalf("visible=%v: selected=%v cancelled=%v err=%v", tc.visible, selected, cancelled, err)
+			}
+		})
 	}
 
 	t.Run("selection navigation down and up", func(t *testing.T) {
@@ -910,7 +1254,7 @@ func TestStartupPickerChoiceNavigationAndSignals(t *testing.T) {
 		lifecycle.signals <- syscall.SIGWINCH
 		lifecycle.signals <- syscall.SIGTERM
 
-		idx, cancelled, err := runChoicePickerWithViewport(console, lifecycle, makeChoicePicker(3, 0), true)
+		idx, cancelled, err := runChoicePicker(console, lifecycle, makeChoicePicker(3, 0))
 		if !errors.Is(err, errTerminalShutdown) || !cancelled || idx != -1 {
 			t.Fatalf("expected shutdown without confirmation: idx=%d cancelled=%v err=%v", idx, cancelled, err)
 		}

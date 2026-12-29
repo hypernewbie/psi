@@ -100,25 +100,23 @@ func runRPC(o Options, version string) error {
 	if err != nil {
 		return err
 	}
-	var preparedStore *session.Store
-	if o.SessionPath != "" {
-		if info, statErr := os.Stat(o.SessionPath); statErr == nil && info.Mode().IsRegular() {
-			preparedStore, err = session.OpenFile(o.SessionPath, "", !o.NoSession)
-			if err != nil {
-				return err
-			}
-			info, statErr = os.Stat(preparedStore.Cwd())
-			if statErr != nil || !info.IsDir() {
-				return startupError(effectivePromptLanguage(o, userSettings.Settings), "rpc.missing-cwd", preparedStore.Cwd(), preparedStore.File(), cwd)
-			}
-			cwd = preparedStore.Cwd()
-		}
+	bootstrapLanguage := effectivePromptLanguage(o, userSettings.Settings)
+	preparedStore, missingCwd, err := prepareSessionFile(o, bootstrapLanguage)
+	if err != nil {
+		return err
+	}
+	if missingCwd {
+		return startupError(bootstrapLanguage, "rpc.missing-cwd",
+			consentPath(preparedStore.Cwd()), consentPath(preparedStore.File()), consentPath(cwd))
+	}
+	if preparedStore != nil {
+		cwd = preparedStore.Cwd()
 	}
 	projectPath := filepath.Join(cwd, ".pi", "settings.json")
 	// Headless trust follows pi: an explicit override wins, then the stored
 	// decision, then the global defaultProjectTrust setting. There is no UI,
 	// so an undecided folder stays untrusted.
-	trust, err := resolveProjectTrust(o, cwd, agentDir, userSettings.Settings.DefaultProjectTrust, nil, nil)
+	trust, err := resolveProjectTrust(o, cwd, agentDir, userSettings.Settings, nil, nil)
 	if err != nil {
 		return err
 	}

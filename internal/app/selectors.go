@@ -38,8 +38,7 @@ type Selector struct {
 	// ModelThinkingLevel marks the level picker in that flow.
 	ModelThinkingLevel bool
 	AuthMode           AuthMode
-	// Chinese localizes the auth-mode picker chrome. Other picker modes use
-	// their existing English text until they are migrated.
+	// Chinese selects localized picker labels, not session or model data.
 	Chinese bool
 	// CredentialKinds is logout-only metadata keyed by provider ID. It keeps
 	// the displayed credential kind separate from the row label and session data.
@@ -48,6 +47,9 @@ type Selector struct {
 	Selected     int
 	SelectedID   string
 	visibleCount int
+
+	// Only a frame with visible session text can confirm a resume.
+	sessionWidth, sessionBudget int
 }
 
 func NewSelector(items []session.SessionInfo, activeID string) *Selector {
@@ -174,6 +176,7 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 		selectedTheme = palette[0]
 	}
 	s.visibleCount = 0
+	s.sessionWidth, s.sessionBudget = 0, 0
 	if rowBudget <= 0 {
 		return nil
 	}
@@ -299,7 +302,14 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 		if selected {
 			row.Surface = terminal.TokenSelectedBg
 		}
-		rows = append(rows, terminal.FormatStyledRow(row, width, noColor, selectedTheme))
+		line := terminal.FormatStyledRow(row, width, noColor, selectedTheme)
+		if selected && !s.Models && !s.Thinking && s.AuthMode == AuthNone {
+			// A wide first character can be clipped even when both markers fit.
+			if terminal.CellWidth(terminal.Sanitize(line)) > terminal.CellWidth("› ✓ ") {
+				s.sessionWidth, s.sessionBudget = width, rowBudget
+			}
+		}
+		rows = append(rows, line)
 	}
 	if scrolled {
 		// Pi shows the position inside the filtered list when the bounded

@@ -5,20 +5,58 @@ files, repositories, or automation you do not control.
 
 ## Project trust
 
-Before psi reads project-local configuration or resources it asks whether you
-trust the working folder. The prompt lists what it would load.
+At startup, psi checks project trust before loading protected resources.
+If it asks, **Trust** is selected. Pressing `Enter` saves that decision.
 
 Trust gates:
 
 - `.pi/settings.json`
 - `.pi/mcp.json`
-- `.pi/skills` and `.pi/SYSTEM.md` / `.pi/APPEND_SYSTEM.md`
+- `.pi/skills`, project `.agents/skills`, `.pi/SYSTEM.md` and `.pi/APPEND_SYSTEM.md`
 - `.pi/themes` and project theme paths
 - `.pi/packages`, if configured
 
-`--approve` (`-a`) trusts the folder for one process. `--no-approve` (`-na`) or
-`--deny-project` denies it. `Escape` and `Ctrl+C` at the prompt also deny. The
-answer applies to that run only; the next start asks again.
+`--approve` (`-a`, `--allow-project`) or `--no-approve` (`-na`, `--deny-project`)
+overrides trust for this run only. Otherwise psi uses the saved decision for
+the working folder or its nearest ancestor with a decision. If none applies,
+`defaultProjectTrust` controls whether psi asks (`ask`, the default), trusts
+(`always`), or denies (`never`). If a lookup fails and psi cannot tell whether
+protected resources exist, it applies the same policy as when they exist.
+With `ask`, the terminal prompts for trust and RPC keeps the project untrusted.
+
+If no protected resources exist, psi can skip the prompt. Skipping does not
+approve the project. `/reload` keeps the startup decision, so it ignores new
+protected resources in an unapproved folder. To load them, use `/trust` to
+save approval and restart psi.
+
+A missing `<agentDir>/trust.json` means there are no saved decisions. If psi
+cannot read or parse the file, interactive and RPC startup stop before loading
+project resources. Use `--deny-project` to start without them while you fix the
+file. An explicit trust override still takes precedence. `/trust` reports the
+error instead of offering to replace a decision it cannot read.
+
+Psi requires UTF-8 for `trust.json` and for folder paths in saved decisions.
+It refuses to save a path that JSON would change. In trust and directory
+prompts, psi quotes paths with nonprinting characters so that a newline in
+a folder name does not start a new row.
+
+**Trust** and **Do not trust** save the folder decision in `<agentDir>/trust.json`.
+**Trust parent folder** saves trust for the parent and removes the current
+folder's override. Other folders under that parent can inherit trust too.
+Choose **this session only** to avoid saving. `Esc` or `Ctrl+C` denies trust
+without saving. Use `/trust` to change the saved decision, then restart psi.
+
+Only the startup prompt offers session-only choices. At either prompt, if
+psi cannot show the full selected label, enlarge the terminal and confirm
+again. If the folder inherits a denial, `/trust` highlights **Do not trust**.
+Press `Enter` to save a denial for this folder, or `Esc` to keep inheriting
+the decision without saving an override.
+
+Suspending psi in `/trust` keeps the picker open on resume. Shutting down
+with the picker open does not save a decision. Each save uses a separate
+temporary file. If psi detects that another writer replaced its lock before
+it publishes the file, the save fails. The lock check and file replacement
+are separate operations.
 
 Context files such as `AGENTS.md`, `AGENTS.override.md`, and `CLAUDE.md` load
 without the trust prompt, matching Pi. Treat a repository's instruction file as

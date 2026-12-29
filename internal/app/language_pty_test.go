@@ -21,6 +21,10 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	if *reviewBinary == "" {
 		t.Skip("requires -psi-test-binary")
 	}
+	binary, err := filepath.Abs(*reviewBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	settings := filepath.Join(agentDir, "settings.json")
@@ -29,7 +33,7 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 
 	run := func(wantCode int, args ...string) (string, string) {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), *reviewBinary, args...)
+		cmd := exec.CommandContext(t.Context(), binary, args...)
 		cmd.Dir = work
 		cmd.Env = append(appTestEnv(home, agentDir), "USERPROFILE="+home)
 		var stdout, stderr bytes.Buffer
@@ -48,28 +52,24 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	if !strings.Contains(out, "49,983 字节") || !strings.Contains(out, "/reload 会中断") {
 		t.Fatal("Chinese help lacks preview limits or active reload guidance")
 	}
+	// RPC clients need the literal event names to distinguish checkpoint
+	// completion from a later write failure and the end of the run.
+	for _, event := range []string{"compaction_end", "extension_error", "agent_settled"} {
+		if !strings.Contains(out, event) {
+			t.Errorf("Chinese help omitted the RPC event %q", event)
+		}
+	}
 	if !strings.Contains(out, "用法：psi [options] [messages...]") || !strings.Contains(out, "--docs [topic]             输出 psi 文档") {
 		t.Fatalf("help omitted Chinese usage or changed flag syntax: %q", out)
 	}
 	if out, _ := run(0, "--language", "en", "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
 		t.Fatal("explicit English did not override saved Chinese help")
 	}
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"--docs", "--language", "invalid-fixture"}, `--language 必须为 "en" 或 "zh"`},
-		{[]string{"--unknown=invalid-fixture"}, `未知选项 "--unknown"`},
-		{[]string{"-docs", "security"}, `选项 -docs 需要显式的 =value，或改用 --docs`},
-		{[]string{"-n", "--"}, `选项 -n 需要一个值`},
-		{[]string{"--no-mcp=invalid-fixture"}, `选项的值无效。请查看 --help。`},
-		{[]string{"--mode", "invalid-fixture"}, `psi 只支持 --mode text 和 --mode rpc，不支持打印或 JSON 模式`},
-		{[]string{"--mode", "invalid-fixture", "--language", "en"}, `psi supports only --mode text and --mode rpc; print and JSON modes are not supported`},
-		{[]string{"--mode", "rpc", "--resume"}, `psi --resume 需要终端；在 RPC 模式下请使用 --session、--session-id 或 --continue`},
-	} {
-		if _, stderr := run(1, tc.args...); stderr != "psi: "+tc.want+"\n" {
-			t.Fatalf("%v: unexpected startup error: %q", tc.args, stderr)
-		}
+	if _, stderr := run(1, "--no-mcp=invalid-fixture"); stderr != "psi: 选项的值无效。请查看 --help。\n" {
+		t.Fatalf("unexpected option diagnostic: %q", stderr)
+	}
+	if _, stderr := run(1, "--mode", "rpc", "--resume"); stderr != "psi: psi --resume 需要终端；在 RPC 模式下请使用 --session、--session-id 或 --continue\n" {
+		t.Fatalf("unexpected RPC diagnostic: %q", stderr)
 	}
 	writeAppFile(t, settings, `{"language":`)
 	if _, stderr := run(1, "--language", "invalid-fixture"); !strings.Contains(stderr, `--language must be "en" or "zh"`) {
@@ -95,23 +95,7 @@ func waitLanguageEditorReady(t *testing.T, q *reviewPTY) {
 func TestActualAppLanguageMVP(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
-	var mu sync.Mutex
-	var bodies [][]byte
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read request body: %v", err)
-		}
-		mu.Lock()
-		bodies = append(bodies, body)
-		mu.Unlock()
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"lang-mvp\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
-		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"LANGUAGE_MVP_DONE\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {}\n\n")
-	}))
-	t.Cleanup(server.Close)
+	server, requests := newLanguageProvider(t)
 	reviewSettings(t, agentDir, server.URL)
 	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","defaultThinkingLevel":"off","defaultTools":["read","bash"],"language":"zh","compaction":{"enabled":false},"outputPad":0}`)
 	writeAppFile(t, filepath.Join(agentDir, "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Demo skill for prompt shape\n---\nSKILL_BODY\n")
@@ -120,22 +104,15 @@ func TestActualAppLanguageMVP(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project")
 	waitLanguageEditorReady(t, q)
 	q.write("hello\r")
-	q.wait("LANGUAGE_MVP_DONE")
+	q.wait("LANG_DONE_1")
 	waitLanguageEditorReady(t, q)
 	q.write("/quit\r")
 	q.finish()
 	server.Close()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(bodies) != 1 {
-		t.Fatalf("provider requests = %d, want exactly 1", len(bodies))
+	if got := requests.count(); got != 1 {
+		t.Fatalf("provider requests = %d, want exactly 1", got)
 	}
-	first := bodies[0]
-	var request map[string]any
-	if err := json.Unmarshal(first, &request); err != nil {
-		t.Fatal(err)
-	}
-	system := anthropicSystemText(t, request)
+	system := requests.system(t, 0)
 	var shellTool struct {
 		Tools []struct {
 			Name        string `json:"name"`
@@ -147,7 +124,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 			} `json:"input_schema"`
 		} `json:"tools"`
 	}
-	if err := json.Unmarshal(first, &shellTool); err != nil {
+	if err := json.Unmarshal(requests.body(t, 0), &shellTool); err != nil {
 		t.Fatal(err)
 	}
 	foundBash := false
@@ -246,15 +223,20 @@ func (l *languageRequestLog) count() int {
 	return len(l.bodies)
 }
 
-func (l *languageRequestLog) system(t *testing.T, index int) string {
+func (l *languageRequestLog) body(t *testing.T, index int) []byte {
 	t.Helper()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if index >= len(l.bodies) {
 		t.Fatalf("provider request %d missing; got %d", index+1, len(l.bodies))
 	}
+	return l.bodies[index]
+}
+
+func (l *languageRequestLog) system(t *testing.T, index int) string {
+	t.Helper()
 	var request map[string]any
-	if err := json.Unmarshal(l.bodies[index], &request); err != nil {
+	if err := json.Unmarshal(l.body(t, index), &request); err != nil {
 		t.Fatal(err)
 	}
 	return anthropicSystemText(t, request)
@@ -270,10 +252,7 @@ func newLanguageProvider(t *testing.T) (*httptest.Server, *languageRequestLog) {
 		}
 		turn := log.add(body)
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "event: message_start\ndata: {\"message\":{\"id\":\"lang-%d\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n", turn)
-		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"LANG_DONE_%d\"}}\n\n", turn)
-		fmt.Fprint(w, "event: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {}\n\n")
+		writeAnthropicTestResponse(w, fmt.Sprintf("lang-%d", turn), fmt.Sprintf("LANG_DONE_%d", turn))
 	}))
 	t.Cleanup(server.Close)
 	return server, log

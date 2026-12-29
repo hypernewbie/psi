@@ -164,7 +164,7 @@ func (r *runtime) runMCPToolsPicker(name string, detail mcp.ServerDetail) error 
 		Options:  options,
 		Selected: 0,
 	}
-	_, _, err := runChoicePickerWithViewport(r.lifecycle.console, r.lifecycle, picker, true)
+	_, _, err := runChoicePicker(r.lifecycle.console, r.lifecycle, picker)
 	return err
 }
 
@@ -175,7 +175,7 @@ func (r *runtime) mcpToggleNotice(name string, disabled bool) string {
 func (r *runtime) runMCPListPicker(console *terminal.Console, picker *terminal.ChoicePicker, refresh func() bool) (int, bool, error) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
-	return runChoicePickerLive(console, r.lifecycle, picker, true, ticker.C, refresh)
+	return runChoicePickerLive(console, r.lifecycle, picker, ticker.C, refresh)
 }
 
 // runMCPListPanel owns the interactive server list until Esc or Back returns
@@ -324,7 +324,7 @@ listLoop:
 				break actionLoop
 			}
 			actionPicker, actions := r.mcpActionPicker(detail)
-			actionIndex, actionCancelled, err := runChoicePickerWithViewport(console, r.lifecycle, actionPicker, true)
+			actionIndex, actionCancelled, err := runChoicePicker(console, r.lifecycle, actionPicker)
 			if err != nil {
 				return err
 			}

@@ -385,7 +385,9 @@ mcp:
 The command reads the user file and the project file. It connects only to
 servers permitted by the config, the current directory's disable preferences,
 and the same trust, command-interpolation, and transport policy as the
-interactive app. Each server has at most 30 seconds to initialize, or its
+interactive app. If `<agentDir>/trust.json` exists but is unreadable or invalid,
+the command exits nonzero before checking any server.
+Each server has at most 30 seconds to initialize, or its
 own shorter `timeout` when that is smaller. A disabled entry is listed and
 never started. A failed server reports a safe error class and does not fail
 the command; a configuration read error in a loaded scope exits nonzero. An

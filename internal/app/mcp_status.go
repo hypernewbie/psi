@@ -189,7 +189,7 @@ func (r *runtime) mcpGlobalNotes(snapshot *mcp.Snapshot, projectPresent bool) []
 	if r != nil && r.mcpPreferenceWarning != "" {
 		notes = append(notes, r.mcpPreferenceWarning)
 	}
-	if r != nil && !r.projectTrust.allowsMCP() && projectPresent {
+	if r != nil && !r.projectTrust.allowsResources() && projectPresent {
 		if r.projectTrust == projectPromptSkipped {
 			notes = append(notes, ".pi/mcp.json is present, but this project was not approved at startup; approve the project and restart psi to load it")
 		} else {

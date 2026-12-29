@@ -94,7 +94,7 @@ func (r *runtime) mcpInput() mcp.Input {
 func newMCPInput(cwd, agentDir string, trust projectTrustDecision, settings config.Settings) mcp.Input {
 	input := newUserMCPInput(cwd, agentDir, settings)
 	input.ProjectPath = filepath.Join(cwd, ".pi", "mcp.json")
-	input.ProjectTrusted = trust.allowsMCP()
+	input.ProjectTrusted = trust.allowsResources()
 	input.AllowProjectCommands = settings.MCPAllowProjectCommands
 	return input
 }
@@ -107,10 +107,6 @@ func newUserMCPInput(cwd, agentDir string, settings config.Settings) mcp.Input {
 		OAuthTimeouts: settings.MCPOAuthTimeouts,
 	}
 }
-
-// Skipping the prompt for a folder without protected resources is not
-// consent to activate a project MCP file added later.
-func (d projectTrustDecision) allowsMCP() bool { return d == projectTrusted }
 
 // mcpPreferenceReadWarning is fixed so file contents and paths never reach
 // diagnostics.

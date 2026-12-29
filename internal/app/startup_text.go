@@ -3,6 +3,8 @@ package app
 import (
 	"errors"
 	"fmt"
+	"strconv"
+	"unicode/utf8"
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/i18n"
@@ -17,6 +19,8 @@ var startupCatalog = i18n.Catalog{
 	"trust.deny":                   {English: "Do not trust", Chinese: "不信任"},
 	"trust.deny-once":              {English: "Do not trust (this session only)", Chinese: "不信任（仅本会话）"},
 	"trust.panel":                  {English: "Project trust", Chinese: "项目信任"},
+	"trust.path-encoding":          {English: "Cannot save trust. The folder path is not valid UTF-8.", Chinese: "无法保存信任决定。文件夹路径不是有效的 UTF-8 文本。"},
+	"trust.read-error":             {English: "Cannot read trust.json. Check the file permissions and JSON format.", Chinese: "无法读取 trust.json。请检查文件权限和 JSON 格式。"},
 	"trust.none":                   {English: "none", Chinese: "无"},
 	"trust.trusted":                {English: "trusted", Chinese: "已信任"},
 	"trust.untrusted":              {English: "untrusted", Chinese: "未信任"},
@@ -35,8 +39,11 @@ var startupCatalog = i18n.Catalog{
 	"rpc.messages":                 {English: "positional messages are not supported in RPC mode; send a prompt command", Chinese: "RPC 模式不支持位置参数中的消息；请发送 prompt 命令"},
 	"rpc.missing-cwd":              {English: "Stored session working directory does not exist: %s\nSession file: %s\nCurrent working directory: %s", Chinese: "已存会话的工作目录不存在：%s\n会话文件：%s\n当前工作目录：%s"},
 	"session.set-name":             {English: "set session name: %w", Chinese: "无法设置会话名称：%w"},
+	"cwd.session-changed":          {English: "Session changed during directory confirmation. Open the session again.", Chinese: "确认工作目录时会话已更改。请重新打开会话。"},
+	"cwd.check":                    {English: "Cannot check session working directory: %w", Chinese: "无法检查会话工作目录：%w"},
 	"cwd.missing":                  {English: "Session cwd not found", Chinese: "找不到会话工作目录"},
-	"cwd.context":                  {English: "cwd from session file does not exist\n%s\n\ncontinue in current cwd\n%s", Chinese: "会话文件中的工作目录不存在\n%s\n\n是否在当前工作目录继续\n%s"},
+	"cwd.context":                  {English: "cwd from session file does not exist\n%s\n\nCurrent directory:\n%s", Chinese: "会话文件中的工作目录不存在\n%s\n\n当前工作目录：\n%s"},
+	"session.selection-changed":    {English: "The selected session changed. Reopen the picker and select it again.", Chinese: "所选会话已更改。请重新打开会话列表并再次选择。"},
 	"session.id-changed":           {English: "session file %s no longer matches ID %q", Chinese: "会话文件 %s 不再匹配 ID %q"},
 	"session.not-found":            {English: "session %q was not found in %s", Chinese: "找不到会话 %q（目录：%s）"},
 	"session.ambiguous":            {English: "session ID %q is ambiguous; use a longer prefix", Chinese: "会话 ID %q 不唯一，请使用更长的前缀"},
@@ -87,7 +94,8 @@ var startupCatalog = i18n.Catalog{
 	"completion.compactor":         {English: "select or clear the summary model", Chinese: "选择或清除总结模型"},
 	"completion.enable":            {English: "enable proactive compaction", Chinese: "启用主动压缩"},
 	"completion.disable":           {English: "disable proactive compaction", Chinese: "禁用主动压缩"},
-	"yes":                          {English: "Yes", Chinese: "是"},
+	"cwd.continue":                 {English: "Continue in current directory", Chinese: "使用当前工作目录继续"},
+	"choice.confirm":               {English: "↑↓ select · Enter confirm · Esc cancel", Chinese: "↑↓ 选择 · Enter 确认 · Esc 取消"},
 	"no":                           {English: "No", Chinese: "否"},
 }
 
@@ -105,6 +113,19 @@ func startupText(language string, key i18n.Key, args ...any) string {
 		return fmt.Sprintf(text, args...)
 	}
 	return text
+}
+
+// Consent prompts and RPC startup errors use newlines to separate rows.
+// Quote nonprinting characters so a path cannot supply its own rows.
+func consentPath(path string) string {
+	for _, r := range path {
+		// Quote the replacement character too so it is distinct from
+		// malformed bytes, which Quote shows as hexadecimal escapes.
+		if r == utf8.RuneError || !strconv.IsPrint(r) {
+			return strconv.Quote(path)
+		}
+	}
+	return path
 }
 
 func trustDecisionLabel(language string, trusted bool) string {

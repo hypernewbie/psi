@@ -70,14 +70,27 @@ psi --session <path> --name "release prep"
 ```
 
 `--resume` opens a searchable picker. `Up/Down` selects, `PageUp/PageDown`
-moves by page, `Enter` opens, `Esc` cancels. Opening the session you are already
-in is a no-op.
+moves by page, `Enter` opens, `Esc` cancels. In `--resume` and `/resume`,
+`Enter` requires a visible selection. If you see only a pointer or no session
+row, enlarge the terminal. After a resize, check the selection before pressing
+`Enter` again. If the session ID or stored directory changed while the picker
+was open, psi refuses to open that session. Reopen the picker to refresh the
+list. Opening the session you are already in is a no-op.
 
 `--session` accepts a full path or a unique ID prefix. A file path uses the
 working directory stored in the session. If that directory no longer exists,
-psi asks whether to continue in the current directory. `--session-id` uses that
-exact ID in the current workspace: the canonical `<id>.jsonl` file is tried
-first without scanning the directory. A legacy filename is found by one
+the terminal asks whether to use the current directory. **No** is selected.
+If **Continue in current directory** does not fit, enlarge the terminal before confirming.
+After confirmation, psi reopens the session. If it detects a different target
+path, session ID or stored directory, it stops. This check also applies with
+`--no-session`. Check the file and try again.
+RPC mode reports the missing directory instead of asking. Both modes quote
+paths with nonprinting characters to keep each path on one line. If a network or
+permission error prevents psi from checking the directory, both modes stop
+without switching folders. Restore access and run the command again.
+
+`--session-id` uses that exact ID in the current workspace. psi first tries
+the canonical `<id>.jsonl` file without scanning the directory. A legacy filename is found by one
 discovery pass only when the canonical file is absent; an existing canonical
 file with a malformed header, a different ID, or a different workspace is an
 error. Otherwise a new session is created with the ID.

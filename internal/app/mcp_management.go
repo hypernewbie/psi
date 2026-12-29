@@ -320,7 +320,7 @@ func (r *runtime) runMCPPanel(parts []string, out io.Writer) (bool, error) {
 }
 
 func (r *runtime) chooseMCPOption(picker *terminal.ChoicePicker) (int, bool, error) {
-	return runChoicePickerWithViewport(r.lifecycle.console, r.lifecycle, picker, true)
+	return runChoicePicker(r.lifecycle.console, r.lifecycle, picker)
 }
 
 func (r *runtime) chooseMCPScope() (string, bool, error) {
@@ -579,7 +579,7 @@ func (r *runtime) settleMCPEdit(result mcpManagementResult) (terminal.NoticeKind
 	case r.store == nil || result.session != r.store.Header().ID || result.cwd != r.store.Cwd() || result.manager != r.mcpManager():
 		kind = terminal.NoticeInfo
 		text = "Saved, not activated: the session changed before the edit completed."
-	case result.scope == "project" && !r.projectTrust.allowsMCP():
+	case result.scope == "project" && !r.projectTrust.allowsResources():
 		kind = terminal.NoticeInfo
 		text = "Saved, not activated: this project is not trusted."
 	default:

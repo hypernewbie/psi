@@ -272,8 +272,12 @@ psi --session ~/.pi/agent/sessions/--work-proj--/0193f2b1-7c4a-7d1e-9f0a-3b6c8d2
 ```
 
 - `-c`, `--continue` resumes the most recent session for this folder.
-- `-r`, `--resume` opens the session picker for this folder.
-- `--session <path|id>` opens a session file or an ID prefix.
+- `-r`, `--resume` opens the session picker for this folder. If you cannot
+  see any text on the selected row, enlarge the terminal before pressing `Enter`.
+  If the session ID or stored directory changes, reopen the picker and select again.
+- `--session <path|id>` opens a session file or an ID prefix. If psi cannot
+  check the file's stored working directory because of an I/O or permission
+  error, startup stops. See [Sessions](sessions.md).
 - `--session-id <id>` reuses that session ID in this workspace or creates it.
 - `--session-dir <dir>` overrides the session directory for this run.
 - `--no-session` keeps the conversation in memory. It does not disable
@@ -390,8 +394,14 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
   skills wrappers can still change language.
 - `--append-system-prompt <text|file>` appends a section, repeatable.
 - `-a`, `--approve` trusts project-local resources for this run.
-- `-na`, `--no-approve` denies them. Escape and `Ctrl+C` at the prompt also
-  deny.
+- `-na`, `--no-approve` denies them. Escape and `Ctrl+C` at the startup prompt
+  deny without saving. The initial **Trust** choice saves trust for the folder.
+  Only startup offers session-only choices. `/trust` changes saved decisions
+  for future sessions. Enlarge the terminal if the selected label does not fit.
+  Saving a decision requires a UTF-8 folder path.
+  If `trust.json` is unreadable or invalid, startup stops unless you specify
+  a trust override. Use `--deny-project` to start without project resources.
+  See [Project trust](security.md#project-trust).
 - `--offline` is accepted and does nothing; psi never refreshes catalogs.
 - `-h`, `--help` prints help without loading project settings or resources. It
   uses an explicit `--language`, otherwise the saved user setting. Missing,
