@@ -73,23 +73,23 @@ func TestCLIUsageZAIWeeklyOnlyAndCredentialRechecks(t *testing.T) {
 			t.Fatal(err)
 		}
 		var stdout, stderr bytes.Buffer
-		lookups := 0
+		fetches := 0
 		err := runUsageCLI([]string{"--provider", "ZAI"}, &stdout, &stderr, agentDir, config.LoadModels, func(ctx context.Context, capture usageCapture, _ time.Time) (provider.QuotaUsageResult, usageReason) {
-			lookups++
 			capture.checkPlan = func(_ context.Context, id, key string, _ time.Time) provider.QuotaUsageResult {
+				fetches++
 				if id != "zai" || key != "fixture-zai-key" {
 					t.Errorf("fetch identity = %q/%q", id, key)
 				}
-				weekly := 40.0
-				return provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Plan: &provider.PlanWindows{Weekly: &weekly}}
+				return zaiWeeklyOnlySample(40)
 			}
 			return lookupUsage(ctx, capture, time.Time{})
 		})
 		if err != nil {
 			t.Fatalf("runUsageCLI error = %v; stderr=%q", err, stderr.String())
 		}
-		if lookups != 1 || !strings.Contains(stdout.String(), "Z.AI") || !strings.Contains(stdout.String(), "5 hour   unavailable") || !strings.Contains(stdout.String(), "Weekly   60% left") || stderr.Len() != 0 {
-			t.Fatalf("output/calls = %q / %q / %d", stdout.String(), stderr.String(), lookups)
+		const want = "Z.AI\n  5 hour   unavailable\n  Weekly   60% left\n"
+		if fetches != 1 || stdout.String() != want || stderr.Len() != 0 {
+			t.Fatalf("output/fetches = %q / %q / %d", stdout.String(), stderr.String(), fetches)
 		}
 		gotAuth, err := os.ReadFile(authPath)
 		if err != nil || string(gotAuth) != auth {
@@ -148,6 +148,34 @@ func TestCLIUsageZAIWeeklyOnlyAndCredentialRechecks(t *testing.T) {
 			t.Fatalf("exit/output = %v / %q / %q", err, stdout.String(), stderr.String())
 		}
 	})
+}
+
+func TestCLIUsageHTTPTimeout(t *testing.T) {
+	t.Setenv("ZAI_API_KEY", zaiUsageKey)
+	lookup := func(ctx context.Context, capture usageCapture, notBefore time.Time) (provider.QuotaUsageResult, usageReason) {
+		capture.checkPlan = func(context.Context, string, string, time.Time) provider.QuotaUsageResult {
+			return provider.QuotaUsageResult{Status: http.StatusRequestTimeout, Outcome: provider.QuotaUsageTemporarilyUnavailable}
+		}
+		return lookupUsage(ctx, capture, notBefore)
+	}
+	run := func(args ...string) (string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		err := runUsageCLI(args, &stdout, &stderr, t.TempDir(), config.LoadModels, lookup)
+		if code, ok := UsageCLIExitCode(err); !ok || code != 1 {
+			t.Fatalf("args=%v exit=%v", args, err)
+		}
+		return stdout.String(), stderr.String()
+	}
+	stdout, stderr := run("--provider", "zai")
+	if stdout != "" || stderr != "psi usage: Z.AI: request timed out\n" {
+		t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+	}
+	stdout, stderr = run("--provider", "zai", "--json")
+	assertUsageProvider(t, stdout, "zai", `{"name":"Z.AI","status":"error","code":"timeout"}`)
+	if stderr != "" {
+		t.Errorf("unexpected stderr: %q", stderr)
+	}
 }
 
 func TestCLIUsageIneligibleRouteStopsBeforeLookup(t *testing.T) {

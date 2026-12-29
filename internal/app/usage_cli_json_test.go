@@ -44,10 +44,8 @@ func TestCLIUsageJSONReports(t *testing.T) {
 		assertUsageProvider(t, stdout, "zai", `{"name":"Z.AI","status":"ok","windows":[{"name":"five_hour","remainingPercent":100},{"name":"weekly","remainingPercent":0.75}]}`)
 	})
 	t.Run("missing window is omitted, not encoded as zero", func(t *testing.T) {
-		weekly := 40.0
-		result := provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Plan: &provider.PlanWindows{Weekly: &weekly}}
 		clockCalls = 0
-		err, stdout, stderr := run("zai", result, "")
+		err, stdout, stderr := run("zai", zaiWeeklyOnlySample(40), "")
 		if err != nil || stderr != "" || clockCalls != 1 {
 			t.Fatal("weekly-only lookup failed")
 		}
@@ -105,7 +103,6 @@ func TestCLIUsageJSONErrorCodes(t *testing.T) {
 	}{
 		{"401", provider.QuotaUsageResult{Status: 401}, usageReasonRejectedKey, "rejected"},
 		{"403", provider.QuotaUsageResult{Status: 403}, usageReasonRejectedKey, "rejected"},
-		{"408 overrides panel class", provider.QuotaUsageResult{Status: 408, Outcome: provider.QuotaUsageTemporarilyUnavailable}, usageReasonTransient, "timeout"},
 		{"429", provider.QuotaUsageResult{Status: 429}, usageReasonRateLimited, "rate_limited"},
 		{"503", provider.QuotaUsageResult{Status: 503, Outcome: provider.QuotaUsageTemporarilyUnavailable}, usageReasonTransient, "transient"},
 		{"dial failure", provider.QuotaUsageResult{Outcome: provider.QuotaUsageTemporarilyUnavailable}, usageReasonTransient, "transient"},

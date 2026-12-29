@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -151,7 +152,9 @@ func runUsageCLIWithContext(args []string, stdout, stderr io.Writer, agentDir st
 			result, reason = lookup(ctx, capture, time.Time{})
 		}
 	}
-	if ctx.Err() != nil {
+	// The panel groups HTTP 408 with transient failures. Both CLI formats
+	// distinguish a request timeout from other service failures.
+	if ctx.Err() != nil || result.Status == http.StatusRequestTimeout {
 		reason = usageReasonTimeout
 	}
 	report := usageReportFromResult(options.providerID, result, reason)
@@ -248,11 +251,9 @@ func usageCLIErrorCode(result provider.QuotaUsageResult, reason usageReason, ctx
 		return "timeout"
 	}
 	switch result.Status {
-	case 401, 403:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return "rejected"
-	case 408:
-		return "timeout"
-	case 429:
+	case http.StatusTooManyRequests:
 		return "rate_limited"
 	}
 	switch reason {

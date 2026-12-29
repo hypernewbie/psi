@@ -209,27 +209,39 @@ The CLI uses this fixed endpoint:
 
 | Provider | Endpoint | Report |
 |---|---|---|
-| `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. Missing windows are unavailable in text and omitted from JSON. |
+| `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. |
 
-Quota windows show the remaining percentage. Text shows a positive
-remainder below 1% as `<1%`. JSON preserves fractional values. Missing
-windows show as unavailable in text and do not appear in JSON.
+`psi usage --provider zai` shows the percentage left in each window.
+For example, if Z.AI returns only the weekly reading:
+
+```text
+Z.AI
+  5 hour   unavailable
+  Weekly   60% left
+```
+
+`unavailable` means the reading is missing, not that the quota is exhausted.
+Text shows a positive remainder below 1% as `<1%`. JSON preserves fractional
+values and omits missing windows.
 
 JSON has one document with `schemaVersion`, a UTC `checkedAt`, and `providers`
 keyed by the one canonical provider ID. A successful value contains `name`,
 `status: "ok"`, and available readings. Optional missing or malformed fields
 are omitted. A failure contains only `name`, `status: "error"`, and a fixed
-`code`. Example of a successful report:
+`code`. The same weekly reading with `--json`:
 
 ```json
-{"schemaVersion":1,"checkedAt":"2026-01-02T03:04:05Z","providers":{"zai":{"name":"Z.AI","status":"ok","windows":[{"name":"five_hour","remainingPercent":50.5}]}}}
+{"schemaVersion":1,"checkedAt":"2026-01-02T03:04:05Z","providers":{"zai":{"name":"Z.AI","status":"ok","windows":[{"name":"weekly","remainingPercent":60}]}}}
 ```
 
 Fixed error codes are `no_credential`, `ineligible`, `auth_busy`, `rejected`,
 `rate_limited`, `timeout`, `transient`, and `unreadable`. Exit status is 0 for
 a usable report, 1 for a provider/report failure, and 2 for invalid arguments.
 In JSON mode provider failures still produce one report on stdout and no
-failure message on stderr. Text failures use stderr.
+failure message on stderr. Text failures use stderr. For example, if the
+lookup reaches its deadline or the server returns HTTP 408, the command
+prints `psi usage: Z.AI: request timed out` in text mode or reports the code
+`timeout` in JSON mode.
 
 The CLI reads local configuration and credentials, makes at most one GET, and
 uses a ten-second operation deadline. It does not use a proxy, follow redirects,
