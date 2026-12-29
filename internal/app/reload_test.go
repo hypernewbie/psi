@@ -551,6 +551,32 @@ func TestReloadInputRecovery(t *testing.T) {
 	}
 }
 
+func TestListLoopStopDuringCompactDefersContinuation(t *testing.T) {
+	gate := listReplyGate{make(chan struct{}), make(chan struct{})}
+	p := &listReplyProvider{
+		Fake:  &provider.Fake{Responses: []*provider.Response{{Text: "SUMMARY", StopReason: "stop"}}},
+		gates: map[int]listReplyGate{1: gate},
+	}
+	settled := make(chan struct{}, 1)
+	r, store := compactCleanFinishRuntime(t, &settleNotifyProvider{Provider: p, notified: settled}, t.TempDir())
+	state := seedList(t, r, "[alpha] Review {}", 0)
+	appendBumpUser(t, store, loop.BuildPrompt(state))
+	_, out, send, finish := startBumpREPL(t, r)
+	send("/ac compact\r")
+	waitBumpSettlement(t, gate.started)
+	send("KEEP_DRAFT\r/loop-stop\r")
+	waitBumpOutput(t, out, "Loop stopped")
+	close(gate.release)
+	waitBumpSettlement(t, settled)
+	send("\x01#")
+	waitBumpOutput(t, out, "#KEEP_DRAFT")
+	send("\x05\x15/quit\r")
+	finish()
+	if got := p.CallCount(); got != 1 || store.CompactionCount() != 1 || len(rpcStoredUserTexts(store)) != 2 {
+		t.Fatalf("after stop: requests=%d, checkpoints=%d, users=%d", got, store.CompactionCount(), len(rpcStoredUserTexts(store)))
+	}
+}
+
 func TestListLoopCompletionAfterCompactRestoresQueuedInput(t *testing.T) {
 	gate := listReplyGate{make(chan struct{}), make(chan struct{})}
 	p := &listReplyProvider{

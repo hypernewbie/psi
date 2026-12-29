@@ -87,9 +87,9 @@ type Config struct {
 	// A true result ends the run.
 	AfterResponse func(context.Context, int) (stop bool, err error)
 	ContinueOnEnd func() (messageType, content string, ok bool, err error)
-	// UserAppended runs after the initial user message and provenance are
-	// saved. An error ends admission before any provider request.
-	UserAppended func() error
+	// AfterUserAppend runs only if the initial user append was attempted.
+	// A failed write has an uncertain outcome. Never retry it as unsent.
+	AfterUserAppend func(saved bool) error
 	// DeferAfterCompact lets the host retain queued input after standalone compaction.
 	DeferAfterCompact func() bool
 	ACPolicy          *ac.Controller
@@ -548,24 +548,20 @@ func (l *Loop) submit(ctx context.Context, input UserInput, cfg Config) error {
 	if err := l.syncConfiguration(proj, cfg); err != nil {
 		return err
 	}
-	if cfg.UserAppended != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	if err := ctx.Err(); err != nil && cfg.AfterUserAppend != nil {
+		return err
 	}
 	uid, err := l.store.AppendMessage(userMsg(input.Content))
+	if err == nil && input.Invocation != "" {
+		_, err = l.store.AppendProvenance(uid, input.Invocation, input.Source)
+	}
+	if cfg.AfterUserAppend != nil {
+		if hookErr := cfg.AfterUserAppend(err == nil); hookErr != nil {
+			return errors.Join(err, hookErr)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("storage failure, stopping: %w", err)
-	}
-	if input.Invocation != "" {
-		if _, err := l.store.AppendProvenance(uid, input.Invocation, input.Source); err != nil {
-			return fmt.Errorf("storage failure, stopping: %w", err)
-		}
-	}
-	if cfg.UserAppended != nil {
-		if err := cfg.UserAppended(); err != nil {
-			return err
-		}
 	}
 	return l.run(ctx, cfg, false)
 }

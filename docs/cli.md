@@ -9,8 +9,13 @@ flags of the installed binary.
 psi [options] [messages...]
 ```
 
-Positional arguments are prompts. They are sent in order after the terminal
-starts. Options may appear before or after messages. Use `--` before a prompt
+Positional arguments are prompts. Psi sends them in order after the terminal starts.
+A paused list does not consume these prompts. When a list stops or finishes,
+psi holds the remaining prompts instead of starting another request.
+A local shell command does not release them. If you switch sessions,
+psi discards the remaining prompts and shows a notice.
+
+Options can appear before or after messages. Use `--` before a prompt
 that begins with `-`; tokens after `--` are prompts and are not parsed as
 options (an `@file` prompt is still unsupported).
 

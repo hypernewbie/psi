@@ -1821,6 +1821,48 @@ func TestListLoopReplyBudget(t *testing.T) {
 	}
 }
 
+func TestListLoopShellDoesNotReleaseDeferredStartup(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	state := seedList(t, r, "[alpha] Review {}", 9)
+	r.options.Messages = []string{loop.BuildPrompt(state), "PENDING_STARTUP"}
+	p := &provider.Fake{Responses: []*provider.Response{{Text: "LAST_REPLY", StopReason: "stop"}}}
+	r.prov = p
+	r.shellRunner = func(context.Context, *tools.BashTool, string, func([]byte)) tools.BashRunResult {
+		return tools.BashRunResult{ExitCode: intPtr(3)}
+	}
+	_, out, send, finish := startBumpREPL(t, r)
+	waitBumpOutput(t, out, "List loop stopped after 10 replies")
+	send("!local\r")
+	waitBumpOutput(t, out, "(exit 3)")
+	send("/quit\r")
+	finish()
+	if p.CallCount() != 1 || r.queuedInputs() != 1 {
+		t.Fatalf("after shell: requests=%d, pending=%d", p.CallCount(), r.queuedInputs())
+	}
+}
+
+func TestListLoopDeferredStartupStaysWithSession(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	state := seedList(t, r, "[alpha] Review {}", 0)
+	if _, err := r.loops.SettleList(t.Context(), state.ListTurn(), loop.ListResponse{Calls: 1, Control: loop.PauseToolName, Reason: "Which file?"}); err != nil {
+		t.Fatal(err)
+	}
+	r.options.Messages = []string{"OLD_SESSION_ONLY"}
+	p := &provider.Fake{}
+	r.prov = p
+	_, out, send, finish := startBumpREPL(t, r)
+	waitBumpOutput(t, out, "List loop paused: Which file?")
+	send("/new\r")
+	waitBumpOutput(t, out, "New session started")
+	send("/quit\r")
+	finish()
+	if p.CallCount() != 0 || r.queuedInputs() != 0 || !strings.Contains(out.String(), "Left 1 undelivered") {
+		t.Fatalf("session switch: requests=%d, remaining prompts=%d", p.CallCount(), r.queuedInputs())
+	}
+}
+
 func TestListLoopCompletionIsNotAnUnfinishedTurn(t *testing.T) {
 	r := testRuntime(t)
 	r.state, r.authErr = StateIdle, nil
@@ -1953,23 +1995,38 @@ func TestListLoopUndeliveredClarificationStaysInEditor(t *testing.T) {
 }
 
 func TestListLoopFailedClarificationAdmissionLeavesPause(t *testing.T) {
-	r := testRuntime(t)
-	r.state, r.authErr = StateIdle, nil
-	p := &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{
-		Type: "toolCall", ID: "question", Name: "loop_pause", Arguments: map[string]any{"reason": "DETAIL_NEEDED"},
-	}}}}}
-	r.prov = p
-	_, out, send, finish := startBumpREPL(t, r)
-	send("/loop [alpha] Review {}\r")
-	waitBumpOutput(t, out, "List loop paused: DETAIL_NEEDED")
-	r.store.FailWritesForTest(errors.New("ADMIT_FAILURE"))
-	send("UNSAVED_ANSWER\r")
-	waitBumpOutput(t, out, "ADMIT_FAILURE")
-	send("/quit\r")
-	finish()
-	state := r.loops.Snapshot()
-	if token, reason := state.ListPause(); p.CallCount() != 1 || token.ID == "" || token.Step != 0 || reason != "DETAIL_NEEDED" {
-		t.Fatalf("requests=%d state=%+v", p.CallCount(), state)
+	// Admission writes the system update removing list tools, the answer,
+	// then the resume record. Only a failure before the answer is safe to retry.
+	for writes, stage := range []string{"configuration", "answer", "resume"} {
+		t.Run(stage, func(t *testing.T) {
+			r := testRuntime(t)
+			r.state, r.authErr = StateIdle, nil
+			p := &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{
+				Type: "toolCall", ID: "question", Name: "loop_pause", Arguments: map[string]any{"reason": "DETAIL_NEEDED"},
+			}}}}}
+			r.prov = p
+			_, out, send, finish := startBumpREPL(t, r)
+			send("/loop [alpha] Review {}\r")
+			waitBumpOutput(t, out, "List loop paused: DETAIL_NEEDED")
+			r.store.FailWritesAfterForTest(writes, errors.New("ADMIT_FAILURE"))
+			send("MY_ANSWER\r")
+			waitBumpOutput(t, out, "ADMIT_FAILURE")
+			if stage == "configuration" {
+				send("\x01#")
+				waitBumpOutput(t, out, "#MY_ANSWER")
+				send("\x05\x15")
+			}
+			// A saved or uncertain answer must not precede the next command.
+			send("/quit\r")
+			finish()
+			state := r.loops.Snapshot()
+			if token, reason := state.ListPause(); p.CallCount() != 1 || token.ID == "" || token.Step != 0 || reason != "DETAIL_NEEDED" {
+				t.Fatalf("requests=%d state=%+v", p.CallCount(), state)
+			}
+			if saved := userMessages(r.store) == 2; saved != (stage == "resume") {
+				t.Fatalf("saved answer=%v after %s failure", saved, stage)
+			}
+		})
 	}
 }
 

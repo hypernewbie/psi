@@ -396,7 +396,7 @@ Pi-compatible options:
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
 
-Positional messages are sent in order after the terminal starts. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
+Positional messages are sent in order after the terminal starts. A paused list holds them. If you switch sessions, psi discards unsent positional messages. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
@@ -791,6 +791,7 @@ type runtime struct {
 	// never became durable. It is never replayed automatically; inFlight is
 	// the one admitted prompt waiting for RunStart to prove its append.
 	recovery             []agent.UserInput
+	initialMessages      []string // Positional prompts belong to the startup session.
 	queuedTextRecovery   []string // Editor text retained until explicit /dequeue.
 	reloadInputBytes     uint64   // Original image bytes retained after RunStart clears inFlight.
 	inFlight             *agent.UserInput
@@ -1839,7 +1840,8 @@ func (r *runtime) replace(next *session.Store) error {
 	// would let a later attachment send content the user has moved away from.
 	r.clearRecovery()
 	r.clearInFlight()
-	if count := len(r.queuedTextRecovery); count > 0 {
+	if count := len(r.initialMessages) + len(r.queuedTextRecovery); count > 0 {
+		r.initialMessages = nil
 		r.queuedTextRecovery = nil
 		if r.recoveryNotify != nil {
 			r.recoveryNotify(fmt.Sprintf("Left %d undelivered messages behind when switching sessions.", count))
@@ -2130,7 +2132,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		retry            bool
 		stranded         []string
 		listID           string // Identity, not cursor: progress can commit during the run.
-		pendingAnswer    bool   // Cleared by the worker on append; read only after done.
+		pendingAnswer    bool   // Cleared on an append attempt; read only after done.
 	}
 	var launch, reloadLaunch *runLaunch
 	var reloadAborted bool
@@ -2157,11 +2159,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			pendingInputs[i].Release()
 		}
 	}()
-	initialMessages := append([]string(nil), r.options.Messages...)
+	r.initialMessages = r.options.Messages
 	// Readiness must see queued input the moment it appears, not the next
 	// draw: Phi decides from the published snapshot alone.
 	r.queuedInputs = func() int {
-		queued := len(initialMessages)
+		queued := len(r.initialMessages)
 		if activeLoop != nil {
 			queued += len(activeLoop.PendingSteering()) + len(activeLoop.PendingFollowUp())
 		}
@@ -3201,16 +3203,29 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return stop, nil
 		}
 		cfg.ContinueOnEnd = r.loops.ContinuePrompt
-		cfg.DeferAfterCompact = r.listPaused
-		// Compaction workers can resume the same list or deliver queued input.
+		state := r.loops.Snapshot()
+		listID := state.ListTurn().ID
+		if compact {
+			// A stop during the summary must not release queued input or
+			// inject a continuation, even if the list started out paused.
+			if paused, _ := state.ListPause(); paused.ID != "" {
+				listID = paused.ID
+			}
+			cfg.DeferAfterCompact = func() bool {
+				return listID != "" && r.loops.Snapshot().ListTurn().ID != listID
+			}
+		}
 		run := &runLaunch{
 			input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store,
-			generation: r.generation, listID: r.loops.Snapshot().ListTurn().ID,
+			generation: r.generation, listID: listID,
 		}
 		if clarification.ID != "" {
 			run.listID, run.pendingAnswer = clarification.ID, true
-			cfg.UserAppended = func() error {
+			cfg.AfterUserAppend = func(saved bool) error {
 				run.pendingAnswer = false
+				if !saved {
+					return nil
+				}
 				if err := r.loops.ResumeList(clarification); err != nil {
 					return fmt.Errorf("resume list loop: %w", err)
 				}
@@ -3276,6 +3291,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 		console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 		console.RefreshCompletion()
 		r.draw(console)
+	}
+	// A shell can settle after the model. It must respect the same list
+	// boundary instead of releasing a startup prompt on its own.
+	stopListDispatch := r.listPaused()
+	startInitialMessage := func() {
+		if len(r.initialMessages) == 0 || stopListDispatch {
+			return
+		}
+		message := r.initialMessages[0]
+		r.initialMessages = r.initialMessages[1:]
+		start(message, message, "", "", "", false)
 	}
 	// startOAuthLogin admits one interactive OAuth sign-in from the idle
 	// dispatch. No active loop, run, queued input, compaction, bridge
@@ -3526,6 +3552,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 		} else if !stopped {
 			notice(terminal.NoticeInfo, "No active loop")
 		} else {
+			// A pending summary or its reload retry must not reselect resume.
+			if manualCompact != nil && launch != nil && launch.listID != "" {
+				manualCompact.resumeUnfinished = false
+			}
 			notice(terminal.NoticeWarning, fmt.Sprintf("Loop stopped after %d iteration(s)", state.CurrentStep+1))
 		}
 		console.SetLoopStatus(r.loops.StatusLine())
@@ -3758,11 +3788,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		stopQuotaTimer()
 	}
 	r.draw(console)
-	if len(initialMessages) > 0 && !r.listPaused() {
-		message := initialMessages[0]
-		initialMessages = initialMessages[1:]
-		start(message, message, "", "", "", false)
-	}
+	startInitialMessage()
 	resizeTimer := time.NewTimer(time.Hour)
 	if !resizeTimer.Stop() {
 		<-resizeTimer.C
@@ -4055,10 +4081,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				r.refreshPresentation(console)
 			}
 			r.draw(console)
-			if !exiting && r.state == StateIdle && shell == nil && len(pendingShells) == 0 && len(initialMessages) > 0 && !r.listPaused() {
-				message := initialMessages[0]
-				initialMessages = initialMessages[1:]
-				start(message, message, "", "", "", false)
+			if !exiting && r.state == StateIdle && shell == nil && len(pendingShells) == 0 {
+				startInitialMessage()
 			}
 		case result := <-usageAccounts:
 			publishUsageAccounts(result)
@@ -4106,7 +4130,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			listRun := finished != nil && finished.listID != ""
 			listState := r.loops.Snapshot()
 			_, pauseReason := listState.ListPause()
-			stopListDispatch := pauseReason != "" ||
+			stopListDispatch = pauseReason != "" ||
 				(listRun && (err != nil || listState.ListTurn().ID != finished.listID))
 			// A bump that never reached RunStart failed admission asynchronously.
 			// Suppress only its refusal notice; the original error still drives
@@ -4164,9 +4188,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 					undelivered = recoverOriginal(finished.input, undelivered)
 				}
 			}
-			// Restore a rejected clarification before any queued text. A saved
-			// answer must not return to the editor even if saving resume failed.
-			if finished != nil && finished.pendingAnswer && r.store.WriteError() == nil {
+			// A configuration write can fail before the answer is attempted.
+			// Only that unsent input is safe to restore ahead of queued text.
+			if finished != nil && finished.pendingAnswer {
 				undelivered = recoverOriginal(finished.input, undelivered)
 			}
 			if !reloadRequested {
@@ -4186,7 +4210,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			finishTools()
 			// /loop-stop can clear a saved pause before the worker returns.
-			if listRun && err == nil && r.store.WriteError() == nil {
+			if listRun && finished.started && err == nil && r.store.WriteError() == nil {
 				switch {
 				case pauseReason != "":
 					notice(terminal.NoticeWarning, listPauseNotice(pauseReason))
@@ -4397,10 +4421,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 					lateLoop, cfg := lateQueueLoop, activeConfig
 					go func() { done <- lateLoop.ContinuePending(ctx, cfg) }()
 					r.draw(console)
-				} else if settledState == StateIdle && len(initialMessages) > 0 {
-					message := initialMessages[0]
-					initialMessages = initialMessages[1:]
-					start(message, message, "", "", "", false)
+				} else if settledState == StateIdle {
+					startInitialMessage()
 				}
 				// A new reply after an earlier checkpoint may independently
 				// exceed the end-turn target, even when usage was not reported.
@@ -4410,7 +4432,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						checkEndTurn = hasAssistantAfterCompaction(path)
 					}
 				}
-				if err == nil && lateQueueLoop == nil && r.state == StateIdle && len(initialMessages) == 0 && len(undelivered) == 0 && !exiting && checkEndTurn {
+				if err == nil && lateQueueLoop == nil && r.state == StateIdle && len(r.initialMessages) == 0 && len(undelivered) == 0 && !exiting && checkEndTurn {
 					scheduleEndTurn()
 				}
 			}
