@@ -175,6 +175,117 @@ func TestRPCOverflowAbortSettlement(t *testing.T) {
 	}
 }
 
+func TestCheckpointEvictionRPCSettlement(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		name := "storage"
+		if cancelled {
+			name = "cancelled"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake := &provider.Fake{Responses: []*provider.Response{{Text: "summary", StopReason: "stop"}}}
+			s, store, log := newRPCTestRunner(t, fake, nil, 2000)
+			s.r.cfg.EvictToolResults = true
+			seedCheckpointEviction(t, store, strings.Repeat("old tool text ", 80))
+			failure := errors.New("synthetic disk failure")
+			s.loop = s.r.newLoop(func(e event.Event) {
+				s.sink(e)
+				if e.Type != event.CompactionEnd || e.Err != nil {
+					return
+				}
+				// The checkpoint is visible but the compact worker still owns
+				// the loop until the retained edits and terminal response settle.
+				if resp := s.handle(rpcCommand{Type: "prompt", Message: "too early"}); resp == nil || resp.Success {
+					t.Error("prompt admitted before checkpoint edits settled")
+				}
+				if cancelled {
+					s.cancelActive()
+				} else {
+					store.FailWritesForTest(failure)
+				}
+			})
+			if resp := s.handle(rpcCommand{Type: "compact", ID: strptr("compact")}); resp != nil {
+				t.Fatalf("compact admission=%+v", resp)
+			}
+			s.waitWorkers()
+			var frames []string
+			for _, o := range log.objects(t) {
+				kind, _ := o["type"].(string)
+				switch kind {
+				case "compaction_end":
+					if o["result"] == nil || o["errorMessage"] != nil {
+						t.Errorf("saved checkpoint reported failure: %v", o)
+					}
+				case "agent_settled":
+					if o["aborted"] != cancelled {
+						t.Errorf("wrong settlement: %v", o)
+					}
+				case "response":
+					if o["id"] != "compact" || o["success"] != true {
+						t.Errorf("wrong compact response: %v", o)
+					}
+				case "extension_error":
+					message, _ := o["error"].(string)
+					if !strings.Contains(message, failure.Error()) {
+						t.Errorf("missing storage failure: %v", o)
+					}
+				default:
+					continue
+				}
+				frames = append(frames, kind)
+			}
+			want := "compaction_end extension_error agent_settled response"
+			if cancelled {
+				want = "compaction_end agent_settled response"
+			}
+			if strings.Join(frames, " ") != want || fake.CallCount() != 1 {
+				t.Fatalf("wrong settlement or extra work: %v; sends=%d", frames, fake.CallCount())
+			}
+		})
+	}
+}
+
+func TestCheckpointEvictionRPCAbortPreservesWriteFailure(t *testing.T) {
+	t.Run("edit fails before abort", func(t *testing.T) { testRPCCheckpointWriteFailure(t, event.RunEnd) })
+	t.Run("interruption marker fails after abort", func(t *testing.T) { testRPCCheckpointWriteFailure(t, event.CompactionEnd) })
+}
+
+func testRPCCheckpointWriteFailure(t *testing.T, abortAt event.Type) {
+	t.Helper()
+	fake := &provider.Fake{Responses: []*provider.Response{{Text: "summary", StopReason: "stop"}}}
+	s, store, log := newRPCTestRunner(t, fake, nil, 2000)
+	s.r.cfg.AutoCompact = true
+	s.r.cfg.ReserveTokens = s.r.cfg.Model.ContextWindow - 1000
+	s.r.cfg.EvictToolResults = true
+	seedCheckpointEviction(t, store, strings.Repeat("recorded ", 200))
+	failure := errors.New("synthetic post-checkpoint write failure")
+	s.loop = s.r.newLoop(func(e event.Event) {
+		s.sink(e)
+		if e.Type == event.CompactionEnd && e.Err == nil {
+			store.FailWritesForTest(failure)
+		}
+		if e.Type == abortAt {
+			s.cancelActive()
+		}
+	})
+	if resp := s.handle(rpcCommand{Type: "prompt", Message: "continue"}); resp == nil || !resp.Success {
+		t.Fatalf("prompt: %+v", resp)
+	}
+	s.waitWorkers()
+	objects := log.objects(t)
+	if !errors.Is(store.WriteError(), failure) || fake.CallCount() != 1 || !hasEvent(objects, "agent_settled", map[string]any{"aborted": true}) {
+		t.Fatal("expected a blocked store and an aborted run after the summary")
+	}
+	for _, obj := range objects {
+		if obj["type"] == "agent_settled" {
+			break
+		}
+		if message, ok := obj["error"].(string); obj["type"] == "extension_error" && ok && strings.Contains(message, failure.Error()) {
+			return
+		}
+	}
+	t.Fatal("abort hid the post-checkpoint write failure before settlement")
+}
+
 func TestRPCAutomaticCompactionPublishesCompletion(t *testing.T) {
 	s, _, log := newRPCTestRunner(t, &provider.Fake{}, nil)
 	s.sink(event.Event{Type: event.CompactionStart, State: event.CompactionThreshold})

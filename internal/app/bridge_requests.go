@@ -821,6 +821,7 @@ func (h *bridgeHandler) finishPreparation(runBusy bool) {
 	// Publishing a candidate must not undo a live auto-compaction change.
 	compaction := h.r.settings.Compaction
 	if cand.cfg.AutoCompact != compaction.Enabled || cand.cfg.KeepRecentTokens != compaction.KeepRecentTokens ||
+		cand.cfg.EvictToolResults != compaction.EvictToolResults || cand.cfg.KeepRecentToolResults != compaction.KeepRecentToolResults ||
 		cand.cfg.ReserveTokens != compaction.ReserveForModel(cand.ov.Provider, cand.ov.Model) {
 		discard("")
 		return

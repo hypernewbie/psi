@@ -140,8 +140,8 @@ UI: clients receive `auto_retry_start` before each wait and one
 `auto_retry_end` with `success`, `attempt`, and, on failure, `finalError`.
 `abort` cancels a wait and ends the retry with `Retry cancelled`.
 
-For overflow recovery, a successful `compaction_end` means that Psi saved the
-checkpoint. Edits to retained tool results can still fail. If a write fails
+A successful `compaction_end` or `compact` response means that Psi saved
+the checkpoint. Edits to retained tool results can still fail. If a write fails
 during these edits or while Psi records their interruption, Psi sends
 `extension_error` before `agent_settled`, even if `aborted` is `true`.
 Cancellation alone does not cause an `extension_error`.
@@ -314,10 +314,12 @@ follow the tool-selection flags:
 
 `read_session` is always available, independently of these flags, and reads bounded excerpts from
 the raw active branch, including entries hidden by compaction or context edits.
-Use `list` or `search` to find IDs. Use `read` for a range or `page` with
+Use an ID from a tool-result reference directly. Otherwise use `list` or
+`search` to find an ID. Use `read` for a range or `page` with
 `entryId` for one entry. To continue, pass `nextOffset` as `offset` until
 `nextOffset` is `null`. After overflow, use the header on the retry page.
-See `psi --docs sessions` for limits.
+See `psi --docs sessions` for limits. For checkpoint eviction settings, see
+`psi --docs compaction`.
 `syncboard` remains available while the connected Phi bridge accepts that capability.
 
 Shell tools and web tools return up to 49,983 bytes of text per result.

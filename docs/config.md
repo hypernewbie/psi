@@ -42,7 +42,7 @@ never change `--docs`; it reads embedded bytes only.
 | Tools | `defaultTools` | names listed under `--tools` in `psi --help`; plain names replace, `+`/`-` modify (`powershell` is optional and Windows-only, e.g. `["-bash", "+powershell"]`) |
 | Skills | `skills`, `enableSkillCommands` | skill paths; `enableSkillCommands` is parsed but not wired, so `/skill:` stays registered |
 | Prompt language | `language` | `en` (default) or `zh` (Simplified Chinese); Psi-only |
-| Compaction | `compaction.enabled,reserveTokens,keepRecentTokens,modelOverrides` | bounded summaries; per-model reserve overrides; `/ac` controls are session-local |
+| Compaction | `compaction.enabled,reserveTokens,keepRecentTokens,evictToolResults,keepRecentToolResults,modelOverrides` | bounded summaries, recoverable tool-result references and per-model reserve overrides; `/ac` controls are session-local |
 | Queues | `steeringMode`, `followUpMode` | `one-at-a-time` (default) or `all`, as in Pi |
 | Theme | `theme`, `themes`, `terminal.trueColor` | Pi theme selection, local resources, terminal color mode |
 | Display | `editorPaddingX`, `outputPad`, `softWrap`, `autocompleteMaxVisible`, `markdown.codeBlockIndent`, `contextUsageDisplay` | bounded inline spacing, committed-output wrapping, code-block indent, and footer context caption |

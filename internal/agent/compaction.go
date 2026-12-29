@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -496,7 +497,7 @@ func PrepareCompaction(path []*session.Entry, proj *session.Projection, keepRece
 	if proj == nil || len(proj.Entries) == 0 {
 		return prepared, nil
 	}
-	if overflowEditSuffix(path, proj) {
+	if checkpointEditSuffix(path, proj) {
 		prepared.Disposition = CompactionAlreadyDone
 		return prepared, nil
 	}
@@ -596,14 +597,15 @@ func PrepareCompaction(path []*session.Entry, proj *session.Projection, keepRece
 	return prepared, nil
 }
 
-// overflowToolEdit uses the existing context edit format. The tag is only
-// for recognizing an already-committed checkpoint; projection reads content.
-type overflowToolEdit struct {
-	Content    []session.UserContentBlock `json:"content"`
-	Checkpoint string                     `json:"psiOverflowCheckpoint"`
+// Projection reads only content. The tags identify the saved checkpoint;
+// distinguish an absent tag from an explicitly empty, conflicting ID.
+type checkpointToolEdit struct {
+	Content  []session.UserContentBlock `json:"content"`
+	Overflow *string                    `json:"psiOverflowCheckpoint,omitempty"`
+	Eviction *string                    `json:"psiEvictionCheckpoint,omitempty"`
 }
 
-func overflowEditSuffix(path []*session.Entry, proj *session.Projection) bool {
+func checkpointEditSuffix(path []*session.Entry, proj *session.Projection) bool {
 	first := len(path)
 	for first > 0 && path[first-1].Kind == "context_edit" {
 		first--
@@ -626,8 +628,13 @@ func overflowEditSuffix(path []*session.Entry, proj *session.Projection) bool {
 		// Projection applies only the last edit per target. A repeated
 		// target means the suffix includes a superseded edit.
 		delete(retained, edit.TargetID)
-		var replacement overflowToolEdit
-		if err := json.Unmarshal(edit.Replacement, &replacement); err != nil || replacement.Content == nil || replacement.Checkpoint != checkpoint {
+		var replacement checkpointToolEdit
+		if err := json.Unmarshal(edit.Replacement, &replacement); err != nil || replacement.Content == nil {
+			return false
+		}
+		if (replacement.Overflow == nil && replacement.Eviction == nil) ||
+			(replacement.Overflow != nil && *replacement.Overflow != checkpoint) ||
+			(replacement.Eviction != nil && *replacement.Eviction != checkpoint) {
 			return false
 		}
 	}
@@ -638,18 +645,189 @@ func projectedToolResult(messages []session.AgentMessage) bool {
 	return len(messages) == 1 && messages[0].Role == "toolResult" && messages[0].ToolResult != nil
 }
 
-// pruneOverflowToolResults shortens only retained tool results by appending
-// branch-local replacements after the committed overflow checkpoint.
-func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpoint string) error {
+// evictionCandidates returns message indexes in write order, before request
+// repair can fill missing results. Count stored results even in unsafe groups.
+func evictionCandidates(proj *session.Projection, messages []session.AgentMessage, sources []contextSource, keep int) []int {
+	cutoff := len(messages)
+	for cutoff > 0 && keep > 0 {
+		cutoff--
+		m := messages[cutoff]
+		if m.Role == "toolResult" && m.ToolResult != nil && sources[cutoff].entryKind == "message" {
+			keep--
+		}
+	}
+	if cutoff == 0 {
+		return nil
+	}
+
+	// Validate complete batches even when the cutoff falls inside one.
+	var candidates, batch []int
+	var newestBatchStart int
+	var pending map[string]string
+	var valid, matched bool
+	closeBatch := func() {
+		// Only a batch with a real match can displace the last one. A
+		// missing result is not a match, and a duplicate invalidates the
+		// whole batch, even if its first result looked valid.
+		if valid && matched {
+			newestBatchStart = len(candidates)
+			if len(pending) == 0 {
+				candidates = append(candidates, batch...)
+			}
+		}
+		batch = batch[:0]
+		pending = nil
+		valid, matched = false, false
+	}
+	for i, message := range messages {
+		switch message.Role {
+		case "user":
+			closeBatch()
+		case "assistant":
+			closeBatch()
+			a := message.Assistant
+			// Like VisitMessagesForAPI, close the prior batch but do not
+			// start a new one for calls that failed before execution.
+			if a == nil || session.IsFailureAssistant(message) {
+				continue
+			}
+			for _, block := range a.Content {
+				if block.Type != "toolCall" {
+					continue
+				}
+				if pending == nil {
+					pending = make(map[string]string)
+					// Completions can finish with "stop" and still supply
+					// tool calls that Loop.run executes and saves.
+					completed := a.StopReason == "toolUse" || a.StopReason == "stop"
+					valid = completed && sources[i].entryKind == "message" && proj.EditOutcome(sources[i].entryID) == session.ContextEditNone
+				}
+				call := block.Call
+				if call == nil || call.ID == "" || call.Name == "" {
+					valid = false
+					continue
+				}
+				if _, duplicate := pending[call.ID]; duplicate {
+					valid = false
+				}
+				pending[call.ID] = call.Name
+			}
+		case "toolResult":
+			result := message.ToolResult
+			if result == nil || sources[i].entryKind != "message" {
+				valid = false
+				continue
+			}
+			if name, ok := pending[result.ToolCallID]; !ok || name != result.ToolName {
+				valid = false
+				continue
+			}
+			delete(pending, result.ToolCallID)
+			matched = true
+			if i < cutoff {
+				batch = append(batch, i)
+			}
+		}
+	}
+	closeBatch()
+	return candidates[:newestBatchStart]
+}
+
+// State changes and earlier edits may have moved the leaf. Check the
+// checkpoint at the head of the current projection, not the leaf ID.
+func checkpointProjection(ctx context.Context, store *session.Store, checkpoint, operation string) (*session.Projection, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	proj, err := store.Projection()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if checkpoint == "" || proj == nil || len(proj.Entries) == 0 || proj.Entries[0].Kind != "compaction" || proj.Entries[0].ID() != checkpoint {
-		return fmt.Errorf("overflow checkpoint is missing from the retained context")
+		return nil, fmt.Errorf("%s checkpoint is missing from the retained context", operation)
+	}
+	return proj, nil
+}
+
+type appendContextEdit func(string, json.RawMessage) (string, error)
+
+func (edit checkpointToolEdit) appendIfSmaller(ctx context.Context, appendEdit appendContextEdit, id string, original session.AgentMessage) error {
+	updated := *original.ToolResult
+	updated.Content, updated.Raw = edit.Content, nil
+	if messageTokens(session.AgentMessage{Role: "toolResult", ToolResult: &updated}) >= messageTokens(original) {
+		return nil
+	}
+	replacement, err := json.Marshal(edit)
+	if err != nil {
+		return fmt.Errorf("encode retained tool result replacement: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err = appendEdit(id, replacement)
+	return err
+}
+
+func evictRetainedToolResults(ctx context.Context, store *session.Store, checkpoint string, keep int, appendEdit appendContextEdit) error {
+	proj, err := checkpointProjection(ctx, store, checkpoint, "eviction")
+	if err != nil {
+		return err
+	}
+	messages, sources := contextSources(proj)
+	for _, i := range evictionCandidates(proj, messages, sources, keep) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id := sources[i].entryID
+		original := messages[i]
+		result := original.ToolResult
+		if result.IsError || result.ToolName == "read_session" || !safeEvictionEntryID(id) || proj.EditOutcome(id) != session.ContextEditNone {
+			continue
+		}
+		length, ok := recordedToolTextLength(result.Content)
+		if !ok {
+			continue
+		}
+		text := fmt.Sprintf(`Recorded tool result (%d Unicode scalars). Recover with read_session(action="page", entryId=%q, offset=0).`, length, id)
+		short := []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: text}}}
+		edit := checkpointToolEdit{Content: short, Eviction: &checkpoint}
+		if err := edit.appendIfSmaller(ctx, appendEdit, id, original); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func safeEvictionEntryID(id string) bool {
+	// Store IDs use four random bytes, with a 16-byte fallback on collisions.
+	if len(id) != 8 && len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func recordedToolTextLength(blocks []session.UserContentBlock) (int, bool) {
+	if len(blocks) == 0 {
+		return 0, false
+	}
+	// History paging joins recorded text blocks with one LF.
+	length := len(blocks) - 1
+	for _, block := range blocks {
+		if block.Type != "text" || block.Text == nil || block.Image != nil || !utf8.ValidString(block.Text.Text) {
+			return 0, false
+		}
+		length += utf8.RuneCountInString(block.Text.Text)
+	}
+	return length, true
+}
+
+// pruneOverflowToolResults shortens only retained tool results by appending
+// branch-local replacements after the committed overflow checkpoint.
+func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpoint string) error {
+	proj, err := checkpointProjection(ctx, store, checkpoint, "overflow")
+	if err != nil {
+		return err
 	}
 	for i, entry := range proj.Entries {
 		messages := proj.Messages[i]
@@ -661,19 +839,8 @@ func pruneOverflowToolResults(ctx context.Context, store *session.Store, checkpo
 		if short == nil || losesShellSpillNotice(original.ToolResult, short) {
 			continue
 		}
-		updated := *original.ToolResult
-		updated.Content, updated.Raw = short, nil
-		if messageTokens(session.AgentMessage{Role: "toolResult", ToolResult: &updated}) >= messageTokens(original) {
-			continue
-		}
-		replacement, err := json.Marshal(overflowToolEdit{Content: short, Checkpoint: checkpoint})
-		if err != nil {
-			return fmt.Errorf("encode retained tool result replacement: %w", err)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if _, err := store.AppendContextEdit(entry.ID(), replacement); err != nil {
+		edit := checkpointToolEdit{Content: short, Overflow: &checkpoint}
+		if err := edit.appendIfSmaller(ctx, store.AppendContextEdit, entry.ID(), original); err != nil {
 			return err
 		}
 	}
@@ -1096,11 +1263,10 @@ func ShouldCompact(estimated, contextWindow, reserve int, enabled bool) bool {
 // immediately re-trigger automatic compaction.
 const miniCompactHeadroom = 8192
 
-// MiniKeepBudget is the verbatim tail budget for /minicompact: half the
-// projected context, so the operation keeps the newest half verbatim and
-// summarizes only the older half. Small sessions degrade to the normal
-// retained budget instead of compacting harder than /compact would, and a
-// degenerate window (reserve eating the window) falls back to it as well.
+// MiniKeepBudget is the cut budget for /minicompact. It targets half the
+// projected context before any tool-result edits, within the available headroom.
+// Small sessions and windows with insufficient headroom fall back to
+// the normal retained budget instead of compacting harder than /compact.
 func MiniKeepBudget(estimated, contextWindow, reserve, keep int) int {
 	if keep < 0 {
 		keep = 0
