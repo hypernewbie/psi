@@ -548,8 +548,23 @@ func (c *Console) PickerSize() (width, rows int) {
 // pickerRegion is the application-owned picker that replaces the editor
 // region, matching Pi's showSelector behavior.
 type pickerRegion struct {
-	rows []string
-	mode PickerMode
+	rows  []string
+	mode  PickerMode
+	drawn bool
+}
+
+// PickerFrameCurrent reports whether the installed picker was drawn at its
+// intended size and the terminal has not since resized. A resize can prepare
+// new rows before the draw, or a status update can redraw old rows first.
+func (c *Console) PickerFrameCurrent(width, budget int) bool {
+	if c.picker == nil || !c.picker.drawn || c.err != nil {
+		return false
+	}
+	if c.lastW != width || max(1, EditorComponentRowBudget(c.lastH)) != budget {
+		return false
+	}
+	currentWidth, currentHeight := c.size()
+	return currentWidth == c.lastW && currentHeight == c.lastH
 }
 
 // SetPicker installs the app-owned picker in place of the editor region.
@@ -1555,6 +1570,9 @@ func (c *Console) emitComposed(appendText string) error {
 		c.fullDocumentRedraw = false
 		c.lastW, c.lastH = width, height
 		c.appliedSize.setApplied(width, height)
+		if c.picker != nil {
+			c.picker.drawn = true
+		}
 	}
 	c.hidden = hideCursor
 	c.visibleTail = view.Rows

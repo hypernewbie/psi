@@ -62,6 +62,27 @@ func TestUsageDeepSeekThroughREPL(t *testing.T) {
 }
 
 func TestUsageFooterLifecycle(t *testing.T) {
+	t.Run("selected official model overrides provider gateway", func(t *testing.T) {
+		r, q, now := newBalanceOwnerTest(t)
+		// A catalog reload can change the default without changing the
+		// selected model's route or the installed client's credential.
+		r.models.Providers["deepseek"] = config.ProviderMeta{
+			BaseURL: "https://gateway.example",
+			Models:  []config.ModelMeta{{ID: r.ov.Model, BaseURL: "https://api.deepseek.com"}},
+		}
+		r.usageBalanceCheck = func(context.Context, string, time.Time) provider.QuotaUsageResult {
+			return deepSeekBalanceSample(*now)
+		}
+		q.observe(r)
+		q.pump(r)
+		if !q.running {
+			t.Fatal("provider default suppressed the official model's balance poll")
+		}
+		if !q.handleResult(waitBalanceResult(t, q)) || !q.displayValid {
+			t.Fatal("official model's balance was not displayed")
+		}
+	})
+
 	t.Run("credential rotation before and during a request", func(t *testing.T) {
 		r, q, now := newBalanceOwnerTest(t)
 		writeDeepSeekUsageKey(t, r, "rotated-before")

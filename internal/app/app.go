@@ -401,7 +401,7 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input is delivered, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
-Interactive /usage [provider] checks the active or named direct Z.AI or DeepSeek account. Accounts appears below the detail: Up/Down highlights, Enter loads, Page Up/Page Down scrolls the detail, and Esc closes the panel. The active model does not change.
+Interactive /usage [provider] shows the active or named direct Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
@@ -732,9 +732,10 @@ type runtime struct {
 	usageObserved func(usageReport, bool)
 	// usagePanel is the REPL-owned read-only view. It is drawn in the editor
 	// region and never written to the transcript or model context.
-	usagePanel     *usageView
-	usagePlanCheck func(context.Context, string, string, time.Time) provider.QuotaUsageResult
-	usageDiscover  func(context.Context, []usageCapture) ([]string, usageReason)
+	usagePanel           *usageView
+	usagePlanCheck       func(context.Context, string, string, time.Time) provider.QuotaUsageResult
+	usageDiscover        func(context.Context, []usageCapture) ([]string, usageReason)
+	usageDetailTransport http.RoundTripper // nil in production: use the bounded usage transport
 	// contextPanel is the read-only context breakdown drawn in the editor
 	// region. It never writes to the transcript or model context.
 	contextPanel *contextView
@@ -1101,8 +1102,16 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	authPath := filepath.Join(r.agentDir, "auth.json")
 	idle := time.Duration(max(r.settings.HTTPIdleTimeoutMs, 0)) * time.Millisecond
 	keyInput, allowMissing := apiKeyPolicy(ov.Provider, meta, r.models.Providers[ov.Provider])
+	var installation quotaInstallation
 	resolveAPIKey := func() (string, error) {
 		key, _, err := provider.SelectProviderAPIKeyInput(envMap(), authPath, ov.Provider, keyInput)
+		// Bind the manual lookup to the installed client without retaining another key copy.
+		if err == nil && usageSupported(ov.Provider) && key != "" {
+			installation = quotaInstallation{provider: ov.Provider, model: ov.Model, api: meta.API, base: strings.TrimRight(meta.BaseURL, "/"), keySHA: sha256.Sum256([]byte(key)), hasKey: true}
+			if ov.Provider == "deepseek" {
+				installation.configuredKeySHA = sha256.Sum256([]byte(keyInput.Value))
+			}
+		}
 		if allowMissing && missingAPIKey(err) {
 			return "", nil
 		}
@@ -1110,7 +1119,6 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	}
 	var client provider.Provider
 	var authErr error
-	var installation quotaInstallation
 	// authHeader adds the resolved key as a bearer header, the way Pi composes
 	// a provider that declares authHeader.
 	applyAuthHeader := func(key string, credentialErr error) {
@@ -1143,17 +1151,6 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	case "openai-completions":
 		key, err := resolveAPIKey()
 		authErr = err
-		// Record the route and a fingerprint of the installed key only for
-		// accounts the usage panel can read. Never retain another key copy.
-		if usageSupported(ov.Provider) && key != "" {
-			installation = quotaInstallation{
-				provider: ov.Provider, model: ov.Model, api: meta.API,
-				base: strings.TrimRight(meta.BaseURL, "/"), keySHA: sha256.Sum256([]byte(key)), hasKey: true,
-			}
-			if ov.Provider == "deepseek" {
-				installation.configuredKeySHA = sha256.Sum256([]byte(keyInput.Value))
-			}
-		}
 		applyAuthHeader(key, err)
 		completions := provider.NewCompletionsClient(meta.BaseURL, key, r.settings.MaxRetries, idle)
 		completions.Headers = headers
@@ -1221,6 +1218,13 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	}
 	r.ov, r.cfg, r.prov, r.authErr = ov, cfg, client, authErr
 	r.quotaAuthOverride = quotaAuthOverride
+	if installation.hasKey {
+		installation.clientBase = installation.base
+		// The Anthropic adapter removes a final /v1. Keep both identities.
+		if anthropic, ok := client.(*provider.Client); ok {
+			installation.clientBase = anthropic.BaseURL
+		}
+	}
 	r.quotaInstall = installation
 	r.reg = tools.NewRegistry(r.store.Cwd())
 	r.reg.Bash.ShellPath = r.settings.ShellPath
@@ -4534,7 +4538,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 					continue
 				case "\r", "\n":
-					if id := r.usagePanel.selectedAccount(); id != "" {
+					if id := r.usagePanel.confirmedAccount(console); id != "" {
 						startUsage(id, true)
 					}
 					continue
