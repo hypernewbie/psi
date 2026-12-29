@@ -35,6 +35,41 @@ func usageFixtureResponse(body string) *http.Response {
 }
 
 func TestUsageDetailReporting(t *testing.T) {
+	t.Run("missing first window preserves later readings in order", func(t *testing.T) {
+		weekly, monthly := 99.0, 12.5
+		detail := &provider.UsageDetail{
+			Windows: []provider.UsageWindow{
+				{Kind: provider.UsageWindowRolling},
+				{Kind: provider.UsageWindowWeekly, Used: &weekly},
+				{Kind: provider.UsageWindowMonthly, Used: &monthly},
+			},
+			LimitReached: true,
+		}
+		report := usageReportFromResult("opencode-go", provider.QuotaUsageResult{Detail: detail}, "")
+		if !report.usable() || report.detail == nil || report.reason != "" {
+			t.Fatalf("usable detail was not preserved: %+v", report)
+		}
+		rows := usageDetailRows(report.detail)
+		want := []string{"Rolling  unavailable", "Weekly   1% left", "Monthly  87% left", "Limit reached"}
+		if len(rows) != len(want) {
+			t.Fatalf("rows = %+v, want %q", rows, want)
+		}
+		for i, text := range want {
+			if rows[i].text != text {
+				t.Errorf("row %d = %q, want %q", i, rows[i].text, text)
+			}
+		}
+		windows := usageCLIJSONWindows(report.detail.Windows)
+		if len(windows) != 2 || windows[0].Name != "weekly" || windows[1].Name != "monthly" {
+			t.Fatalf("expected only weekly and monthly windows in order: %+v", windows)
+		}
+		for i, remaining := range []float64{1, 87.5} {
+			if got := windows[i].RemainingPercent; got == nil || *got != remaining {
+				t.Errorf("wrong or missing %s remainder, want %g", windows[i].Name, remaining)
+			}
+		}
+	})
+
 	for _, tc := range []struct {
 		name      string
 		kind      provider.UsageWindowKind
@@ -44,58 +79,79 @@ func TestUsageDetailReporting(t *testing.T) {
 		remaining float64
 	}{
 		{"unused", provider.UsageWindowFiveHour, 0, "5 hour   100% left", "five_hour", 100},
-		{"fractional", provider.UsageWindowRolling, 12.5, "Rolling  87% left", "rolling", 87.5},
-		{"one left", provider.UsageWindowWeekly, 99, "Weekly   1% left", "weekly", 1},
-		{"exhausted", provider.UsageWindowMonthly, 100, "Monthly  0% left", "monthly", 0},
+		{"tiny positive usage", provider.UsageWindowFiveHour, 1e-15, "5 hour   99% left", "five_hour", math.Nextafter(100, 0)},
+		{"just below one used", provider.UsageWindowRolling, math.Nextafter(1, 0), "Rolling  99% left", "rolling", 99},
+		{"just above one used", provider.UsageWindowRolling, math.Nextafter(1, 2), "Rolling  98% left", "rolling", math.Nextafter(99, 0)},
+		{"exhausted without limit flag", provider.UsageWindowMonthly, 100, "Monthly  0% left", "monthly", 0},
 		{"less than one left", provider.UsageWindowMonthly, 99.999, "Monthly  <1% left", "monthly", 0.001},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			missingKind, missingText := provider.UsageWindowRolling, "Rolling  unavailable"
-			if tc.kind == missingKind {
-				missingKind, missingText = provider.UsageWindowWeekly, "Weekly   unavailable"
-			}
-			detail := &provider.UsageDetail{
-				Windows:      []provider.UsageWindow{{Kind: tc.kind, Used: &tc.used}, {Kind: missingKind}},
-				LimitReached: tc.used == 100,
-			}
+			used := tc.used
+			detail := &provider.UsageDetail{Windows: []provider.UsageWindow{{Kind: tc.kind, Used: &used}}}
 			report := usageReportFromResult("opencode-go", provider.QuotaUsageResult{Detail: detail}, "")
 			if !report.usable() || report.detail == nil || report.reason != "" {
 				t.Fatalf("usable detail was not preserved: %+v", report)
 			}
-			wantRows := []string{tc.text, missingText}
-			if tc.used == 100 {
-				wantRows = append(wantRows, "Limit reached")
-			}
-			rows := usageDetailRows(report.detail)
-			if len(rows) != len(wantRows) {
-				t.Fatalf("rows = %+v, want %q", rows, wantRows)
-			}
-			for i, want := range wantRows {
-				if rows[i].text != want {
-					t.Errorf("row %d = %q, want %q", i, rows[i].text, want)
-				}
+			if rows := usageDetailRows(report.detail); len(rows) != 1 || rows[0].text != tc.text {
+				t.Errorf("rows = %+v, want only %q", rows, tc.text)
 			}
 			windows := usageCLIJSONWindows(report.detail.Windows)
 			if len(windows) != 1 || windows[0].Name != tc.jsonName || windows[0].RemainingPercent == nil {
 				t.Fatalf("expected only the %s window with a percentage: %+v", tc.jsonName, windows)
 			}
-			got := *windows[0].RemainingPercent
-			if tc.remaining == 0.001 {
-				// Subtracting a fractional percentage can introduce rounding noise.
-				if got > 0 && math.Abs(got-tc.remaining) <= 1e-10 {
-					return
-				}
-			} else if got == tc.remaining {
-				return
+			if used != tc.used {
+				t.Errorf("reporting changed the provider reading from %g to %g", tc.used, used)
 			}
-			t.Errorf("JSON remaining = %g, want %g", got, tc.remaining)
+			got := *windows[0].RemainingPercent
+			matches := got == tc.remaining
+			// Allow subtraction noise for sub-percent remainders, never zero.
+			if tc.remaining > 0 && tc.remaining < 1 {
+				matches = got > 0 && math.Abs(got-tc.remaining) <= 1e-10
+			}
+			if !matches {
+				t.Errorf("JSON remaining = %g, want %g", got, tc.remaining)
+			}
 		})
 	}
 
-	t.Run("footer sample is not a detail", func(t *testing.T) {
-		report := usageReportFromResult("opencode-go", provider.QuotaUsageResult{Sample: true}, "")
+	t.Run("credential change discards a usable detail", func(t *testing.T) {
+		used := 12.5
+		detail := &provider.UsageDetail{Windows: []provider.UsageWindow{{Kind: provider.UsageWindowRolling, Used: &used}}}
+		report := usageReportFromResult("opencode-go", provider.QuotaUsageResult{Detail: detail}, usageReasonChangedKey)
+		if report.usable() || report.detail != nil || report.reason != usageReasonChangedKey {
+			t.Fatalf("credential change did not suppress the reading: %+v", report)
+		}
+	})
+
+	t.Run("limit flag alone is not a reading", func(t *testing.T) {
+		detail := &provider.UsageDetail{
+			Windows:      []provider.UsageWindow{{Kind: provider.UsageWindowRolling}},
+			LimitReached: true,
+		}
+		report := usageReportFromResult("opencode-go", provider.QuotaUsageResult{Detail: detail}, "")
+		if report.usable() || report.detail != nil || report.reason != usageReasonUnreadable {
+			t.Fatalf("accepted a detail without a usable window: %+v", report)
+		}
+	})
+
+	t.Run("only Z.AI uses a footer sample as a five-hour reading", func(t *testing.T) {
+		sample := provider.QuotaUsageResult{Sample: true, UsedPercent: 25}
+		report := usageReportFromResult("opencode-go", sample, "")
 		if report.usable() || report.reason != usageReasonUnreadable {
 			t.Fatalf("footer sample became a detail: %+v", report)
+		}
+
+		report = usageReportFromResult("zai", sample, "")
+		if !report.usable() {
+			t.Fatal("Z.AI rejected a legacy footer sample")
+		}
+		var out strings.Builder
+		if err := writeUsageCLIText(&out, report); err != nil {
+			t.Fatal(err)
+		}
+		const want = "Z.AI\n  5 hour   75% left\n  Weekly   unavailable\n"
+		if out.String() != want {
+			t.Errorf("Z.AI text = %q, want %q", out.String(), want)
 		}
 	})
 }
