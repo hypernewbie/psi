@@ -820,6 +820,25 @@ func TestManagerAcceptedReloadRefillsReconnectAllowance(t *testing.T) {
 	}
 }
 
+func TestTimeoutUncertaintyOnlyAfterAdmission(t *testing.T) {
+	conn := &connection{ctx: t.Context()}
+	tool := Tool{Server: "fixture", RawName: "update"}
+	for language, warning := range map[string]string{"en": "outcome may be unknown", "zh": "结果可能未知"} {
+		queued := conn.admissionFailure(language, tool, t.Context())
+		if !queued.IsError || strings.Contains(queued.Content[0].Text, warning) {
+			t.Fatalf("%s unsent call: %+v", language, queued)
+		}
+		for _, idle := range []bool{false, true} {
+			state := &callState{}
+			state.idle.Store(idle)
+			result := conn.callFailure(language, tool, context.DeadlineExceeded, state, t.Context(), t.Context())
+			if !result.IsError || !strings.Contains(result.Content[0].Text, warning) {
+				t.Fatalf("%s dispatched call, idle=%v: %+v", language, idle, result)
+			}
+		}
+	}
+}
+
 func TestCallFailureDistinguishesConnectionLossFromCallerCancellation(t *testing.T) {
 	for _, callerCancelled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("caller_cancelled=%t", callerCancelled), func(t *testing.T) {
@@ -834,13 +853,22 @@ func TestCallFailureDistinguishesConnectionLossFromCallerCancellation(t *testing
 			// derived context alone cannot identify who cancelled the call.
 			cancelCall()
 			conn := &connection{}
-			result := conn.callFailure(Tool{Server: "fixture", RawName: "crash"}, sdk.ErrConnectionClosed, &callState{}, callCtx, parent)
-			want := "outcome may be unknown"
-			if callerCancelled {
-				want = "was cancelled"
-			}
-			if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, want) {
-				t.Fatalf("call failure = %+v; want %q", result, want)
+			tool := Tool{Server: "fixture", RawName: "crash"}
+			for _, language := range []string{"en", "zh"} {
+				result := conn.callFailure(language, tool, sdk.ErrConnectionClosed, &callState{}, callCtx, parent)
+				want := "outcome may be unknown"
+				if language == "zh" {
+					want = "结果可能未知"
+				}
+				if callerCancelled {
+					want = "was cancelled"
+					if language == "zh" {
+						want = "已取消"
+					}
+				}
+				if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, want) || !strings.Contains(result.Content[0].Text, "fixture/crash") {
+					t.Fatalf("%s call failure = %+v; want %q and tool identifier", language, result, want)
+				}
 			}
 		})
 	}
