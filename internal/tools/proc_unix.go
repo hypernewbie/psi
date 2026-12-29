@@ -63,7 +63,7 @@ func (o *pipeShellOutput) StartPump(dst io.Writer) error {
 }
 
 // Unix retains the capture clock as its only idle criterion.
-func (o *pipeShellOutput) CanStopForIdle() bool { return true }
+func (o *pipeShellOutput) CanStopForIdle() (bool, error) { return true, nil }
 
 func (o *pipeShellOutput) Stop() {
 	o.stopped = true

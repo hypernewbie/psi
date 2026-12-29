@@ -292,14 +292,17 @@ func (p *Pipe) Stop() {
 // WaitingForInput reports whether a read is still waiting for the peer.
 // The worker may not have run since Windows completed the read, so check
 // the manual-reset event as well as the worker's submission state.
-func (p *Pipe) WaitingForInput() bool {
+func (p *Pipe) WaitingForInput() (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.readPending {
-		return false
+		return false, nil
 	}
 	event, err := windows.WaitForSingleObject(p.completeEvent, 0)
-	return err == nil && event == uint32(windows.WAIT_TIMEOUT)
+	if err != nil {
+		return false, fmt.Errorf("check managed pipe read completion: %w", err)
+	}
+	return event == uint32(windows.WAIT_TIMEOUT), nil
 }
 
 // Done reports worker completion.

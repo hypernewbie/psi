@@ -36,7 +36,7 @@ func (o *pipeShellOutput) StartPump(dst io.Writer) error {
 	return o.pipe.StartRead(dst)
 }
 
-func (o *pipeShellOutput) CanStopForIdle() bool { return o.pipe.WaitingForInput() }
+func (o *pipeShellOutput) CanStopForIdle() (bool, error) { return o.pipe.WaitingForInput() }
 
 func (o *pipeShellOutput) Stop() { o.pipe.Stop() }
 

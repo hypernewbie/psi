@@ -83,7 +83,7 @@ var shellTimeoutContext = context.WithTimeout
 // Wait joins it. Platform adapters normalize an intentional stop.
 type shellOutput interface {
 	StartPump(dst io.Writer) error
-	CanStopForIdle() bool
+	CanStopForIdle() (bool, error)
 	Stop()
 	Done() <-chan struct{}
 	Wait() error
@@ -235,8 +235,6 @@ func runShellCommand(
 			os.Remove(f.Name())
 		}
 	}()
-	capture := &tailCapture{file: f, cancel: stop, onWrite: onOutput, now: now}
-	capture.touch()
 	resolvedCmd := cmdStr
 	if wrapCommand != nil {
 		resolvedCmd = wrapCommand(shellCfg, cmdStr)
@@ -251,6 +249,8 @@ func runShellCommand(
 		}
 		return result
 	}
+	capture := &tailCapture{file: f, output: output, cancel: stop, onWrite: onOutput, now: now}
+	capture.touch()
 	result.StartedAt = time.Now()
 	proc, err := startShellProcess(runCtx, shellCfg, resolvedCmd, cwd, shellCommandEnvironment(shellName, os.Environ()), childOutput)
 	// Parent copy only; the launcher holds the child end through its duplicate.
@@ -267,7 +267,6 @@ func runShellCommand(
 		return result
 	}
 	defer proc.retire()
-	capture.output = output
 	if err := output.StartPump(capture); err != nil {
 		killErr := proc.kill()
 		exited := proc.wait()
@@ -310,6 +309,7 @@ func runShellCommand(
 			killErr = err
 		}
 	}
+	var drainErr error
 	drain := func() {
 		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
@@ -322,8 +322,10 @@ func runShellCommand(
 				return
 			default:
 			}
-			if capture.idle() {
-				// Quiet pipe: release with the leader status preserved.
+			if idle, err := capture.idle(); idle || err != nil {
+				// Only a quiet pipe preserves the leader status. A failed
+				// check cannot establish progress and must not loop forever.
+				drainErr = err
 				killGroup()
 				return
 			}
@@ -361,7 +363,7 @@ func runShellCommand(
 	// and join the output pump before retiring the job so cancellation/idle
 	// never waits for an unrelated inherited writer to exit.
 	output.Stop()
-	pumpErr := output.Wait()
+	pumpErr := errors.Join(drainErr, output.Wait())
 	var prefix string
 	if modelMode && pumpErr == nil && capture.err == nil && capture.total > int64(len(capture.tail)) {
 		prefix = readShellPreviewPrefix(f)
@@ -649,13 +651,18 @@ func (c *tailCapture) touch() {
 	c.progressMu.Unlock()
 }
 
-func (c *tailCapture) idle() bool {
+func (c *tailCapture) idle() (bool, error) {
 	c.progressMu.Lock()
 	defer c.progressMu.Unlock()
+	if c.observing || c.nowTime().Sub(c.last) <= idleDrainGrace {
+		return false, nil
+	}
+	if c.output == nil {
+		return true, nil
+	}
 	// A delayed pump can leave data queued long after the last write.
 	// Check its state while the capture timestamp is still current.
-	return !c.observing && c.nowTime().Sub(c.last) > idleDrainGrace &&
-		(c.output == nil || c.output.CanStopForIdle())
+	return c.output.CanStopForIdle()
 }
 
 func (c *tailCapture) observe(p []byte) {

@@ -154,6 +154,14 @@ func TestWinManagedPipe(t *testing.T) {
 		}
 	})
 
+	t.Run("failed completion check is not a busy reader", func(t *testing.T) {
+		// A null event forces a wait error without invalidating a live handle.
+		read := &Pipe{readPending: true}
+		if waiting, err := read.WaitingForInput(); waiting || !errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+			t.Fatalf("waiting=%t err=%v; want false and invalid handle", waiting, err)
+		}
+	})
+
 	t.Run("completed read is not waiting for input", func(t *testing.T) {
 		read, child, err := NewReadPipe()
 		if err != nil {
@@ -166,13 +174,15 @@ func TestWinManagedPipe(t *testing.T) {
 			close(pending)
 			<-resume
 		})
-		defer close(resume)
-		if err := read.StartRead(io.Discard); err != nil {
+		release := sync.OnceFunc(func() { close(resume) })
+		defer release()
+		var dst bytes.Buffer
+		if err := read.StartRead(&dst); err != nil {
 			t.Fatal(err)
 		}
 		waitPipePending(t, pending, "read")
-		if !read.WaitingForInput() {
-			t.Fatal("quiet pipe was not eligible for idle release")
+		if waiting, err := read.WaitingForInput(); err != nil || !waiting {
+			t.Fatalf("quiet pipe: waiting=%t err=%v; want waiting", waiting, err)
 		}
 		// Let Windows complete the read without letting the pump collect it.
 		if _, err := child.WriteString("ready"); err != nil {
@@ -182,8 +192,20 @@ func TestWinManagedPipe(t *testing.T) {
 		if err != nil || event != windows.WAIT_OBJECT_0 {
 			t.Fatalf("wait for read completion = %#x, %v", event, err)
 		}
-		if read.WaitingForInput() {
-			t.Fatal("completed read was eligible for idle release")
+		if waiting, err := read.WaitingForInput(); err != nil || waiting {
+			t.Fatalf("completed read: waiting=%t err=%v; want not waiting", waiting, err)
+		}
+		// The probe must leave the completion signal for the worker. Let it
+		// reach EOF without a Stop that could mask a lost wakeup.
+		if err := child.Close(); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if err := waitPipeWorkerDone(t, read); err != nil {
+			t.Fatal(err)
+		}
+		if got := dst.String(); got != "ready" {
+			t.Fatalf("completed read delivered %q; want ready", got)
 		}
 	})
 

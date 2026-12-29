@@ -145,8 +145,6 @@ func TestWinManagedShellDrainKeepsQueuedOutput(t *testing.T) {
 		output.Wait()
 	}()
 
-	// Hold the pump inside the first spool write while the child finishes.
-	// No second read can start until the idle decision has been made.
 	now := time.Unix(0, 0)
 	var spool strings.Builder
 	capture := &tailCapture{
@@ -160,34 +158,36 @@ func TestWinManagedShellDrainKeepsQueuedOutput(t *testing.T) {
 			return spool.Write(p)
 		},
 	}
-	if err := output.StartPump(capture); err != nil {
-		t.Fatal(err)
-	}
+	// Model a leader that exits before the pump gets its first turn.
+	// The inherited writer stays open, with bytes already queued.
 	if _, err := child.WriteString("first"); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-first:
-	case <-time.After(winManagedShellWait):
-		t.Fatal("pump did not reach first write")
+	capture.touch()
+	now = now.Add(idleDrainGrace + time.Nanosecond)
+	if idle, err := capture.idle(); err != nil || idle {
+		t.Fatalf("before first read: idle=%t err=%v; want queued output preserved", idle, err)
 	}
+	if err := output.StartPump(capture); err != nil {
+		t.Fatal(err)
+	}
+
+	// Queue more output while the first spool write prevents a second read.
+	waitWinManagedSignal(t, first, "first spool write")
 	if _, err := child.WriteString("-queued"); err != nil {
 		t.Fatal(err)
 	}
 	if err := child.Close(); err != nil {
 		t.Fatal(err)
 	}
-	capture.touch() // Leader exit restarts the grace period.
 	now = now.Add(idleDrainGrace + time.Nanosecond)
-	if capture.idle() {
+	if idle, err := capture.idle(); err != nil {
+		t.Fatal(err)
+	} else if idle {
 		output.Stop()
 	}
 	unblock()
-	select {
-	case <-output.Done():
-	case <-time.After(winManagedShellWait):
-		t.Fatal("pump did not finish after child closed")
-	}
+	waitWinManagedSignal(t, output.Done(), "pump completion after child close")
 	if err := output.Wait(); err != nil {
 		t.Fatal(err)
 	}
@@ -388,14 +388,14 @@ func openWinManagedHelper(t *testing.T, exe string, pid uint32) windows.Handle {
 	return handle
 }
 
-func waitWinManagedRun(t *testing.T, done <-chan struct{}) {
+func waitWinManagedSignal(t *testing.T, signal <-chan struct{}, what string) {
 	t.Helper()
 	timer := time.NewTimer(winManagedShellWait)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-signal:
 	case <-timer.C:
-		t.Fatal("synthetic shell run did not settle")
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
@@ -514,7 +514,7 @@ func TestWinManagedShellDeadlineAndCancellation(t *testing.T) {
 			t.Fatalf("helper before deadline wait = %#x, %v; want WAIT_TIMEOUT", event, err)
 		}
 		manual.expire()
-		waitWinManagedRun(t, done)
+		waitWinManagedSignal(t, done, "shell exit after deadline")
 		if !run.TimedOut || run.Cancelled || run.InfraErr != nil {
 			t.Fatalf("deadline run = timedOut:%v cancelled:%v infra:%v, want timeout", run.TimedOut, run.Cancelled, run.InfraErr)
 		}
@@ -579,7 +579,7 @@ func TestWinManagedShellDeadlineAndCancellation(t *testing.T) {
 		}
 
 		cancel()
-		waitWinManagedRun(t, done)
+		waitWinManagedSignal(t, done, "shell exit after cancellation")
 		if !run.Cancelled || run.TimedOut || run.InfraErr != nil || run.ExitCode != nil {
 			t.Fatalf("cancelled run = cancelled:%v timedOut:%v infra:%v exit:%v",
 				run.Cancelled, run.TimedOut, run.InfraErr, run.ExitCode)
