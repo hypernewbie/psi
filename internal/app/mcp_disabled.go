@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hypernewbie/psi/internal/fileutil"
 	"github.com/hypernewbie/psi/internal/lockfile"
 	"github.com/hypernewbie/psi/internal/mcp"
 )
@@ -210,8 +211,8 @@ func (s *mcpDisabledStore) list(cwd string) (map[string]bool, error) {
 }
 
 func checkMCPDisabledParent(parent string, expected os.FileInfo) error {
-	current, err := os.Lstat(parent)
-	if err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(expected, current) {
+	current, err := fileutil.SnapshotDir(parent)
+	if err != nil || !os.SameFile(expected, current) {
 		return errMCPDisabledState
 	}
 	return nil
@@ -249,7 +250,7 @@ func (s *mcpDisabledStore) set(cwd, name string, disabled bool) error {
 		return errMCPDisabledData
 	}
 	parent := filepath.Dir(s.path)
-	parentInfo, err := os.Lstat(parent)
+	parentInfo, err := fileutil.SnapshotDir(parent)
 	if errors.Is(err, os.ErrNotExist) {
 		if !disabled {
 			return nil
@@ -257,9 +258,9 @@ func (s *mcpDisabledStore) set(cwd, name string, disabled bool) error {
 		if err := os.MkdirAll(parent, 0o700); err != nil {
 			return errMCPDisabledPath
 		}
-		parentInfo, err = os.Lstat(parent)
+		parentInfo, err = fileutil.SnapshotDir(parent)
 	}
-	if err != nil || !parentInfo.IsDir() || parentInfo.Mode()&os.ModeSymlink != 0 {
+	if err != nil {
 		return errMCPDisabledPath
 	}
 
@@ -353,15 +354,12 @@ func (s *mcpDisabledStore) set(cwd, name string, disabled bool) error {
 	stageInfo, err := temp.Stat()
 	if err != nil {
 		temp.Close()
-		_ = os.Remove(tempName)
 		return errMCPDisabledState
 	}
 	owned := true
 	defer func() {
 		if owned {
-			if info, err := os.Lstat(tempName); err == nil && os.SameFile(stageInfo, info) {
-				_ = os.Remove(tempName)
-			}
+			fileutil.RemoveOwnedStage(tempName, parentInfo, stageInfo)
 		}
 	}()
 	if err := temp.Chmod(0o600); err != nil {
@@ -387,7 +385,7 @@ func (s *mcpDisabledStore) set(cwd, name string, disabled bool) error {
 		return errMCPDisabledLock
 	}
 	currentStage, err := os.Lstat(tempName)
-	if err != nil || !os.SameFile(stageInfo, currentStage) {
+	if err != nil || !currentStage.Mode().IsRegular() || !os.SameFile(stageInfo, currentStage) {
 		return errMCPDisabledState
 	}
 	if err := recheckMCPDisabledTarget(s.path, beforeInfo, beforeData); err != nil {

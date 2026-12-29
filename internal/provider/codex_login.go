@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/fileutil"
 	"github.com/hypernewbie/psi/internal/secretmem"
 )
 
@@ -620,7 +621,7 @@ func (l *CodexLogin) captureBaseline(ctx context.Context) (codexLoginBaseline, e
 	if err != nil {
 		return baseline, err
 	}
-	parentInfo, err := statAuthIdentity(filepath.Dir(target.path))
+	parentInfo, err := fileutil.StatIdentity(filepath.Dir(target.path))
 	if err != nil {
 		return baseline, fmt.Errorf("cannot resolve auth.json directory")
 	}
@@ -700,7 +701,7 @@ func (l *CodexLogin) commit(ctx context.Context, baseline codexLoginBaseline, to
 	if err != nil {
 		return errCodexLoginConflict
 	}
-	currentParent, err := statAuthIdentity(filepath.Dir(currentTarget.path))
+	currentParent, err := fileutil.StatIdentity(filepath.Dir(currentTarget.path))
 	if err != nil || baseline.parentInfo == nil || !os.SameFile(baseline.parentInfo, currentParent) {
 		return errCodexLoginConflict
 	}

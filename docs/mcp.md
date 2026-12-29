@@ -430,6 +430,8 @@ positional name. Remove deletes only the entry in the selected scope. A
 same-name server in the other scope may remain effective. Management refuses
 to read or edit a symlinked config file. It refuses to replace an existing
 file if it cannot verify that the replacement preserves its access controls.
+Edits also refuse a symlinked config directory or a directory replacement
+observed during the edit.
 
 In the interactive app, use `/mcp` for the server list, `/mcp status` for text
 status, or `/mcp add` and `/mcp remove` for the add/remove flows. Select the
@@ -550,10 +552,11 @@ holds URLs, headers, environment values, or credentials. Missing files mean no
 preferences. A bad, unreadable, or non-regular file is reported with a fixed
 warning (`saved project disables were not applied: cannot read MCP disable
 preferences`) and is never overwritten; a fixed write error leaves the live
-route alone. Writes use an atomic temp-file replacement under a lock, refuse
-symlinked targets and invalid/duplicate/null data, bound reads and encoded data
-to 1 MiB, and prune empty project entries. Clearing an absent choice does not
-create or rewrite the file.
+route alone. Writes stage the new file and replace the target under a lock.
+They refuse symlinked targets or parent directories, a parent replacement
+observed during the update, and invalid/duplicate/null data. They bound reads
+and encoded data to 1 MiB and prune empty project entries. Clearing an absent
+choice does not create or rewrite the file.
 
 Enabling or disabling writes the preference to disk first even if the live
 state already matches, then applies it to the same manager. On success the

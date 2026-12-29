@@ -10,7 +10,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/fileutil"
 	"github.com/hypernewbie/psi/internal/lockfile"
+	"github.com/hypernewbie/psi/internal/secretmem"
 )
 
 func TestMCPConfigEditPreservesScope(t *testing.T) {
@@ -170,6 +172,123 @@ func TestMCPConfigEditFailurePreservesFile(t *testing.T) {
 		}
 		assertFileBytes(t, path, before)
 	})
+}
+
+func TestMCPConfigEditLeaseLossCleanup(t *testing.T) {
+	for _, scenario := range []string{"owned", "swap", "parentSwap"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			parent := filepath.Join(root, "config")
+			if err := os.Mkdir(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const original = `{"mcpServers":{}}`
+			path := writeTestFile(t, parent, "mcp.json", original)
+			parentInfo, err := fileutil.SnapshotDir(parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := readEditTarget(path, true)
+			if err != nil || before.info == nil {
+				t.Fatalf("read original config: %v", err)
+			}
+			defer secretmem.Wipe(before.data)
+
+			output := []byte(`{"mcpServers":{"new":{"command":"fixture"}}}`)
+			replacement := []byte("unrelated file")
+			movedParent := filepath.Join(root, "moved-config")
+			movedStage := filepath.Join(parent, "moved-stage")
+			var stage string
+			var stageVerified, leaseRefused bool
+			stageAccess := func(file *os.File, _ os.FileInfo, prepare bool) error {
+				if prepare {
+					stage = file.Name()
+				} else {
+					stageVerified = true
+				}
+				return nil
+			}
+			valid := func() bool {
+				if !stageVerified {
+					return true
+				}
+				// The writer has closed the stage before its final lease check.
+				switch scenario {
+				case "swap":
+					if err := os.Rename(stage, movedStage); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(stage, replacement, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "parentSwap":
+					if err := os.Rename(parent, movedParent); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(parent, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					// Keep the stage identity but put it under a different parent.
+					if err := os.Rename(filepath.Join(movedParent, filepath.Base(stage)), stage); err != nil {
+						t.Fatal(err)
+					}
+				}
+				leaseRefused = true
+				return false
+			}
+			err = writeEditedConfigWithStage(path, parent, parentInfo, before, output, valid, stageAccess, os.Rename)
+			if !leaseRefused || ErrorClass(err) != "lock" {
+				t.Fatalf("write returned %v, want final lease refusal", err)
+			}
+			if scenario == "parentSwap" {
+				assertFileBytes(t, filepath.Join(movedParent, filepath.Base(path)), []byte(original))
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("config unexpectedly present in replacement parent: %v", err)
+				}
+				assertFileBytes(t, stage, output)
+				return
+			}
+			assertFileBytes(t, path, []byte(original))
+			if scenario == "swap" {
+				assertFileBytes(t, movedStage, output)
+				assertFileBytes(t, stage, replacement)
+			} else if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("owned stage was not removed: %v", err)
+			}
+		})
+	}
+}
+
+func TestMCPConfigEditReplacedParent(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "config")
+	moved := filepath.Join(root, "moved-config")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parentInfo, err := fileutil.SnapshotDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Do not compare parentInfo until the writer sees the replacement.
+	if err := os.Rename(parent, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(parent, "mcp.json")
+	err = writeEditedConfig(path, parent, parentInfo, configEditTarget{}, []byte(`{"mcpServers":{}}`), func() bool { return true })
+	if ErrorClass(err) != "io" || err.Error() != "MCP config directory changed; refusing to write" {
+		t.Errorf("write returned %v, want directory replacement refusal", err)
+	}
+	for _, dir := range []string{parent, moved} {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Errorf("directory %s must remain empty, got %v, %v", dir, entries, err)
+		}
+	}
 }
 
 func configServer(t *testing.T, config *Config, name string) Server {

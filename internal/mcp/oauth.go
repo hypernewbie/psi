@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/fileutil"
 	"github.com/hypernewbie/psi/internal/lockfile"
 	"github.com/hypernewbie/psi/internal/secretmem"
 	"github.com/hypernewbie/psi/internal/webaccess"
@@ -332,8 +333,8 @@ func privateOAuthStoreParent(path string) (absolute, parent string, info os.File
 		return "", "", nil, configErr("store", "cannot resolve the MCP OAuth store path")
 	}
 	parent = filepath.Dir(absolute)
-	info, err = os.Lstat(parent)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	info, err = fileutil.SnapshotDir(parent)
+	if err != nil {
 		return "", "", nil, configErr("access", "MCP OAuth store directory is not private")
 	}
 	if err := checkOAuthStoreDirectory(parent, info); err != nil {
@@ -522,7 +523,7 @@ func editOAuthStore(ctx context.Context, lease *oauthGrantLease, replace func(st
 		return err
 	}
 	storeValid := func() bool {
-		current, err := os.Lstat(parent)
+		current, err := fileutil.SnapshotDir(parent)
 		return err == nil && os.SameFile(parentInfo, current) && checkOAuthStoreDirectory(parent, current) == nil && valid() && lease.valid()
 	}
 	return writeEditedConfigWithStage(absolute, parent, parentInfo, before, output, storeValid, func(file *os.File, info os.FileInfo, prepare bool) error {
