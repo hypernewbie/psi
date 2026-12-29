@@ -222,12 +222,17 @@ Both interfaces use these fixed endpoints:
 | `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Plan, primary/secondary windows, optional credits, spend control, additional limits, and reached reason. |
 | `minimax` | `https://api.minimax.io/v1/token_plan/remains` | Five-hour and weekly quota. Psi prefers `general`. Otherwise it uses one model with the least quota and sets `lowestModel: true`. |
 | `kimi-coding` | `https://api.kimi.com/coding/v1/usages` | Five-hour, weekly and monthly quota from `usages` ratios. |
+| `openrouter` | `https://openrouter.ai/api/v1/key` | Key budget, key limit, UTC daily, weekly and monthly spend, and free requests. No account-wide credit query. |
 
 Quota windows show the remaining percentage. Codex individual spend can
 include both `usedPercent` and `remainingPercent`. Text shows a positive
 remainder below 1% as `<1%`. JSON preserves fractional values. Missing
 windows show as unavailable in text and do not appear in JSON. Unlimited
 MiniMax windows contain `unlimited: true` instead of a percentage.
+
+OpenRouter reports `budgetRemainingUsd`, `keyLimitRemainingUsd`, `dailySpendUsd`,
+`weeklySpendUsd`, `monthlySpendUsd` and `freeRequests` (`remaining`, `limit`).
+Amounts are decimal strings.
 
 Codex windows include a name
 and `remainingPercent`. Valid window durations and reset values are included
@@ -259,7 +264,7 @@ The CLI reads local configuration and credentials, makes at most one GET, and
 uses a ten-second operation deadline. It does not use a proxy, follow redirects,
 retry, refresh or write credentials, start a session, or require a TTY. Codex
 requires a current local OAuth entry and never falls back to an API key.
-The other providers use the normal API-key precedence. Ineligible routes
+The other six providers use the normal API-key precedence. Ineligible routes
 or authentication-header overrides are refused before credentials are read.
 
 ## Enter a prompt

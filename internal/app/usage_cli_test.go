@@ -20,6 +20,7 @@ func TestCLIUsageArgumentsDoNotLoadConfiguration(t *testing.T) {
 		args []string
 		code int
 	}{
+		{name: "OpenRouter help", args: []string{"--help", "--provider", "openrouter"}},
 		{name: "bare", code: 2},
 		{name: "unknown option", args: []string{"--bogus"}, code: 2},
 		{name: "empty provider", args: []string{"--provider="}, code: 2},
