@@ -238,31 +238,32 @@ func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int) H
 	return historySuccess(HistoryActionRead, returnedIDs, text, moreAvailable, nextEntryID)
 }
 
-// PageHistory reads one raw entry on the supplied active path. Unlike read,
-// it never expands tool pairs or adds labels to the recorded text.
-func PageHistory(entries []*Entry, entryID string, offset, requestedTokens int) HistoryResult {
+// PageHistory reads one raw entry on the active branch. activeEntry releases
+// the store lock before we extract text or compute Unicode offsets.
+func (s *Store) PageHistory(entryID string, offset, requestedTokens int) HistoryResult {
+	entry, err := s.activeEntry(entryID)
+	if err != nil {
+		return HistoryBranchUnavailable(HistoryActionPage)
+	}
 	if strings.TrimSpace(entryID) == "" || !utf8.ValidString(entryID) {
 		return historyFailure(HistoryActionPage, "Provide a valid entryId.")
 	}
 	if offset < 0 {
 		return historyFailure(HistoryActionPage, "Invalid page offset.")
 	}
-	for _, entry := range entries {
-		if entry == nil || entry.ID() != entryID {
-			continue
-		}
-		text, ok := historyPageSource(entry)
-		if !ok {
-			break
-		}
-		return historyPageText(entryID, text, offset, clampHistoryTokens(requestedTokens)*4)
+	text, ok := historyPageSource(entry)
+	if !ok {
+		return historyFailure(HistoryActionPage, "Entry unavailable for paging on this branch.")
 	}
-	return historyFailure(HistoryActionPage, "Entry unavailable for paging on this branch.")
+	return historyPageText(entryID, text, offset, requestedTokens)
 }
 
 // Unlike search, paging excludes tool arguments and system declarations.
 // A supported entry can have no visible text (for example, an image).
 func historyPageSource(entry *Entry) (string, bool) {
+	if entry == nil {
+		return "", false
+	}
 	if entry.Kind == "compaction" && entry.Compaction != nil {
 		return entry.Compaction.Summary, true
 	}
@@ -276,13 +277,7 @@ func historyPageSource(entry *Entry) (string, bool) {
 	case msg.Role == "user" && msg.User != nil:
 		return userContentText(msg.User.Content), true
 	case msg.Role == "assistant" && msg.Assistant != nil:
-		var parts []string
-		for _, block := range msg.Assistant.Content {
-			if block.Type == "text" && block.Text != nil {
-				parts = append(parts, block.Text.Text)
-			}
-		}
-		return strings.Join(parts, "\n"), true
+		return strings.Join(assistantTexts(msg.Assistant), "\n"), true
 	}
 	return "", false
 }
@@ -295,7 +290,8 @@ func (p HistoryPage) Header() string {
 	return string(data) + "\n\n"
 }
 
-func historyPageText(id, text string, offset, budget int) HistoryResult {
+func historyPageText(id, text string, offset, requestedTokens int) HistoryResult {
+	budget := clampHistoryTokens(requestedTokens) * 4
 	const noSpace = "Page header or next character exceeds the budget."
 	if len(id) > budget {
 		return historyFailure(HistoryActionPage, noSpace)
@@ -349,6 +345,20 @@ func historySuccess(action string, returnedIDs []string, text string, moreAvaila
 		OK: true, Action: action, ReturnedIDs: returnedIDs, NextEntryID: nextEntryID,
 		MoreAvailable: moreAvailable, EstimatedTokens: historyTokens(text), Text: text,
 	}
+}
+
+// HistoryBranchUnavailable keeps internal errors and unrecognized action
+// strings out of both the reply and the saved tool details.
+func HistoryBranchUnavailable(action string) HistoryResult {
+	result := HistoryResult{
+		Error: "the active session branch is unavailable",
+		Text:  "Cannot read session history: the active session branch is unavailable.",
+	}
+	switch action {
+	case HistoryActionList, HistoryActionSearch, HistoryActionRead, HistoryActionPage:
+		result.Action = action
+	}
+	return result
 }
 
 func historyFailure(action, message string) HistoryResult {

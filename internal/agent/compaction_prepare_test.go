@@ -246,7 +246,7 @@ func TestOverflowShortensFinalHistoryPage(t *testing.T) {
 	store, _, _, _, _ := testSetup(t)
 	payload := strings.Repeat("a界🙂", 3000)
 	id := appendAssistantText(t, store, "前言"+payload)
-	page := session.PageHistory(store.Entries(), id, 2, session.MaxHistoryReadTokens)
+	page := store.PageHistory(id, 2, session.MaxHistoryReadTokens)
 	if !page.OK || page.Page == nil || page.Page.NextOffset != nil {
 		t.Fatal("expected a final page")
 	}

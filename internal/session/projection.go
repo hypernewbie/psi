@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -42,47 +43,53 @@ func BuildPath(entries []*Entry, leafID string) ([]*Entry, error) {
 // buildPathByID walks an already-built identity map. Store keeps byID current,
 // so metadata-only paths do not rebuild a full map on every footer/activation.
 func buildPathByID(byID map[string]*Entry, entries []*Entry, leafID string) ([]*Entry, error) {
-	return buildPathWithSeen(byID, entries, leafID, map[string]bool{})
+	var path []*Entry
+	err := walkParents(byID, entries, leafID, map[string]bool{}, func(entry *Entry) {
+		path = append(path, entry)
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(path)
+	return path, nil
 }
 
-// Pass an empty set. Only a successful walk establishes branch membership.
-func buildPathWithSeen(byID map[string]*Entry, entries []*Entry, leafID string, seen map[string]bool) ([]*Entry, error) {
+// walkParents fills an empty set from leaf to root. Membership alone needs
+// no visitor. Discard partial results if the parent chain is invalid.
+func walkParents(byID map[string]*Entry, entries []*Entry, leafID string, seen map[string]bool, visit func(*Entry)) error {
 	var leaf *Entry
 	if leafID != "" {
 		var ok bool
 		leaf, ok = byID[leafID]
 		if !ok {
-			return nil, fmt.Errorf("leaf id %q not found", leafID)
+			return fmt.Errorf("leaf id %q not found", leafID)
 		}
 	} else if len(entries) > 0 {
 		leaf = entries[len(entries)-1]
 	} else {
-		return nil, nil
+		return nil
 	}
-	var rev []*Entry
 	cur := leaf
 	for cur != nil {
 		id := cur.ID()
 		if seen[id] {
-			return nil, fmt.Errorf("parent cycle at entry %q", id)
+			return fmt.Errorf("parent cycle at entry %q", id)
 		}
 		seen[id] = true
-		rev = append(rev, cur)
+		if visit != nil {
+			visit(cur)
+		}
 		pid := cur.ParentID()
 		if pid == nil || *pid == "" {
 			break
 		}
 		parent, ok := byID[*pid]
 		if !ok {
-			return nil, fmt.Errorf("missing parent %q for entry %q", *pid, id)
+			return fmt.Errorf("missing parent %q for entry %q", *pid, id)
 		}
 		cur = parent
 	}
-	// Reverse to chronological.
-	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-		rev[i], rev[j] = rev[j], rev[i]
-	}
-	return rev, nil
+	return nil
 }
 
 // ModelState is the restored provider/model + thinking level.

@@ -38,58 +38,39 @@ func readSessionToolDefinition() provider.ToolDef {
 }
 
 func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocation) tools.Result {
-	action, _ := invocation.Arguments["action"].(string)
-	query, _ := invocation.Arguments["query"].(string)
-	startID, _ := invocation.Arguments["startEntryId"].(string)
-	endID, _ := invocation.Arguments["endEntryId"].(string)
-	entryID, _ := invocation.Arguments["entryId"].(string)
-	maxTokens := historyTokenArgument(invocation.Arguments["maxTokens"])
-
-	var path []*session.Entry
-	var err error
-	if action == session.HistoryActionPage {
-		var entry *session.Entry
-		entry, err = r.store.ActiveEntry(entryID)
-		if entry != nil {
-			path = []*session.Entry{entry}
-		}
-	} else {
-		path, err = r.store.ActivePath()
-	}
-	if err != nil {
-		result := session.HistoryResult{
-			Error: "the active session branch is unavailable",
-			Text:  "Cannot read session history: the active session branch is unavailable.",
-		}
-		switch action {
-		case session.HistoryActionList, session.HistoryActionSearch, session.HistoryActionRead, session.HistoryActionPage:
-			result.Action = action
-		}
-		return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result, IsError: true}
-	}
-
-	var result session.HistoryResult
-	switch action {
-	case session.HistoryActionList:
-		result = session.ListHistory(path, 0)
-	case session.HistoryActionSearch:
-		result = session.SearchHistory(path, query, 0)
-	case session.HistoryActionRead:
-		result = session.ReadHistory(path, startID, endID, maxTokens)
-	case session.HistoryActionPage:
-		result = session.PageHistory(path, entryID, historyPageOffset(invocation.Arguments), maxTokens)
-	default:
-		// Do not copy arbitrary input into either the reply or persisted details.
-		const message = "Unknown action. Use list, search, read, or page."
-		result = session.HistoryResult{
-			Error: message,
-			Text:  "Cannot read session history: " + message,
-		}
-	}
+	result := r.readSession(invocation.Arguments)
 	return tools.Result{
 		Content: []tools.Block{{Type: "text", Text: result.Text}},
 		Details: result,
 		IsError: !result.OK,
+	}
+}
+
+func (r *runtime) readSession(args map[string]any) session.HistoryResult {
+	action, _ := args["action"].(string)
+	if action == session.HistoryActionPage {
+		id, _ := args["entryId"].(string)
+		return r.store.PageHistory(id, historyPageOffset(args), historyTokenArgument(args["maxTokens"]))
+	}
+
+	path, err := r.store.ActivePath()
+	if err != nil {
+		return session.HistoryBranchUnavailable(action)
+	}
+	switch action {
+	case session.HistoryActionList:
+		return session.ListHistory(path, 0)
+	case session.HistoryActionSearch:
+		query, _ := args["query"].(string)
+		return session.SearchHistory(path, query, 0)
+	case session.HistoryActionRead:
+		startID, _ := args["startEntryId"].(string)
+		endID, _ := args["endEntryId"].(string)
+		return session.ReadHistory(path, startID, endID, historyTokenArgument(args["maxTokens"]))
+	default:
+		// Do not copy arbitrary input into either the reply or persisted details.
+		const message = "Unknown action. Use list, search, read, or page."
+		return session.HistoryResult{Error: message, Text: "Cannot read session history: " + message}
 	}
 }
 

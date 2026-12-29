@@ -43,6 +43,15 @@ func historyToolResult(id, name, text string) AgentMessage {
 	}}
 }
 
+func appendHistoryUser(t *testing.T, store *Store, text string) string {
+	t.Helper()
+	id, err := store.AppendMessage(historyUser(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestActiveEntryBranchIsolation(t *testing.T) {
 	store := newHistoryStore(t)
 	defer store.Unlock()
@@ -58,29 +67,20 @@ func TestActiveEntryBranchIsolation(t *testing.T) {
 			want[entry.ID()] = entry
 		}
 		for _, id := range ids {
-			got, err := store.ActiveEntry(id)
+			got, err := store.activeEntry(id)
 			if err != nil || got != want[id] {
-				t.Fatalf("leaf %q: ActiveEntry(%q) = %p, %v; want %p", store.LeafID(), id, got, err, want[id])
+				t.Fatalf("leaf %q: activeEntry(%q) = %p, %v; want %p", store.LeafID(), id, got, err, want[id])
 			}
 		}
 	}
 	check(unknown)
-	root, err := store.AppendMessage(historyUser("root"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := store.AppendMessage(historyUser("A"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := appendHistoryUser(t, store, "root")
+	a := appendHistoryUser(t, store, "A")
 	check(root, a, unknown)
 	if err := store.Branch(root); err != nil {
 		t.Fatal(err)
 	}
-	b, err := store.AppendMessage(historyUser("B"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := appendHistoryUser(t, store, "B")
 	check(root, a, b, unknown)
 	if err := store.Branch(unknown); err == nil {
 		t.Fatal("selected an unknown branch")
@@ -100,17 +100,11 @@ func TestActiveEntryBranchIsolation(t *testing.T) {
 func TestActiveEntryLifecycle(t *testing.T) {
 	store := newHistoryStore(t)
 	defer store.Unlock()
-	hidden, err := store.AppendMessage(historyUser("hidden"))
-	if err != nil {
-		t.Fatal(err)
+	hidden := appendHistoryUser(t, store, "hidden")
+	if page := store.PageHistory(hidden, 0, 500); !page.OK {
+		t.Fatal(page.Error)
 	}
-	if entry, err := store.ActiveEntry(hidden); err != nil || entry == nil {
-		t.Fatalf("warm lookup: %v, %v", entry, err)
-	}
-	kept, err := store.AppendMessage(historyUser("kept"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	kept := appendHistoryUser(t, store, "kept")
 	summary, err := store.AppendCompaction("summary", kept, 100, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -132,15 +126,8 @@ func TestActiveEntryLifecycle(t *testing.T) {
 	if !maps.Equal(store.activeIDs, want) {
 		t.Fatalf("after appends: active IDs = %v, want %v", store.activeIDs, want)
 	}
-	for id, text := range map[string]string{hidden: "hidden", kept: "kept", summary: "summary", edit: ""} {
-		entry, err := store.ActiveEntry(id)
-		if err != nil || entry == nil || entry.ID() != id {
-			t.Fatalf("ActiveEntry(%q) = %v, %v", id, entry, err)
-		}
-		if id == edit {
-			continue // Context edits are branch entries, not page sources.
-		}
-		page := PageHistory([]*Entry{entry}, id, 0, DefaultHistoryReadTokens)
+	for id, text := range map[string]string{hidden: "hidden", kept: "kept", summary: "summary"} {
+		page := store.PageHistory(id, 0, DefaultHistoryReadTokens)
 		_, payload, ok := strings.Cut(page.Text, "\n\n")
 		if !page.OK || !ok || payload != text {
 			t.Fatalf("raw page for %q = %q, want payload %q", id, page.Text, text)
@@ -150,7 +137,7 @@ func TestActiveEntryLifecycle(t *testing.T) {
 	if err := store.Branch(hidden); err != nil {
 		t.Fatal(err)
 	}
-	if entry, err := store.ActiveEntry(kept); err != nil || entry != nil {
+	if entry, err := store.activeEntry(kept); err != nil || entry != nil {
 		t.Fatalf("descendant visible from ancestor: %v, %v", entry, err)
 	}
 	if !maps.Equal(store.activeIDs, map[string]bool{hidden: true}) {
@@ -173,7 +160,7 @@ func TestActiveEntryLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Unlock()
-	if entry, err := reopened.ActiveEntry(edit); err != nil || entry == nil {
+	if entry, err := reopened.activeEntry(edit); err != nil || entry == nil || entry.ID() != edit {
 		t.Fatalf("reopened edit: %v, %v", entry, err)
 	}
 	if reopened.LeafID() != edit || !maps.Equal(reopened.activeIDs, want) {
@@ -187,8 +174,9 @@ func TestActiveEntryRejectsBrokenChain(t *testing.T) {
 	store.rebuildIndex()
 	// The first failed walk must not publish the leaf as a valid ancestor.
 	for attempt := range 2 {
-		if entry, err := store.ActiveEntry(leaf.ID()); err == nil || entry != nil {
-			t.Fatalf("lookup %d: got %v, %v; want no entry and an error", attempt+1, entry, err)
+		page := store.PageHistory(leaf.ID(), 0, 500)
+		if page.OK || page.Page != nil || page.Action != HistoryActionPage || page.Error != "the active session branch is unavailable" {
+			t.Fatalf("lookup %d: expected a branch error, got %+v", attempt+1, page)
 		}
 	}
 }
@@ -364,18 +352,14 @@ func TestHistoryPageSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []*Store{store, reopened} {
-		path, err := s.ActivePath()
-		if err != nil {
-			t.Fatal(err)
-		}
 		for id, expected := range want {
-			got := PageHistory(path, id, 0, 500)
+			got := s.PageHistory(id, 0, 500)
 			_, payload, ok := strings.Cut(got.Text, "\n\n")
 			if !got.OK || !ok || got.MoreAvailable || payload != expected || got.Page.Total != utf8.RuneCountInString(expected) {
 				t.Errorf("page %s: %q, want %q", id, got.Text, expected)
 			}
 		}
-		if got := PageHistory(path, unsupported, 0, 500); got.OK || strings.Contains(got.Text, "custom-only") {
+		if got := s.PageHistory(unsupported, 0, 500); got.OK || strings.Contains(got.Text, "custom-only") {
 			t.Error("exposed unsupported record")
 		}
 	}
@@ -388,15 +372,12 @@ func TestHistoryPageExactFitAtCursorBoundary(t *testing.T) {
 	page := HistoryPage{Total: 10000, NextOffset: &next}
 	const budget = MinHistoryReadTokens * 4
 	page.EntryID = strings.Repeat("x", budget-len(page.Header())-len(first))
-	entry := &Entry{Kind: "message", Base: entryBase{ID: page.EntryID}, Message: &SessionMessageEntry{
-		Message: historyUser(first + strings.Repeat("a", page.Total-1)),
-	}}
-	got := PageHistory([]*Entry{entry}, entry.ID(), 0, MinHistoryReadTokens)
+	text := first + strings.Repeat("a", page.Total-1)
+	got := historyPageText(page.EntryID, text, 0, MinHistoryReadTokens)
 	if !got.OK || got.Text != page.Header()+first {
 		t.Fatalf("exact fit: got %d bytes, error %q", len(got.Text), got.Error)
 	}
-	entry.Base.ID += "x"
-	if got := PageHistory([]*Entry{entry}, entry.ID(), 0, MinHistoryReadTokens); got.OK || got.Page != nil {
+	if got := historyPageText(page.EntryID+"x", text, 0, MinHistoryReadTokens); got.OK || got.Page != nil {
 		t.Fatal("returned a page when the first character could not fit")
 	}
 }
@@ -404,20 +385,19 @@ func TestHistoryPageExactFitAtCursorBoundary(t *testing.T) {
 func TestHistoryPageRoundTrip(t *testing.T) {
 	source := strings.Repeat(" \t中e\u0301😀\r\n{\"offset\":0}\n\n", 1800)
 	runes := []rune(source)
-	entry := &Entry{Kind: "message", Base: entryBase{ID: "record"}, Message: &SessionMessageEntry{Message: historyToolResult("call", "read", source)}}
-	entries := []*Entry{entry}
+	const id = "record"
 	for _, tc := range []struct{ requested, limit int }{{1, 500}, {0, 4000}, {9000, 8000}} {
 		offset := 0
 		for pages := 0; ; pages++ {
 			if pages > len(runes) {
 				t.Fatal("unbounded pagination")
 			}
-			result := PageHistory(entries, entry.ID(), offset, tc.requested)
+			result := historyPageText(id, source, offset, tc.requested)
 			header, payload, ok := strings.Cut(result.Text, "\n\n")
 			if !result.OK || !ok || !utf8.ValidString(result.Text) || len(result.Text) > tc.limit*4 || result.EstimatedTokens != (len(result.Text)+3)/4 {
 				t.Fatalf("invalid page at %d, budget %d: %s", offset, tc.limit, result.Error)
 			}
-			if len(result.ReturnedIDs) != 1 || result.ReturnedIDs[0] != entry.ID() || result.NextEntryID != "" {
+			if len(result.ReturnedIDs) != 1 || result.ReturnedIDs[0] != id || result.NextEntryID != "" {
 				t.Fatal("invalid entry metadata")
 			}
 			encoded, err := json.Marshal(result)
@@ -432,7 +412,7 @@ func TestHistoryPageRoundTrip(t *testing.T) {
 				t.Fatalf("wrong slice at %d", offset)
 			}
 			var fields map[string]any
-			if json.Unmarshal([]byte(header), &fields) != nil || len(fields) != 4 || fields["entryId"] != entry.ID() || fields["offset"] != float64(offset) || fields["total"] != float64(len(runes)) {
+			if json.Unmarshal([]byte(header), &fields) != nil || len(fields) != 4 || fields["entryId"] != id || fields["offset"] != float64(offset) || fields["total"] != float64(len(runes)) {
 				t.Fatal("wrong page coordinates")
 			}
 			next, present := fields["nextOffset"]
@@ -451,23 +431,19 @@ func TestHistoryPageRoundTrip(t *testing.T) {
 			offset = end
 		}
 	}
-	final := PageHistory(entries, entry.ID(), len(runes), 500)
+	final := historyPageText(id, source, len(runes), 500)
 	if !final.OK || final.MoreAvailable || !strings.HasSuffix(final.Text, "\n\n") || final.Page.NextOffset != nil {
 		t.Fatal("exact end must succeed without payload")
 	}
 	// JSON escapes each quote as two bytes. Leave just enough space for a
 	// short continuation, then exceed the budget with the escaped header.
-	entry.Base.ID = strings.Repeat(`"`, 960)
-	if got := PageHistory(entries, entry.ID(), 0, 500); !got.OK || !got.MoreAvailable || len(got.Text) > 2000 {
+	if got := historyPageText(strings.Repeat(`"`, 960), source, 0, 500); !got.OK || !got.MoreAvailable || len(got.Text) > 2000 {
 		t.Fatal("escaped ID does not fit")
 	}
-	entry.Base.ID = strings.Repeat(`"`, 1000)
-	if got := PageHistory(entries, entry.ID(), 0, 500); got.OK || got.Page != nil || len(got.Text) > 160 {
+	if got := historyPageText(strings.Repeat(`"`, 1000), source, 0, 500); got.OK || got.Page != nil || len(got.Text) > 160 {
 		t.Fatal("oversized header must fail safely")
 	}
-	entry.Base.ID = "bad-text"
-	entry.Message.Message = historyToolResult("call", "read", "bad\xff")
-	if PageHistory(entries, entry.ID(), 0, 500).OK {
+	if historyPageText(id, "bad\xff", 0, 500).OK {
 		t.Fatal("invalid UTF-8 accepted")
 	}
 }

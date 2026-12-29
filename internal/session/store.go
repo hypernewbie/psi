@@ -25,7 +25,7 @@ type Store struct {
 	header           *SessionHeader
 	entries          []*Entry
 	byID             map[string]*Entry
-	activeIDs        map[string]bool // raw branch membership; nil until the first ActiveEntry lookup
+	activeIDs        map[string]bool // raw branch membership; built lazily on first page
 	leafID           string
 	file             string
 	opened           string
@@ -759,14 +759,14 @@ func (s *Store) GetEntry(id string) *Entry {
 	return s.byID[id]
 }
 
-// ActiveEntry returns a borrowed, read-only raw entry, or nil if the ID
+// activeEntry returns a borrowed, read-only raw entry, or nil if the ID
 // is absent from the active branch. A broken branch returns an error.
-func (s *Store) ActiveEntry(id string) (*Entry, error) {
+func (s *Store) activeEntry(id string) (*Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.activeIDs == nil {
 		seen := map[string]bool{}
-		if _, err := buildPathWithSeen(s.byID, s.entries, s.leafID, seen); err != nil {
+		if err := walkParents(s.byID, s.entries, s.leafID, seen, nil); err != nil {
 			return nil, err
 		}
 		s.activeIDs = seen
