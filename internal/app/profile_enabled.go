@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hypernewbie/psi/internal/fileutil"
 	"github.com/hypernewbie/psi/internal/terminal"
 )
 
@@ -54,7 +55,7 @@ func (c *capture) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func (c *capture) finish(apiErr error) (string, error) {
+func (c *capture) finish(p *runProfile, apiErr error) (string, error) {
 	path := c.file.Name()
 	info, statErr := c.file.Stat()
 	closeErr := c.file.Close()
@@ -67,8 +68,11 @@ func (c *capture) finish(apiErr error) (string, error) {
 	if err := errors.Join(apiErr, statErr, closeErr); err != nil {
 		return "", err
 	}
-	// A trace can stay open for the whole session. Never publish a path
-	// that no longer names the file we wrote, or a truncated capture.
+	// A trace can stay open for the whole session. Even the original file
+	// can now be under a different directory at the same path.
+	if err := p.checkDir(); err != nil {
+		return "", err
+	}
 	current, err := os.Lstat(path)
 	if err != nil {
 		return "", err
@@ -77,7 +81,7 @@ func (c *capture) finish(apiErr error) (string, error) {
 		return "", fmt.Errorf("cannot publish changed capture %s", path)
 	}
 	final := strings.TrimSuffix(path, ".partial")
-	// The run owns this directory. Refuse observed collisions before rename.
+	// Refuse observed collisions and any that appear during publication.
 	_, err = os.Lstat(final)
 	if err == nil {
 		err = os.ErrExist
@@ -85,8 +89,8 @@ func (c *capture) finish(apiErr error) (string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("publish %s as %s: %w", path, final, err)
 	}
-	if err := os.Rename(path, final); err != nil {
-		return "", err
+	if err := fileutil.RenameNoReplace(path, final); err != nil {
+		return "", fmt.Errorf("publish %s as %s: %w", path, final, err)
 	}
 	return final, nil
 }
@@ -122,22 +126,19 @@ func startProfile(cwd string, rpc bool) *runProfile {
 }
 
 func openProfileDir(dir string) (*runProfile, error) {
-	info, err := os.Lstat(dir)
+	info, err := fileutil.SnapshotDir(dir)
 	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("not a profiling directory: %s", dir)
+		return nil, fmt.Errorf("inspect profiling directory %s: %w", dir, err)
 	}
 	return &runProfile{dir: dir, dirInfo: info}, nil
 }
 
 func (p *runProfile) checkDir() error {
-	current, err := os.Lstat(p.dir)
+	current, err := fileutil.SnapshotDir(p.dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("inspect profiling directory %s: %w", p.dir, err)
 	}
-	if !current.IsDir() || !os.SameFile(p.dirInfo, current) {
+	if !os.SameFile(p.dirInfo, current) {
 		return fmt.Errorf("profiling directory changed: %s", p.dir)
 	}
 	return nil
@@ -188,7 +189,7 @@ func (p *runProfile) record(c *capture, limit int64) error {
 	go func() {
 		<-p.request
 		trace.Stop()
-		_, p.traceErr = c.finish(nil)
+		_, p.traceErr = c.finish(p, nil)
 		close(p.done)
 	}()
 	return nil

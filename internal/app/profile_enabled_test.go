@@ -121,8 +121,63 @@ func (w blockedWrite) Write([]byte) (int, error) {
 	return 0, io.ErrClosedPipe
 }
 
+func TestProfileDirectoryChangedBeforeStart(t *testing.T) {
+	dir, err := os.MkdirTemp(t.TempDir(), "profiles-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testProfileDir(t, dir)
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.checkDir(); err == nil {
+		t.Fatal("accepted a replacement directory before creating a capture")
+	}
+}
+
+// Move the original file into a different directory at the same path once
+// the handle closes. File identity and size alone cannot detect this change.
+type relocatedCapture struct{ *os.File }
+
+func (f relocatedCapture) Close() error {
+	if err := f.File.Close(); err != nil {
+		return err
+	}
+	dir := filepath.Dir(f.Name())
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	return os.Rename(filepath.Join(dir+"-old", filepath.Base(f.Name())), f.Name())
+}
+
+func TestProfileDirectoryChangedBeforePublish(t *testing.T) {
+	dir, err := os.MkdirTemp(t.TempDir(), "profiles-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testProfileDir(t, dir)
+	f, err := os.Create(filepath.Join(p.dir, "trace.out.partial"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &capture{file: relocatedCapture{f}}
+	if name, err := c.finish(p, nil); err == nil || !strings.Contains(err.Error(), "profiling directory changed") || name != "" {
+		t.Fatalf("expected directory change, got %q %v", name, err)
+	}
+	if _, err := os.Stat(f.Name()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProfileTruncatedCapture(t *testing.T) {
 	dir := t.TempDir()
+	p := testProfileDir(t, dir)
 	f, err := os.Create(filepath.Join(dir, "trace.out.partial"))
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +191,7 @@ func TestProfileTruncatedCapture(t *testing.T) {
 		f.Close()
 		t.Fatal(err)
 	}
-	if name, err := c.finish(nil); err == nil || name != "" {
+	if name, err := c.finish(p, nil); err == nil || name != "" {
 		t.Fatalf("published truncated trace: %q %v", name, err)
 	}
 	if _, err := os.Stat(f.Name()); err != nil {
@@ -183,7 +238,7 @@ func TestProfileFailure(t *testing.T) {
 		fake := &failingCapture{File: file, writer: tc.writer, closeErr: tc.closeErr}
 		c := &capture{file: fake}
 		c.Write([]byte("data"))
-		final, err := c.finish(nil)
+		final, err := c.finish(good, nil)
 		if final != "" || !errors.Is(err, tc.want) || fake.closed != 1 {
 			t.Fatalf("%s: %q %v closes=%d", tc.name, final, err, fake.closed)
 		}
