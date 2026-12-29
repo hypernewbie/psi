@@ -698,7 +698,7 @@ func Run(args []string, version string) error {
 		return runRPC(o, version)
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return fmt.Errorf("noninteractive input: psi needs a terminal (no print/RPC mode)")
+		return errors.New(noticeText(offlineOutputLanguage(o.Language) == config.LanguageChinese, "startup.no-terminal"))
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -850,12 +850,12 @@ func Run(args []string, version string) error {
 		}
 		writeSkillDiagnostics(startupOut, language, resources.diagnostics)
 		if r.authErr != nil {
-			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error()+" (offline commands still work; /login [provider], /logout, /model to select, /session for status)", 80, noColorEnvironment(), r.theme) {
+			for _, line := range r.noticeRows(terminal.NoticeWarning, r.localized("notice.auth-offline-suffix", r.authFailureText()), 80) {
 				fmt.Fprintln(startupOut, line)
 			}
 		}
 	} else if r.authErr != nil {
-		for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error(), 80, noColorEnvironment(), r.theme) {
+		for _, line := range r.noticeRows(terminal.NoticeWarning, r.authFailureText(), 80) {
 			fmt.Fprintln(startupOut, line)
 		}
 	}
@@ -2371,7 +2371,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		themeChanges = watch.changes
 		defer watch.Close()
 	} else {
-		notice(terminal.NoticeWarning, "Theme file watching is unavailable; use /reload to apply theme changes.")
+		notice(terminal.NoticeWarning, r.localized("notice.theme-watch-unavailable"))
 	}
 	stream := terminal.NewStreamer(terminal.StreamOutput{Console: console}, true)
 	thinkingStream := terminal.NewStreamer(terminal.ThinkingOutput{Console: console}, true)
@@ -2680,7 +2680,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	showLoginStatus := func(text string) {
 		if login.panel != nil {
-			*login.panel = codexLoginPanel{status: text}
+			*login.panel = codexLoginPanel{status: text, chinese: login.panel.chinese}
 		} else {
 			console.Status(text)
 		}
@@ -2720,9 +2720,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.codexLogin = nil
 			console.ClearPickerRows()
 		}
-		cancelledText := owned.label + " sign-in cancelled."
+		cancelledText := r.localized("notice.signin-cancelled", owned.label)
 		if owned.closeBrowser {
-			cancelledText += " Close the browser tab."
+			cancelledText += " " + r.localized("notice.close-browser-tab")
 		}
 		wasSecret := owned.secretActive
 		if owned.secretActive {
@@ -2737,7 +2737,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		switch {
 		case owned.cancelled && result.err == nil:
-			notice(terminal.NoticeWarning, owned.label+" sign-in saved, but model activation was skipped after cancel. Use /model to select a model.")
+			notice(terminal.NoticeWarning, r.localized("notice.signin-saved-activation-skipped", owned.label))
 		case owned.cancelled && errors.Is(result.err, context.Canceled):
 			notice(terminal.NoticeInfo, cancelledText)
 		case owned.cancelled:
@@ -2745,7 +2745,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			notice(terminal.NoticeError, result.err.Error())
 		case result.err == nil:
 			if r.store != owned.store {
-				notice(terminal.NoticeWarning, owned.label+" sign-in saved, but the session changed. Use /model to select a model.")
+				notice(terminal.NoticeWarning, r.localized("notice.signin-saved-session-changed", owned.label))
 			} else {
 				kind, text := owned.activate()
 				notice(kind, text)
@@ -2797,7 +2797,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		return messages
 	}
 	openSelector := func(selector *Selector, draft string, cursor int, query string, restoreOnSuccess bool) {
-		selector.Chinese = effectivePromptLanguage(r.options, r.settings) == config.LanguageChinese
+		selector.Chinese = r.chineseUI()
 		r.selector = selector
 		r.selectorDraft, r.selectorCursor = draft, cursor
 		r.selectorRestoreOnSuccess = restoreOnSuccess
@@ -3346,7 +3346,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if login != nil {
 			if !silent {
-				notice(terminal.NoticeError, "Finish or cancel the "+login.label+" sign-in before submitting.")
+				notice(terminal.NoticeError, r.localized("notice.finish-signin-first", login.label))
 			}
 			return false, "login"
 		}
@@ -3364,7 +3364,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// A compaction resolves its provider after the preparation, like
 			// Pi: the session is checked before credentials are needed.
 			if !silent {
-				notice(terminal.NoticeError, r.authErr.Error())
+				notice(terminal.NoticeError, r.authFailureText())
 			}
 			return false, "unavailable"
 		}
@@ -3710,10 +3710,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return err
 		}
 		if r.loops != nil && r.loops.Snapshot().Active {
-			return fmt.Errorf("stop the active loop before signing in")
+			return r.localizedError("login.stop-loop")
 		}
 		if r.queuedInputs != nil && r.queuedInputs() > 0 {
-			return fmt.Errorf("finish the queued input before signing in")
+			return r.localizedError("login.finish-queued")
 		}
 		releaseAccount, err := researchers.beginAccountChange(account)
 		if err != nil {
@@ -3742,13 +3742,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	startCodexBrowserLogin := func() error {
 		req := oauthLoginRequest{agentDir: r.agentDir, transport: r.codexTransport, codexBind: r.codexBind, browser: r.codexBrowser, rename: r.codexRename}
-		return startOAuthLogin("openai-codex", "OpenAI Codex", true, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
+		return startOAuthLogin("openai-codex", "OpenAI Codex", true, &codexLoginPanel{chinese: r.chineseUI()}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
 			return runCodexLogin(ctx, req, updates)
 		})
 	}
 	startCodexDeviceLogin := func() error {
 		req := oauthLoginRequest{agentDir: r.agentDir, transport: r.codexTransport, browser: r.codexBrowser, rename: r.codexRename, wait: r.codexWait}
-		return startOAuthLogin("openai-codex", "OpenAI Codex", false, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
+		return startOAuthLogin("openai-codex", "OpenAI Codex", false, &codexLoginPanel{chinese: r.chineseUI()}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
 			return runCodexDeviceLogin(ctx, req, updates)
 		})
 	}
@@ -3802,10 +3802,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return errors.New("cannot compact while exiting")
 		}
 		if login != nil {
-			return errors.New("finish or cancel the " + login.label + " sign-in before compacting")
+			return r.localizedError("login.before-compacting", login.label)
 		}
 		if r.reloadPending {
-			return errors.New("wait for the pending reload before compacting")
+			return r.localizedError("error.wait-reload")
 		}
 		if writeErr := r.store.WriteError(); writeErr != nil {
 			return writeErr
@@ -3834,7 +3834,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return admitted
 		}
 		if err := r.checkBump(false, false); err != nil {
-			notice(terminal.NoticeError, "Bump could not restart after reload: "+err.Error())
+			notice(terminal.NoticeError, r.localized("notice.bump-reload", err.Error()))
 			return false
 		}
 		admitted, _ := startInputMode(agent.UserInput{}, "", inputBump, false)
@@ -3843,7 +3843,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	bridge.reloadRun = func() error {
 		_, err := r.handleReloadCommand("", io.Discard)
 		if err != nil {
-			notice(terminal.NoticeWarning, "Resource reload failed. "+err.Error())
+			notice(terminal.NoticeWarning, r.localized("notice.resource-reload-failed", err.Error()))
 		}
 		r.draw(console)
 		return err
@@ -4306,7 +4306,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		case <-themeChanges:
 			if err := r.reloadTheme(); err != nil {
 				if err.Error() != lastThemeWatchError {
-					notice(terminal.NoticeWarning, "Theme reload failed; the last valid theme remains active. "+err.Error())
+					notice(terminal.NoticeWarning, r.localized("notice.theme-reload-failed", err.Error()))
 					lastThemeWatchError = err.Error()
 				}
 				continue
@@ -4427,10 +4427,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 			} else {
 				if update.link != "" {
-					notice(terminal.NoticeInfo, "Complete "+login.label+" sign-in in your browser: "+update.link)
+					notice(terminal.NoticeInfo, r.localized("notice.signin-browser", login.label, update.link))
 				}
 				if update.manualOpen {
-					notice(terminal.NoticeInfo, "The browser did not open automatically. Open the sign-in link above on this machine.")
+					notice(terminal.NoticeInfo, r.localized("notice.signin-browser-manual"))
 				}
 			}
 			r.draw(console)
@@ -4736,7 +4736,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// unavailable until reload finishes, before admitting a retry.
 				if !skipDispatch {
 					if _, reloadErr := r.handleReloadCommand("", out); reloadErr != nil {
-						notice(terminal.NoticeError, "Resource reload failed. "+reloadErr.Error())
+						notice(terminal.NoticeError, r.localized("notice.resource-reload-failed", reloadErr.Error()))
 						skipDispatch = true
 					} else if watch != nil {
 						watch.SetSelected(r.selectedUserThemePath())
@@ -4759,11 +4759,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 						switch {
 						case retryCompact:
 							if compactErr := startManualCompact(settledCompact.focus, settledCompact.resumeUnfinished, settledCompact.mini); compactErr != nil {
-								notice(terminal.NoticeError, "Compaction could not restart after reload: "+compactErr.Error())
+								notice(terminal.NoticeError, r.localized("notice.compact-reload", compactErr.Error()))
 								skipDispatch = true
 							}
 						case manualCompleted:
-							notice(terminal.NoticeInfo, "Kept the saved compaction checkpoint.")
+							notice(terminal.NoticeInfo, r.localized("notice.checkpoint-kept"))
 						case retry:
 							if restartPromptOrBump(finished) {
 								// If admission fails before RunStart, the original must
@@ -4942,7 +4942,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cancelled {
 					cancelLogin()
-					showLoginStatus("Cancelling " + login.label + " sign-in…")
+					showLoginStatus(r.localized("login.codex-cancelling", login.label))
 					r.draw(console)
 					continue
 				}
@@ -4952,16 +4952,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 					submit := login.submit
 					var submitErr error
 					if submit == nil {
-						submitErr = errors.New("OpenAI Codex sign-in input is unavailable; cancel and start again")
+						submitErr = r.localizedError("login.codex-input-unavailable")
 					} else {
 						submitErr = submit(secret)
 					}
 					secretmem.Wipe(secret[:cap(secret)])
 					switch {
 					case submitErr == nil:
-						showLoginStatus("OpenAI Codex sign-in accepted; finishing…")
+						showLoginStatus(r.localized("login.codex-accepted"))
 					case errors.Is(submitErr, provider.ErrCodexLoginClaimed):
-						showLoginStatus("OpenAI Codex sign-in is already completing.")
+						showLoginStatus(r.localized("login.codex-completing"))
 					default:
 						// Invalid input does not cancel the listener. Reopen the
 						// masked field so another paste can still finish.
@@ -5024,7 +5024,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					case key == "\x1b" || key == "\x03":
 						if !login.cancelled {
 							cancelLogin()
-							showLoginStatus("Cancelling " + login.label + " sign-in…")
+							showLoginStatus(r.localized("login.codex-cancelling", login.label))
 							r.draw(console)
 						}
 					case key == "\x04":
@@ -5332,7 +5332,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							case "device":
 								err = startCodexDeviceLogin()
 							default:
-								err = fmt.Errorf("unsupported OpenAI Codex sign-in method: %s", method)
+								err = r.localizedError("login.unsupported-codex-method", method)
 							}
 							if err != nil {
 								notice(terminal.NoticeError, err.Error())
@@ -5359,7 +5359,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							}
 							spec, ok := providerregistry.Lookup(selected.ID)
 							if !ok || spec.Auth != providerregistry.AuthAPIKey {
-								notice(terminal.NoticeError, "unsupported login provider: "+selected.ID)
+								notice(terminal.NoticeError, r.localized("notice.unsupported-login-provider", selected.ID))
 								closeSelector(true)
 								continue
 							}
@@ -5788,19 +5788,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 						case "reload":
 							switch {
 							case strings.TrimSpace(cmd.Arg) != "":
-								notice(terminal.NoticeError, "use /reload")
+								notice(terminal.NoticeError, r.localized("error.use-reload"))
 							case r.reloadPending || bridge.runCancelling || bridge.busy() || (manualCompact != nil && !manualCompact.started) || r.store.WriteError() != nil:
-								notice(terminal.NoticeWarning, "Reload is not available while another operation is pending.")
+								notice(terminal.NoticeWarning, r.localized("notice.reload-pending"))
 							case launch != nil:
 								if !launch.input.Structured() && !terminal.DraftMessageFits(launch.input.RecoveryText()) {
-									notice(terminal.NoticeWarning, "Reload cannot interrupt input that is too large to recover in the editor.")
+									notice(terminal.NoticeWarning, r.localized("notice.reload-too-large"))
 									break
 								}
 								reloadLaunch = launch
 								reloadAborted = false
 								r.reloadPending = true
 								r.syncBridge()
-								notice(terminal.NoticeInfo, "Cancelling the run for reload.")
+								notice(terminal.NoticeInfo, r.localized("notice.reload-cancelling"))
 								cancelRun()
 								r.draw(console)
 								continue
@@ -5875,7 +5875,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						continue
 					}
 					if r.authErr != nil {
-						notice(terminal.NoticeError, r.authErr.Error())
+						notice(terminal.NoticeError, r.authFailureText())
 						console.Editor.RestoreDraft(text, len([]rune(text)))
 						console.RefreshCompletion()
 						r.draw(console)
@@ -5936,7 +5936,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.refreshModelsForPicker(notice)
 						selector := modelSelector(r)
 						if len(selector.Items) == 0 {
-							notice(terminal.NoticeInfo, "No credentialed models. Run /login or set a provider API key.")
+							notice(terminal.NoticeInfo, r.localized("notice.no-credentialed-models"))
 							r.draw(console)
 							continue
 						}
@@ -6146,7 +6146,7 @@ func reloadCanReplayCancellation(err error) bool {
 
 func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) != "" {
-		return false, fmt.Errorf("use /reload")
+		return false, r.localizedError("error.use-reload")
 	}
 	if err := r.reloadTheme(); err != nil {
 		return false, err
@@ -6160,11 +6160,11 @@ func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {
 	if r.lifecycle != nil && r.lifecycle.console != nil {
 		r.lifecycle.console.SetTerminalColorSchemeNotifications(r.themeFollowsAppearance() && !noColorEnvironment())
 	}
-	status := "Reloaded themes, display settings, prompt inputs, skills, and queue modes"
+	status := r.localized("notice.reloaded-resources")
 	if modelsErr != nil {
-		printWarningText(out, "models.json error: "+modelsErr.Error())
+		printWarningText(out, r.localized("notice.models-json-error", modelsErr.Error()))
 	} else {
-		status += "; refreshed model catalog"
+		status += r.localized("notice.reloaded-model-catalog")
 	}
 	printStatusText(out, status)
 	return false, nil

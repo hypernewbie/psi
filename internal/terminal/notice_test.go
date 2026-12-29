@@ -28,6 +28,14 @@ func TestFormatNoticeUsesSemanticStylesAndSafeText(t *testing.T) {
 	}
 }
 
+func TestChineseDocumentNoticeKeepsExternalDetail(t *testing.T) {
+	const detail = "provider detail"
+	rows := FormatDocumentBlock(DocumentBlock{Kind: DocumentNotice, NoticeKind: NoticeWarning, Text: detail}, 40, PresentationSnapshot{Language: "zh", NoColor: true})
+	if len(rows) != 1 || strings.TrimSpace(rows[0]) != "警告："+detail {
+		t.Fatalf("unexpected localized notice: %q", rows)
+	}
+}
+
 func TestFormatNoticeWrapsUntrustedMultilineDetails(t *testing.T) {
 	rows := FormatNotice(NoticeError, "first line\nsecond line with enough content to wrap safely", 24, true)
 	if len(rows) < 3 {
