@@ -220,11 +220,13 @@ Both interfaces use these fixed endpoints:
 | `deepseek` | `https://api.deepseek.com/user/balance` | Account availability and validated currency balances. `available: false` is a valid result. Amounts remain decimal strings. |
 | `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | Rolling, weekly, and monthly quota. One valid window is sufficient. A valid rate-limited window sets `limitReached: true`. |
 | `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Plan, primary/secondary windows, optional credits, spend control, additional limits, and reached reason. |
+| `minimax` | `https://api.minimax.io/v1/token_plan/remains` | Five-hour and weekly quota. Psi prefers `general`. Otherwise it uses one model with the least quota and sets `lowestModel: true`. |
 
 Quota windows show the remaining percentage. Codex individual spend can
 include both `usedPercent` and `remainingPercent`. Text shows a positive
 remainder below 1% as `<1%`. JSON preserves fractional values. Missing
-windows show as unavailable in text and do not appear in JSON.
+windows show as unavailable in text and do not appear in JSON. Unlimited
+MiniMax windows contain `unlimited: true` instead of a percentage.
 
 Codex windows include a name
 and `remainingPercent`. Valid window durations and reset values are included

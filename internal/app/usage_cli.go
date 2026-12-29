@@ -364,6 +364,7 @@ type usageCLIJSONResult struct {
 	Name                 string                             `json:"name"`
 	Status               string                             `json:"status"`
 	Code                 string                             `json:"code,omitempty"`
+	LowestModel          bool                               `json:"lowestModel,omitempty"`
 	LimitReached         bool                               `json:"limitReached,omitempty"`
 	Windows              []usageCLIJSONWindow               `json:"windows,omitempty"`
 	Available            *bool                              `json:"available,omitempty"`
@@ -379,6 +380,7 @@ type usageCLIJSONResult struct {
 type usageCLIJSONWindow struct {
 	Name             string   `json:"name"`
 	RemainingPercent *float64 `json:"remainingPercent,omitempty"`
+	Unlimited        bool     `json:"unlimited,omitempty"`
 }
 
 type usageCLIJSONBalance struct {
@@ -444,10 +446,11 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 			if report.plan.Weekly != nil {
 				providerResult.Windows = append(providerResult.Windows, usageCLIJSONWindow{Name: "weekly", RemainingPercent: usageRemainingPercent(*report.plan.Weekly)})
 			}
-		case "opencode-go":
+		case "opencode-go", "minimax":
+			providerResult.LowestModel = report.detail.LowestModel
 			providerResult.LimitReached = report.detail.LimitReached
 			for _, window := range report.detail.Windows {
-				if window.Used == nil {
+				if window.Used == nil && !window.Unlimited {
 					continue
 				}
 				var name string
@@ -461,7 +464,7 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 				case provider.UsageWindowMonthly:
 					name = "monthly"
 				}
-				w := usageCLIJSONWindow{Name: name}
+				w := usageCLIJSONWindow{Name: name, Unlimited: window.Unlimited}
 				if window.Used != nil {
 					w.RemainingPercent = usageRemainingPercent(*window.Used)
 				}
