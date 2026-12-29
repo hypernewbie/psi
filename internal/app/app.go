@@ -2130,7 +2130,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		retry            bool
 		stranded         []string
 		listID           string // Identity, not cursor: progress can commit during the run.
-		clarification    bool
+		pendingAnswer    bool   // Cleared by the worker on append; read only after done.
 	}
 	var launch, reloadLaunch *runLaunch
 	var reloadAborted bool
@@ -2965,9 +2965,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}()
 	var compactionCountAtStart uint64
 	var activeConfig agent.Config
-	// Written by the worker; read and reset after receiving done.
-	var listNotice string
-	var listYield, listAnswerSaved bool
 	startInputMode := func(input agent.UserInput, focus string, mode inputMode, silent bool) (bool, string) {
 		// A running shell may overlap an ordinary model run. A completed shell
 		// still awaiting the model boundary must be saved first. Clarifications,
@@ -3096,13 +3093,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 		mcpManager := r.mcpManager()
 		var mcpToolsAtRequest []mcp.Tool
 		var listTurn loop.ListTurn
-		var listControl string
-		var listControlOK bool
-		var pauseReason string
+		var response loop.ListResponse
 		cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
 			state := r.loops.Snapshot()
 			listTurn = state.ListTurn()
-			listControl, listControlOK, pauseReason = "", false, ""
+			response = loop.ListResponse{}
 			definitions := append(tools.Definitions(defaultTools), webDefinitions...)
 			definitions = append(definitions, loop.ToolDefinitions(state)...)
 			if r.syncboardAvailable() {
@@ -3158,8 +3153,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		cfg.AfterToolCall = func(_ context.Context, invocation tools.Invocation, result tools.Result) error {
 			if listTurn.ID != "" && loop.IsTool(invocation.Name) {
-				listControl, listControlOK = invocation.Name, !result.IsError
-				pauseReason, _ = invocation.Arguments["reason"].(string)
+				response.Control, response.Failed = invocation.Name, result.IsError
+				response.Reason, _ = invocation.Arguments["reason"].(string)
 				return nil
 			}
 			if result.IsError {
@@ -3198,45 +3193,24 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if listTurn.ID == "" {
 				return false, nil
 			}
-			if calls == 0 {
-				stop, text, err := r.loops.RecordListReply(ctx, listTurn)
-				if err != nil {
-					return true, fmt.Errorf("list loop settlement: %w", err)
-				}
-				listNotice, listYield = text, stop
-				return stop, nil
-			}
-			if r.loops.Snapshot().ListTurn() != listTurn {
-				// The user stopped the list while this response was in flight.
-				return true, nil
-			}
-			if listControl == "" {
-				return false, nil
-			}
-			singleControl := calls == 1 && listControlOK
-			if !singleControl || listControl != loop.NextToolName {
-				if !singleControl || listControl != loop.PauseToolName {
-					pauseReason = "Invalid list control. Clarify how to proceed with the current item"
-				}
-				paused, err := r.loops.PauseList(ctx, listTurn, pauseReason)
-				if err != nil {
-					return true, fmt.Errorf("list loop settlement: %w", err)
-				}
-				listYield = paused
-				return true, nil
-			}
-			stop, text, err := r.loops.AdvanceList(ctx, listTurn)
+			response.Calls = calls
+			stop, err := r.loops.SettleList(ctx, listTurn, response)
 			if err != nil {
 				return true, fmt.Errorf("list loop settlement: %w", err)
 			}
-			listNotice = text
 			return stop, nil
 		}
 		cfg.ContinueOnEnd = r.loops.ContinuePrompt
-		cfg.DeferContinuation = r.listPaused
+		cfg.DeferAfterCompact = r.listPaused
+		// Compaction workers can resume the same list or deliver queued input.
+		run := &runLaunch{
+			input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store,
+			generation: r.generation, listID: r.loops.Snapshot().ListTurn().ID,
+		}
 		if clarification.ID != "" {
+			run.listID, run.pendingAnswer = clarification.ID, true
 			cfg.UserAppended = func() error {
-				listAnswerSaved = true
+				run.pendingAnswer = false
 				if err := r.loops.ResumeList(clarification); err != nil {
 					return fmt.Errorf("resume list loop: %w", err)
 				}
@@ -3251,14 +3225,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			events <- e
 		})
 		activeLoop = loop
-		launch = &runLaunch{input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store, generation: r.generation}
-		// A compaction worker can also resume a list or deliver queued input.
-		// Its final item must stop dispatch just like an ordinary list turn.
-		launch.listID = r.loops.Snapshot().ListTurn().ID
-		if clarification.ID != "" {
-			launch.clarification = true
-			launch.listID = clarification.ID
-		}
+		launch = run
 		bridge.runStarting = !compact
 		// RunStart proves the initial append completed. Until then the input is
 		// retained so a run that dies early can be recovered without re-asking
@@ -4139,10 +4106,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 			listRun := finished != nil && finished.listID != ""
 			listState := r.loops.Snapshot()
 			_, pauseReason := listState.ListPause()
-			stopListDispatch := listYield || pauseReason != "" ||
+			stopListDispatch := pauseReason != "" ||
 				(listRun && (err != nil || listState.ListTurn().ID != finished.listID))
-			answerSaved, yieldNotice := listAnswerSaved, listYield
-			listAnswerSaved, listYield = false, false
 			// A bump that never reached RunStart failed admission asynchronously.
 			// Suppress only its refusal notice; the original error still drives
 			// queue, bridge, and scheduling decisions below.
@@ -4201,7 +4166,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			// Restore a rejected clarification before any queued text. A saved
 			// answer must not return to the editor even if saving resume failed.
-			if finished != nil && finished.clarification && !answerSaved && !finished.started && r.store.WriteError() == nil {
+			if finished != nil && finished.pendingAnswer && r.store.WriteError() == nil {
 				undelivered = recoverOriginal(finished.input, undelivered)
 			}
 			if !reloadRequested {
@@ -4221,17 +4186,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			finishTools()
 			// /loop-stop can clear a saved pause before the worker returns.
-			if yieldNotice && pauseReason != "" {
-				listNotice = listPauseNotice(pauseReason)
-			}
-			if listNotice != "" && err == nil && r.store.WriteError() == nil {
-				kind := terminal.NoticeSuccess
-				if yieldNotice {
-					kind = terminal.NoticeWarning
+			if listRun && err == nil && r.store.WriteError() == nil {
+				switch {
+				case pauseReason != "":
+					notice(terminal.NoticeWarning, listPauseNotice(pauseReason))
+				case listState.ListSafetyStopped():
+					notice(terminal.NoticeWarning, listState.ReasonDone)
+				case listState.ListComplete():
+					notice(terminal.NoticeSuccess, loop.CompletionText(listState))
 				}
-				notice(kind, listNotice)
 			}
-			listNotice = ""
 			r.activeTools = nil
 			retryCountdown = nil
 			if !exiting {
@@ -4362,7 +4326,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						(!finished.started || runOutcome == event.OutcomeInterrupted || finished.cancelledSummary)
 					if listRun {
 						sameList := r.loops.Snapshot().ListTurn().ID == finished.listID
-						retry = retry && sameList && !yieldNotice && (!finished.clarification || finished.started)
+						retry = retry && sameList && !finished.pendingAnswer
 					}
 					retryCompact := settledCompact != nil && settledCompact.started && !manualCompleted && cancelled
 					if !skipDispatch {

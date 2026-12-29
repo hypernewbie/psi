@@ -1684,42 +1684,49 @@ func (p *listReplyProvider) Send(ctx context.Context, req provider.Request, delt
 	return p.Fake.Send(ctx, req, delta)
 }
 
+func seedList(t *testing.T, r *runtime, args string, replies int) loop.State {
+	t.Helper()
+	r.loops = loop.NewController(r.store)
+	state, err := r.loops.Start(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range replies {
+		if stop, err := r.loops.SettleList(t.Context(), state.ListTurn(), loop.ListResponse{}); stop || err != nil {
+			t.Fatalf("preparing list: stop=%v err=%v", stop, err)
+		}
+	}
+	return r.loops.Snapshot()
+}
+
+func listNext(id string) *provider.Response {
+	return &provider.Response{StopReason: "toolUse", ToolCalls: []provider.Block{{ID: id, Name: "loop_next", Type: "toolCall"}}}
+}
+
 func TestListLoopReplyBudget(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		advance  bool
-		followUp bool
+		name, args string
+		advance    bool
 	}{
-		{name: "advance_resets_budget", advance: true},
-		{name: "tenth_reply_stops_last_item", followUp: true},
+		{"advance_resets_budget", "[alpha,beta] Review {}", true},
+		{"tenth_reply_stops_last_item", "[alpha] Review {}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := testRuntime(t)
 			r.state, r.authErr = StateIdle, nil
-			r.loops = loop.NewController(r.store)
-			args := "[alpha] Review {}"
-			if tc.advance {
-				args = "[alpha,beta] Review {}"
-			}
-			state, err := r.loops.Start(args)
-			if err != nil {
-				t.Fatal(err)
-			}
+			state := seedList(t, r, tc.args, 0)
 			r.options.Messages = []string{loop.BuildPrompt(state)}
-			if !tc.advance {
-				r.options.Messages = append(r.options.Messages, "PENDING_STARTUP")
-			}
-			next := func(id string) *provider.Response {
-				return &provider.Response{StopReason: "toolUse", ToolCalls: []provider.Block{{ID: id, Name: "loop_next", Type: "toolCall"}}}
-			}
 			responses := []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{ID: "history", Name: "read_session", Type: "toolCall", Arguments: map[string]any{"action": "list"}}}}}
 			for reply := 1; reply <= 9; reply++ {
 				responses = append(responses, &provider.Response{Text: fmt.Sprintf("PLAIN_%02d", reply), StopReason: "stop"})
 			}
 			gates := map[int]listReplyGate{}
 			if tc.advance {
-				responses = append(responses, next("advance"), next("finish"))
+				responses = append(responses, listNext("advance"), listNext("finish"))
 			} else {
+				r.options.Messages = append(r.options.Messages, "PENDING_STARTUP")
+				// After the history tool, gate plain replies 1 and 10.
+				gates[2] = listReplyGate{make(chan struct{}), make(chan struct{})}
 				gates[11] = listReplyGate{make(chan struct{}), make(chan struct{})}
 				responses = append(responses,
 					&provider.Response{Text: "PLAIN_10", StopReason: "stop"},
@@ -1727,23 +1734,19 @@ func TestListLoopReplyBudget(t *testing.T) {
 					&provider.Response{Text: "STARTUP_REPLY", StopReason: "stop"},
 				)
 			}
-			if tc.followUp {
-				gates[2] = listReplyGate{make(chan struct{}), make(chan struct{})}
-			}
 			p := &listReplyProvider{Fake: &provider.Fake{Responses: responses}, gates: gates}
 			r.prov = p
 			_, out, send, finish := startBumpREPL(t, r)
-			if tc.followUp {
+			if tc.advance {
+				waitBumpOutput(t, out, "Loop complete — all 2 items done.")
+			} else {
 				gate := gates[2]
 				waitBumpSettlement(t, gate.started)
 				send("EARLY_FOLLOW_UP\x1b\r")
 				waitBumpOutput(t, out, "Follow-up: EARLY_FOLLOW_UP")
 				close(gate.release)
-			}
-			if tc.advance {
-				waitBumpOutput(t, out, "Loop complete — all 2 items done.")
-			} else {
-				gate := gates[11]
+
+				gate = gates[11]
 				waitBumpSettlement(t, gate.started)
 				send("RECOVER_STEERING\r")
 				waitBumpOutput(t, out, "Steering: RECOVER_STEERING")
@@ -1762,7 +1765,7 @@ func TestListLoopReplyBudget(t *testing.T) {
 			for index := 2; index < 11; index++ {
 				last := requests[index].Messages[len(requests[index].Messages)-1]
 				want := "Review alpha"
-				if tc.followUp && index == 2 {
+				if !tc.advance && index == 2 {
 					want = "EARLY_FOLLOW_UP"
 				}
 				if len(last.Content) == 0 || !strings.Contains(last.Content[0].Text, want) || !strings.Contains(requests[index].System, "Review alpha") {
@@ -1821,13 +1824,9 @@ func TestListLoopReplyBudget(t *testing.T) {
 func TestListLoopCompletionIsNotAnUnfinishedTurn(t *testing.T) {
 	r := testRuntime(t)
 	r.state, r.authErr = StateIdle, nil
-	r.loops = loop.NewController(r.store)
-	state, err := r.loops.Start("[alpha] Review {}")
-	if err != nil {
-		t.Fatal(err)
-	}
+	state := seedList(t, r, "[alpha] Review {}", 0)
 	appendBumpUser(t, r.store, loop.BuildPrompt(state))
-	if stop, _, err := r.loops.AdvanceList(t.Context(), state.ListTurn()); !stop || err != nil {
+	if stop, err := r.loops.SettleList(t.Context(), state.ListTurn(), loop.ListResponse{Calls: 1, Control: loop.NextToolName}); !stop || err != nil {
 		t.Fatalf("finish list: stop=%v, err=%v", stop, err)
 	}
 	if err := r.checkBump(false, true); !errors.Is(err, agent.ErrNotBumpable) {
@@ -1884,7 +1883,7 @@ func TestListLoopStopRejectsInFlightControl(t *testing.T) {
 			r.state, r.authErr = StateIdle, nil
 			gate := listReplyGate{make(chan struct{}), make(chan struct{})}
 			p := &listReplyProvider{
-				Fake:  &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "late-next"}}}}},
+				Fake:  &provider.Fake{Responses: []*provider.Response{listNext("late-next")}},
 				gates: map[int]listReplyGate{1: gate},
 			}
 			settled := make(chan struct{}, 1)
@@ -1916,12 +1915,8 @@ func TestListLoopUndeliveredClarificationStaysInEditor(t *testing.T) {
 		t.Run(cause, func(t *testing.T) {
 			r := testRuntime(t)
 			r.state, r.authErr = StateIdle, nil
-			r.loops = loop.NewController(r.store)
-			state, err := r.loops.Start("[alpha] Review {}")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if paused, err := r.loops.PauseList(t.Context(), state.ListTurn(), "Which file?"); !paused || err != nil {
+			state := seedList(t, r, "[alpha] Review {}", 0)
+			if paused, err := r.loops.SettleList(t.Context(), state.ListTurn(), loop.ListResponse{Calls: 1, Control: loop.PauseToolName, Reason: "Which file?"}); !paused || err != nil {
 				t.Fatalf("pause=%v err=%v", paused, err)
 			}
 			p := &provider.Fake{}
@@ -1986,7 +1981,7 @@ func TestListLoopBadSavedStateWarnsAtStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := r.store.AppendCustomEntry(loop.StateEntryType, map[string]any{
-		"kind": "list-progress", "definitionId": "PRIVATE_BAD_REFERENCE", "step": 1, "outcome": "running",
+		"kind": "list-progress", "definitionId": "PRIVATE_BAD_REFERENCE", "step": 1, "replies": 0, "outcome": "running",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -2013,17 +2008,10 @@ func TestListLoopRetriesCurrentItemOnly(t *testing.T) {
 			r := testRuntime(t)
 			r.state, r.authErr = StateIdle, nil
 			r.cfg.RetryAttempts, r.cfg.RetryBaseDelayMs = 2, 0
-			r.loops = loop.NewController(r.store)
-			state, err := r.loops.Start("[alpha,beta] Review {}")
-			if err != nil {
-				t.Fatal(err)
-			}
+			state := seedList(t, r, "[alpha,beta] Review {}", 0)
 			r.options.Messages = []string{loop.BuildPrompt(state), "STARTUP_MUST_WAIT"}
-			call := func(id string) *provider.Response {
-				return &provider.Response{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: id}}}
-			}
 			transient := errors.New("overloaded_error")
-			p := &provider.Fake{Responses: []*provider.Response{call("first"), nil, call("second")}, Errors: []error{nil, transient}}
+			p := &provider.Fake{Responses: []*provider.Response{listNext("first"), nil, listNext("second")}, Errors: []error{nil, transient}}
 			wantCalls, wantStep := 3, 2
 			notice := "Loop complete — all 2 items done."
 			if exhaust {
@@ -2067,7 +2055,7 @@ func TestListLoopStorageFailureStopsWorker(t *testing.T) {
 			r.state, r.authErr = StateIdle, nil
 			gate := listReplyGate{make(chan struct{}), make(chan struct{})}
 			p := &listReplyProvider{
-				Fake:  &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "next"}}}}},
+				Fake:  &provider.Fake{Responses: []*provider.Response{listNext("next")}},
 				gates: map[int]listReplyGate{1: gate},
 			}
 			r.prov = p

@@ -120,6 +120,11 @@ func (state State) ListComplete() bool {
 	return state.list != nil && state.Done && state.CurrentStep == state.MaxSteps
 }
 
+// ListSafetyStopped distinguishes an exhausted reply budget from a user stop.
+func (state State) ListSafetyStopped() bool {
+	return state.list != nil && state.Done && state.listReplies == maxTurnsPerItem
+}
+
 func (state State) ListTurn() ListTurn {
 	if state.pauseReason != "" {
 		return ListTurn{}
@@ -303,17 +308,16 @@ func decimal(value string) bool {
 	return true
 }
 
-// advanceState counts one finished iteration. A count loop closes itself when
-// it reaches its cap; every other loop keeps going.
+// Count and list loops close on their last pass or item.
 func advanceState(state State) State {
-	completed := state.CurrentStep + 1
-	if state.MaxSteps > 0 && completed >= state.MaxSteps {
-		state.CurrentStep = completed
+	state.CurrentStep++
+	state.listReplies = 0
+	if state.MaxSteps > 0 && state.CurrentStep >= state.MaxSteps {
 		state.Active, state.Done = false, true
-		state.ReasonDone = "Completed all passes"
-		return state
+		if state.list == nil {
+			state.ReasonDone = "Completed all passes"
+		}
 	}
-	state.CurrentStep = completed
 	return state
 }
 
@@ -583,9 +587,6 @@ func (c *Controller) reconstructLocked() error {
 		return err
 	}
 	for _, entry := range path {
-		if entry.Kind != "custom" || entry.Custom == nil || entry.Custom.CustomType != StateEntryType {
-			continue
-		}
 		var tag struct{ Kind string }
 		if err := json.Unmarshal(entry.Custom.Data, &tag); err != nil {
 			if c.state.list != nil {
@@ -657,62 +658,28 @@ func (c *Controller) InvalidListReplay() bool {
 
 func (c *Controller) replayListProgress(progress listProgress) bool {
 	state := c.state
-	if state.list == nil || !state.Active || progress.ID != state.list.id || progress.Step < 0 || progress.Step > state.MaxSteps || progress.Replies < 0 {
+	if state.list == nil || !state.Active {
 		return false
 	}
-	if progress.Step < state.CurrentStep || progress.Step > state.CurrentStep+1 {
-		return false
-	}
-	if progress.Outcome == listPaused {
+	// Reproduce one legal transition, then compare the entire saved record.
+	// Never take the cursor or reply budget from an untrusted entry.
+	switch {
+	case progress.Outcome == listStopped:
+		state.Active, state.Done, state.pauseReason = false, true, ""
+	case state.pauseReason != "":
+		state.pauseReason = "" // Only resume or stop is legal while paused.
+	case progress.Outcome == listPaused:
 		if strings.TrimSpace(progress.Reason) == "" {
 			return false
 		}
-	} else if progress.Reason != "" {
-		return false
-	}
-	// Check the transition, not just the bounds, so corrupt progress cannot
-	// rewind a task or replenish its budget.
-	sameItem := progress.Step == state.CurrentStep
-	paused := state.pauseReason != ""
-	switch progress.Outcome {
-	case listRunning:
-		if progress.Step == state.MaxSteps || progress.Replies >= maxTurnsPerItem {
-			return false
-		}
-		switch {
-		case paused: // A clarification resumes the same item without a refund.
-			if !sameItem || progress.Replies != state.listReplies {
-				return false
-			}
-		case sameItem:
-			if progress.Replies != state.listReplies+1 {
-				return false
-			}
-		case progress.Replies != 0: // Only a new item resets the budget.
-			return false
-		}
-	case listPaused, listStopped:
-		if !sameItem || progress.Replies != state.listReplies || (paused && progress.Outcome == listPaused) {
-			return false
-		}
-	case listComplete:
-		if sameItem || paused || progress.Step != state.MaxSteps || progress.Replies != 0 {
-			return false
-		}
-	case listSafety:
-		if !sameItem || paused || progress.Replies != maxTurnsPerItem || progress.Replies != state.listReplies+1 {
-			return false
-		}
+		state.pauseReason = progress.Reason
+	case progress.Step == state.CurrentStep:
+		state.recordListReply()
 	default:
-		return false
+		state = advanceState(state)
 	}
-	state.CurrentStep = progress.Step
-	state.listReplies = progress.Replies
-	state.pauseReason = progress.Reason
-	state.Active = progress.Outcome == listRunning || progress.Outcome == listPaused
-	state.Done = !state.Active
-	if progress.Outcome == listSafety {
-		state.ReasonDone = listSafetyText(state)
+	if state.listProgress() != progress {
+		return false
 	}
 	c.state = state
 	return true
@@ -775,39 +742,12 @@ func (c *Controller) Stop(reason string) (State, bool, error) {
 	state.Active, state.Done, state.ReasonDone = false, true, reason
 	// A stop during a check abandons the claim rather than resurrecting it.
 	state.Evaluating, state.ClaimReason = false, ""
-	if state.list != nil {
-		state.pauseReason = ""
-		if err := c.persistListProgressLocked(state, listStopped); err != nil {
-			return c.state, false, err
-		}
-	} else if err := c.persistLocked(state); err != nil {
+	state.pauseReason = ""
+	if err := c.persistLocked(state); err != nil {
 		return c.state, false, err
 	}
 	c.state, c.advanced = state, false
 	return state, true, nil
-}
-
-// PauseList saves the clarification before the worker stops. False means
-// the request no longer owns the current item and did not change it.
-func (c *Controller) PauseList(ctx context.Context, turn ListTurn, reason string) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	state := c.state
-	if turn.ID == "" || state.ListTurn() != turn {
-		return false, nil
-	}
-	state.pauseReason = strings.TrimSpace(reason)
-	if state.pauseReason == "" {
-		return false, errors.New("list pause needs a reason")
-	}
-	if err := c.persistListProgressLocked(state, listPaused); err != nil {
-		return false, err
-	}
-	c.state = state
-	return true, nil
 }
 
 // ResumeList is called only once the clarification reply has been saved.
@@ -820,75 +760,69 @@ func (c *Controller) ResumeList(turn ListTurn) error {
 		return errors.New("list is no longer waiting for this reply")
 	}
 	state.pauseReason = ""
-	if err := c.persistListProgressLocked(state, listRunning); err != nil {
+	if err := c.persistLocked(state); err != nil {
 		return err
 	}
 	c.state = state
 	return nil
 }
 
-// AdvanceList settles a solitary successful loop_next after all tool results
-// have been saved. The notice is returned only after its transcript write.
-func (c *Controller) AdvanceList(ctx context.Context, turn ListTurn) (stop bool, notice string, err error) {
+// ListResponse counts all calls, including ordinary tools. Only a solitary
+// control can succeed, so a mixed batch needs no per-call history.
+type ListResponse struct {
+	Calls   int
+	Control string
+	Failed  bool
+	Reason  string
+}
+
+// SettleList runs after the assistant and tool results are durable. It stops
+// the worker on pause, completion, stale ownership, or a failed write.
+func (c *Controller) SettleList(ctx context.Context, turn ListTurn, response ListResponse) (stop bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return true, "", err
+		return true, err
 	}
 	state := c.state
 	if turn.ID == "" || state.ListTurn() != turn {
-		return true, "", nil
+		return true, nil
 	}
-	state.CurrentStep++
-	state.listReplies = 0
-	outcome := listRunning
-	if state.CurrentStep == state.MaxSteps {
-		state.Active, state.Done = false, true
-		outcome = listComplete
+	single := response.Calls == 1 && !response.Failed
+	reason := strings.TrimSpace(response.Reason)
+	switch {
+	case response.Calls == 0:
+		state.recordListReply()
+	case response.Control == "":
+		return false, nil
+	case single && response.Control == NextToolName:
+		state = advanceState(state)
+	case single && response.Control == PauseToolName && reason != "":
+		state.pauseReason = reason
+	default:
+		state.pauseReason = "Invalid list control. Clarify how to proceed with the current item"
 	}
-	if err := c.persistListProgressLocked(state, outcome); err != nil {
-		return true, "", err
+	if err := c.persistLocked(state); err != nil {
+		return true, err
 	}
 	c.state = state
+	if state.CurrentStep == turn.Step {
+		return state.Done || state.pauseReason != "", nil
+	}
 	if state.Done {
-		text := CompletionText(state)
-		if _, err := c.store.AppendCustomMessage(CompleteMessageType, text, true, nil); err != nil {
-			return true, "", err
-		}
-		return true, text, nil
+		_, err = c.store.AppendCustomMessage(CompleteMessageType, CompletionText(state), true, nil)
+		return true, err
 	}
 	_, err = c.store.AppendCustomMessage(IterationMessageType, BuildPrompt(state), false, nil)
-	return err != nil, "", err
+	return err != nil, err
 }
 
-// RecordListReply accounts for a plain reply before any queued user input
-// can replace the reminder or start another request.
-func (c *Controller) RecordListReply(ctx context.Context, turn ListTurn) (stop bool, notice string, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return true, "", err
-	}
-	state := c.state
-	if turn.ID == "" || state.ListTurn() != turn {
-		return true, "", nil
-	}
+func (state *State) recordListReply() {
 	state.listReplies++
-	outcome := listRunning
 	if state.listReplies == maxTurnsPerItem {
 		state.Active, state.Done = false, true
-		state.ReasonDone = listSafetyText(state)
-		outcome = listSafety
+		state.ReasonDone = fmt.Sprintf("List loop stopped after %d replies. Item %d of %d is unfinished; %d unstarted. Start a new /loop to run a list again.", maxTurnsPerItem, state.CurrentStep+1, state.MaxSteps, state.MaxSteps-state.CurrentStep-1)
 	}
-	if err := c.persistListProgressLocked(state, outcome); err != nil {
-		return true, "", err
-	}
-	c.state = state
-	return state.Done, state.ReasonDone, nil
-}
-
-func listSafetyText(state State) string {
-	return fmt.Sprintf("List loop stopped after %d replies. Item %d of %d is unfinished; %d unstarted. Start a new /loop to run a list again.", maxTurnsPerItem, state.CurrentStep+1, state.MaxSteps, state.MaxSteps-state.CurrentStep-1)
 }
 
 // HandleDone records a completion claim. It never closes the loop itself: the
@@ -1119,16 +1053,32 @@ func (c *Controller) StatusLine() string {
 }
 
 func (c *Controller) persistLocked(state State) error {
-	_, err := c.appendStateLocked(state)
+	var payload any
+	if state.list != nil {
+		payload = state.listProgress()
+	} else {
+		payload = state
+	}
+	_, err := c.appendStateLocked(payload)
 	return err
 }
 
-func (c *Controller) persistListProgressLocked(state State, outcome listOutcome) error {
-	_, err := c.appendStateLocked(listProgress{
+func (state State) listProgress() listProgress {
+	outcome := listRunning
+	switch {
+	case state.ListComplete():
+		outcome = listComplete
+	case state.ListSafetyStopped():
+		outcome = listSafety
+	case state.Done:
+		outcome = listStopped
+	case state.pauseReason != "":
+		outcome = listPaused
+	}
+	return listProgress{
 		Kind: listProgressKind, ID: state.list.id, Step: state.CurrentStep,
 		Replies: state.listReplies, Outcome: outcome, Reason: state.pauseReason,
-	})
-	return err
+	}
 }
 
 func (c *Controller) appendStateLocked(payload any) (string, error) {

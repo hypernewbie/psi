@@ -556,16 +556,12 @@ func TestListLoopCompletionAfterCompactRestoresQueuedInput(t *testing.T) {
 	p := &listReplyProvider{
 		Fake: &provider.Fake{Responses: []*provider.Response{
 			{Text: "SUMMARY", StopReason: "stop"},
-			{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "finish"}}},
+			listNext("finish"),
 		}},
 		gates: map[int]listReplyGate{2: gate},
 	}
 	r, store := compactCleanFinishRuntime(t, p, t.TempDir())
-	r.loops = loop.NewController(store)
-	state, err := r.loops.Start("[alpha] Review {}")
-	if err != nil {
-		t.Fatal(err)
-	}
+	state := seedList(t, r, "[alpha] Review {}", 0)
 	appendBumpUser(t, store, loop.BuildPrompt(state))
 	_, out, send, finish := startBumpREPL(t, r)
 	send("/ac compact\r")
@@ -593,10 +589,10 @@ func TestListLoopReloadDuringAutomaticSummary(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := &summaryReloadProvider{
 				reloadProvider: newReloadProvider(), summaryStarted: make(chan struct{}), saveSummary: !reload,
-				firstResponse: &provider.Response{StopReason: "toolUse", Usage: provider.Usage{Input: 21000, Output: 10},
-					ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "advance-before-summary"}}},
+				firstResponse: listNext("advance-before-summary"),
 			}
-			p.later.Responses = []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "finish-after-summary"}}}}
+			p.firstResponse.Usage = provider.Usage{Input: 21000, Output: 10}
+			p.later.Responses = []*provider.Response{listNext("finish-after-summary")}
 			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
 			r.cfg.AutoCompact = true
 			r.settings.Compaction.Enabled = true
@@ -649,18 +645,8 @@ func TestListLoopReloadClarification(t *testing.T) {
 			p := newReloadProvider()
 			p.later.Responses = []*provider.Response{{Text: "SAVED_ANSWER_RETRIED", StopReason: "stop"}}
 			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
-			r.loops = loop.NewController(store)
-			state, err := r.loops.Start("[alpha,beta] Review {}")
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx := t.Context()
-			for i := 0; i < 9; i++ {
-				if stop, _, err := r.loops.RecordListReply(ctx, state.ListTurn()); stop || err != nil {
-					t.Fatalf("preparing pause: stop=%v err=%v", stop, err)
-				}
-			}
-			if paused, err := r.loops.PauseList(ctx, state.ListTurn(), "DETAIL_NEEDED"); !paused || err != nil {
+			state := seedList(t, r, "[alpha,beta] Review {}", 9)
+			if paused, err := r.loops.SettleList(t.Context(), state.ListTurn(), loop.ListResponse{Calls: 1, Control: loop.PauseToolName, Reason: "DETAIL_NEEDED"}); !paused || err != nil {
 				t.Fatalf("pause=%v err=%v", paused, err)
 			}
 			atAdmission, allowAdmission := make(chan struct{}), make(chan struct{})
@@ -721,33 +707,24 @@ func TestListLoopReloadKeepsSettledOutcome(t *testing.T) {
 	for _, outcome := range []string{"pause", "stop after pause", "completion", "safety"} {
 		t.Run(outcome, func(t *testing.T) {
 			response := &provider.Response{StopReason: "toolUse"}
+			priorReplies := 0
 			var notice string
 			switch outcome {
 			case "pause", "stop after pause":
 				response.ToolCalls = []provider.Block{{Type: "toolCall", Name: "loop_pause", ID: "pause", Arguments: map[string]any{"reason": "CLARIFICATION_PENDING"}}}
 				notice = "List loop paused: CLARIFICATION_PENDING"
 			case "completion":
-				response.ToolCalls = []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "finish"}}
+				response = listNext("finish")
 				notice = "Loop complete — all 1 items done."
 			case "safety":
+				priorReplies = 9
 				response = &provider.Response{Text: "TENTH_REPLY", StopReason: "stop"}
 				notice = "List loop stopped after 10 replies"
 			}
 			gate := listReplyGate{make(chan struct{}), make(chan struct{})}
 			p := &listReplyProvider{Fake: &provider.Fake{Responses: []*provider.Response{response}}, gates: map[int]listReplyGate{1: gate}}
 			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
-			r.loops = loop.NewController(store)
-			state, err := r.loops.Start("[alpha] Review {}")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if outcome == "safety" {
-				for reply := 1; reply <= 9; reply++ {
-					if _, _, err := r.loops.RecordListReply(t.Context(), state.ListTurn()); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
+			state := seedList(t, r, "[alpha] Review {}", priorReplies)
 			r.options.Messages = []string{loop.BuildPrompt(state), "KEEP_STARTUP_QUEUED"}
 			var armed atomic.Bool
 			atSync, allowSync := make(chan struct{}), make(chan struct{})

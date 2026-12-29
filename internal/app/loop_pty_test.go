@@ -155,14 +155,29 @@ func TestActualAppGoalLoopConfirmsClaimBeforeClosing(t *testing.T) {
 	}
 }
 
-func TestActualAppListLoopQuotedItems(t *testing.T) {
-	const command = `/loop [correctness, "timeouts, retries", tests] Review {} in the current diff.`
-	tasks := []string{
-		"Review correctness in the current diff.", "Review timeouts, retries in the current diff.", "Review tests in the current diff.",
-	}
-	// Reading history must leave the first task active for the next request.
-	requestTasks := append([]string{tasks[0]}, tasks...)
-	home, work := t.TempDir(), t.TempDir()
+func listToolStream(turn int, name, args string) string {
+	return fmt.Sprintf(`event: message_start
+data: {"message":{"id":"list-%d","model":"m","usage":{"input_tokens":1}}}
+
+event: content_block_start
+data: {"index":0,"content_block":{"type":"tool_use","id":"control-%d","name":%q,"input":%s}}
+
+event: content_block_stop
+data: {"index":0}
+
+event: message_delta
+data: {"delta":{"stop_reason":"tool_use"}}
+
+event: message_stop
+data: {}
+
+`, turn, turn, name, args)
+}
+
+// Join the terminal and provider before inspecting requests or reopening the session.
+func startListPTY(t *testing.T, work string, want int, reply func(int, http.ResponseWriter, *http.Request)) (*reviewPTY, func() ([]map[string]any, *session.Store)) {
+	t.Helper()
+	home := t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	var mu sync.Mutex
 	var requests []map[string]any
@@ -177,35 +192,55 @@ func TestActualAppListLoopQuotedItems(t *testing.T) {
 		requests = append(requests, request)
 		turn := len(requests)
 		mu.Unlock()
-		if turn > len(requestTasks) {
+		if turn > want {
 			t.Errorf("unexpected request %d", turn)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "event: message_start\ndata: {\"message\":{\"id\":\"list-%d\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n", turn)
-		name, args := "loop_next", `{}`
-		if turn == 1 {
-			name, args = "read_session", `{"action":"list"}`
-		}
-		fmt.Fprintf(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"control-%d\",\"name\":%q,\"input\":%s}}\n\n", turn, name, args)
-		fmt.Fprint(w, "event: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"tool_use\"}}\n\nevent: message_stop\ndata: {}\n\n")
+		reply(turn, w, r)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	bumpReviewSettings(t, agentDir, server.URL)
-
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
 	q.prompt()
+	return q, func() ([]map[string]any, *session.Store) {
+		t.Helper()
+		q.write("/quit\r")
+		q.finish()
+		server.Close()
+		if len(requests) != want {
+			t.Fatalf("provider requests = %d, want %d", len(requests), want)
+		}
+		sessions, err := session.Discover(session.DefaultSessionDir(work, agentDir))
+		if err != nil || len(sessions) != 1 {
+			t.Fatalf("sessions = %v, %v", sessions, err)
+		}
+		store, err := session.OpenFile(sessions[0].Path, work, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return requests, store
+	}
+}
+
+func TestActualAppListLoopQuotedItems(t *testing.T) {
+	const command = `/loop [correctness, "timeouts, retries", tests] Review {} in the current diff.`
+	tasks := []string{
+		"Review correctness in the current diff.", "Review timeouts, retries in the current diff.", "Review tests in the current diff.",
+	}
+	// Reading history must leave the first task active for the next request.
+	requestTasks := append([]string{tasks[0]}, tasks...)
+	q, finish := startListPTY(t, t.TempDir(), len(requestTasks), func(turn int, w http.ResponseWriter, _ *http.Request) {
+		if turn == 1 {
+			fmt.Fprint(w, listToolStream(turn, "read_session", `{"action":"list"}`))
+			return
+		}
+		fmt.Fprint(w, listToolStream(turn, "loop_next", `{}`))
+	})
 	q.write(command + "\r")
 	q.waitScreen(fmt.Sprintf("Loop complete — all %d items done.", len(tasks)))
-	q.write("/quit\r")
-	q.finish()
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(requests) != len(requestTasks) {
-		t.Fatalf("provider requests = %d, want %d; screen: %s", len(requests), len(requestTasks), q.screen.Text())
-	}
+	requests, reopened := finish()
 	for index, task := range requestTasks {
 		request := requests[index]
 		definitions := request["tools"].([]any)
@@ -234,14 +269,6 @@ func TestActualAppListLoopQuotedItems(t *testing.T) {
 		}
 	}
 
-	sessions, err := session.Discover(session.DefaultSessionDir(work, agentDir))
-	if err != nil || len(sessions) != 1 {
-		t.Fatalf("session discover = %v, %v", sessions, err)
-	}
-	reopened, err := session.OpenFile(sessions[0].Path, work, true)
-	if err != nil {
-		t.Fatal(err)
-	}
 	controller := loop.NewController(reopened)
 	if err := controller.Reconstruct(); err != nil {
 		t.Fatal(err)
@@ -249,12 +276,8 @@ func TestActualAppListLoopQuotedItems(t *testing.T) {
 	if state := controller.Snapshot(); state.Active || !state.Done || state.MaxSteps != len(tasks) || state.CurrentStep != len(tasks) {
 		t.Fatalf("reconstructed state = %+v", state)
 	}
-	path, err := reopened.ActivePath()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var definitions, iterations, completions int
-	for _, entry := range path {
+	for _, entry := range mustActivePath(t, reopened) {
 		if entry.Custom != nil && entry.Custom.CustomType == loop.StateEntryType {
 			var tag struct{ Kind string }
 			if err := json.Unmarshal(entry.Custom.Data, &tag); err != nil {
@@ -289,67 +312,28 @@ func TestActualAppListLoopReload(t *testing.T) {
 	const partial = "LIST_RELOAD_PARTIAL"
 	const initial = "LIST_INITIAL_INSTRUCTIONS"
 	const updated = "LIST_UPDATED_INSTRUCTIONS"
-	var requests atomic.Int32
-	bodies := make(chan map[string]any, 3)
+	work := t.TempDir()
+	instructions := filepath.Join(work, "AGENTS.md")
+	writeAppFile(t, instructions, initial+"\n")
 	stop := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		turn := requests.Add(1)
-		if turn > 3 {
-			t.Errorf("unexpected request %d", turn)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		bodies <- body
-		w.Header().Set("Content-Type", "text/event-stream")
+	release := sync.OnceFunc(func() { close(stop) })
+	defer release()
+	q, finish := startListPTY(t, work, 3, func(turn int, w http.ResponseWriter, req *http.Request) {
 		if turn == 2 {
 			compactHoldPartial(w, req, partial, stop)
 			return
 		}
-		fmt.Fprintf(w, `event: message_start
-data: {"message":{"id":"reload-%d","model":"m","usage":{"input_tokens":1}}}
-
-event: content_block_start
-data: {"index":0,"content_block":{"type":"tool_use","id":"next-%d","name":"loop_next","input":{}}}
-
-event: content_block_stop
-data: {"index":0}
-
-event: message_delta
-data: {"delta":{"stop_reason":"tool_use"}}
-
-event: message_stop
-data: {}
-
-`, turn, turn)
-	}))
-	defer server.Close()
-	defer close(stop)
-	home, work := t.TempDir(), t.TempDir()
-	agentDir := filepath.Join(home, "agent")
-	bumpReviewSettings(t, agentDir, server.URL)
-	instructions := filepath.Join(work, "AGENTS.md")
-	writeAppFile(t, instructions, initial+"\n")
-	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
-	q.prompt()
+		fmt.Fprint(w, listToolStream(turn, "loop_next", `{}`))
+	})
 	q.write("/loop [alpha,beta] Review {}\r")
 	q.wait(partial)
 	writeAppFile(t, instructions, updated+"\n")
 	q.write("/reload\r")
 	q.waitScreen("Loop complete — all 2 items done.")
-	q.write("/quit\r")
-	q.finish()
-	if got := requests.Load(); got != 3 {
-		t.Fatalf("requests = %d, want 3", got)
-	}
+	release()
+	requests, reopened := finish()
 	for i, want := range []struct{ task, instructions string }{{"Review alpha", initial}, {"Review beta", initial}, {"Review beta", updated}} {
-		body := <-bodies
-		system, _ := json.Marshal(body["system"])
+		system, _ := json.Marshal(requests[i]["system"])
 		if !strings.Contains(string(system), want.task) || !strings.Contains(string(system), want.instructions) {
 			t.Fatalf("request %d lacks current task or instructions", i+1)
 		}
@@ -357,20 +341,8 @@ data: {}
 			t.Fatal("retried request kept old instructions")
 		}
 	}
-	sessions, err := session.Discover(session.DefaultSessionDir(work, agentDir))
-	if err != nil || len(sessions) != 1 {
-		t.Fatalf("sessions = %v, %v", sessions, err)
-	}
-	reopened, err := session.OpenFile(sessions[0].Path, work, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path, err := reopened.ActivePath()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var users, iterations, interruptions, completions int
-	for _, e := range path {
+	for _, e := range mustActivePath(t, reopened) {
 		if e.Message != nil {
 			if e.Message.Message.User != nil {
 				users++
@@ -394,52 +366,14 @@ data: {}
 }
 
 func TestActualAppListLoopInterruptedStream(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if n := requests.Add(1); n != 1 {
-			t.Errorf("unexpected request %d", n)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		// The tool call and stop reason arrive, but the response lacks the
-		// final message_stop event that makes the stream complete.
-		fmt.Fprint(w, `event: message_start
-data: {"message":{"id":"cut-off","model":"m","usage":{"input_tokens":1}}}
-
-event: content_block_start
-data: {"index":0,"content_block":{"type":"tool_use","id":"incomplete-next","name":"loop_next","input":{}}}
-
-event: content_block_stop
-data: {"index":0}
-
-event: message_delta
-data: {"delta":{"stop_reason":"tool_use"}}
-
-`)
-	}))
-	defer server.Close()
-	home, work := t.TempDir(), t.TempDir()
-	agentDir := filepath.Join(home, "agent")
-	bumpReviewSettings(t, agentDir, server.URL)
-	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
-	q.prompt()
+	q, finish := startListPTY(t, t.TempDir(), 1, func(turn int, w http.ResponseWriter, _ *http.Request) {
+		// The tool and stop reason arrive, but the stream never completes.
+		partial, _, _ := strings.Cut(listToolStream(turn, "loop_next", `{}`), "event: message_stop")
+		fmt.Fprint(w, partial)
+	})
 	q.write("/loop [alpha,beta] Review {}\r")
 	q.waitScreen("incomplete provider response")
-	q.write("/quit\r")
-	q.finish()
-	if n := requests.Load(); n != 1 {
-		t.Fatalf("requests=%d, want 1", n)
-	}
-	sessions, err := session.Discover(session.DefaultSessionDir(work, agentDir))
-	if err != nil || len(sessions) != 1 {
-		t.Fatalf("sessions = %v, %v", sessions, err)
-	}
-	store, err := session.OpenFile(sessions[0].Path, work, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, store := finish()
 	c := loop.NewController(store)
 	if err := c.Reconstruct(); err != nil {
 		t.Fatal(err)
@@ -459,73 +393,22 @@ data: {"delta":{"stop_reason":"tool_use"}}
 }
 
 func TestActualAppListLoopPause(t *testing.T) {
-	home, work := t.TempDir(), t.TempDir()
-	agentDir := filepath.Join(home, "agent")
-	var mu sync.Mutex
-	var requests []map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		requests = append(requests, request)
-		turn := len(requests)
-		mu.Unlock()
-		w.Header().Set("Content-Type", "text/event-stream")
+	q, finish := startListPTY(t, t.TempDir(), 11, func(turn int, w http.ResponseWriter, _ *http.Request) {
 		switch {
 		case turn <= 9:
 			fmt.Fprint(w, anthropicPTYText(fmt.Sprintf("PLAIN_REPLY_%02d", turn)))
 		case turn == 10:
-			fmt.Fprint(w, `event: message_start
-data: {"message":{"id":"pause","model":"m","usage":{"input_tokens":1}}}
-
-event: content_block_start
-data: {"index":0,"content_block":{"type":"tool_use","id":"pause-1","name":"loop_pause","input":{"reason":"NEED_DETAIL_42"}}}
-
-event: content_block_stop
-data: {"index":0}
-
-event: message_delta
-data: {"delta":{"stop_reason":"tool_use"}}
-
-event: message_stop
-data: {}
-
-`)
+			fmt.Fprint(w, listToolStream(turn, "loop_pause", `{"reason":"NEED_DETAIL_42"}`))
 		case turn == 11:
-			users, _ := json.Marshal(bumpRequestUsers(request))
-			if !strings.Contains(string(users), "CLARIFICATION_42") {
-				t.Error("provider was called before the clarification arrived")
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
 			fmt.Fprint(w, anthropicPTYText("AFTER_CLARIFICATION"))
-		default:
-			t.Errorf("unexpected request %d", turn)
-			w.WriteHeader(http.StatusBadRequest)
 		}
-	}))
-	defer server.Close()
-	bumpReviewSettings(t, agentDir, server.URL)
-
-	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
-	q.prompt()
+	})
 	q.write("/loop [alpha,beta] Review {}\r")
 	q.waitScreen("List loop paused: NEED_DETAIL_42")
 	q.waitScreen("/loop-stop")
 	q.write("\r/bump\rCLARIFICATION_42\r")
 	q.waitScreen("List loop stopped after 10 replies")
-	q.write("/quit\r")
-	q.finish()
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(requests) != 11 {
-		t.Fatalf("requests = %d, want 11", len(requests))
-	}
+	requests, _ := finish()
 	system, _ := json.Marshal(requests[10]["system"])
 	messages := requests[10]["messages"].([]any)
 	last, _ := json.Marshal(messages[len(messages)-1])

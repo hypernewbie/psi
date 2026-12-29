@@ -19,14 +19,14 @@ func TestListLoopReconstructFromActiveBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := controller.AdvanceList(ctx, state.ListTurn()); err != nil {
+	if _, err := controller.SettleList(ctx, state.ListTurn(), ListResponse{Calls: 1, Control: NextToolName}); err != nil {
 		t.Fatal(err)
 	}
 	beta := controller.Snapshot().ListTurn()
-	if _, _, err := controller.RecordListReply(ctx, beta); err != nil {
+	if _, err := controller.SettleList(ctx, beta, ListResponse{}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := controller.PauseList(ctx, beta, "Which files?"); !ok || err != nil {
+	if ok, err := controller.SettleList(ctx, beta, ListResponse{Calls: 1, Control: PauseToolName, Reason: "Which files?"}); !ok || err != nil {
 		t.Fatalf("pause = %v, %v", ok, err)
 	}
 	path, err := store.ActivePath()
@@ -70,7 +70,7 @@ func TestListLoopReconstructFromActiveBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for replies := 2; replies <= maxTurnsPerItem; replies++ {
-		stop, _, err := controller.RecordListReply(ctx, beta)
+		stop, err := controller.SettleList(ctx, beta, ListResponse{})
 		if err != nil || stop != (replies == maxTurnsPerItem) {
 			t.Fatalf("reply %d: stop=%v err=%v", replies, stop, err)
 		}
@@ -94,6 +94,8 @@ func TestListLoopCorruptProgressDoesNotRollBack(t *testing.T) {
 		{"budget", listProgress{Step: 1, Replies: 10, Outcome: listRunning}},
 		{"missing_pause_reason", listProgress{Step: 1, Outcome: listPaused}},
 		{"invalid_completion", listProgress{Step: 1, Outcome: listComplete}},
+		{"running_past_end", listProgress{Step: 2, Outcome: listRunning}},
+		{"premature_safety_stop", listProgress{Step: 1, Replies: 1, Outcome: listSafety}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, controller := newTestController(t)
@@ -101,15 +103,15 @@ func TestListLoopCorruptProgressDoesNotRollBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := controller.AdvanceList(context.Background(), state.ListTurn()); err != nil {
+			if _, err := controller.SettleList(t.Context(), state.ListTurn(), ListResponse{Calls: 1, Control: NextToolName}); err != nil {
 				t.Fatal(err)
 			}
 			tc.progress.Kind, tc.progress.ID = listProgressKind, state.ListTurn().ID
 			if _, err := store.AppendCustomEntry(StateEntryType, tc.progress); err != nil {
 				t.Fatal(err)
 			}
-			if err := controller.Reconstruct(); err != nil || controller.Snapshot().Active {
-				t.Fatalf("corrupt progress restored active state: %+v err=%v", controller.Snapshot(), err)
+			if err := controller.Reconstruct(); err != nil || !controller.InvalidListReplay() || controller.Snapshot() != EmptyState() {
+				t.Fatalf("corrupt progress was not rejected: %+v err=%v", controller.Snapshot(), err)
 			}
 		})
 	}
@@ -123,7 +125,7 @@ func TestListLoopIncompleteProgressCannotResumePause(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ok, err := controller.PauseList(t.Context(), state.ListTurn(), "Which file?"); !ok || err != nil {
+			if ok, err := controller.SettleList(t.Context(), state.ListTurn(), ListResponse{Calls: 1, Control: PauseToolName, Reason: "Which file?"}); !ok || err != nil {
 				t.Fatalf("pause = %v, %v", ok, err)
 			}
 			progress := map[string]any{"kind": listProgressKind, "definitionId": state.ListTurn().ID, "step": 0, "replies": 0, "outcome": listRunning}
@@ -155,29 +157,25 @@ func TestListLoopSettlementWriteFailures(t *testing.T) {
 			}
 			ctx := context.Background()
 			injected := errors.New("test storage failure")
+			response := ListResponse{Calls: 1, Control: NextToolName}
 			if operation == "safety" {
+				response = ListResponse{}
 				for i := 1; i < maxTurnsPerItem; i++ {
-					if _, _, err := controller.RecordListReply(ctx, state.ListTurn()); err != nil {
+					if _, err := controller.SettleList(ctx, state.ListTurn(), response); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 			before := controller.Snapshot()
-			var stop bool
-			var text string
 			switch operation {
 			case "progress", "safety":
 				store.FailWritesForTest(injected)
 			case "iteration", "completion":
 				store.FailWritesAfterForTest(1, injected)
 			}
-			if operation == "safety" {
-				stop, text, err = controller.RecordListReply(ctx, state.ListTurn())
-			} else {
-				stop, text, err = controller.AdvanceList(ctx, state.ListTurn())
-			}
-			if !stop || text != "" || !errors.Is(err, injected) {
-				t.Fatalf("settlement = %v, %q, %v", stop, text, err)
+			stop, err := controller.SettleList(ctx, state.ListTurn(), response)
+			if !stop || !errors.Is(err, injected) {
+				t.Fatalf("settlement = %v, %v", stop, err)
 			}
 			got := controller.Snapshot()
 			if operation == "progress" || operation == "safety" {

@@ -90,9 +90,8 @@ type Config struct {
 	// UserAppended runs after the initial user message and provenance are
 	// saved. An error ends admission before any provider request.
 	UserAppended func() error
-	// DeferContinuation lets the host retain queued input after standalone
-	// compaction or at a late continuation boundary.
-	DeferContinuation func() bool
+	// DeferAfterCompact lets the host retain queued input after standalone compaction.
+	DeferAfterCompact func() bool
 	ACPolicy          *ac.Controller
 	// CompactionProvider optionally supplies a separate model/provider for the
 	// summary call. The normal provider remains active for resumed user work.
@@ -1011,17 +1010,21 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		if resp.StopReason == "length" {
 			return fmt.Errorf("model reached its output limit; response saved, tool calls were not executed")
 		}
+		// A provider can complete its reply after cancellation. Keep that
+		// answer durable, but leave the next inputs queued for recovery.
 		if len(resp.ToolCalls) == 0 {
-			// A provider can complete its reply after cancellation. Keep that
-			// answer durable, but leave the next inputs queued for recovery.
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if cfg.AfterResponse != nil {
-				if stop, err := cfg.AfterResponse(ctx, 0); stop || err != nil {
-					return err
-				}
+		} else if err := l.runBatch(ctx, resp.ToolCalls, cfg, webCalls); err != nil {
+			return err
+		}
+		if cfg.AfterResponse != nil {
+			if stop, err := cfg.AfterResponse(ctx, len(resp.ToolCalls)); stop || err != nil {
+				return err
 			}
+		}
+		if len(resp.ToolCalls) == 0 {
 			// Deliver steering before follow-ups. Follow-ups wait until the
 			// current run has no more tool calls or steering messages.
 			deliveredSteering, steerErr := l.deliverQueuedSteering()
@@ -1094,19 +1097,8 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 			if err := l.maybeAdaptiveCompact(ctx, cfg, true, true); err != nil {
 				return err
 			}
-		}
-		if err := l.runBatch(ctx, resp.ToolCalls, cfg, webCalls); err != nil {
+		} else if err := l.maybeAdaptiveCompact(ctx, cfg, true, len(l.PendingSteering()) > 0); err != nil {
 			return err
-		}
-		if len(resp.ToolCalls) > 0 {
-			if cfg.AfterResponse != nil {
-				if stop, err := cfg.AfterResponse(ctx, len(resp.ToolCalls)); stop || err != nil {
-					return err
-				}
-			}
-			if err := l.maybeAdaptiveCompact(ctx, cfg, true, len(l.PendingSteering()) > 0); err != nil {
-				return err
-			}
 		}
 	}
 }
