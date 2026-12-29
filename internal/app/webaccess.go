@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/agent"
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/tools"
 	"github.com/hypernewbie/psi/internal/webaccess"
@@ -38,9 +39,13 @@ func webDiagnosticsLines(diagnostics []string) []string {
 	return out
 }
 
+func (r *runtime) selectedToolDefinitions(language string) []provider.ToolDef {
+	return append(tools.DefinitionsForLanguage(r.settings.DefaultTools, language), r.webDefinitions(language)...)
+}
+
 // webDefinitions returns web tools that are both selected by psi and enabled by
 // the plugin configuration. CLI selection always wins.
-func (r *runtime) webDefinitions() []provider.ToolDef {
+func (r *runtime) webDefinitions(language string) []provider.ToolDef {
 	if r.web == nil {
 		return nil
 	}
@@ -49,7 +54,7 @@ func (r *runtime) webDefinitions() []provider.ToolDef {
 		selected[name] = true
 	}
 	var out []provider.ToolDef
-	for _, def := range r.web.Definitions() {
+	for _, def := range r.web.DefinitionsForLanguage(language) {
 		if selected[def.Name] {
 			out = append(out, def)
 		}
@@ -63,7 +68,7 @@ func (r *runtime) webHandlers() map[string]agent.InternalToolHandler {
 		return nil
 	}
 	client := r.web
-	definitions := r.webDefinitions()
+	definitions := r.webDefinitions(config.LanguageEnglish)
 	fetchEnabled := false
 	retrievalAdvertised := false
 	for _, def := range definitions {

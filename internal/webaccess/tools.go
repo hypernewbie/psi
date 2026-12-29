@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/event"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/tools"
@@ -30,15 +31,20 @@ const (
 // Definitions returns the enabled, implemented tool declarations in stable
 // order. Disabled tools are never advertised.
 func (c *Client) Definitions() []provider.ToolDef {
+	return c.DefinitionsForLanguage(config.LanguageEnglish)
+}
+
+// DefinitionsForLanguage returns selected tool declarations with localized descriptions.
+func (c *Client) DefinitionsForLanguage(language string) []provider.ToolDef {
 	var out []provider.ToolDef
 	if c.cfg.SearchEnabled {
-		out = append(out, c.searchDefinition())
+		out = append(out, c.searchDefinition(language))
 	}
 	if c.cfg.FetchEnabled {
-		out = append(out, c.fetchDefinition())
+		out = append(out, c.fetchDefinition(language))
 	}
 	if c.cfg.ContentEnabled {
-		out = append(out, c.contentDefinition())
+		out = append(out, c.contentDefinition(language))
 	}
 	return out
 }
@@ -53,18 +59,17 @@ func effectiveFetchModes(cfg Config) []string {
 	return cfg.FetchModes
 }
 
-func (c *Client) fetchDefinition() provider.ToolDef {
+func (c *Client) fetchDefinition(language string) provider.ToolDef {
 	modes := effectiveFetchModes(c.cfg)
 	return provider.ToolDef{
-		Name: ToolFetch,
-		Description: "Fetch one URL or up to 20 URLs. `readable` returns Markdown and `raw` returns decoded text. " +
-			"Output includes at most 2000 lines and 49,983 bytes. If get_search_content is available, use the responseId to page retained content.",
+		Name:        ToolFetch,
+		Description: definitionDescription(language, "fetch"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"url":  map[string]any{"type": "string", "description": "Absolute HTTP(S) URL"},
-				"urls": map[string]any{"type": "array", "minItems": 1, "maxItems": maxBatchURLs, "items": map[string]any{"type": "string"}, "description": "One to 20 absolute HTTP(S) URLs"},
-				"mode": map[string]any{"type": "string", "enum": modes, "description": "readable (Markdown) or raw (decoded text)"},
+				"url":  map[string]any{"type": "string", "description": definitionDescription(language, "fetch.url")},
+				"urls": map[string]any{"type": "array", "minItems": 1, "maxItems": maxBatchURLs, "items": map[string]any{"type": "string"}, "description": definitionDescription(language, "fetch.urls")},
+				"mode": map[string]any{"type": "string", "enum": modes, "description": definitionDescription(language, "fetch.mode")},
 			},
 			"additionalProperties": false,
 		},
