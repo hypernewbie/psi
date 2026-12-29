@@ -135,7 +135,7 @@ func TestPrintDocs(t *testing.T) {
 	var output bytes.Buffer
 	for _, topic := range []string{"", "list"} {
 		output.Reset()
-		if err := printDocs(&output, topic); err != nil {
+		if err := printDocs(&output, topic, "en"); err != nil {
 			t.Fatalf("printDocs(%q): %v", topic, err)
 		}
 		lines := strings.Split(strings.TrimSuffix(output.String(), "\n"), "\n")
@@ -145,7 +145,7 @@ func TestPrintDocs(t *testing.T) {
 	}
 
 	output.Reset()
-	if err := printDocs(&output, "config"); err != nil {
+	if err := printDocs(&output, "config", "en"); err != nil {
 		t.Fatal(err)
 	}
 	want, _ := docs.Get("config")
@@ -154,7 +154,7 @@ func TestPrintDocs(t *testing.T) {
 	}
 
 	output.Reset()
-	err := printDocs(&output, "nope")
+	err := printDocs(&output, "nope", "en")
 	if err == nil || !strings.Contains(err.Error(), "unknown docs topic") {
 		t.Fatalf("unknown topic error = %v", err)
 	}

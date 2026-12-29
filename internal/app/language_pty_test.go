@@ -60,17 +60,70 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	if !strings.Contains(out, "用法：psi [options] [messages...]") || !strings.Contains(out, "--docs [topic]             输出 psi 文档") {
 		t.Fatalf("help omitted Chinese usage or changed flag syntax: %q", out)
 	}
+	const list = `index - psi 文档索引
+quickstart - 首次运行：配置提供商并发送第一条提示词
+usage - 终端使用指南：提示词、引导和命令
+cli - 命令行选项和不受支持的用法
+config - settings.json、models.json 和配置优先级
+web - 内置网页抓取、配置和网络防护
+mcp - MCP 服务器、工具、公开范围、限制和安全
+providers - 受支持的提供商、凭据和模型
+sessions - 会话文件、继续会话、克隆和存储
+compaction - 自动和手动上下文压缩
+skills - 按需加载的说明文件和 /skill 命令
+security - 项目信任、权限和发送到进程外的数据
+env - 提供商密钥、目录和 shell 覆盖设置
+how-psi-works - 智能体循环、上下文组装和会话
+keyboard - 按键、前缀和斜杠命令
+limitations - 不受支持的 Pi 功能和已知限制
+recovery - 中断或崩溃后的恢复方法
+bridge - Phi 桥接协议和功能
+`
+	for _, args := range [][]string{{"--approve", "--docs"}, {"--docs=list"}} {
+		if out, _ := run(0, args...); out != list {
+			t.Fatalf("%v: Chinese topic list differs from expected list:\n%s", args, out)
+		}
+	}
+	for line := range strings.SplitSeq(strings.TrimSuffix(list, "\n"), "\n") {
+		id, _, _ := strings.Cut(line, " - ")
+		t.Run(id, func(t *testing.T) {
+			want, err := os.ReadFile(filepath.Join("..", "..", "docs", "zh", id+".md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, _ := run(0, "--docs="+id); out != string(want) {
+				t.Fatalf("--docs=%s differs from the Chinese source file", id)
+			}
+		})
+	}
+	if out, _ := run(0, "--language", "en", "--docs", "security"); !strings.HasPrefix(out, "# Security\n") {
+		t.Fatal("explicit English did not override saved Chinese")
+	}
 	if out, _ := run(0, "--language", "en", "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
 		t.Fatal("explicit English did not override saved Chinese help")
 	}
 	if _, stderr := run(1); stderr != "psi: 输入不是交互式终端：psi 需要终端（当前不在 RPC 模式，且 psi 不支持打印模式）\n" {
 		t.Fatalf("unexpected noninteractive diagnostic: %q", stderr)
 	}
-	if _, stderr := run(1, "--no-mcp=invalid-fixture"); stderr != "psi: 选项的值无效。请查看 --help。\n" {
-		t.Fatalf("unexpected option diagnostic: %q", stderr)
+	if _, stderr := run(1, "--docs", "no-such-topic"); stderr != "psi: 未知文档主题 \"no-such-topic\"\n"+list+"\n" {
+		t.Fatalf("unknown topic error differs from the Chinese guidance: %q", stderr)
 	}
-	if _, stderr := run(1, "--mode", "rpc", "--resume"); stderr != "psi: psi --resume 需要终端；在 RPC 模式下请使用 --session、--session-id 或 --continue\n" {
-		t.Fatalf("unexpected RPC diagnostic: %q", stderr)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--docs", "--language", "invalid-fixture"}, `--language 必须为 "en" 或 "zh"`},
+		{[]string{"--unknown=invalid-fixture"}, `未知选项 "--unknown"`},
+		{[]string{"-docs", "security"}, `选项 -docs 需要显式的 =value，或改用 --docs`},
+		{[]string{"-n", "--"}, `选项 -n 需要一个值`},
+		{[]string{"--no-mcp=invalid-fixture"}, `选项的值无效。请查看 --help。`},
+		{[]string{"--mode", "invalid-fixture"}, `psi 只支持 --mode text 和 --mode rpc，不支持打印或 JSON 模式`},
+		{[]string{"--mode", "invalid-fixture", "--language", "en"}, `psi supports only --mode text and --mode rpc; print and JSON modes are not supported`},
+		{[]string{"--mode", "rpc", "--resume"}, `psi --resume 需要终端；在 RPC 模式下请使用 --session、--session-id 或 --continue`},
+	} {
+		if _, stderr := run(1, tc.args...); stderr != "psi: "+tc.want+"\n" {
+			t.Fatalf("%v: unexpected startup error: %q", tc.args, stderr)
+		}
 	}
 	// Unlike --resume, --continue reaches session discovery in RPC mode.
 	// Diagnostic paths must not add lines to stderr or leak onto stdout.
@@ -95,8 +148,14 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	if _, stderr := run(1, "--language", "invalid-fixture"); !strings.Contains(stderr, `--language must be "en" or "zh"`) {
 		t.Fatalf("invalid language lost its English parser error: %q", stderr)
 	}
+	if out, _ := run(0, "--docs", "security"); !strings.HasPrefix(out, "# Security\n") {
+		t.Fatal("invalid user settings did not fall back to English docs")
+	}
 	if out, _ := run(0, "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
 		t.Fatal("invalid user settings did not fall back to English help")
+	}
+	if out, _ := run(0, "--language", "zh", "--docs", "security"); !strings.HasPrefix(out, "# 安全\n") {
+		t.Fatal("invalid user settings overrode the explicit language")
 	}
 }
 

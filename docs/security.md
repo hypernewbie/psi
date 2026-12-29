@@ -1,5 +1,7 @@
 # Security
 
+[简体中文](zh/security.md)
+
 psi runs on your machine with your permissions. Read this before pointing it at
 files, repositories, or automation you do not control.
 

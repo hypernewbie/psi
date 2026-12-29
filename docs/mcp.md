@@ -1,5 +1,7 @@
 # MCP servers
 
+[简体中文](zh/mcp.md)
+
 psi can use tools from Model Context Protocol (MCP) servers over stdio or
 streamable HTTP. This is a tool-call client, not a full MCP host. It does not
 run MCP Apps, JavaScript, codemode, prompts, resources, sampling, elicitation,

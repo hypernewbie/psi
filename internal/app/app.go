@@ -309,14 +309,17 @@ func formatModelTokenCount(count int) string {
 
 // printDocs writes one docs topic, or the topic list when topic is empty or
 // "list". It reads embedded bytes only: no terminal, settings, or network.
-func printDocs(w io.Writer, topic string) error {
+func printDocs(w io.Writer, topic, language string) error {
 	if topic == "" || topic == "list" {
-		_, err := io.WriteString(w, docs.List())
+		_, err := io.WriteString(w, docs.ListForLanguage(language))
 		return err
 	}
-	body, ok := docs.Get(topic)
+	body, ok := docs.GetForLanguage(topic, language)
 	if !ok {
-		return fmt.Errorf("unknown docs topic %q\n%s", topic, docs.List())
+		if language == config.LanguageChinese {
+			return fmt.Errorf("未知文档主题 %q\n%s", topic, docs.ListForLanguage(language))
+		}
+		return fmt.Errorf("unknown docs topic %q\n%s", topic, docs.ListForLanguage(language))
 	}
 	_, err := io.WriteString(w, body)
 	return err
@@ -704,7 +707,7 @@ func Run(args []string, version string) error {
 		return listAvailableModels(os.Stdout, session.AgentDir(), o.ListModelsFilter, offlineOutputLanguage(o.Language))
 	}
 	if o.Docs {
-		return printDocs(os.Stdout, o.DocsTopic)
+		return printDocs(os.Stdout, o.DocsTopic, offlineOutputLanguage(o.Language))
 	}
 	if o.Mode == "worker" {
 		return runSubagentWorkerMode()
