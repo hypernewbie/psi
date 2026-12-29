@@ -11,14 +11,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	goruntime "runtime"
 	"runtime/trace"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hypernewbie/psi/internal/terminal"
 )
 
-// Trace ownership is process-wide. Run only the named case in a fresh
-// process, then analyze files in the parent.
+// Trace ownership, sampling and forced GC counts are process-wide. Run only
+// the named case in a fresh process, then analyze files in the parent.
 func profileChild(t *testing.T, debug string) (dir string, child bool) {
 	t.Helper()
 	selection := "^" + t.Name() + "$"
@@ -47,6 +52,30 @@ func profileChild(t *testing.T, debug string) (dir string, child bool) {
 		t.Fatalf("profile child: %v: %s", err, out)
 	}
 	return dir, false
+}
+
+func heapCommand(t *testing.T, p *runProfile, wantGC uint32) string {
+	t.Helper()
+	r := &runtime{profile: p}
+	var out bytes.Buffer
+	var before, after goruntime.MemStats
+	goruntime.ReadMemStats(&before)
+	quit, err := r.command(&terminal.Command{Name: "heap"}, &out)
+	goruntime.ReadMemStats(&after)
+	if err != nil || quit || after.NumForcedGC-before.NumForcedGC != wantGC {
+		t.Fatalf("heap: quit=%v err=%v forced=%d output=%q", quit, err, after.NumForcedGC-before.NumForcedGC, out.String())
+	}
+	if wantGC == 0 {
+		if !strings.HasPrefix(out.String(), "Profiling ") || strings.Contains(out.String(), "Heap saved:") {
+			t.Fatalf("false success: %q", out.String())
+		}
+		return ""
+	}
+	path, err := strconv.Unquote(strings.TrimSpace(strings.TrimPrefix(out.String(), "Heap saved: ")))
+	if err != nil || filepath.Dir(path) != p.dir || !strings.HasSuffix(path, ".pprof") {
+		t.Fatalf("heap output: %q", out.String())
+	}
+	return path
 }
 
 func testProfileDir(t *testing.T, dir string) *runProfile {
@@ -91,6 +120,13 @@ func TestProfileLifecycle(t *testing.T) {
 		t.Setenv("GOTOOLCHAIN", "invalid")
 		checkTrace(t, filepath.Join(dir, "trace.out"))
 		checkTrace(t, filepath.Join(dir, "owner.out"))
+		heaps := profilePaths(t, dir, "heap-")
+		if len(heaps) != 2 {
+			t.Fatalf("heaps %v", heaps)
+		}
+		for _, path := range heaps {
+			profileTool(t, "pprof", "-top", os.Args[0], path)
+		}
 		return
 	}
 	p := testProfileDir(t, dir)
@@ -106,6 +142,7 @@ func TestProfileLifecycle(t *testing.T) {
 	if p.traceErr != nil {
 		t.Fatal(p.traceErr)
 	}
+	heapCommand(t, p, 1)
 	p.stop()
 	owner, err := os.Create(filepath.Join(dir, "owner.out"))
 	if err != nil {
@@ -134,6 +171,7 @@ func TestProfileLifecycle(t *testing.T) {
 		t.Fatal("stopped another owner")
 	}
 	trace.Log(t.Context(), "profile", "still active")
+	heapCommand(t, other, 1)
 	trace.Stop()
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
@@ -300,10 +338,9 @@ func TestProfileFailure(t *testing.T) {
 		return
 	}
 	good := testProfileDir(t, dir)
-	const existing = "previous.out"
-	first := filepath.Join(dir, existing)
-	original := []byte("previous capture")
-	if err := os.WriteFile(first, original, 0600); err != nil {
+	first := heapCommand(t, good, 1)
+	original, err := os.ReadFile(first)
+	if err != nil {
 		t.Fatal(err)
 	}
 	disabled := startProfile(first, true)
@@ -311,6 +348,14 @@ func TestProfileFailure(t *testing.T) {
 		t.Fatal("invalid directory accepted")
 	}
 	disabled.stop()
+	heapCommand(t, disabled, 0)
+	good.dir = first
+	heapCommand(t, good, 0)
+	good.dir = dir
+	retry := heapCommand(t, good, 1)
+	if retry == first {
+		t.Fatal("reused path")
+	}
 	if msg := profileError(errors.New("a\n\x1b[2J")); strings.ContainsAny(msg, "\n\x1b") || !strings.Contains(msg, `\n\x1b`) {
 		t.Fatalf("unsafe error %q", msg)
 	}
@@ -321,7 +366,7 @@ func TestProfileFailure(t *testing.T) {
 	}{
 		{"short", &brokenRPCOutput{}, nil, io.ErrShortWrite},
 		{"close", nil, io.ErrClosedPipe, io.ErrClosedPipe},
-		{existing, nil, nil, os.ErrExist},
+		{filepath.Base(first), nil, nil, os.ErrExist},
 	} {
 		path := filepath.Join(dir, tc.name+".partial")
 		file, err := os.Create(path)
@@ -341,7 +386,7 @@ func TestProfileFailure(t *testing.T) {
 	}
 	after, err := os.ReadFile(first)
 	if err != nil || !bytes.Equal(original, after) {
-		t.Fatal("previous capture lost")
+		t.Fatal("previous heap lost")
 	}
 	// A name collision before tracing must not truncate an unfinished file.
 	partial := filepath.Join(dir, "trace.out.partial")
@@ -378,4 +423,35 @@ func TestProfileFailure(t *testing.T) {
 	if _, err := os.Stat(file.Name()); err != nil {
 		t.Fatalf("failed trace did not retain its partial file: %v", err)
 	}
+	heapCommand(t, good, 1)
+}
+
+//go:noinline
+func retainedProfileAllocation() []byte { return make([]byte, 128<<10) }
+
+func TestProfileRetention(t *testing.T) {
+	dir, child := profileChild(t, "memprofilerate=1")
+	before, after := filepath.Join(dir, "before.pprof"), filepath.Join(dir, "after.pprof")
+	if !child {
+		report := profileTool(t, "pprof", "-top", "-inuse_space", "-base="+before, "-focus=retainedProfileAllocation", "-trim=false", "-unit=bytes", os.Args[0], after)
+		if !regexp.MustCompile(`(?m)^\s*[1-9][0-9]*B\s+.*\.retainedProfileAllocation\s*$`).Match(report) {
+			t.Fatalf("no retained growth: %s", report)
+		}
+		return
+	}
+	if goruntime.MemProfileRate != 1 {
+		t.Fatal("sampling rate not applied")
+	}
+	p := testProfileDir(t, dir)
+	save := func(name string) {
+		goruntime.GC()
+		goruntime.GC()
+		if err := os.Rename(heapCommand(t, p, 1), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(before)
+	live := retainedProfileAllocation()
+	save(after)
+	goruntime.KeepAlive(live)
 }

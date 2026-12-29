@@ -390,23 +390,45 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 
 ## Profiling builds
 
-Build with `go build -tags profile -o psi-profile .` to enable execution traces. The default build does not record traces.
+Build with `go build -tags profile -o psi-profile .` to enable these captures. The default build does not register `/heap` or record profiles.
 
 The tagged build starts one execution trace after the editor checks for a terminal or after RPC validates its arguments. Both modes need a working directory. A later startup failure can leave a capture.
 
 Help, version, documentation, model lists, `psi usage` and MCP management commands do not start a trace.
 
-Psi reports the `psi-profile-*` directory on stderr. It creates this directory under the launch directory, even for a session from another directory. Session changes do not restart the trace or move captures. RPC stdout stays JSONL.
+Psi reports the `psi-profile-*` directory on stderr. It creates this directory under the launch directory, even for a session from another directory. Session changes do not restart the trace or move captures. RPC stdout stays JSONL. RPC has no heap command.
+
+### Compare two heap profiles
+
+1. Start the tagged executable in a private directory. Keep that exact executable for analysis.
+2. Enter `/heap` in the idle editor. Record the reported path as `BEFORE`.
+3. Run the workload. Wait for the editor to become idle.
+4. Enter `/heap` again in the same process. Record the new path as `AFTER`.
+5. Enter `/quit`. Use the executable path for `BIN` and the two paths in capture order below.
+
+```sh
+go tool pprof -top -inuse_space BIN BEFORE
+go tool pprof -top -inuse_space BIN AFTER
+go tool pprof -top -inuse_space -base=BEFORE BIN AFTER
+go tool pprof -tree -inuse_space -base=BEFORE BIN AFTER
+go tool pprof -top -alloc_space -base=BEFORE BIN AFTER
+```
+
+`-inuse_space` shows sampled live bytes by allocation stack. Its difference is a net change and can be negative. `-alloc_space` estimates bytes allocated between captures, including objects that Go later freed. Neither view identifies the references that retain objects or proves a leak.
+
+Each accepted `/heap` forces one garbage collection before writing `heap-*.pprof`. Collection and disk writes can pause the editor. Psi keeps Go's sampling rate. Accounting can lag by two collection cycles. Background work and profiling affect the whole process, not just the selected task.
+
+During a run, `/heap` returns to the draft. In the default build, `/heap` is ordinary input. In both builds, `/heap argument` is ordinary input. Ordinary input can reach the model.
 
 ### Files and failures
 
-Psi stops the trace at shutdown or requests a stop after writing 64 MiB. The final flush can make `trace.out` larger. The trace never restarts.
+Psi stops the trace at shutdown or requests a stop after writing 64 MiB. The final flush can make `trace.out` larger. The trace never restarts. A trace failure or stop does not prevent manual saves if the directory remains usable.
 
-Capture errors do not end the session or change the exit status. Psi reports startup errors on stderr. Late trace errors go to RPC stderr or redirected editor stderr, not a released terminal.
+A directory creation failure disables both captures. Capture errors do not end the session or change the exit status. Psi reports startup errors on stderr and heap errors in the editor. Late trace errors go to RPC stderr or redirected editor stderr, not a released terminal.
 
 A full or disconnected stderr pipe can lose notices without stopping the session. Unix uses a nonblocking write. On Windows, Psi requests cancellation of a stalled pipe write after one second.
 
-Only successful captures lose the `.partial` suffix. Blocked storage can delay shutdown. Abrupt termination can lose data. Psi does not rotate or delete captures. Check free space and protect these files as described in `--docs security`.
+Only successful captures lose the `.partial` suffix. Blocked storage can delay shutdown. Abrupt termination can lose data. Psi sets no count or size limit on manual heaps and does not rotate or delete captures. Check free space and protect these files as described in `--docs security`.
 
 ## Documentation
 

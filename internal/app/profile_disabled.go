@@ -2,6 +2,10 @@
 
 package app
 
+import "io"
+
+func (*runProfile) heap(io.Writer) {}
+
 const profileHelp = ""
 
 type runProfile struct{}
