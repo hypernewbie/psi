@@ -38,6 +38,8 @@ func TestBashModelPreview(t *testing.T) {
 		t.Setenv(key, tmp)
 	}
 	tool := &BashTool{Cwd: dir}
+	// The fixture has finite output. Wait for EOF, not idle expiry.
+	tool.now = func() time.Time { return time.Unix(1, 0) }
 	// Use Bash builtins so Windows needs only its configured Bash, not a
 	// separate coreutils installation. Preserve an unterminated final line.
 	const printFixture = `{ while IFS= read -r line; do printf '%s\n' "$line"; done; printf '%s' "$line"; } < fixture.txt`
@@ -292,6 +294,8 @@ func TestBashTimeoutRacingNormalExit(t *testing.T) {
 // distinct content, and fullOutputPath points at its own file.
 func TestBash16ConcurrentTruncatedOutputs(t *testing.T) {
 	reg := NewRegistry(t.TempDir())
+	// Each worker writes finite output, so wait for EOF regardless of scheduling.
+	reg.Bash.now = func() time.Time { return time.Unix(1, 0) }
 	// Require shell built-ins even on hosts with seq installed. A failed
 	// command substitution can leave an empty loop that exits successfully.
 	reg.Bash.ShellPrefix = "PATH="
