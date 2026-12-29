@@ -374,18 +374,29 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 
 ## Prompts and process
 
-- `--language en|zh` selects the language for built-in prompts, supported tool descriptions, and early option errors. It overrides the saved language and survives `/reload`.
+- `--language en|zh` selects the language for built-in prompts and supported interface text for this run.
+  `en` is the default; `zh` means Simplified Chinese. The flag overrides
+  project and user settings, survives `/reload`, and applies to a resumed
+  session instead of its stored prompt. It localizes prompt text, supported
+  Psi tool and parameter descriptions (see [Configuration](config.md)), CLI
+  help, and selected startup messages and terminal labels. It does not change
+  user files, skill metadata or bodies, protocol fields, or lower-layer error details.
   If option parsing fails before a valid `--language` takes effect, errors use
   the saved user language or English. Project settings do not select this language.
-
+  Pi has no such flag; it is Psi-only.
 - `--system-prompt <text|file>` replaces the base preamble. A path that exists
-  is read as a file.
+  is read as a file. Custom prompt text suppresses the built-in tools, rules,
+  and docs, so it does not receive the Chinese reply rule; project-context and
+  skills wrappers can still change language.
 - `--append-system-prompt <text|file>` appends a section, repeatable.
 - `-a`, `--approve` trusts project-local resources for this run.
 - `-na`, `--no-approve` denies them. Escape and `Ctrl+C` at the prompt also
   deny.
 - `--offline` is accepted and does nothing; psi never refreshes catalogs.
-- `-h`, `--help` prints help. `-v`, `--version` prints three lines: the release,
+- `-h`, `--help` prints help without loading project settings or resources. It
+  uses an explicit `--language`, otherwise the saved user setting. Missing,
+  nonregular, unreadable, or invalid user settings fall back to English.
+  `-v`, `--version` prints three lines: the release,
   the commit stamp Go embeds at build time, and the build toolchain with platform.
   A build with no stamp, for example one made in a Git worktree where `.git` is a
   file rather than a directory, prints `commit unknown (no VCS stamp)`.

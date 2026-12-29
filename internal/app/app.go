@@ -395,8 +395,6 @@ Pi-compatible options:
   --approve, -a              Allow project resources
   --no-approve, -na          Deny project resources
   --theme <path>             Load a theme (repeatable)
-  --language <en|zh>         Language for built-in prompts, tool descriptions, and supported interface text
-  Option errors use the saved user language or English if parsing fails before a valid --language takes effect.
   --use-theme <name>         Select a theme
   --no-themes                Disable theme loading
   --no-skills, -ns           Disable skills
@@ -414,6 +412,10 @@ Usage IDs: zai
 
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
+
+Psi-only options:
+  --language <en|zh>         Language for built-in prompts, tool descriptions, and supported interface text
+  Option errors use the saved user language or English if parsing fails before a valid --language takes effect.
 
 Positional messages are sent in order after the terminal starts. A paused list holds them. If you switch sessions, psi discards unsent positional messages. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
@@ -485,6 +487,107 @@ func offlineOutputLanguage(override string) string {
 	return loaded.Settings.Language
 }
 
+func localizedHelpText(version, language string) string {
+	if language != config.LanguageChinese {
+		return helpText(version)
+	}
+	return fmt.Sprintf(`psi %s — 极简 Go 编程智能体
+
+用法：psi [options] [messages...]
+
+Pi 兼容选项：
+  --continue, -c             继续最近的会话
+  --resume, -r               选择要继续的会话
+  --session <path|id>        打开指定会话文件，或按 ID 前缀从会话目录查找
+  --session-id <id>          使用当前目录中具有该 ID 的会话；如果不存在，则创建它
+  --session-dir <dir>        指定会话目录
+  --provider <name>          选择提供商；省略时使用已配置的模型
+  --model <id|provider/id>   选择模型；支持 :thinking 后缀
+  --thinking <level>         启动时覆盖已保存的默认思考级别
+  --system-prompt <text|file> 设置系统提示词，或从文件加载
+  --append-system-prompt <text|file> 追加系统提示词文本或文件（可重复）
+  --name, -n <name>          设置会话显示名称
+  --no-session               只在内存中保留此会话
+  --tools, -t <list>         选择工具（%s）
+  --exclude-tools, -xt <list> 禁用指定工具
+  --no-tools, -nt            禁用所有可选工具
+  --no-builtin-tools, -nbt   --no-tools 的别名
+  --no-mcp                   禁止 MCP 读取配置、启动进程和发出网络请求
+  --approve, -a              允许使用项目资源
+  --no-approve, -na          拒绝使用项目资源
+  --theme <path>             加载主题（可重复）
+  --use-theme <name>         选择主题
+  --no-themes                禁止加载主题
+  --no-skills, -ns           禁用技能
+  --no-context-files, -nc    禁用 AGENTS.md 和 CLAUDE.md
+  --mode text|rpc            选择交互文本模式或无界面的 JSONL RPC 模式
+  --tui-mode regular         选择内联终端模式
+  --offline                  不改变行为；psi 不刷新 Pi 的模型缓存
+  --list-models [search]     离线列出缓存、内置和 models.json 中的模型（不按凭据筛选）
+  --docs [topic]             输出 psi 文档；省略主题时列出主题
+  --help, -h                 显示此帮助
+  --version, -v              显示版本、提交和构建信息
+
+非交互式用量查询：psi usage --provider <id> [--json] [--help]
+支持的提供商 ID：zai
+
+交互式凭据设置：/login 选择提供商。OpenAI 打开 ChatGPT 登录；OpenAI Codex 在专用面板中提供浏览器登录和设备代码登录；其他受支持的提供商使用掩码 API 密钥输入框。Codex 浏览器登录接受掩码输入的重定向 URL 或代码；设备代码模式下按 Enter 打开验证页面。Esc 取消 Codex 登录；Ctrl+D 取消并退出。/logout 删除选定的已保存 API 密钥或 OAuth 凭据，并尝试撤销 OAuth 授权。凭据处理说明见 docs/security.md。
+会话存储（Unix）：新建目录和缺失的父目录使用 0700 权限。已有目录权限保持不变。
+
+Psi 专用选项：
+  --language <en|zh>         设置内置提示词、工具描述和受支持界面文本的语言
+  若解析选项时出错且有效的 --language 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。
+
+终端启动后按顺序发送位置参数中的消息。列表暂停时暂不发送。切换会话会丢弃尚未发送的位置参数消息。选项可出现在消息之前或之后。需要值的选项不能将 -- 或其他已注册选项作为独立的值；请使用 --name=--version 这样的内联形式。
+交互模式下按 Enter 提交；空闲时直接按 Enter 可重试未完成的轮次。/b 和 /bump 请求根据当前上下文再次回复。运行 shell 命令时，拒绝的请求退回草稿。其他拒绝不显示通知；忙碌时丢弃这类请求；已经启动的运行照常报告失败。
+只提交 quit 或 exit 会要求确认；再次提交其中任一命令即可退出。提交其他内容会取消确认。要立即退出，或终端无法显示确认提示时，请用 /quit。
+运行期间，/session、/hotkeys、/name、/dequeue、/usage 和 /context 不会取消运行。/dequeue 将完整的排队消息退回编辑器，不超过草稿容量。未知的斜杠命令会作为普通输入排队。命令和队列行为见 --docs keyboard。
+交互式 /usage [provider] 检查当前或指定的 Z.AI 或 DeepSeek 直连账户。账户列表位于详情下方。用上键或下键高亮账户，等选项完整显示后按 Enter 加载。Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型和页脚不变。
+交互式 /context 打开本地只读上下文快照。它显示概要和估算依据、各类开销（包括有用的零开销记录和窄终端的纵向布局）、提示词组成、工具定义（各 MCP 服务器和工具的开销）、消息类别和图像、原生自动压缩的预留量、阈值与余量、编辑内容以及隐藏或未发送的条数。上键和下键选择；Enter 或右键打开类别、组或条目；左键或 Backspace 返回；Page Up 和 Page Down 滚动；Esc、Ctrl+C 或 Ctrl+D 仅关闭面板。面板不会向提供商或 MCP 发出请求、写入会话条目或打断运行及 shell 命令。关闭后重新打开即可刷新。/context <text> 仍作为普通提示词处理。
+消息以连字符开头时，请在它前面加 --。-- 之后的参数都是提示词，不按选项解析。若单独使用 --docs 或 --list-models，仅当下一个值不以 - 或 @ 开头时，才将其作为参数。单连字符形式不能单独使用，但支持 -docs=cli 等内联形式。
+工具选择选项只影响 --tools 中列出的工具。
+可选的 powershell 工具默认关闭，仅在 Windows 上可用。可使用 --tools 或 defaultTools 启用，例如 ["-bash", "+powershell"]。
+内联搜索内容要求选择并启用 fetch_content。
+可读模式的 fetch_content 在直接抓取失败后可使用配置的 Crawl4AI 作为备用（crawl4aiBaseUrl）；原始模式仅使用直接 HTTP。
+read_session 不受工具选择选项限制，读取当前分支的原始记录。用 list 或 search 查找 ID，用 read 读取范围，或用 page 和 entryId 读取单条记录。
+将 nextOffset 作为下一页的 offset，直到 nextOffset 为 null。上下文超限后，以重试页的页头为准。限制见 psi --docs sessions。
+上下文超限时，psi 先保存检查点，再缩短保留的工具输出。见 --docs compaction。
+syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done 声明完成，用 loop_approve 审核声明。定次循环还可使用 loop_next。
+/loop [items] <含 {} 的提示> 在当前会话中逐项执行任务。含逗号的项需加引号。单独成功调用 loop_next 才会推进列表。单独调用 loop_pause 可请求澄清；编辑器空闲时发送非空普通回复即可继续。单项累计十次未调用工具的回复后，列表会停止，该项仍未完成。/loop-stop 停止列表，不重试当前项，也不开始下一项。Ctrl+X 还会中止当前轮次。见 --docs quickstart。
+/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。桥接重新加载要求窗格空闲。详见 --docs keyboard。
+模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
+如需查看省略的输出，请在有效期内使用提示中的 shell 输出文件路径或网页 responseId。
+
+页脚上下文说明：contextUsageDisplay 可设为 "percent"（默认）或 "tokens"。
+在 /settings 中更改，或者编辑 settings.json 后运行 /reload。这是设置键，不是命令行选项。
+空间足够时，交互式页脚显示输出速度：~87 tok/s 是实时估算；92 tok/s 使用提供商报告的最终词元数。见 --docs usage。
+OpenAI 可使用 /login openai（在 psi 中登录 ChatGPT 订阅）、已保存的 API 密钥或 OPENAI_API_KEY。OpenAI Codex 使用 /login openai-codex，不会改用 API 密钥。
+使用 openai-completions、openai-responses 或 anthropic-messages 的自定义提供商可以省略 API 密钥。内置的 openai 和 anthropic 只有在明确指定非默认 baseUrl 时才可省略。省略密钥时不生成身份验证请求头。authHeader: true 仍要求密钥；显式设置的请求头仍然生效。
+使用 anthropic-messages 时，压缩总结请求不带显式缓存标记。普通对话中，若只想省略工具缓存标记，请在 models.json 中将 providers.<provider>.compat.supportsCacheControlOnTools 设为 false。见 --docs providers。
+符合条件的内置 openai-codex、zai 和 opencode-go 模型在页脚空余处显示剩余配额。Codex 显示 ChatGPT 主配额；Go 显示滚动（R）、每周（W）和每月（M）百分比。读取不保证成功，失败后会延长重试间隔。
+MCP 工具来自 <agentDir>/mcp.json（通常为 ~/.pi/agent/mcp.json）以及受信任的 .pi/mcp.json。MCP 支持 stdio 和可流式传输的 HTTP。--no-mcp 禁用 MCP。
+MCP 列表：psi mcp 或 psi mcp list 启动获准的服务器以检查状态，并显示作用域和传输方式。
+不启动不受信任的项目服务器，但会列出它们。不检查已在本项目中禁用的服务器。
+MCP 管理：psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
+          psi mcp add --scope user|project --transport http <name> <url>
+          psi mcp add --scope user --transport http --oauth <name> <url>
+          psi mcp login <name>
+          psi mcp logout <name>
+          psi mcp remove --scope user|project <name>
+如果名称以连字符开头，请使用 --name=<name> 代替位置参数。
+服务器名称、stdio 命令和 HTTP URL 不能为空。stdio 参数可以为空。
+/mcp 打开服务器列表；/mcp status 输出文本；/mcp add 和 /mcp remove 管理条目。/mcp enable|disable <name> 和 /mcp reconnect <name|all> 无需打开面板。
+项目禁用设置按规范化的工作目录存储在 <agentDir>/mcp-disabled.json 中。配置中的 enabled:false 始终禁用服务器。删除服务器时也会尝试删除其项目设置。配置键、安全显示的详情和信任规则见 --docs mcp。
+/mcp login <name> 和 /mcp logout <name> 管理用户 HTTP 服务器的 OAuth 授权。
+MCP 登录需要终端，并遵守项目禁用设置。项目配置不能启用用户已禁用的 MCP 服务器。Esc 或 Ctrl+C 请求取消，但不会撤销已保存的授权。
+MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭据，再尝试撤销。
+在用户 settings.json 的 timeouts.mcpOAuth 中设置 MCP OAuth 超时。
+交互式编辑器：!command 运行本地 shell 命令，实时显示输出并支持召回命令。!!command 还会将保存的命令和输出排除在模型上下文之外。Ctrl+O 展开保留的输出。shell 命令可与一次普通模型运行重叠；完成的结果在模型运行边界追加。
+RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
+不支持：--print/-p、Pi 的 JSON 事件模式、全屏模式、@file、--api-key、--models、--fork、--export、扩展和提示词模板。
+`, version, config.DefaultToolsCSV())
+}
+
 func Run(args []string, version string) error {
 	if len(args) > 0 && args[0] == "usage" {
 		// Let a closed stdout or stderr return a write error instead of
@@ -510,7 +613,7 @@ func Run(args []string, version string) error {
 		return nil
 	}
 	if o.Help {
-		fmt.Print(helpText(version))
+		fmt.Print(localizedHelpText(version, offlineOutputLanguage(o.Language)))
 		return nil
 	}
 	if o.ListModels {
@@ -554,6 +657,9 @@ func Run(args []string, version string) error {
 	if err != nil {
 		return err
 	}
+	bootstrap := console.GetPresentation()
+	bootstrap.Language = effectivePromptLanguage(o, userSettings.Settings)
+	console.SetPresentation(bootstrap)
 	var preparedStore *session.Store
 	if o.SessionPath != "" {
 		if info, statErr := os.Stat(o.SessionPath); statErr == nil && info.Mode().IsRegular() {
@@ -586,7 +692,7 @@ func Run(args []string, version string) error {
 	userCatalog := pitheme.LoadCatalog(themeCatalogOptions(userSettings.Settings, o, agentDir, cwd, false, themeMode))
 	userTheme, _, _ := resolveThemeSnapshot(userCatalog, selectedThemeSetting(userSettings.Settings, o), colorAppearance, pitheme.TerminalColors{}, 0, themeMode)
 	_, noColor := os.LookupEnv("NO_COLOR")
-	console.SetPresentation(terminal.PresentationSnapshot{WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: userTheme, NoColor: noColor, Display: presentationDisplay(userSettings.Settings)})
+	console.SetPresentation(terminal.PresentationSnapshot{Language: bootstrap.Language, WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: userTheme, NoColor: noColor, Display: presentationDisplay(userSettings.Settings)})
 	trust, err := resolveProjectTrust(o, cwd, agentDir, userSettings.Settings.DefaultProjectTrust, console, lifecycle)
 	if err != nil {
 		return err
@@ -603,7 +709,7 @@ func Run(args []string, version string) error {
 	themeCatalog := pitheme.LoadCatalog(themeCatalogOptions(st, o, agentDir, cwd, consent, themeMode))
 	themeSetting := selectedThemeSetting(st, o)
 	activeTheme, activeThemeName, themeFallback := resolveThemeSnapshot(themeCatalog, themeSetting, colorAppearance, pitheme.TerminalColors{}, 0, themeMode)
-	console.SetPresentation(terminal.PresentationSnapshot{WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: activeTheme, NoColor: noColor, Display: presentationDisplay(st)})
+	console.SetPresentation(terminal.PresentationSnapshot{Language: effectivePromptLanguage(o, st), WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: activeTheme, NoColor: noColor, Display: presentationDisplay(st)})
 	web, webDiagnostics := loadWebAccess()
 	defer web.CloseIdle()
 	models, sk, diagnostics, prompt, sections, _, store, err := activateSessionWithStore(o, cwd, agentDir, &st, consent, console, lifecycle, preparedStore, web)
@@ -645,9 +751,10 @@ func Run(args []string, version string) error {
 	if err := r.loops.Reconstruct(); err != nil {
 		return err
 	}
+	language := effectivePromptLanguage(o, st)
 	if o.Name != "" {
 		if _, err := r.store.AppendSessionInfo(o.Name); err != nil {
-			return fmt.Errorf("set session name: %w", err)
+			return startupError(language, "session.set-name", err)
 		}
 	}
 	r.startMCP()
@@ -656,30 +763,19 @@ func Run(args []string, version string) error {
 	r.queryTerminalColors(console, 100*time.Millisecond)
 	console.SetDeferDraw(true)
 	startupOut := terminal.RawOutput{W: console}
-	writeThemeDiagnostics(startupOut, r.themeDiagnostics, r.themeFallback)
-	for _, line := range webDiagnosticsLines(webDiagnostics) {
+	writeThemeDiagnostics(startupOut, language, r.themeDiagnostics, r.themeFallback)
+	for _, line := range webDiagnosticsLines(language, webDiagnostics) {
 		fmt.Fprintln(startupOut, terminal.Sanitize(line))
 	}
-	grouped := map[string]int{}
-	for _, d := range diagnostics {
-		grouped[d.Message]++
-	}
 	if !st.QuietStartup {
-		for _, line := range terminal.PsiBanner(version, "esc interrupt · ctrl+c/ctrl+d clear/exit · / commands", console.StatusWidth(), r.theme, noColorEnvironment()) {
+		hint := startupText(language, "banner.hint")
+		if language == config.LanguageChinese {
+			hint = terminal.FitHint(console.StatusWidth(), hint, startupText(language, "banner.hint-short"), "/")
+		}
+		for _, line := range terminal.PsiBanner(version, hint, console.StatusWidth(), r.theme, noColorEnvironment()) {
 			fmt.Fprintln(startupOut, line)
 		}
-		for msg, n := range grouped {
-			if n > 1 {
-				fmt.Fprintln(startupOut, terminal.Sanitize(fmt.Sprintf("note: %s (x%d, see /session)", msg, n)))
-			} else {
-				for _, d := range diagnostics {
-					if d.Message == msg {
-						fmt.Fprintln(startupOut, terminal.Sanitize("note: skill "+d.Path+": "+d.Message))
-						break
-					}
-				}
-			}
-		}
+		writeSkillDiagnostics(startupOut, language, diagnostics)
 		if r.authErr != nil {
 			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error()+" (offline commands still work; /login [provider], /logout, /model to select, /session for status)", 80, noColorEnvironment(), r.theme) {
 				fmt.Fprintln(startupOut, line)
@@ -1366,12 +1462,14 @@ func envMap() map[string]string {
 }
 
 func confirmMissingSessionCwd(console *terminal.Console, lifecycle *terminalLifecycle, sessionCwd, fallbackCwd string) (bool, error) {
+	language := console.GetPresentation().Language
 	picker := &terminal.ChoicePicker{
-		Title:   "Session cwd not found",
-		Context: fmt.Sprintf("cwd from session file does not exist\n%s\n\ncontinue in current cwd\n%s", sessionCwd, fallbackCwd),
+		Language: language,
+		Title:    startupText(language, "cwd.missing"),
+		Context:  startupText(language, "cwd.context", sessionCwd, fallbackCwd),
 		Options: []terminal.ChoiceOption{
-			{Label: "Yes"},
-			{Label: "No", Current: true},
+			{Label: startupText(language, "yes")},
+			{Label: startupText(language, "no"), Current: true},
 		},
 		Selected: 1,
 	}
@@ -1405,6 +1503,7 @@ func findSessionID(dir, cwd, id string, discover func(string, string) ([]session
 func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.StartupOverrides, console *terminal.Console, lifecycle *terminalLifecycle) (*session.Store, error) {
 	dir := session.SessionDirOverride(ov.SessionDir, "", "", cwd, agentDir)
 	persist := !ov.NoSession
+	language := effectivePromptLanguage(o, st)
 	// Pi --session-id semantics: use the current directory's existing
 	// session with the ID, creating it otherwise.
 	if o.SessionID != "" {
@@ -1420,7 +1519,7 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			// The candidate may have been replaced between the header
 			// probe and the full open. Recheck the opened identity.
 			if store.Header().ID != o.SessionID || !session.SameDir(store.Header().Cwd, cwd) {
-				return nil, fmt.Errorf("session file %s no longer matches ID %q", path, o.SessionID)
+				return nil, errors.New(startupText(language, "session.id-changed", path, o.SessionID))
 			}
 			return store, nil
 		}
@@ -1444,11 +1543,11 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			}
 			switch len(matches) {
 			case 0:
-				return nil, fmt.Errorf("session %q was not found in %s", path, dir)
+				return nil, errors.New(startupText(language, "session.not-found", path, dir))
 			case 1:
 				path = matches[0].Path
 			default:
-				return nil, fmt.Errorf("session ID %q is ambiguous; use a longer prefix", path)
+				return nil, errors.New(startupText(language, "session.ambiguous", path))
 			}
 		} else if err != nil {
 			return nil, err
@@ -1464,9 +1563,10 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			return nil, err
 		}
 		if len(infos) == 0 {
-			return nil, fmt.Errorf("no sessions found in %s", dir)
+			return nil, errors.New(startupText(language, "session.none-in", dir))
 		}
 		selector := NewSelector(infos, "")
+		selector.Chinese = language == config.LanguageChinese
 		selected, cancelled, err := runSessionPicker(console, lifecycle, selector)
 		if err != nil {
 			return nil, err
@@ -1740,6 +1840,7 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 		display.ExpandWeb = r.skillExpanded
 		display.ExpandShell = r.skillExpanded
 		snapshot := terminal.PresentationSnapshot{
+			Language:         effectivePromptLanguage(r.options, r.settings),
 			Display:          display,
 			WorkingDirectory: r.store.Cwd(), HomeDirectory: home, SessionName: sessionName, GitBranch: branch,
 			Provider: r.ov.Provider, ProviderCount: footerProviderCount(r.models), Model: r.displayModelName(),
@@ -2518,6 +2619,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		return messages
 	}
 	openSelector := func(selector *Selector, draft string, cursor int, query string, restoreOnSuccess bool) {
+		selector.Chinese = effectivePromptLanguage(r.options, r.settings) == config.LanguageChinese
 		r.selector = selector
 		r.selectorDraft, r.selectorCursor = draft, cursor
 		r.selectorRestoreOnSuccess = restoreOnSuccess
@@ -2575,23 +2677,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 		trustStore := newProjectTrustStore(r.agentDir)
 		savedDecision, savedPath, hasSavedDecision := trustStore.getEntry(cwd)
 		trustPath := canonicalTrustPath(cwd)
-		savedText := "none"
+		language := effectivePromptLanguage(r.options, r.settings)
+		savedText := startupText(language, "trust.none")
 		if hasSavedDecision {
-			label := "untrusted"
-			if savedDecision {
-				label = "trusted"
-			}
+			label := trustDecisionLabel(language, savedDecision)
 			if trustPathsEqual(savedPath, trustPath) {
-				savedText = label + " (" + savedPath + ")"
+				savedText = startupText(language, "trust.saved-local", label, savedPath)
 			} else {
-				savedText = label + " (inherited from " + savedPath + ")"
+				savedText = startupText(language, "trust.inherited", label, savedPath)
 			}
 		}
-		currentText := "untrusted"
-		if r.projectTrust == projectTrusted {
-			currentText = "trusted"
-		}
-		trustOptions := projectTrustOptions(cwd)
+		currentText := trustDecisionLabel(language, r.projectTrust == projectTrusted)
+		trustOptions := projectTrustOptions(cwd, language)
 		choices := make([]terminal.ChoiceOption, len(trustOptions))
 		selected := 0
 		for i, option := range trustOptions {
@@ -2602,9 +2699,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			choices[i] = terminal.ChoiceOption{Label: option.label, Current: current}
 		}
 		picker := &terminal.ChoicePicker{
-			Title:   "Project trust",
-			Context: fmt.Sprintf("%s\nSaved decision: %s\nCurrent session: %s", cwd, savedText, currentText),
-			Options: choices, Selected: selected,
+			Language: language,
+			Title:    startupText(language, "trust.panel"),
+			Context:  startupText(language, "trust.panel-context", cwd, savedText, currentText),
+			Options:  choices, Selected: selected,
 		}
 		index, cancelled, err := runChoicePicker(console, r.lifecycle, picker)
 		if err != nil {
@@ -2617,11 +2715,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if err := trustStore.setMany(option.updates); err != nil {
 				notice(terminal.NoticeError, err.Error())
 			} else {
-				decision := "untrusted"
-				if option.trusted {
-					decision = "trusted"
-				}
-				printStatusText(out, "Saved trust decision: "+decision+". Restart psi for this to take effect.")
+				printStatusText(out, startupText(language, "trust.saved", trustDecisionLabel(language, option.trusted)))
 			}
 		}
 		r.draw(console)
@@ -5825,7 +5919,7 @@ func (r *runtime) renderProjectTrustWarningIfNeeded(console *terminal.Console) {
 	// Pi renders warning-colored chat text without the showWarning prefix.
 	_ = console.AppendTranscriptBlock(terminal.DocumentBlock{
 		Kind: terminal.DocumentWarning,
-		Text: "This project is not trusted. Project .pi resources and packages are ignored. Use /trust to save a trust decision, then restart " + terminal.AppName + ".",
+		Text: startupText(effectivePromptLanguage(r.options, r.settings), "trust.warning", terminal.AppName),
 	})
 }
 

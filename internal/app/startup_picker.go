@@ -127,6 +127,9 @@ func runChoicePickerLive(console *terminal.Console, lifecycle *terminalLifecycle
 }
 
 func runChoicePickerLoop(console *terminal.Console, lifecycle *terminalLifecycle, picker *terminal.ChoicePicker, bounded bool, tick <-chan time.Time, refresh func() bool) (index int, cancelled bool, err error) {
+	if picker.Language == "" {
+		picker.Language = console.GetPresentation().Language
+	}
 	selectable := true
 	draw := func() {
 		snapshot := console.GetPresentation()

@@ -3,16 +3,87 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 )
+
+func TestChineseHelpDocsBinary(t *testing.T) {
+	if *reviewBinary == "" {
+		t.Skip("requires -psi-test-binary")
+	}
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	settings := filepath.Join(agentDir, "settings.json")
+	writeAppFile(t, settings, `{"language":"zh"}`)
+	writeAppFile(t, filepath.Join(work, ".pi", "settings.json"), `{"language":"en"}`)
+
+	run := func(wantCode int, args ...string) (string, string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), *reviewBinary, args...)
+		cmd.Dir = work
+		cmd.Env = append(appTestEnv(home, agentDir), "USERPROFILE="+home)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != wantCode {
+			t.Fatalf("%v: want exit %d, got %v; stderr: %q", args, wantCode, err, stderr.String())
+		}
+		if (wantCode == 0 && stderr.Len() != 0) || (wantCode != 0 && stdout.Len() != 0) {
+			t.Fatalf("%v: unexpected output stream: stdout=%q stderr=%q", args, stdout.String(), stderr.String())
+		}
+		return stdout.String(), stderr.String()
+	}
+
+	out, _ := run(0, "--approve", "--help")
+	if !strings.Contains(out, "49,983 字节") || !strings.Contains(out, "/reload 会中断") {
+		t.Fatal("Chinese help lacks preview limits or active reload guidance")
+	}
+	if !strings.Contains(out, "用法：psi [options] [messages...]") || !strings.Contains(out, "--docs [topic]             输出 psi 文档") {
+		t.Fatalf("help omitted Chinese usage or changed flag syntax: %q", out)
+	}
+	if out, _ := run(0, "--language", "en", "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
+		t.Fatal("explicit English did not override saved Chinese help")
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--docs", "--language", "invalid-fixture"}, `--language 必须为 "en" 或 "zh"`},
+		{[]string{"--unknown=invalid-fixture"}, `未知选项 "--unknown"`},
+		{[]string{"-docs", "security"}, `选项 -docs 需要显式的 =value，或改用 --docs`},
+		{[]string{"-n", "--"}, `选项 -n 需要一个值`},
+		{[]string{"--no-mcp=invalid-fixture"}, `选项的值无效。请查看 --help。`},
+		{[]string{"--mode", "invalid-fixture"}, `psi 只支持 --mode text 和 --mode rpc，不支持打印或 JSON 模式`},
+		{[]string{"--mode", "invalid-fixture", "--language", "en"}, `psi supports only --mode text and --mode rpc; print and JSON modes are not supported`},
+		{[]string{"--mode", "rpc", "--resume"}, `psi --resume 需要终端；在 RPC 模式下请使用 --session、--session-id 或 --continue`},
+	} {
+		if _, stderr := run(1, tc.args...); stderr != "psi: "+tc.want+"\n" {
+			t.Fatalf("%v: unexpected startup error: %q", tc.args, stderr)
+		}
+	}
+	writeAppFile(t, settings, `{"language":`)
+	if _, stderr := run(1, "--language", "invalid-fixture"); !strings.Contains(stderr, `--language must be "en" or "zh"`) {
+		t.Fatalf("invalid language lost its English parser error: %q", stderr)
+	}
+	if out, _ := run(0, "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
+		t.Fatal("invalid user settings did not fall back to English help")
+	}
+}
+
+func waitLanguageScreenMatch(t *testing.T, q *reviewPTY, pattern *regexp.Regexp) {
+	t.Helper()
+	q.waitScreenMatch(pattern.String(), pattern.MatchString)
+}
 
 func waitLanguageEditorReady(t *testing.T, q *reviewPTY) {
 	t.Helper()
@@ -155,4 +226,55 @@ func assertChinesePromptGuidance(t *testing.T, system string, bashEnabled bool) 
 	if !bashEnabled && strings.Contains(system, "shellCommandPrefix") {
 		t.Fatal("request contains selected-shell guidance with bash disabled")
 	}
+}
+
+type languageRequestLog struct {
+	mu     sync.Mutex
+	bodies [][]byte
+}
+
+func (l *languageRequestLog) add(body []byte) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.bodies = append(l.bodies, body)
+	return len(l.bodies)
+}
+
+func (l *languageRequestLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.bodies)
+}
+
+func (l *languageRequestLog) system(t *testing.T, index int) string {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if index >= len(l.bodies) {
+		t.Fatalf("provider request %d missing; got %d", index+1, len(l.bodies))
+	}
+	var request map[string]any
+	if err := json.Unmarshal(l.bodies[index], &request); err != nil {
+		t.Fatal(err)
+	}
+	return anthropicSystemText(t, request)
+}
+
+func newLanguageProvider(t *testing.T) (*httptest.Server, *languageRequestLog) {
+	t.Helper()
+	log := &languageRequestLog{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		turn := log.add(body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: message_start\ndata: {\"message\":{\"id\":\"lang-%d\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n", turn)
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"LANG_DONE_%d\"}}\n\n", turn)
+		fmt.Fprint(w, "event: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {}\n\n")
+	}))
+	t.Cleanup(server.Close)
+	return server, log
 }
