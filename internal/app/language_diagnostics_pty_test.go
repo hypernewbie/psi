@@ -68,7 +68,7 @@ func TestActualAppChineseRunActivity(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--language", "zh", "--session", store.File(), "--tools", "fetch_content")
 	waitLanguageEditorReady(t, q)
 	q.write("continue\r")
-	q.waitScreen("Auto-compacting")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`正\s*在\s*自\s*动\s*压\s*缩`))
 	finishSummary()
 	working := regexp.MustCompile(`正\s*在\s*处\s*理`)
 	q.waitScreenMatch("working after compaction", func(text string) bool {

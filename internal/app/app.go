@@ -2551,7 +2551,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	var retryCountdown *retryIndicator
 	showRetry := func(attempt, maximum int, delay time.Duration) {
 		retryCountdown = &retryIndicator{attempt: attempt, maximum: maximum, delay: delay, started: time.Now()}
-		setActivity(formatRetryActivity(attempt, maximum, delay))
+		setActivity(formatRetryActivity(r.chineseUI(), attempt, maximum, delay))
 	}
 	cancelRun := func() {
 		if !busy || cancel == nil {
@@ -3027,12 +3027,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 	if act, err := PrepareActivation(r.store); err == nil {
 		replayActivationDocument(emitReplayBlock, act, true, "", effectivePromptLanguage(r.options, r.settings))
 		r.renderProjectTrustWarningIfNeeded(console)
-		if count := r.store.CompactionCount(); count > 0 {
-			times := "1 time"
-			if count != 1 {
-				times = fmt.Sprintf("%d times", count)
-			}
-			printStatusText(out, "Session compacted "+times)
+		switch count := r.store.CompactionCount(); {
+		case count == 1:
+			printStatusText(out, r.localized("notice.compacted-once"))
+		case count > 1:
+			printStatusText(out, r.localized("notice.compacted-times", count))
 		}
 		if act.Offline {
 			r.state = StateOffline
@@ -3228,7 +3227,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// notice, because the retried response is already on screen.
 			retryCountdown = nil
 			if ev.Err != nil {
-				retryFailure = fmt.Sprintf("Retry failed after %d attempts: %s", ev.RetryAttempt, ev.Err.Error())
+				retryFailure = r.localized("notice.retry-failed", ev.RetryAttempt, r.responseFailureText(ev.Err))
 			}
 		case event.SummarizationRetryScheduled:
 			notice(terminal.NoticeError, ev.Text)
@@ -3240,7 +3239,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if r.state != StateCancelling {
 				retryCountdown = nil
 				r.state = StateCompacting
-				setActivity(compactionActivity(ev.State))
+				setActivity(compactionActivity(ev.State, r.chineseUI()))
 			}
 		case event.SummarizationRetryFinished:
 			// CompactionEnd clears the active status after the summary settles.
@@ -3285,7 +3284,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			closeStreams()
 			r.state = StateCompacting
 			r.compactActive = true
-			setActivity(compactionActivity(ev.State))
+			setActivity(compactionActivity(ev.State, r.chineseUI()))
 			r.syncBridge()
 		case event.CompactionEnd:
 			if launch != nil {
@@ -3295,7 +3294,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if ev.Err != nil && r.state != StateCancelling && ev.State != event.CompactionManual && ev.State != event.CompactionOverflow {
 				// Pi reports a failed auto-compaction and keeps the session alive;
 				// manual and overflow failures surface through the run error path.
-				notice(terminal.NoticeWarning, "Auto-compaction failed: "+ev.Err.Error())
+				notice(terminal.NoticeWarning, r.localized("notice.auto-compaction-failed", ev.Err.Error()))
 			}
 			if r.state != StateCancelling {
 				r.state = StateWaiting
@@ -3834,7 +3833,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			return nil
 		}
-		notice(terminal.NoticeInfo, "Cancelling the run for compaction.")
+		notice(terminal.NoticeInfo, r.localized("notice.cancelling-for-compaction"))
 		cancelRun()
 		return nil
 	}
@@ -3905,7 +3904,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		r.handleACCommand(args, out, func(focus string) {
 			if err := startManualCompact(focus, true, false); err != nil {
 				if errors.Is(err, compactionInProgress) {
-					notice(terminal.NoticeInfo, "Compaction is already running.")
+					notice(terminal.NoticeInfo, r.localized("notice.compaction-already-running"))
 				} else {
 					notice(terminal.NoticeError, err.Error())
 				}
@@ -4353,7 +4352,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			thinkingStream.Flush()
 			stream.Flush()
 			if retryCountdown != nil {
-				if text := retryCountdown.text(time.Now()); text != activityText {
+				if text := retryCountdown.text(time.Now(), r.chineseUI()); text != activityText {
 					activityText = text
 					console.Status(activityFrame())
 				}
@@ -4653,16 +4652,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 			} else if errors.Is(err, context.Canceled) {
 				if runOutcome == event.OutcomeUnsaved {
 					r.state = StateStorageBlocked
-					notice(terminal.NoticeError, "UNSAVED output. Storage is blocked; do not continue this session. Open a checked copy or use /new.")
+					notice(terminal.NoticeError, r.localized("notice.unsaved-output"))
 				} else if retryFailure != "" {
 					// Pi reports an aborted retry as a failed one.
 					notice(terminal.NoticeError, retryFailure)
 				} else if visibleRunText && runOutcome == event.OutcomeInterrupted {
-					notice(terminal.NoticeWarning, "The run was interrupted. Any streamed partial response was saved with an interrupted outcome; review it before continuing.")
+					notice(terminal.NoticeWarning, r.localized("notice.run-interrupted"))
 				} else if visibleRunText {
-					notice(terminal.NoticeWarning, "Visible output was saved, but the operation was cancelled.")
+					notice(terminal.NoticeWarning, r.localized("notice.visible-saved-cancelled"))
 				} else {
-					notice(terminal.NoticeWarning, "Request cancelled.")
+					notice(terminal.NoticeWarning, r.localized("notice.request-cancelled"))
 				}
 			} else if err != nil {
 				var noWork *agent.CompactionNoWorkError
@@ -4675,22 +4674,22 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				switch {
 				case errors.As(err, &noWork):
-					message := "Nothing to compact yet. Recent conversation is already within the retained budget."
+					message := r.localized("notice.nothing-to-compact-recent")
 					switch noWork.Disposition {
 					case agent.CompactionEmpty:
-						message = "Nothing to compact yet. The session has no conversation history."
+						message = r.localized("notice.nothing-to-compact-empty")
 					case agent.CompactionAlreadyDone:
-						message = "Nothing to compact yet. This session is already compacted."
+						message = r.localized("notice.nothing-to-compact-done")
 					}
 					if acManual && !r.listPaused() {
 						if proj, projErr := r.store.Projection(); projErr == nil && r.unfinishedTurn(proj.Flat) {
-							message += " Use /bump to continue the unfinished task."
+							message += r.localized("notice.compaction-use-bump")
 						}
 					}
 					notice(terminal.NoticeInfo, message)
 				case runOutcome == event.OutcomeUnsaved:
 					r.state = StateStorageBlocked
-					notice(terminal.NoticeError, "UNSAVED output. Storage is blocked; do not continue this session. Open a checked copy or use /new. "+err.Error())
+					notice(terminal.NoticeError, r.localized("notice.unsaved-output-detail", detail))
 				case runOutcome == event.OutcomeInterrupted && visibleRunText:
 					notice(terminal.NoticeError, failureText)
 				case visibleRunText && runOutcome == event.OutcomeDurable:
@@ -4711,9 +4710,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 					}
 				}
-				for _, line := range terminal.FormatMetadataMessage("[compaction] ", session.CompactionCollapsedText(tokens), console.StatusWidth(), noColorEnvironment(), presentationDisplay(r.settings), r.theme) {
-					fmt.Fprintln(out, line)
-				}
+				language := effectivePromptLanguage(r.options, r.settings)
+				_ = out.AppendDocumentBlock(terminal.DocumentBlock{
+					Kind: terminal.DocumentMetadata, Label: startupText(language, "replay.compaction-label"),
+					Text: startupText(language, "replay.compacted", session.LocaleNumber(tokens)),
+				})
 			}
 			if compacting {
 				// A finished compaction rewrote history: move the fence even
@@ -4807,13 +4808,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 			manualStarted := false
 			if manualCompact != nil && !manualCompact.started {
 				if manualCompact.cancelled {
-					notice(terminal.NoticeInfo, "Compaction cancelled.")
+					notice(terminal.NoticeInfo, r.localized("notice.compaction-cancelled"))
 					finishManualCompact(context.Canceled)
 				} else if startErr := startManualCompactWorker(); startErr != nil {
-					notice(terminal.NoticeError, "Compaction could not start. "+startErr.Error())
+					notice(terminal.NoticeError, r.localized("notice.compaction-not-started", startErr.Error()))
 					if writeErr := r.store.WriteError(); writeErr != nil {
 						r.state = StateStorageBlocked
-						notice(terminal.NoticeError, "Storage is blocked: "+writeErr.Error()+" (open a checked copy or /new)")
+						notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", writeErr.Error()))
 					}
 					finishManualCompact(startErr)
 				} else {
@@ -5419,7 +5420,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							closeSelector(true)
 							continue
 						}
-						print("resumed " + r.store.Header().ID)
+						print(r.localized("session.resumed", r.store.Header().ID))
 						r.generation++
 						replayActivationDocument(emitReplayBlock, act, false, oldID, effectivePromptLanguage(r.options, r.settings))
 						closeSelector(false)
@@ -5933,7 +5934,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "loop" {
 					if err := r.store.WriteError(); err != nil {
-						notice(terminal.NoticeError, "Storage is blocked: "+err.Error())
+						notice(terminal.NoticeError, r.localized("notice.storage-blocked", err.Error()))
 						console.Editor.RestoreDraft(text, len([]rune(text)))
 						console.RefreshCompletion()
 						r.draw(console)
@@ -6190,21 +6191,26 @@ func (r *runtime) handleSessionCommand(arg string, out io.Writer) (bool, error) 
 	}
 	returned := accounting.ReturnedModel
 	if returned == "" {
-		returned = "unknown (no stored response)"
+		returned = r.localized("session.no-returned-model")
 	}
 	nameLine := ""
 	if name := r.store.SessionName(); name != "" {
-		nameLine = "name " + name + "\n"
+		nameLine = r.localized("session.status-name", name)
 	}
 	usage, usageID, hasUsage := r.store.LastContextUsage()
-	print(fmt.Sprintf("session %s\n%sfile %s\ncwd %s\nprovider %s api %s\nrequested model %s\nlast returned model %s\nthinking %s\ncontext messages %d, estimated context tokens %d\nstored usage: input %g, output %g, cache read %g, cache write %g, total %g (%d attempts)\nprice unknown (no cost calculation)\ncontinuation: %s", r.store.Header().ID, nameLine, r.store.File(), r.store.Cwd(), r.ov.Provider, r.cfg.Model.API, r.ov.Model, returned, provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking), len(proj.Flat), agent.ProjectedContextTokens(proj, r.cfg, usage, usageID, hasUsage), accounting.Usage.Input, accounting.Usage.Output, accounting.Usage.CacheRead, accounting.Usage.CacheWrite, accounting.Usage.TotalTokens, accounting.Attempts, continuable(proj)))
-	themeSource := "built-in"
+	print(r.localized("session.status",
+		r.store.Header().ID, nameLine, r.store.File(), r.store.Cwd(), r.ov.Provider, r.cfg.Model.API,
+		r.ov.Model, returned, provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking),
+		len(proj.Flat), agent.ProjectedContextTokens(proj, r.cfg, usage, usageID, hasUsage),
+		accounting.Usage.Input, accounting.Usage.Output, accounting.Usage.CacheRead, accounting.Usage.CacheWrite,
+		accounting.Usage.TotalTokens, accounting.Attempts, r.continuationText(proj)))
+	themeSource := r.localized("session.theme-builtin")
 	if r.theme != nil && r.theme.SourcePath != "" {
 		themeSource = r.theme.SourcePath
 	}
-	print(fmt.Sprintf("theme %s (%s, %s, %s; %s)", r.themeName, r.themeAppearance, r.themeMode, themeSource, r.themeSetting))
+	print(r.localized("session.theme", r.themeName, r.themeAppearance, r.themeMode, themeSource, r.themeSetting))
 	if r.themeFallback != "" {
-		print("theme fallback: " + r.themeFallback)
+		print(r.localized("session.theme-fallback", r.themeFallback))
 	}
 	return false, nil
 }

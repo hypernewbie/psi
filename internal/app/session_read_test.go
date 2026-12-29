@@ -81,6 +81,15 @@ func TestReadSessionToolReadsRawBranchThroughCompaction(t *testing.T) {
 		t.Fatalf("read result = %+v", read)
 	}
 
+	localized := r.readSessionHandler(context.Background(), tools.Invocation{Name: readSessionToolName, Language: "zh", Arguments: map[string]any{
+		"action": "read", "startEntryId": id, "endEntryId": id, "maxTokens": float64(500),
+	}})
+	localizedDetails, ok := localized.Details.(session.HistoryResult)
+	if localized.IsError || !ok || len(localizedDetails.ReturnedIDs) != 1 || localizedDetails.ReturnedIDs[0] != id ||
+		!strings.HasPrefix(localized.Content[0].Text, "会话历史摘录\n") || !strings.Contains(localized.Content[0].Text, "first detail NEEDLE-7") {
+		t.Fatalf("localized read altered the entry or omitted localized prose: %+v", localized)
+	}
+
 	list := r.readSessionHandler(context.Background(), tools.Invocation{Name: readSessionToolName, Arguments: map[string]any{"action": "list"}})
 	if list.IsError || !strings.Contains(list.Content[0].Text, "Session history index") {
 		t.Fatalf("list result = %+v", list)
@@ -269,6 +278,10 @@ func TestReadSessionPageIsolation(t *testing.T) {
 		if got := read(map[string]any{"entryId": id, "offset": v}); !got.OK || !strings.HasSuffix(got.Text, "\n\nriginal body") {
 			t.Fatalf("expected raw body at %T offset", v)
 		}
+	}
+	localized := r.readSessionHandler(t.Context(), tools.Invocation{Language: "zh", Arguments: map[string]any{"action": "page", "entryId": id, "offset": -1}})
+	if details := localized.Details.(session.HistoryResult); !localized.IsError || details.Page != nil || localized.Content[0].Text != "无法读取会话历史：页偏移量无效。" {
+		t.Fatal("invalid page offset did not return a localized failure")
 	}
 	reject := func(args map[string]any) string {
 		t.Helper()

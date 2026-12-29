@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/event"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
@@ -520,29 +521,37 @@ func summaryRetryReason(reason string) string {
 }
 
 func (l *Loop) requestSummary(ctx context.Context, summaryProvider provider.Provider, cfg Config, focus, transcript, previous string, turnPrefix bool) (*provider.Response, error) {
+	system := summarizationSystemPrompt
+	initial, update, prefix := initialSummaryPrompt, updateSummaryPrompt, turnPrefixSummaryPrompt
+	focusLabel := "Additional focus: "
+	if cfg.Language == config.LanguageChinese {
+		system = summarizationSystemPromptZH
+		initial, update, prefix = initialSummaryPromptZH, updateSummaryPromptZH, turnPrefixSummaryPromptZH
+		focusLabel = "补充重点："
+	}
+	base := initial
+	if turnPrefix {
+		base = prefix
+	} else if previous != "" {
+		base = update
+	}
+	if focus != "" {
+		base += "\n\n" + focusLabel + focus
+	}
+
 	var prompt string
 	if turnPrefix {
-		prompt = "# Conversation\n" + transcript + "\n\n# Instructions\n" + turnPrefixSummaryPrompt
-		if focus != "" {
-			prompt += "\n\nAdditional focus: " + focus
-		}
+		prompt = "# Conversation\n" + transcript + "\n\n# Instructions\n" + base
 	} else {
-		base := initialSummaryPrompt
-		if previous != "" {
-			base = updateSummaryPrompt
-		}
-		if focus != "" {
-			base += "\n\nAdditional focus: " + focus
-		}
 		prompt = "<conversation>\n" + transcript + "\n</conversation>\n\n"
 		if previous != "" {
 			prompt += "<previous-summary>\n" + previous + "\n</previous-summary>\n\n"
 		}
 		prompt += base
 	}
-	maxOutput := summaryOutputTokenLimit(cfg.Model, prompt)
+	maxOutput := summaryOutputTokenLimit(cfg.Model, system, prompt)
 	resp, err := l.sendSummaryRequest(ctx, summaryProvider, provider.Request{
-		Model: cfg.Model, Thinking: "off", MaxTokens: maxOutput, System: summarizationSystemPrompt,
+		Model: cfg.Model, Thinking: "off", MaxTokens: maxOutput, System: system,
 		Messages:          []provider.Message{{Role: "user", Content: []provider.Block{{Type: "text", Text: prompt}}}},
 		ServiceTier:       requestServiceTier(cfg.Model, cfg.ServiceTier),
 		CompactionSummary: true,
@@ -613,12 +622,12 @@ func (l *Loop) requestSummary(ctx context.Context, summaryProvider provider.Prov
 // summaryOutputTokenLimit mirrors Pi's default maxTokens policy: use the model's
 // output limit, then reduce it only when the prompt plus Pi's 4096-token context
 // safety margin would exceed the model context window.
-func summaryOutputTokenLimit(model provider.ModelMeta, prompt string) int {
+func summaryOutputTokenLimit(model provider.ModelMeta, system, prompt string) int {
 	limit := model.MaxTokens
 	if model.ContextWindow <= 0 {
 		return limit
 	}
-	inputChars := piStringChars(summarizationSystemPrompt) + piStringChars(prompt)
+	inputChars := piStringChars(system) + piStringChars(prompt)
 	inputTokens := int(math.Ceil(float64(inputChars) / 3.5))
 	available := max(1, model.ContextWindow-inputTokens-4096)
 	if limit <= 0 || available < limit {

@@ -547,7 +547,7 @@ func TestCheckpointEvictionStopsAfterCommit(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireCheckpointEdits(t, reopened, kept, targets[:tc.writes]...)
-			page := reopened.PageHistory(targets[0], 0, 500)
+			page := reopened.PageHistory(targets[0], 0, 500, "en")
 			_, payload, _ := strings.Cut(page.Text, "\n\n")
 			if !page.OK || payload != evictionFixtureText("oldest") {
 				t.Fatal("original result unavailable after reopening")
