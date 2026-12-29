@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -186,6 +187,34 @@ func TestUsageDetailTransport(t *testing.T) {
 		}
 	})
 
+	t.Run("cancel before headers", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started := make(chan struct{})
+		result := make(chan QuotaUsageResult, 1)
+		calls := 0
+		transport := codexUsageTransportFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				close(started)
+			}
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})
+		go func() { result <- fetchFixtureUsage(ctx, "synthetic-key", time.Time{}, transport) }()
+		select {
+		case <-started:
+			cancel()
+		case <-result:
+			t.Fatal("lookup finished before entering transport")
+		}
+		got := <-result
+		if calls != 1 || got.Outcome != QuotaUsageTemporarilyUnavailable || got.Status != 0 ||
+			got.Detail != nil || got.Plan != nil || got.Balance != nil || got.Sample {
+			t.Fatalf("calls=%d result=%+v", calls, got)
+		}
+	})
+
 	t.Run("cancellation after headers skips the body", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -274,6 +303,63 @@ func (reader *cancelingDetailReader) Read(p []byte) (int, error) {
 	reader.read = true
 	reader.cancel()
 	return copy(p, reader.data), nil
+}
+
+func TestUsageDetailDecoding(t *testing.T) {
+	t.Run("strict envelope", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, body string
+			valid      bool
+		}{
+			{"object with trailing whitespace", "{\"usage\":{\"percent\":12.5}} \n\t", true},
+			{"invalid UTF-8", "{\"ignored\":\"\xff\"}", false},
+			{"duplicate in ignored object", `{"usage":{"percent":12.5},"ignored":{"limit":1,"limit":2}}`, false},
+			{"second value", `{"usage":{"percent":12.5}} {}`, false},
+			{"not an object", `[]`, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := []byte(tc.body)
+				envelope := usageDetailObject(body)
+				defer releaseRawEntries(envelope)
+				if (envelope != nil) != tc.valid {
+					t.Fatalf("object accepted = %t, want %t", envelope != nil, tc.valid)
+				}
+				if tc.valid {
+					usage := usageObject(envelope["usage"])
+					defer releaseRawEntries(usage)
+					if value, ok := usageBoundedDecimal(usage["percent"], 100); !ok || value != 12.5 {
+						t.Fatalf("decoded decimal = %g/%t, want 12.5/true", value, ok)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("bounded decimal", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want float64
+			ok   bool
+		}{
+			{`0`, 0, true}, {`"12.5"`, 12.5, true}, {`99`, 99, true}, {`"100.0"`, 100, true}, {`99.999`, 99.999, true},
+			{``, 0, false}, {`"bad"`, 0, false}, {`-0`, 0, false}, {`"+1"`, 0, false},
+			{`1e1`, 0, false}, {`"1 "`, 0, false}, {`" 1"`, 0, false}, {`100.00000000000000001`, 0, false},
+		} {
+			value, ok := usageBoundedDecimal(json.RawMessage(tc.raw), 100)
+			if ok != tc.ok || (ok && value != tc.want) {
+				t.Errorf("%q: decimal = %g/%t, want %g/%t", tc.raw, value, ok, tc.want, tc.ok)
+			}
+		}
+	})
+
+	t.Run("integer zero and overflow", func(t *testing.T) {
+		if value, ok := usageInteger(json.RawMessage(`0`)); !ok || value != 0 {
+			t.Fatalf("integer zero = %d/%t", value, ok)
+		}
+		if _, ok := usageInteger(json.RawMessage(`9223372036854775808`)); ok {
+			t.Fatal("accepted integer above int64 maximum")
+		}
+	})
 }
 
 func fetchFixtureUsage(ctx context.Context, key string, notBefore time.Time, transport http.RoundTripper) QuotaUsageResult {

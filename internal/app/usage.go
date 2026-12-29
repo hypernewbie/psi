@@ -84,19 +84,19 @@ type usageRow struct {
 	bold  bool
 }
 
-// usageReport is one sanitized reading. A usable report carries the plan
-// windows the panel renders; every other report carries only a fixed local
-// reason.
+// usageReport is one sanitized reading. It carries validated provider data
+// on success or a fixed local reason on failure.
 type usageReport struct {
 	providerID string
 	plan       *provider.PlanWindows
+	detail     *provider.UsageDetail
 	balance    *provider.DeepSeekBalance
 	reason     usageReason
 }
 
 // usable reports whether the provider returned any validated account data.
 func (report usageReport) usable() bool {
-	return report.balance != nil || report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
+	return report.balance != nil || report.detail.Usable() || report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
 }
 
 func (report usageReport) title() string {
@@ -123,6 +123,32 @@ func (report usageReport) readingRows() []usageRow {
 		rows = append(rows, deepSeekBalanceRows(report.balance)...)
 	default:
 		rows = append(rows, usageRow{text: string(usageReasonUnsupported) + ".", token: terminal.TokenError})
+	}
+	return rows
+}
+
+func usageWindowLabel(kind provider.UsageWindowKind) string {
+	switch kind {
+	case provider.UsageWindowFiveHour:
+		return "5 hour"
+	case provider.UsageWindowRolling:
+		return "Rolling"
+	case provider.UsageWindowWeekly:
+		return "Weekly"
+	case provider.UsageWindowMonthly:
+		return "Monthly"
+	default:
+		return "Window"
+	}
+}
+
+func usageDetailRows(detail *provider.UsageDetail) []usageRow {
+	rows := make([]usageRow, 0, len(detail.Windows)+1)
+	for _, window := range detail.Windows {
+		rows = append(rows, usageWindowRow(usageWindowLabel(window.Kind), window.Used))
+	}
+	if detail.LimitReached {
+		rows = append(rows, usageRow{text: "Limit reached", token: terminal.TokenError})
 	}
 	return rows
 }
@@ -480,6 +506,12 @@ func usageReportFromResult(providerID string, result provider.QuotaUsageResult, 
 	}
 	if providerID == "deepseek" {
 		return usageReport{providerID: providerID, balance: result.Balance}
+	}
+	if providerID != "zai" {
+		if result.Detail.Usable() {
+			return usageReport{providerID: providerID, detail: result.Detail}
+		}
+		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
 	}
 	sample := result.Plan
 	if sample == nil && result.Sample {

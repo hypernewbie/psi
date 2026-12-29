@@ -1,9 +1,15 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // UsageWindowKind identifies one fixed account window in the usage panel.
@@ -43,6 +49,8 @@ func (detail *UsageDetail) Usable() bool {
 	return false
 }
 
+// fetchKeyUsageDetail borrows key for one read. The Authorization string
+// and HTTP internals may retain their own copies.
 func fetchKeyUsageDetail(ctx context.Context, endpoint, agent, key string, notBefore time.Time, transport http.RoundTripper, parse func([]byte) *UsageDetail) QuotaUsageResult {
 	if !UsageKeyHeaderSafe(key) {
 		return QuotaUsageResult{Outcome: QuotaUsageNoCredential}
@@ -52,4 +60,69 @@ func fetchKeyUsageDetail(ctx context.Context, endpoint, agent, key string, notBe
 	}
 	headers := http.Header{"Authorization": {"Bearer " + key}, "Accept": {"application/json"}, "User-Agent": {agent}}
 	return fetchQuotaWith(ctx, endpoint, headers, newUsageHTTPClient(transport), strictUsageJSON, func(body []byte) quotaSample { return quotaSample{detail: parse(body)} })
+}
+
+// usageBoundedDecimal checks the exact decimal range before conversion, so
+// a value just above the maximum cannot round down to an accepted float64.
+// Only ASCII digits and an optional fractional part are allowed.
+func usageBoundedDecimal(raw json.RawMessage, upper uint64) (float64, bool) {
+	token := usageDecimalToken(raw)
+	whole, fraction, hasFraction := strings.Cut(token, ".")
+	wholeValue, err := strconv.ParseUint(whole, 10, 64)
+	if err != nil || wholeValue > upper || (hasFraction && !isAllDigits(fraction)) {
+		return 0, false
+	}
+	nonzeroFraction := strings.TrimLeft(fraction, "0") != ""
+	if wholeValue == upper && nonzeroFraction {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(token, 64)
+	if err != nil {
+		return 0, false
+	}
+	// Keep interior values from rounding to exact zero or the upper limit.
+	if value == 0 && nonzeroFraction {
+		value = math.SmallestNonzeroFloat64
+	} else if value == float64(upper) && wholeValue < upper {
+		value = math.Nextafter(value, 0)
+	}
+	return value, true
+}
+
+// usageDecimalToken borrows raw and returns text for immediate validation.
+// JSON string decoding and raw-to-string conversion can make transient copies.
+func usageDecimalToken(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return ""
+		}
+		return text
+	}
+	return string(raw)
+}
+
+func usageInteger(raw json.RawMessage) (int64, bool) {
+	value, err := strconv.ParseInt(string(raw), 10, 64)
+	return value, err == nil
+}
+
+// usageDetailObject borrows body and validates the entire envelope before
+// exact-key decoding. The caller releases the returned map's owned entries.
+func usageDetailObject(body []byte) map[string]json.RawMessage {
+	if !utf8.Valid(body) || !quotaBodyIsOneJSONValue(body) {
+		return nil
+	}
+	return usageObject(body)
+}
+
+// usageObject borrows raw and returns an owned copy of the object or nil.
+func usageObject(raw []byte) map[string]json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		releaseRawEntries(fields)
+		return nil
+	}
+	return fields
 }
