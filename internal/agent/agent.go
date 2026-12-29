@@ -843,9 +843,6 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 					}
 					return fmt.Errorf("context-limit recovery: %w", cerr)
 				}
-				if err := ctx.Err(); err != nil {
-					return err
-				}
 				continue // retry the projected request, never the completed tool batch
 			}
 			cause := err

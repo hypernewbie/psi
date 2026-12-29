@@ -234,6 +234,10 @@ func (l *Loop) CheckCompaction(cfg Config) (CompactionPreparation, error) {
 	return prepared, nil
 }
 
+// ErrCheckpointEdit marks a failure after the checkpoint was saved, before
+// the next provider turn. Hosts must not replay this work on cancellation.
+var ErrCheckpointEdit = errors.New("checkpoint saved, but edits to retained tool results stopped")
+
 func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason string) error {
 	applyLiveSettings(&cfg, l)
 	checkpoint, err := l.saveCompactionCheckpoint(ctx, cfg, focus, reason)
@@ -243,9 +247,6 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 	// CompactionEnd reports the saved checkpoint. A session change can
 	// move the leaf before pruning, but cannot change the checkpoint ID.
 	pruneErr := pruneOverflowToolResults(ctx, l.store, checkpoint)
-	if pruneErr != nil {
-		pruneErr = fmt.Errorf("shorten retained tool results: %w", pruneErr)
-	}
 	// Even a partial set of replacements invalidates the cached projection.
 	if _, err := l.store.Projection(); err != nil {
 		pruneErr = errors.Join(pruneErr, err)
@@ -253,9 +254,15 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 	// Cancellation or short results can skip all replacement writes.
 	// Keep a concurrent session write failure unless pruning reported it.
 	if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(pruneErr, writeErr) {
-		return errors.Join(pruneErr, fmt.Errorf("storage failure, stopping: %w", writeErr))
+		pruneErr = errors.Join(pruneErr, fmt.Errorf("storage failure, stopping: %w", writeErr))
 	}
-	return pruneErr
+	if pruneErr == nil {
+		pruneErr = ctx.Err()
+	}
+	if pruneErr != nil {
+		return fmt.Errorf("%w: %w", ErrCheckpointEdit, pruneErr)
+	}
+	return nil
 }
 
 func (l *Loop) saveCompactionCheckpoint(ctx context.Context, cfg Config, focus, reason string) (checkpoint string, runErr error) {
