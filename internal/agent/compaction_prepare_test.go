@@ -69,15 +69,18 @@ func TestPrepareCompactionReportsNoWorkOutcomes(t *testing.T) {
 func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 	for _, tc := range []struct {
 		name, edit string
+		keep       int
 		want       CompactionDisposition
 	}{
-		{"multiple valid replacements", "valid", CompactionAlreadyDone},
-		{"wrong checkpoint", "wrong", CompactionWithinBudget},
-		{"missing checkpoint", "missing", CompactionWithinBudget},
-		{"omission", "omit", CompactionWithinBudget},
-		{"wrong content", "invalid", CompactionWithinBudget},
-		{"unrelated target", "unrelated", CompactionWithinBudget},
-		{"later turn", "later", CompactionWithinBudget},
+		// One token permits another cut unless both replacements apply.
+		{"multiple valid replacements", "valid", 1, CompactionAlreadyDone},
+		{"shadowed replacement", "shadowed", 1, CompactionEligible},
+		{"wrong checkpoint", "wrong", 20_000, CompactionWithinBudget},
+		{"missing checkpoint", "missing", 20_000, CompactionWithinBudget},
+		{"omission", "omit", 20_000, CompactionWithinBudget},
+		{"wrong content", "invalid", 20_000, CompactionWithinBudget},
+		{"unrelated target", "unrelated", 20_000, CompactionWithinBudget},
+		{"later turn", "later", 20_000, CompactionWithinBudget},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, pair, firstKept, targets := overflowEditFixture(t, "old first result", "old second result")
@@ -102,6 +105,8 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 			}
 			target, raw := targets[1], replacement(checkpoint, short)
 			switch tc.edit {
+			case "shadowed":
+				target = targets[0]
 			case "wrong":
 				raw = replacement("different-checkpoint", short)
 			case "missing":
@@ -122,7 +127,7 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 				}
 				appendAssistantText(t, store, "another answer")
 			}
-			if got := prepareFromStore(t, store, 20000).Disposition; got != tc.want {
+			if got := prepareFromStore(t, store, tc.keep).Disposition; got != tc.want {
 				t.Errorf("live disposition = %s, want %s", got, tc.want)
 			}
 			store.Unlock()
@@ -131,7 +136,7 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Unlock()
-			if got := prepareFromStore(t, reopened, 20000).Disposition; got != tc.want {
+			if got := prepareFromStore(t, reopened, tc.keep).Disposition; got != tc.want {
 				t.Errorf("reopened disposition = %s, want %s", got, tc.want)
 			}
 			if tc.edit == "valid" {
@@ -181,13 +186,14 @@ func overflowEditFixture(t *testing.T, bodies ...string) (store *session.Store, 
 func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 	const shortPath = "/synthetic/capture"
 	for _, tc := range []struct {
-		name, path string
-		advertised bool
-		wantEdit   bool
+		name, tool, path string
+		advertised       bool
+		wantEdit         bool
 	}{
-		{"notice crosses tail boundary", strings.Repeat("/component", 110) + shortPath, true, false},
-		{"notice fits in tail", shortPath, true, true},
-		{"metadata without notice", shortPath, false, true},
+		{"notice crosses tail boundary", tools.Bash, strings.Repeat("/component", 110) + shortPath, true, false},
+		{"PowerShell notice crosses tail boundary", tools.PowerShell, `C:` + strings.Repeat(`\component`, 110) + `\输出\capture.txt`, true, false},
+		{"notice fits in tail", tools.Bash, shortPath, true, true},
+		{"metadata without notice", tools.Bash, shortPath, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, _, _, _, _ := testSetup(t)
@@ -196,18 +202,22 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			call := provider.Block{Type: "toolCall", ID: "shell-call", Name: "bash", Arguments: map[string]any{"command": "fixture"}}
+			call := provider.Block{Type: "toolCall", ID: "shell-call", Name: tc.tool, Arguments: map[string]any{"command": "fixture"}}
 			if _, err := store.AppendMessage(toSessionAssistant(batchResponse(call), Config{Model: modelMeta()})); err != nil {
 				t.Fatal(err)
 			}
-			notice := "\n\n[Output truncated. Full output: " + tc.path + "]"
+			details, err := json.Marshal(map[string]string{"fullOutputPath": tc.path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			notice := tools.ShellSpillNotice(tc.path)
 			body := strings.Repeat("x", 9000)
 			if tc.advertised {
 				body += notice
 			}
 			id, err := store.AppendMessage(session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
 				Role: "toolResult", ToolCallID: call.ID, ToolName: call.Name,
-				Details: json.RawMessage(`{"fullOutputPath":"` + tc.path + `"}`),
+				Details: details,
 				Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: body}}},
 			}})
 			if err != nil {

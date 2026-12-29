@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -65,6 +64,9 @@ func TestProjectedContextTokensAnchorsOnUsage(t *testing.T) {
 func usageDrivenSetup(t *testing.T, usage int) (*session.Store, *Loop, Config, *[]event.Event, *[]string, *[]provider.Request) {
 	t.Helper()
 	store, _, _, loop, _ := testSetup(t)
+	t.Cleanup(store.Unlock)
+	// Only overflow recovery may shorten a result above the text limit.
+	writeFileFor(t, store.Cwd(), "probe.txt", strings.Repeat("x", overflowTextLimit+1))
 	if _, err := store.AppendMessage(userMsg("old task")); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +89,7 @@ func usageDrivenSetup(t *testing.T, usage int) (*session.Store, *Loop, Config, *
 			sequence = append(sequence, "tool turn")
 			return &provider.Response{Text: "running a tool", StopReason: "toolUse",
 				Usage:     provider.Usage{Input: int64(usage), Output: 20, TotalTokens: int64(usage + 20)},
-				ToolCalls: []provider.Block{{Type: "toolCall", ID: "probe", Name: "bash", Arguments: map[string]any{"command": "true"}}},
+				ToolCalls: []provider.Block{readCall("probe", "probe.txt")},
 			}, nil
 		}
 		sequence = append(sequence, "next provider turn")
@@ -183,16 +185,24 @@ func TestUsageDrivenNativeThresholdCompaction(t *testing.T) {
 
 func assertCompactedToolRequest(t *testing.T, req provider.Request) {
 	t.Helper()
-	encoded, err := json.Marshal(req.Messages)
-	if err != nil {
-		t.Fatal(err)
+	if !strings.Contains(requestText(req), "checkpoint") {
+		t.Fatal("post-compaction request lost the summary")
 	}
-	text := string(encoded)
-	for _, expected := range []string{"checkpoint", "probe", "toolCall", "toolResult"} {
-		if !strings.Contains(text, expected) {
-			t.Fatalf("post-compaction request missing %q: %s", expected, text)
+	var called bool
+	for _, msg := range req.Messages {
+		for _, block := range msg.Content {
+			if block.Type == "toolCall" && block.ID == "probe" {
+				called = true
+			}
+		}
+		if msg.Role == "toolResult" && msg.ToolCallID == "probe" {
+			if !called || msg.IsError || len(msg.Content) != 1 || msg.Content[0].Text != strings.Repeat("x", overflowTextLimit+1) {
+				t.Fatal("non-overflow compaction did not preserve the read call and full result")
+			}
+			return
 		}
 	}
+	t.Fatal("post-compaction request lost the read result")
 }
 
 // TestCleanFinalReplyOverNativeThresholdCompacts pins Pi's post-run threshold

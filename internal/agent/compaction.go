@@ -623,6 +623,9 @@ func overflowEditSuffix(path []*session.Entry, proj *session.Projection) bool {
 		if edit == nil || !retained[edit.TargetID] {
 			return false
 		}
+		// Projection applies only the last edit per target. A repeated
+		// target means the suffix includes a superseded edit.
+		delete(retained, edit.TargetID)
 		var replacement overflowToolEdit
 		if err := json.Unmarshal(edit.Replacement, &replacement); err != nil || replacement.Content == nil || replacement.Checkpoint != checkpoint {
 			return false
