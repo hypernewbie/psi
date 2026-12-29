@@ -396,11 +396,12 @@ Pi-compatible options:
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
 
-Positional messages are sent in order after the terminal starts. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
+Positional messages are sent in order after the terminal starts. A paused list holds them. If you switch sessions, psi discards unsent positional messages. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
-/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input is delivered, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
+/loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list without retrying the item or starting another. Ctrl+X also aborts the active turn. See --docs quickstart.
+/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] shows the active or named direct Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
@@ -414,7 +415,8 @@ read_session remains available independently of tool-selection flags. It reads t
 Use list or search to find IDs, read for a range, or page with entryId for one entry.
 Pass nextOffset as offset until nextOffset is null.
 After overflow, use the header on the retry page. See psi --docs sessions for limits.
-loop_next/loop_done/loop_approve and syncboard have separate availability checks.
+syncboard has separate availability checks.
+Goal and count loops use loop_done and loop_approve. Count loops also allow loop_next. A runnable list item offers loop_next and loop_pause. Only a solitary successful loop_next advances a list. A paused list resumes on the next nonempty ordinary editor reply while idle.
 After a context-limit error, psi shortens retained tool text only after it saves an overflow checkpoint. See --docs compaction.
 Footer context caption: contextUsageDisplay is "percent" (default) or "tokens".
 Change it in /settings, or edit settings.json and run /reload. It is a settings key, not a CLI flag.
@@ -789,6 +791,7 @@ type runtime struct {
 	// never became durable. It is never replayed automatically; inFlight is
 	// the one admitted prompt waiting for RunStart to prove its append.
 	recovery             []agent.UserInput
+	initialMessages      []string // Positional prompts belong to the startup session.
 	queuedTextRecovery   []string // Editor text retained until explicit /dequeue.
 	reloadInputBytes     uint64   // Original image bytes retained after RunStart clears inFlight.
 	inFlight             *agent.UserInput
@@ -953,6 +956,7 @@ const (
 	inputCompactResume
 	inputCompactEndTurn
 	inputBump
+	inputListClarification
 )
 
 // manualCompactReservation is one admitted manual compaction. The focus is
@@ -964,6 +968,30 @@ type manualCompactReservation struct {
 	mini             bool
 	started          bool
 	cancelled        bool
+}
+
+func (r *runtime) listPaused() bool {
+	if r.loops == nil {
+		return false
+	}
+	_, reason := r.loops.Snapshot().ListPause()
+	return reason != ""
+}
+
+func listPauseNotice(reason string) string {
+	return "List loop paused: " + terminal.SanitizeStatusRow(reason) + ". Send an ordinary reply from the idle editor to resume, or use /loop-stop."
+}
+
+// Unlike a hidden iteration prompt, a list completion is a terminal notice.
+// Only exclude that tip: later messages in the same session can need a retry.
+func (r *runtime) unfinishedTurn(flat []session.AgentMessage) bool {
+	if r.loops != nil && r.loops.Snapshot().ListComplete() {
+		last := session.LastConversationalMessage(flat)
+		if last != nil && last.Custom != nil && last.Custom.CustomType == loop.CompleteMessageType {
+			return false
+		}
+	}
+	return session.CanBump(flat)
 }
 
 // checkBump reports whether an interactive bump may start. Sticky storage and
@@ -983,14 +1011,14 @@ func (r *runtime) checkBump(unavailable bool, requireUnfinished bool) error {
 	if r.state == StateStorageBlocked {
 		return errors.New("storage is blocked; open a checked copy or /new")
 	}
-	if unavailable || r.selector != nil || r.settingsPicker != nil || r.compactActive || r.compactPending || r.state != StateIdle {
+	if unavailable || r.listPaused() || r.selector != nil || r.settingsPicker != nil || r.compactActive || r.compactPending || r.state != StateIdle {
 		return agent.ErrNotBumpable
 	}
 	proj, err := r.store.Projection()
 	if err != nil {
 		return err
 	}
-	if requireUnfinished && !session.CanBump(proj.Flat) {
+	if requireUnfinished && !r.unfinishedTurn(proj.Flat) {
 		return agent.ErrNotBumpable
 	}
 	if err := session.CheckContinuable(proj.Flat, proj.Entries); err != nil {
@@ -1812,7 +1840,8 @@ func (r *runtime) replace(next *session.Store) error {
 	// would let a later attachment send content the user has moved away from.
 	r.clearRecovery()
 	r.clearInFlight()
-	if count := len(r.queuedTextRecovery); count > 0 {
+	if count := len(r.initialMessages) + len(r.queuedTextRecovery); count > 0 {
+		r.initialMessages = nil
 		r.queuedTextRecovery = nil
 		if r.recoveryNotify != nil {
 			r.recoveryNotify(fmt.Sprintf("Left %d undelivered messages behind when switching sessions.", count))
@@ -1830,8 +1859,18 @@ func (r *runtime) replace(next *session.Store) error {
 	if r.lifecycle != nil && r.lifecycle.console != nil {
 		r.lifecycle.console.ClearToolRow()
 	}
-	if r.lifecycle != nil && r.lifecycle.console != nil && r.loops != nil {
-		r.lifecycle.console.SetLoopStatus(r.loops.StatusLine())
+	if r.loops != nil {
+		if r.lifecycle != nil && r.lifecycle.console != nil {
+			r.lifecycle.console.SetLoopStatus(r.loops.StatusLine())
+		}
+		if r.recoveryNotify != nil {
+			if r.loops.InvalidListReplay() {
+				r.recoveryNotify("Ignored invalid saved list loop state.")
+			}
+			if _, reason := r.loops.Snapshot().ListPause(); reason != "" {
+				r.recoveryNotify(listPauseNotice(reason))
+			}
+		}
 	}
 	old.Unlock()
 	return nil
@@ -2092,6 +2131,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cancelledSummary bool
 		retry            bool
 		stranded         []string
+		listID           string // Identity, not cursor: progress can commit during the run.
+		pendingAnswer    bool   // Cleared on an append attempt; read only after done.
 	}
 	var launch, reloadLaunch *runLaunch
 	var reloadAborted bool
@@ -2118,11 +2159,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			pendingInputs[i].Release()
 		}
 	}()
-	initialMessages := append([]string(nil), r.options.Messages...)
+	r.initialMessages = r.options.Messages
 	// Readiness must see queued input the moment it appears, not the next
 	// draw: Phi decides from the published snapshot alone.
 	r.queuedInputs = func() int {
-		queued := len(initialMessages)
+		queued := len(r.initialMessages)
 		if activeLoop != nil {
 			queued += len(activeLoop.PendingSteering()) + len(activeLoop.PendingFollowUp())
 		}
@@ -2761,6 +2802,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if launch != nil {
 				launch.started = true
 				r.reloadInputBytes = launch.input.ImageBytes
+				if launch.listID != "" && launch.mode == inputPrompt {
+					launch.mode = inputBump
+					launch.input = agent.UserInput{}
+					r.reloadInputBytes = 0
+				}
 				recoverDraft(launch.stranded)
 				launch.stranded = nil
 			}
@@ -2923,11 +2969,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 	var activeConfig agent.Config
 	startInputMode := func(input agent.UserInput, focus string, mode inputMode, silent bool) (bool, string) {
 		// A running shell may overlap an ordinary model run. A completed shell
-		// still awaiting the model boundary must be saved first. Bumps,
-		// compaction, and end-turn automation remain blocked while any shell
-		// work owns the session.
+		// still awaiting the model boundary must be saved first. Clarifications,
+		// bumps, and compaction require an idle shell.
 		if r.shellActive && mode != inputPrompt {
+			if mode == inputListClarification {
+				notice(terminal.NoticeInfo, "Finish or cancel the shell command before resuming the list.")
+			}
 			return false, "shell"
+		}
+		var clarification loop.ListTurn
+		if mode == inputListClarification {
+			clarification, _ = r.loops.Snapshot().ListPause()
+			mode = inputPrompt
 		}
 		if mode == inputPrompt && !flushPendingShells() {
 			return false, "shell"
@@ -3041,8 +3094,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		mcpManager := r.mcpManager()
 		var mcpToolsAtRequest []mcp.Tool
+		var listTurn loop.ListTurn
+		var response loop.ListResponse
 		cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
 			state := r.loops.Snapshot()
+			listTurn = state.ListTurn()
+			response = loop.ListResponse{}
 			definitions := append(tools.Definitions(defaultTools), webDefinitions...)
 			definitions = append(definitions, loop.ToolDefinitions(state)...)
 			if r.syncboardAvailable() {
@@ -3072,8 +3129,23 @@ func (r *runtime) repl(console *terminal.Console) error {
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
 			loop.NextToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
+				if listTurn.ID != "" {
+					if summary, present := invocation.Arguments["summary"]; present {
+						if _, valid := summary.(string); !valid {
+							return tools.Result{Content: []tools.Block{{Type: "text", Text: "loop_next summary must be a string when supplied."}}, IsError: true}
+						}
+					}
+					return tools.Result{Content: []tools.Block{{Type: "text", Text: "Received loop_next for the current item."}}}
+				}
 				result := r.loops.HandleNext(invocation.Arguments)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
+			},
+			loop.PauseToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
+				reason, _ := invocation.Arguments["reason"].(string)
+				if strings.TrimSpace(reason) == "" {
+					return tools.Result{Content: []tools.Block{{Type: "text", Text: "loop_pause needs a nonblank reason."}}, IsError: true}
+				}
+				return tools.Result{Content: []tools.Block{{Type: "text", Text: "Received loop_pause for the current item."}}}
 			},
 			syncboardToolName:   r.syncboardInternalHandler,
 			readSessionToolName: r.readSessionHandler,
@@ -3082,6 +3154,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			cfg.InternalTools[name] = handler
 		}
 		cfg.AfterToolCall = func(_ context.Context, invocation tools.Invocation, result tools.Result) error {
+			if listTurn.ID != "" && loop.IsTool(invocation.Name) {
+				response.Control, response.Failed = invocation.Name, result.IsError
+				response.Reason, _ = invocation.Arguments["reason"].(string)
+				return nil
+			}
 			if result.IsError {
 				return nil
 			}
@@ -3114,7 +3191,51 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			return nil
 		}
+		cfg.AfterResponse = func(ctx context.Context, calls int) (bool, error) {
+			if listTurn.ID == "" {
+				return false, nil
+			}
+			response.Calls = calls
+			stop, err := r.loops.SettleList(ctx, listTurn, response)
+			if err != nil {
+				return true, fmt.Errorf("list loop settlement: %w", err)
+			}
+			return stop, nil
+		}
 		cfg.ContinueOnEnd = r.loops.ContinuePrompt
+		state := r.loops.Snapshot()
+		listID := state.ListTurn().ID
+		if compact {
+			// A stop during the summary must not release queued input or
+			// inject a continuation, even if the list started out paused.
+			if paused, _ := state.ListPause(); paused.ID != "" {
+				listID = paused.ID
+			}
+		}
+		run := &runLaunch{
+			input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store,
+			generation: r.generation, listID: listID,
+		}
+		if clarification.ID != "" {
+			run.listID, run.pendingAnswer = clarification.ID, true
+			cfg.AfterUserAppend = func(saved bool) error {
+				run.pendingAnswer = false
+				if !saved {
+					return nil
+				}
+				if err := r.loops.ResumeList(clarification); err != nil {
+					return fmt.Errorf("resume list loop: %w", err)
+				}
+				return nil
+			}
+		}
+		// Advancing an item keeps the same owner. Stopping the list revokes
+		// continuation, even during a summary or a retry of a failed request.
+		if owner := run.listID; owner != "" {
+			cfg.StopBeforeContinue = func() bool {
+				return r.loops.Snapshot().ListTurn().ID != owner
+			}
+		}
 		setRetryObserver(r.prov)
 		activeConfig = cfg
 		loop := r.newLoop(func(e event.Event) {
@@ -3123,7 +3244,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			events <- e
 		})
 		activeLoop = loop
-		launch = &runLaunch{input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store, generation: r.generation}
+		launch = run
 		bridge.runStarting = !compact
 		// RunStart proves the initial append completed. Until then the input is
 		// retained so a run that dies early can be recovered without re-asking
@@ -3174,6 +3295,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 		console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 		console.RefreshCompletion()
 		r.draw(console)
+	}
+	// A shell can settle after the model. It must respect the same list
+	// boundary instead of releasing a startup prompt on its own.
+	stopListDispatch := r.listPaused()
+	startInitialMessage := func() {
+		if len(r.initialMessages) == 0 || stopListDispatch {
+			return
+		}
+		message := r.initialMessages[0]
+		r.initialMessages = r.initialMessages[1:]
+		start(message, message, "", "", "", false)
 	}
 	// startOAuthLogin admits one interactive OAuth sign-in from the idle
 	// dispatch. No active loop, run, queued input, compaction, bridge
@@ -3279,14 +3411,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return errors.New("close the open picker before compacting")
 		}
 		mode := inputCompact
-		if res.resumeUnfinished {
+		if res.resumeUnfinished && !r.listPaused() {
 			// Decide after the outgoing run has settled, before the checkpoint
 			// changes the projection. A cleanly finished answer is not restarted.
 			proj, err := r.store.Projection()
 			if err != nil {
 				return err
 			}
-			if session.CanBump(proj.Flat) {
+			if r.unfinishedTurn(proj.Flat) {
 				mode = inputCompactResume
 			}
 		}
@@ -3424,6 +3556,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 		} else if !stopped {
 			notice(terminal.NoticeInfo, "No active loop")
 		} else {
+			// A pending summary or its reload retry must not reselect resume.
+			if manualCompact != nil && launch != nil && launch.listID != "" {
+				manualCompact.resumeUnfinished = false
+			}
 			notice(terminal.NoticeWarning, fmt.Sprintf("Loop stopped after %d iteration(s)", state.CurrentStep+1))
 		}
 		console.SetLoopStatus(r.loops.StatusLine())
@@ -3645,16 +3781,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 	console.SetDeferDraw(false)
 	if r.loops != nil {
 		console.SetLoopStatus(r.loops.StatusLine())
+		if r.loops.InvalidListReplay() {
+			notice(terminal.NoticeWarning, "Ignored invalid saved list loop state.")
+		}
+		if _, reason := r.loops.Snapshot().ListPause(); reason != "" {
+			notice(terminal.NoticeWarning, listPauseNotice(reason))
+		}
 	}
 	if quota.observe(r) {
 		stopQuotaTimer()
 	}
 	r.draw(console)
-	if len(initialMessages) > 0 {
-		message := initialMessages[0]
-		initialMessages = initialMessages[1:]
-		start(message, message, "", "", "", false)
-	}
+	startInitialMessage()
 	resizeTimer := time.NewTimer(time.Hour)
 	if !resizeTimer.Stop() {
 		<-resizeTimer.C
@@ -3947,10 +4085,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				r.refreshPresentation(console)
 			}
 			r.draw(console)
-			if !exiting && r.state == StateIdle && shell == nil && len(pendingShells) == 0 && len(initialMessages) > 0 {
-				message := initialMessages[0]
-				initialMessages = initialMessages[1:]
-				start(message, message, "", "", "", false)
+			if !exiting && r.state == StateIdle && shell == nil && len(pendingShells) == 0 {
+				startInitialMessage()
 			}
 		case result := <-usageAccounts:
 			publishUsageAccounts(result)
@@ -3990,10 +4126,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 				ev := <-events
 				recordEventFrames(func() { applyEvent(ev) })
 			}
+			console.SetLoopStatus(r.loops.StatusLine())
 			finished := launch
 			launch = nil
 			r.reloadInputBytes = 0
 			reloadRequested := reloadLaunch != nil
+			listRun := finished != nil && finished.listID != ""
+			listState := r.loops.Snapshot()
+			_, pauseReason := listState.ListPause()
+			stopListDispatch = pauseReason != "" ||
+				(listRun && (err != nil || listState.ListTurn().ID != finished.listID))
 			// A bump that never reached RunStart failed admission asynchronously.
 			// Suppress only its refusal notice; the original error still drives
 			// queue, bridge, and scheduling decisions below.
@@ -4030,7 +4172,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if activeLoop != nil {
 				pendingSteering := activeLoop.PendingSteering()
 				pendingFollowUp := activeLoop.PendingFollowUp()
-				if err == nil && !reloadRequested && !exiting && !outgoingManual && pendingFlushOK && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
+				if err == nil && !stopListDispatch && !reloadRequested && !exiting && !outgoingManual && pendingFlushOK && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
 					lateQueueLoop = activeLoop
 				} else {
 					undelivered = append(r.takeSteering(activeLoop), activeLoop.ClearFollowUp()...)
@@ -4050,6 +4192,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 					undelivered = recoverOriginal(finished.input, undelivered)
 				}
 			}
+			// A configuration write can fail before the answer is attempted.
+			// Only that unsent input is safe to restore ahead of queued text.
+			if finished != nil && finished.pendingAnswer {
+				undelivered = recoverOriginal(finished.input, undelivered)
+			}
 			if !reloadRequested {
 				recoverDraft(undelivered)
 			}
@@ -4066,6 +4213,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 				toolSpacing.pending = true
 			}
 			finishTools()
+			// /loop-stop can clear a saved pause before the worker returns.
+			if listRun && finished.started && err == nil && r.store.WriteError() == nil {
+				switch {
+				case pauseReason != "":
+					notice(terminal.NoticeWarning, listPauseNotice(pauseReason))
+				case listState.ListSafetyStopped():
+					notice(terminal.NoticeWarning, listState.ReasonDone)
+				case listState.ListComplete():
+					notice(terminal.NoticeSuccess, loop.CompletionText(listState))
+				}
+			}
 			r.activeTools = nil
 			retryCountdown = nil
 			if !exiting {
@@ -4111,8 +4269,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 					case agent.CompactionAlreadyDone:
 						message = "Nothing to compact yet. This session is already compacted."
 					}
-					if acManual {
-						if proj, projErr := r.store.Projection(); projErr == nil && session.CanBump(proj.Flat) {
+					if acManual && !r.listPaused() {
+						if proj, projErr := r.store.Projection(); projErr == nil && r.unfinishedTurn(proj.Flat) {
 							message += " Use /bump to continue the unfinished task."
 						}
 					}
@@ -4194,6 +4352,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 					cancelled := errors.Is(err, context.Canceled)
 					retry := replayable && !retryFailedToStart && recoveredInFlight == 0 && cancelled &&
 						(!finished.started || runOutcome == event.OutcomeInterrupted || finished.cancelledSummary)
+					if listRun {
+						sameList := r.loops.Snapshot().ListTurn().ID == finished.listID
+						retry = retry && sameList && !finished.pendingAnswer
+					}
 					retryCompact := settledCompact != nil && settledCompact.started && !manualCompleted && cancelled
 					if !skipDispatch {
 						switch {
@@ -4246,7 +4408,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 				}
 			}
-			if !manualStarted && !busy && !skipDispatch {
+			if !manualStarted && !busy && !skipDispatch && !stopListDispatch {
 				// Finish the current run's accepted input before a startup prompt
 				// replaces the loop that owns it.
 				if lateQueueLoop != nil && settledState == StateIdle {
@@ -4259,14 +4421,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 					activeLoop = lateQueueLoop
 					bridge.runStarting = true
 					compactionCountAtStart = r.ac.Snapshot().CompactionCount
-					launch = &runLaunch{mode: inputPrompt, sessionID: r.store.Header().ID, store: r.store, generation: r.generation}
+					launch = &runLaunch{mode: inputPrompt, sessionID: r.store.Header().ID, store: r.store, generation: r.generation, listID: r.loops.Snapshot().ListTurn().ID}
 					lateLoop, cfg := lateQueueLoop, activeConfig
 					go func() { done <- lateLoop.ContinuePending(ctx, cfg) }()
 					r.draw(console)
-				} else if settledState == StateIdle && len(initialMessages) > 0 {
-					message := initialMessages[0]
-					initialMessages = initialMessages[1:]
-					start(message, message, "", "", "", false)
+				} else if settledState == StateIdle {
+					startInitialMessage()
 				}
 				// A new reply after an earlier checkpoint may independently
 				// exceed the end-turn target, even when usage was not reported.
@@ -4276,7 +4436,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						checkEndTurn = hasAssistantAfterCompaction(path)
 					}
 				}
-				if err == nil && lateQueueLoop == nil && r.state == StateIdle && len(initialMessages) == 0 && len(undelivered) == 0 && !exiting && checkEndTurn {
+				if err == nil && lateQueueLoop == nil && r.state == StateIdle && len(r.initialMessages) == 0 && len(undelivered) == 0 && !exiting && checkEndTurn {
 					scheduleEndTurn()
 				}
 			}
@@ -5343,6 +5503,15 @@ func (r *runtime) repl(console *terminal.Console) error {
 					return nil
 				}
 				r.draw(console)
+				continue
+			}
+			if r.listPaused() {
+				input := agent.UserInput{Content: text, Display: text}
+				if admitted, _ := startInputMode(input, "", inputListClarification, false); !admitted {
+					console.Editor.RestoreDraft(submittedDraft, submittedCursor)
+					console.RefreshCompletion()
+					r.draw(console)
+				}
 				continue
 			}
 			start(text, text, "", "", "", false)
