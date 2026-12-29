@@ -154,10 +154,21 @@ invite must include the `applications.commands` scope for native commands.
   Commands answer immediately and do not show it.
 - Guild messages require a mention by default. Guild and channel entries can
   change that.
-- Guild allowlist semantics: a guild must have an entry unless the group policy
-  is `open`; when a guild lists channels, an unlisted channel is denied.
-- A sender qualifies when their user ID **or** one of their role IDs is listed
-  at the guild or channel scope.
+- When `channels.discord.guilds` is nonempty, a guild must match an entry
+  even with `groupPolicy: "open"`. A partial open list no longer grants access
+  outside that list. With an empty guild map, `open` permits any guild subject
+  to the other checks. Removing the final entry in open mode can broaden access.
+- Use numeric guild and channel IDs. An exact guild or channel entry takes
+  precedence over `"*"`, even if the exact entry is disabled. An explicit
+  wildcard still matches any ID without an exact entry. A permitted guild
+  with no channel entries permits all its channels. A nonempty channel map
+  denies channels that do not match. Threads match the parent channel, not
+  the thread ID.
+- Both guild and channel sender rules must pass. At each scope with sender
+  restrictions, a matching numeric user ID **or** role ID is enough for that
+  scope. An unrestricted scope does not limit senders.
+- Both native and text commands must pass destination policy before the
+  owner check.
 - Bots, webhooks, self-authored messages, and edited messages are ignored.
 - Replies use the configured text and line limits and are capped at 16 messages.
   Truncated replies include a notice; the notice can exceed a very small
