@@ -845,6 +845,9 @@ func checkGuildNativeResponse(t *testing.T, responses []discordgo.InteractionRes
 		t.Errorf("native responses = %+v, want one ephemeral reply %q", responses, want)
 		return
 	}
+	if responses[0].Type != discordgo.InteractionResponseChannelMessageWithSource {
+		t.Errorf("native response type = %v, want a channel message with source", responses[0].Type)
+	}
 	if data := responses[0].Data; data == nil || data.Flags != discordgo.MessageFlagsEphemeral || data.Content != want {
 		t.Errorf("native response = %+v, want ephemeral reply %q", data, want)
 	}
@@ -981,6 +984,15 @@ func TestAccessInvariantControls(t *testing.T) {
 		})
 		return seedGuildTestChat(ctx, rt, route), d, responses
 	}
+	checkRun := func(t *testing.T, chat *conversation, admitted bool, cancelled, wantCancellations int) {
+		t.Helper()
+		if cancelled != wantCancellations {
+			t.Errorf("cancellations = %d, want %d", cancelled, wantCancellations)
+		}
+		if !admitted && (!chat.running || chat.runStop == nil || chat.ctx.Err() != nil) {
+			t.Error("denied event disrupted the active run")
+		}
+	}
 	runMessage := func(t *testing.T, guild, owners, text string, attachment *discordgo.MessageAttachment, activeStop, admitted bool) {
 		t.Helper()
 		wantReply := ""
@@ -989,7 +1001,8 @@ func TestAccessInvariantControls(t *testing.T) {
 		}
 		chat, d, responses := fixture(t, guild, owners, wantReply)
 		cancelled := 0
-		if activeStop {
+		if !admitted || activeStop {
+			chat.running = true
 			chat.runStop = func() { cancelled++ }
 		}
 		event := &discordgo.MessageCreate{Message: &discordgo.Message{
@@ -1020,15 +1033,14 @@ func TestAccessInvariantControls(t *testing.T) {
 			}
 		}
 		checkGuildEventReservation(t, chat.rt.state, wantKey)
-		if cancelled != wantCancellations {
-			t.Errorf("cancellations = %d, want %d", cancelled, wantCancellations)
-		}
+		checkRun(t, chat, admitted, cancelled, wantCancellations)
 	}
 	runNative := func(t *testing.T, guild, owners, command, denial string, admitted bool) {
 		t.Helper()
 		chat, d, responses := fixture(t, guild, owners, "")
 		cancelled := 0
-		if command == "stop" {
+		if !admitted || command == "stop" {
+			chat.running = true
 			chat.runStop = func() { cancelled++ }
 		}
 		event := interactionEvent(interactionID, channelID, guildB, senderID)
@@ -1058,9 +1070,7 @@ func TestAccessInvariantControls(t *testing.T) {
 		checkGuildTestTurn(t, chat, wantID, wantText)
 		checkGuildEventReservation(t, chat.rt.state, wantKey)
 		checkGuildNativeResponse(t, *responses, wantReply)
-		if cancelled != wantCancellations {
-			t.Errorf("cancellations = %d, want %d", cancelled, wantCancellations)
-		}
+		checkRun(t, chat, admitted, cancelled, wantCancellations)
 	}
 	owner, nonOwner := fmt.Sprintf(`[%q]`, senderID), fmt.Sprintf(`[%q]`, otherOwner)
 	cases := []struct {
