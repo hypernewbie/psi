@@ -12,21 +12,21 @@ func TestLoopNextAdvancesAndCountLoopCloses(t *testing.T) {
 	if _, err := controller.Start("2 polish the result"); err != nil {
 		t.Fatal(err)
 	}
-	first := controller.HandleNext(map[string]any{"summary": "layout done"})
+	first := controller.HandleNext(map[string]any{"summary": "layout done"}, "en")
 	if first.Error || !first.State.Active || first.State.CurrentStep != 1 || first.State.Done {
 		t.Fatalf("first next = %+v", first)
 	}
 	if !strings.Contains(first.Text, "Continuing to iteration 2") || !strings.Contains(first.Text, "layout done") {
 		t.Fatalf("first next text = %q", first.Text)
 	}
-	last := controller.HandleNext(nil)
+	last := controller.HandleNext(nil, "en")
 	if last.Error || last.State.Active || !last.State.Done || last.State.CurrentStep != 2 {
 		t.Fatalf("last next = %+v", last)
 	}
 	if last.State.ReasonDone != "Completed all passes" || !strings.Contains(last.Text, "all 2 passes") {
 		t.Fatalf("completion = %+v", last)
 	}
-	if defs := ToolDefinitions(last.State); len(defs) != 0 {
+	if defs := ToolDefinitions(last.State, "en"); len(defs) != 0 {
 		t.Fatalf("completed loop exposed tools: %+v", defs)
 	}
 }
@@ -40,10 +40,10 @@ func TestTurnEndAfterLoopNextDoesNotDoubleCount(t *testing.T) {
 	if _, err := controller.Start("3 keep working"); err != nil {
 		t.Fatal(err)
 	}
-	if result := controller.HandleNext(nil); result.Error {
+	if result := controller.HandleNext(nil, "en"); result.Error {
 		t.Fatal(result.Text)
 	}
-	messageType, prompt, ok, err := controller.ContinuePrompt()
+	messageType, prompt, ok, err := controller.ContinuePrompt("en")
 	if err != nil || !ok || messageType != NudgeMessageType {
 		t.Fatalf("post-next turn end = %q %v %v", messageType, ok, err)
 	}
@@ -53,7 +53,7 @@ func TestTurnEndAfterLoopNextDoesNotDoubleCount(t *testing.T) {
 	if !strings.Contains(prompt, "pass 2/3") || !strings.Contains(prompt, "Continue working") {
 		t.Fatalf("nudge prompt = %q", prompt)
 	}
-	messageType, prompt, ok, err = controller.ContinuePrompt()
+	messageType, prompt, ok, err = controller.ContinuePrompt("en")
 	if err != nil || !ok || messageType != IterationMessageType {
 		t.Fatalf("plain turn end = %q %v %v", messageType, ok, err)
 	}
@@ -75,7 +75,7 @@ func TestCountLoopCompletesAtTurnEnd(t *testing.T) {
 	if _, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: "start"}}); err != nil {
 		t.Fatal(err)
 	}
-	messageType, content, ok, err := controller.ContinuePrompt()
+	messageType, content, ok, err := controller.ContinuePrompt("en")
 	if err != nil || ok || messageType != "" || content != "" {
 		t.Fatalf("completing turn end = %q %q %v %v", messageType, content, ok, err)
 	}
@@ -99,7 +99,7 @@ func TestCountLoopCompletesAtTurnEnd(t *testing.T) {
 		t.Fatalf("completion notices = %d, want 1", notices)
 	}
 	// The completed loop stays closed on the next turn end.
-	if _, _, ok, err := controller.ContinuePrompt(); err != nil || ok {
+	if _, _, ok, err := controller.ContinuePrompt("en"); err != nil || ok {
 		t.Fatalf("completed loop continued: ok=%v err=%v", ok, err)
 	}
 }
@@ -109,7 +109,7 @@ func TestLoopNextUnavailableInForeverAndDuringCheck(t *testing.T) {
 	if _, err := controller.Start("forever watch the build"); err != nil {
 		t.Fatal(err)
 	}
-	if result := controller.HandleNext(nil); !result.Error || !strings.Contains(result.Text, "unavailable") {
+	if result := controller.HandleNext(nil, "en"); !result.Error || !strings.Contains(result.Text, "unavailable") {
 		t.Fatalf("forever next = %+v", result)
 	}
 	if _, _, err := controller.Stop("done"); err != nil {
@@ -120,10 +120,10 @@ func TestLoopNextUnavailableInForeverAndDuringCheck(t *testing.T) {
 	if _, err := controller.Start("3 check first"); err != nil {
 		t.Fatal(err)
 	}
-	if result := controller.HandleDone(map[string]any{"reason": "looks done"}); result.Error {
+	if result := controller.HandleDone(map[string]any{"reason": "looks done"}, "en"); result.Error {
 		t.Fatal(result.Text)
 	}
-	if result := controller.HandleNext(nil); !result.Error || !strings.Contains(result.Text, "being checked") {
+	if result := controller.HandleNext(nil, "en"); !result.Error || !strings.Contains(result.Text, "being checked") {
 		t.Fatalf("next during check = %+v", result)
 	}
 }

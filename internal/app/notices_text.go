@@ -115,6 +115,30 @@ var noticesCatalog = i18n.Catalog{
 		English: "Resource reload failed. %s",
 		Chinese: "资源重新加载失败。%s",
 	},
+	"notice.list-paused": {
+		English: "List loop paused: %s. Send an ordinary reply from the idle editor to resume, or use /loop-stop.",
+		Chinese: "列表循环已暂停：%s。编辑器空闲时发送普通回复即可继续，也可以使用 /loop-stop。",
+	},
+	"notice.list-invalid": {
+		English: "Ignored invalid saved list loop state.",
+		Chinese: "已忽略无效的列表循环存档状态。",
+	},
+	"notice.list-shell": {
+		English: "Finish or cancel the shell command before resuming the list.",
+		Chinese: "请先完成或取消 shell 命令，再继续执行列表。",
+	},
+	"notice.loop-stop-failed": {
+		English: "Could not stop loop: %s",
+		Chinese: "无法停止循环：%s",
+	},
+	"notice.no-active-loop": {
+		English: "No active loop",
+		Chinese: "没有活动循环",
+	},
+	"notice.loop-stopped": {
+		English: "Loop stopped after %d iteration(s)",
+		Chinese: "循环在 %d 次迭代后停止",
+	},
 	"notice.theme-reload-failed": {
 		English: "Theme reload failed; the last valid theme remains active. %s",
 		Chinese: "主题重新加载失败；仍使用上一个有效主题。%s",
@@ -230,6 +254,10 @@ var noticesCatalog = i18n.Catalog{
 	"notice.unsupported-login-provider": {
 		English: "unsupported login provider: %s",
 		Chinese: "不支持的登录提供方：%s",
+	},
+	"notice.use-loop-stop": {
+		English: "use /loop-stop",
+		Chinese: "使用 /loop-stop",
 	},
 	"notice.reloaded-resources": {
 		English: "Reloaded themes, display settings, prompt inputs, skills, and queue modes",

@@ -134,6 +134,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 	writeAppFile(t, filepath.Join(agentDir, "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Demo skill for prompt shape\n---\nSKILL_BODY\n")
 	writeAppFile(t, filepath.Join(work, "AGENTS.md"), "PROJECT_CONTEXT_MARKER")
 	writeAppFile(t, filepath.Join(agentDir, "APPEND_SYSTEM.md"), "APPEND_SYSTEM_MARKER")
+
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project")
 	waitLanguageEditorReady(t, q)
 	q.write("hello\r")
@@ -202,6 +203,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 			t.Fatalf("system prompt contains English/leaked text %q:\n%s", absent, system)
 		}
 	}
+
 	matches, err := filepath.Glob(filepath.Join(agentDir, "sessions", "*", "*.jsonl"))
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("session files in %s = %v (%v)", agentDir, matches, err)

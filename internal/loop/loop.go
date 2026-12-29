@@ -322,136 +322,140 @@ func advanceState(state State) State {
 }
 
 // CompletionText is the visible notice after the last pass or list item.
-func CompletionText(state State) string {
+func CompletionText(state State, language string) string {
 	if state.list != nil {
-		return fmt.Sprintf("Loop complete — all %d items done.", state.MaxSteps)
+		return loopText(language, "complete.items", state.MaxSteps)
 	}
-	return fmt.Sprintf("✓ Loop complete — all %d passes done.", state.MaxSteps)
+	return loopText(language, "complete.passes", state.MaxSteps)
 }
 
 // BuildPrompt is the iteration prompt for the working phase.
-func BuildPrompt(state State) string {
+func BuildPrompt(state State, language string) string {
 	if state.list != nil {
 		if !state.Active || state.pauseReason != "" {
 			return ""
 		}
-		return fmt.Sprintf("## Loop — Item %d of %d\nTask: %s\nWhen this item is complete, call loop_next by itself. If you need clarification, call loop_pause by itself and state what you need. An ordinary reply does not advance the list.", state.CurrentStep+1, state.MaxSteps, state.listTask())
+		return loopText(language, "list.prompt", state.CurrentStep+1, state.MaxSteps, state.listTask())
 	}
 	if state.MaxSteps > 0 {
 		step := state.CurrentStep
-		instruction := "This is a refinement pass. Review and improve on the previous pass."
+		instruction := loopText(language, "pass.refine")
 		if step == 0 {
-			instruction = "This is the first pass. Do an initial implementation/analysis."
+			instruction = loopText(language, "pass.first")
 		} else if step >= state.MaxSteps-1 {
-			instruction = "This is the **final pass**. Do a final polish."
+			instruction = loopText(language, "pass.final")
 		}
 		return strings.Join([]string{
-			fmt.Sprintf("## Loop — Pass %d of %d", step+1, state.MaxSteps),
-			"Task: " + state.Goal,
+			loopText(language, "pass.header", step+1, state.MaxSteps),
+			loopText(language, "task", state.Goal),
 			instruction,
 			"",
-			"A pass ends when you call loop_next or when you end your turn.",
-			"If the goal is fully met earlier, call loop_done and give the reason why.",
+			loopText(language, "pass.end"),
+			loopText(language, "pass.done"),
 		}, "\n")
 	}
 	if state.Forever {
 		return strings.Join([]string{
-			"## Forever Loop",
-			"Task: " + state.Goal,
-			"This work session remains active until the user stops it.",
-			"Continue working on the task. Use the available tools when they help.",
+			loopText(language, "forever.header"),
+			loopText(language, "task", state.Goal),
+			loopText(language, "forever.active"),
+			loopText(language, "forever.work"),
 		}, "\n")
 	}
 	return strings.Join([]string{
-		fmt.Sprintf("## Loop — Iteration %d", state.CurrentStep+1),
-		"Goal: " + state.Goal,
-		"Work toward the goal.",
-		"Each iteration ends when you end your turn — the loop continues automatically.",
-		"When the goal is fully met, call loop_done and give the reason why.",
+		loopText(language, "iteration.header", state.CurrentStep+1),
+		loopText(language, "goal", state.Goal),
+		loopText(language, "iteration.work"),
+		loopText(language, "iteration.end"),
+		loopText(language, "iteration.done"),
 	}, "\n")
 }
 
 // BuildEvaluationPrompt is the checking-phase prompt: a claim was made and it
 // has to be judged against the goal itself.
-func BuildEvaluationPrompt(state State) string {
+func BuildEvaluationPrompt(state State, language string) string {
 	return strings.Join([]string{
-		"## Loop — Confirmation check",
-		"Goal: " + state.Goal,
-		"A claim was made that the goal is met: " + state.ClaimReason,
+		loopText(language, "check.header"),
+		loopText(language, "goal", state.Goal),
+		loopText(language, "check.claim", state.ClaimReason),
 		"",
-		"Has the goal actually been reached? Judge it against the goal itself, not against the claim.",
+		loopText(language, "check.judge"),
 		"",
-		`- Call loop_approve with verdict "reached" and your reason if the goal is genuinely done.`,
-		`- Call loop_approve with verdict "not_reached" and what is still missing if it is not.`,
+		loopText(language, "check.yes"),
+		loopText(language, "check.no"),
 	}, "\n")
 }
 
 // BuildResumePrompt keeps the loop open after an unconfirmed claim.
-func BuildResumePrompt(state State, why string) string {
+func BuildResumePrompt(state State, why, language string) string {
 	lines := []string{
-		fmt.Sprintf("## Loop — Iteration %d (not confirmed)", state.CurrentStep+1),
-		"Goal: " + state.Goal,
-		"The loop is still open: " + why,
+		loopText(language, "resume.header", state.CurrentStep+1),
+		loopText(language, "goal", state.Goal),
+		loopText(language, "resume.reason", why),
 	}
 	if state.ClaimReason != "" {
-		lines = append(lines, "The claim was: "+state.ClaimReason)
+		lines = append(lines, loopText(language, "resume.claim", state.ClaimReason))
 	}
-	lines = append(lines, "Keep working on the goal. If part of it looks unreachable, do what is achievable and keep going — the loop only closes when a claim is confirmed.")
+	lines = append(lines, loopText(language, "resume.work"))
 	return strings.Join(lines, "\n")
 }
 
 // NudgePrompt keeps the current iteration going after the model advanced the
 // loop itself, or continues a forever loop.
-func NudgePrompt(state State) string {
+func NudgePrompt(state State, language string) string {
 	if state.Forever {
 		return strings.Join([]string{
-			"The forever loop remains active.",
-			"Continue working on: " + state.Goal,
-			"Only the user can stop this work session.",
+			loopText(language, "nudge.forever"),
+			loopText(language, "nudge.continue", state.Goal),
+			loopText(language, "nudge.stop"),
 		}, "\n")
 	}
-	label := fmt.Sprintf("iteration %d", state.CurrentStep+1)
+	label := loopText(language, "nudge.iteration", state.CurrentStep+1)
 	if state.MaxSteps > 0 {
-		label = fmt.Sprintf("pass %d/%d", state.CurrentStep+1, state.MaxSteps)
+		label = loopText(language, "nudge.pass", state.CurrentStep+1, state.MaxSteps)
 	}
 	return strings.Join([]string{
-		"The loop is still active — " + label + ".",
-		"Continue working on: " + state.Goal,
+		loopText(language, "nudge.active", label),
+		loopText(language, "nudge.continue", state.Goal),
 	}, "\n")
 }
 
-func SystemPromptAddition(state State) string {
+func SystemPromptAddition(state State, language string) string {
 	if !state.Active || state.pauseReason != "" {
 		return ""
 	}
 	if state.list != nil {
-		return "\n\n" + BuildPrompt(state)
+		return "\n\n" + BuildPrompt(state, language)
 	}
 	if state.Forever {
-		return strings.Join([]string{"", "", "## Active Forever Loop", "Task: " + state.Goal, "Continue working until the user stops this work session."}, "\n")
+		return strings.Join([]string{
+			"", "", loopText(language, "active.forever.header"),
+			loopText(language, "task", state.Goal),
+			loopText(language, "active.forever.work"),
+		}, "\n")
 	}
 	if state.Evaluating {
 		return strings.Join([]string{
-			"", "", "## Active Loop — Confirmation check",
-			"Goal: " + state.Goal,
-			"A completion claim is being checked. Call `loop_approve` with your verdict.",
+			"", "", loopText(language, "active.check.header"),
+			loopText(language, "goal", state.Goal),
+			loopText(language, "active.check.work"),
 		}, "\n")
 	}
 	if state.MaxSteps > 0 {
 		return strings.Join([]string{
-			"", "", "## Active Loop",
-			"Goal: " + state.Goal,
-			fmt.Sprintf("Pass: %d/%d", state.CurrentStep+1, state.MaxSteps),
-			"Call `loop_next` when this pass is complete.",
-			"Call `loop_done` only when the goal is fully met — a claim is confirmed in a follow-up check before the loop closes.",
+			"", "", loopText(language, "active.header"),
+			loopText(language, "goal", state.Goal),
+			loopText(language, "active.pass", state.CurrentStep+1, state.MaxSteps),
+			loopText(language, "active.next"),
+			loopText(language, "active.done"),
 		}, "\n")
 	}
 	return strings.Join([]string{
-		"", "", "## Active Loop",
-		"Goal: " + state.Goal,
-		"Iteration: " + strconv.Itoa(state.CurrentStep+1),
-		"The loop advances automatically when you end your turn.",
-		"Call `loop_done` only when the goal is fully met — a claim is confirmed in a follow-up check before the loop closes.",
+		"", "", loopText(language, "active.header"),
+		loopText(language, "goal", state.Goal),
+		loopText(language, "active.iteration", state.CurrentStep+1),
+		loopText(language, "active.end"),
+		loopText(language, "active.done"),
 	}, "\n")
 }
 
@@ -459,22 +463,22 @@ func SystemPromptAddition(state State) string {
 // list items get loop_next and loop_pause. Goal and count loops get loop_done
 // while working, with loop_next also available for counts. A confirmation
 // check gets only loop_approve. Inactive, forever, and paused loops get none.
-func ToolDefinitions(state State) []provider.ToolDef {
+func ToolDefinitions(state State, language string) []provider.ToolDef {
 	if !state.Active || state.Forever || state.pauseReason != "" {
 		return nil
 	}
 	if state.list != nil {
-		next := nextToolDefinition()
-		next.Description = "Finish the current list item. Call this tool alone, only after completing the item. An ordinary reply does not advance the list."
-		return []provider.ToolDef{next, pauseToolDefinition()}
+		next := nextToolDefinition(language)
+		next.Description = loopText(language, "list.next")
+		return []provider.ToolDef{next, pauseToolDefinition(language)}
 	}
 	if state.Evaluating {
-		return []provider.ToolDef{approveToolDefinition()}
+		return []provider.ToolDef{approveToolDefinition(language)}
 	}
 	if state.MaxSteps > 0 {
-		return []provider.ToolDef{nextToolDefinition(), doneToolDefinition()}
+		return []provider.ToolDef{nextToolDefinition(language), doneToolDefinition(language)}
 	}
-	return []provider.ToolDef{doneToolDefinition()}
+	return []provider.ToolDef{doneToolDefinition(language)}
 }
 
 // IsTool reports whether name is one of the loop tools.
@@ -482,60 +486,54 @@ func IsTool(name string) bool {
 	return name == NextToolName || name == PauseToolName || name == DoneToolName || name == ApproveToolName
 }
 
-func pauseToolDefinition() provider.ToolDef {
+func pauseToolDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
 		Name:        PauseToolName,
-		Description: "Pause the current list item for clarification. Call this tool alone with the question the user needs to answer.",
+		Description: loopText(language, "list.pause"),
 		Schema: map[string]any{
 			"type":       "object",
-			"properties": map[string]any{"reason": map[string]any{"type": "string", "description": "What you need the user to clarify"}},
+			"properties": map[string]any{"reason": map[string]any{"type": "string", "description": loopText(language, "list.reason")}},
 			"required":   []string{"reason"},
 		},
 	}
 }
 
-func nextToolDefinition() provider.ToolDef {
+func nextToolDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
-		Name: NextToolName,
-		Description: "End this iteration and start the next one. " +
-			"An iteration also ends when you end your turn, so this is only needed to move on without ending the turn. " +
-			"summary: what was accomplished in this iteration (optional).",
+		Name:        NextToolName,
+		Description: loopText(language, "tool.next"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"summary": map[string]any{"type": "string", "description": "What was accomplished in this iteration"},
+				"summary": map[string]any{"type": "string", "description": loopText(language, "tool.next.summary")},
 			},
 		},
 	}
 }
 
-func doneToolDefinition() provider.ToolDef {
+func doneToolDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
-		Name: DoneToolName,
-		Description: "Claim that the goal is fully met. Call this only when it is. " +
-			"The claim is confirmed in a follow-up check before the loop closes. " +
-			"reason: why the goal is met.",
+		Name:        DoneToolName,
+		Description: loopText(language, "tool.done"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"reason": map[string]any{"type": "string", "description": "Why the goal is met (the claim to be checked)"},
+				"reason": map[string]any{"type": "string", "description": loopText(language, "tool.done.reason")},
 			},
 			"required": []string{"reason"},
 		},
 	}
 }
 
-func approveToolDefinition() provider.ToolDef {
+func approveToolDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
-		Name: ApproveToolName,
-		Description: `Answer the loop's confirmation check: has the goal actually been reached? ` +
-			`verdict "reached" closes the loop; verdict "not_reached" leaves it open so the work resumes. ` +
-			"reason: your justification.",
+		Name:        ApproveToolName,
+		Description: loopText(language, "tool.approve"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"verdict": map[string]any{"type": "string", "enum": []string{"reached", "not_reached"}},
-				"reason":  map[string]any{"type": "string", "description": "Why the goal is (or is not) reached"},
+				"reason":  map[string]any{"type": "string", "description": loopText(language, "tool.approve.reason")},
 			},
 			"required": []string{"verdict", "reason"},
 		},
@@ -770,10 +768,11 @@ func (c *Controller) ResumeList(turn ListTurn) error {
 // ListResponse counts all calls, including ordinary tools. Only a solitary
 // control can succeed, so a mixed batch needs no per-call history.
 type ListResponse struct {
-	Calls   int
-	Control string
-	Failed  bool
-	Reason  string
+	Language string
+	Calls    int
+	Control  string
+	Failed   bool
+	Reason   string
 }
 
 // SettleList runs after the assistant and tool results are durable. It stops
@@ -810,10 +809,10 @@ func (c *Controller) SettleList(ctx context.Context, turn ListTurn, response Lis
 		return state.Done || state.pauseReason != "", nil
 	}
 	if state.Done {
-		_, err = c.store.AppendCustomMessage(CompleteMessageType, CompletionText(state), true, nil)
+		_, err = c.store.AppendCustomMessage(CompleteMessageType, CompletionText(state, response.Language), true, nil)
 		return true, err
 	}
-	_, err = c.store.AppendCustomMessage(IterationMessageType, BuildPrompt(state), false, nil)
+	_, err = c.store.AppendCustomMessage(IterationMessageType, BuildPrompt(state, response.Language), false, nil)
 	return err != nil, err
 }
 
@@ -827,7 +826,7 @@ func (state *State) recordListReply() {
 
 // HandleDone records a completion claim. It never closes the loop itself: the
 // next turn checks the claim, so a stale or invalid call cannot end the loop.
-func (c *Controller) HandleDone(args map[string]any) ControlResult {
+func (c *Controller) HandleDone(args map[string]any, language string) ControlResult {
 	reason, _ := args["reason"].(string)
 	// Older sessions stored { status: "done", summary, reason } calls. Fold
 	// them into the current shape; a legacy "next" call has no equivalent any
@@ -841,48 +840,48 @@ func (c *Controller) HandleDone(args map[string]any) ControlResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.state.Active {
-		return ControlResult{Text: "No active loop. Start one with /loop.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.inactive"), State: c.state, Error: true}
 	}
 	if c.state.list != nil {
-		return ControlResult{Text: "loop_done is unavailable during a list loop.", Error: true}
+		return ControlResult{Text: loopText(language, "list.no-done"), Error: true}
 	}
 	if c.state.Forever {
-		return ControlResult{Text: "loop_done is unavailable during a forever loop.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.done.forever"), State: c.state, Error: true}
 	}
 	if c.state.Evaluating {
-		return ControlResult{Text: "A completion claim is already being checked. Wait for its verdict.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.done.checking"), State: c.state, Error: true}
 	}
 	if reason == "" {
-		return ControlResult{Text: "loop_done needs a reason: state why the goal is met. The loop is still active.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.done.reason"), State: c.state, Error: true}
 	}
 	state := c.state
 	state.Evaluating, state.ClaimReason = true, reason
 	if err := c.persistLocked(state); err != nil {
-		return ControlResult{Text: "Could not save loop state: " + err.Error(), State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.save", err.Error()), State: c.state, Error: true}
 	}
 	c.state = state
-	return ControlResult{Text: "Claim recorded — the goal is confirmed in the next turn before the loop closes.", State: state}
+	return ControlResult{Text: loopText(language, "result.done.recorded"), State: state}
 }
 
 // HandleApprove records the checking turn's verdict. "reached" closes the
 // loop; anything else leaves it open so the work resumes.
-func (c *Controller) HandleApprove(args map[string]any) ControlResult {
+func (c *Controller) HandleApprove(args map[string]any, language string) ControlResult {
 	verdict, _ := args["verdict"].(string)
 	reason, _ := args["reason"].(string)
 	reason = strings.TrimSpace(reason)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.state.Active {
-		return ControlResult{Text: "No active loop. Start one with /loop.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.inactive"), State: c.state, Error: true}
 	}
 	if c.state.list != nil {
-		return ControlResult{Text: "loop_approve is unavailable during a list loop.", Error: true}
+		return ControlResult{Text: loopText(language, "list.no-approve"), Error: true}
 	}
 	if c.state.Forever {
-		return ControlResult{Text: "loop_approve is unavailable during a forever loop.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.approve.forever"), State: c.state, Error: true}
 	}
 	if !c.state.Evaluating {
-		return ControlResult{Text: "loop_approve is only available while a completion claim is being checked.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.approve.phase"), State: c.state, Error: true}
 	}
 	state := c.state
 	if verdict == "reached" {
@@ -896,66 +895,66 @@ func (c *Controller) HandleApprove(args map[string]any) ControlResult {
 		}
 		state.ClaimReason = ""
 		if err := c.persistLocked(state); err != nil {
-			return ControlResult{Text: "Could not save loop state: " + err.Error(), State: c.state, Error: true}
+			return ControlResult{Text: loopText(language, "result.save", err.Error()), State: c.state, Error: true}
 		}
 		c.state = state
-		return ControlResult{Text: fmt.Sprintf("✓ Loop complete after %d iteration(s). Reason: %s", state.CurrentStep+1, state.ReasonDone), State: state}
+		return ControlResult{Text: loopText(language, "complete.iterations", state.CurrentStep+1, state.ReasonDone), State: state}
 	}
 	state.Evaluating = false
 	if err := c.persistLocked(state); err != nil {
-		return ControlResult{Text: "Could not save loop state: " + err.Error(), State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.save", err.Error()), State: c.state, Error: true}
 	}
 	c.state = state
-	return ControlResult{Text: "Not confirmed. The loop stays open — keep working on the goal.", State: state}
+	return ControlResult{Text: loopText(language, "result.approve.no"), State: state}
 }
 
 // HandleNext ends the current iteration and starts the next one. A count loop
 // closes when it reaches its cap; every other loop keeps going.
-func (c *Controller) HandleNext(args map[string]any) ControlResult {
+func (c *Controller) HandleNext(args map[string]any, language string) ControlResult {
 	summary, _ := args["summary"].(string)
 	summary = strings.TrimSpace(summary)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.state.Active {
-		return ControlResult{Text: "No active loop. Start one with /loop.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.inactive"), State: c.state, Error: true}
 	}
 	if c.state.list != nil {
-		return ControlResult{Text: "List controls must settle as a batch.", Error: true}
+		return ControlResult{Text: loopText(language, "list.batch"), Error: true}
 	}
 	if c.state.Forever {
-		return ControlResult{Text: "loop_next is unavailable during a forever loop.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.next.forever"), State: c.state, Error: true}
 	}
 	// The advance tool belongs to count loops. In a goal loop the controller
 	// owns iteration boundaries, and the model only claims completion.
 	if c.state.MaxSteps == 0 {
-		return ControlResult{Text: "loop_next is only available in a count loop. The loop advances itself here.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.next.mode"), State: c.state, Error: true}
 	}
 	if c.state.Evaluating {
-		return ControlResult{Text: "A completion claim is being checked. Wait for its verdict.", State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.next.checking"), State: c.state, Error: true}
 	}
 	state := advanceState(c.state)
 	if err := c.persistLocked(state); err != nil {
-		return ControlResult{Text: "Could not save loop state: " + err.Error(), State: c.state, Error: true}
+		return ControlResult{Text: loopText(language, "result.save", err.Error()), State: c.state, Error: true}
 	}
 	c.state, c.advanced = state, true
 	if state.Done {
-		return ControlResult{Text: CompletionText(state), State: state}
+		return ControlResult{Text: CompletionText(state, language), State: state}
 	}
-	text := fmt.Sprintf("→ Continuing to iteration %d.", state.CurrentStep+1)
+	text := loopText(language, "result.next.continue", state.CurrentStep+1)
 	if summary != "" {
-		text += " Summary: " + summary
+		text += loopText(language, "result.next.summary", summary)
 	}
 	return ControlResult{Text: text, State: state}
 }
 
 // IterationPrompt is appended after loop_next so the same run starts working
 // on the iteration it moved to.
-func (c *Controller) IterationPrompt() (string, bool) {
+func (c *Controller) IterationPrompt(language string) (string, bool) {
 	state := c.Snapshot()
 	if !state.Active || state.list != nil || state.Forever || state.Evaluating {
 		return "", false
 	}
-	return BuildPrompt(state), true
+	return BuildPrompt(state, language), true
 }
 
 // ContinuePrompt advances the loop when a turn ends and returns the message
@@ -963,17 +962,17 @@ func (c *Controller) IterationPrompt() (string, bool) {
 // iteration twice: it keeps the current iteration going instead. A count loop
 // that reaches its cap appends its visible completion notice and returns no
 // continuation.
-func (c *Controller) ContinuePrompt() (messageType, content string, ok bool, err error) {
+func (c *Controller) ContinuePrompt(language string) (messageType, content string, ok bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.state.Active || c.state.pauseReason != "" {
 		return "", "", false, nil
 	}
 	if c.state.list != nil {
-		return NudgeMessageType, "The current list item is still active.\nTask: " + c.state.listTask(), true, nil
+		return NudgeMessageType, loopText(language, "list.nudge", c.state.listTask()), true, nil
 	}
 	if c.state.Forever {
-		return NudgeMessageType, NudgePrompt(c.state), true, nil
+		return NudgeMessageType, NudgePrompt(c.state, language), true, nil
 	}
 	if c.state.Evaluating {
 		// A check turn ended without a verdict; resume rather than accepting it.
@@ -983,13 +982,13 @@ func (c *Controller) ContinuePrompt() (messageType, content string, ok bool, err
 			return "", "", false, err
 		}
 		c.state = state
-		return ResumeMessageType, BuildResumePrompt(state, "the claim was not confirmed"), true, nil
+		return ResumeMessageType, BuildResumePrompt(state, loopText(language, "resume.unconfirmed-claim"), language), true, nil
 	}
 	if c.advanced {
 		// The model already advanced the loop during this run. Keep working on
 		// the iteration it moved to instead of counting it again.
 		c.advanced = false
-		return NudgeMessageType, NudgePrompt(c.state), true, nil
+		return NudgeMessageType, NudgePrompt(c.state, language), true, nil
 	}
 	state := advanceState(c.state)
 	// Never advance in memory when the durable state could not be saved.
@@ -998,35 +997,35 @@ func (c *Controller) ContinuePrompt() (messageType, content string, ok bool, err
 	}
 	c.state = state
 	if state.Done {
-		if _, err := c.store.AppendCustomMessage(CompleteMessageType, CompletionText(state), true, nil); err != nil {
+		if _, err := c.store.AppendCustomMessage(CompleteMessageType, CompletionText(state, language), true, nil); err != nil {
 			return "", "", false, err
 		}
 		return "", "", false, nil
 	}
-	return IterationMessageType, BuildPrompt(state), true, nil
+	return IterationMessageType, BuildPrompt(state, language), true, nil
 }
 
 // EvaluationPrompt is appended after a recorded claim so the same run checks
 // it before the loop can close.
-func (c *Controller) EvaluationPrompt() (string, bool) {
+func (c *Controller) EvaluationPrompt(language string) (string, bool) {
 	state := c.Snapshot()
 	if !state.Active || state.list != nil || state.Forever || !state.Evaluating {
 		return "", false
 	}
-	return BuildEvaluationPrompt(state), true
+	return BuildEvaluationPrompt(state, language), true
 }
 
 // ResumePrompt is appended after a rejected verdict so the work continues in
 // the same run.
-func (c *Controller) ResumePrompt(reason string) (string, bool) {
+func (c *Controller) ResumePrompt(reason, language string) (string, bool) {
 	state := c.Snapshot()
 	if !state.Active || state.list != nil || state.Forever || state.Evaluating {
 		return "", false
 	}
 	if strings.TrimSpace(reason) == "" {
-		reason = "the goal was not confirmed"
+		reason = loopText(language, "resume.unconfirmed-goal")
 	}
-	return BuildResumePrompt(state, strings.TrimSpace(reason)), true
+	return BuildResumePrompt(state, strings.TrimSpace(reason), language), true
 }
 
 func (c *Controller) StatusLine() string {

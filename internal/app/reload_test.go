@@ -694,7 +694,7 @@ func TestListLoopPausedCompactionKeepsDraft(t *testing.T) {
 			settled := make(chan struct{}, 1)
 			r, store := compactCleanFinishRuntime(t, &settleNotifyProvider{Provider: p, notified: settled}, t.TempDir())
 			state := seedList(t, r, "[alpha] Review {}", 0)
-			appendBumpUser(t, store, loop.BuildPrompt(state))
+			appendBumpUser(t, store, loop.BuildPrompt(state, "en"))
 			if _, err := r.loops.SettleList(t.Context(), state.ListTurn(), loop.ListResponse{Calls: 1, Control: loop.PauseToolName, Reason: "Which file?"}); err != nil {
 				t.Fatal(err)
 			}
@@ -726,7 +726,7 @@ func TestListLoopStopDuringCompactDefersContinuation(t *testing.T) {
 	settled := make(chan struct{}, 1)
 	r, store := compactCleanFinishRuntime(t, &settleNotifyProvider{Provider: p, notified: settled}, t.TempDir())
 	state := seedList(t, r, "[alpha] Review {}", 0)
-	appendBumpUser(t, store, loop.BuildPrompt(state))
+	appendBumpUser(t, store, loop.BuildPrompt(state, "en"))
 	_, out, send, finish := startBumpREPL(t, r)
 	send("/ac compact\r")
 	waitBumpSettlement(t, gate.started)
@@ -754,7 +754,7 @@ func TestListLoopCompletionAfterCompactRestoresQueuedInput(t *testing.T) {
 	}
 	r, store := compactCleanFinishRuntime(t, p, t.TempDir())
 	state := seedList(t, r, "[alpha] Review {}", 0)
-	appendBumpUser(t, store, loop.BuildPrompt(state))
+	appendBumpUser(t, store, loop.BuildPrompt(state, "en"))
 	_, out, send, finish := startBumpREPL(t, r)
 	send("/ac compact\r")
 	waitBumpSettlement(t, gate.started)
@@ -974,7 +974,7 @@ func TestListLoopReloadKeepsSettledOutcome(t *testing.T) {
 			p := &listReplyProvider{Fake: &provider.Fake{Responses: []*provider.Response{response}}, gates: map[int]listReplyGate{1: gate}}
 			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
 			state := seedList(t, r, "[alpha] Review {}", priorReplies)
-			r.options.Messages = []string{loop.BuildPrompt(state), "KEEP_STARTUP_QUEUED"}
+			r.options.Messages = []string{loop.BuildPrompt(state, "en"), "KEEP_STARTUP_QUEUED"}
 			var armed atomic.Bool
 			atSync, allowSync := make(chan struct{}), make(chan struct{})
 			r.modelSyncHook = func() {
