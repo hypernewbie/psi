@@ -10,13 +10,16 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func liveThinkingTurn(turn int) string {
@@ -281,23 +284,33 @@ func TestActualAppSettingsOpenDuringARun(t *testing.T) {
 	})
 	q.prompt()
 	q.write("read fixture.txt\r")
-	liveWaitBody(t, bodies)
-	q.write("/settings\r")
-	q.waitScreen("Auto-compact")
+	first := liveWaitBody(t, bodies)
+	assertPromptLanguage(t, anthropicSystemText(t, first), config.LanguageEnglish)
+	openLanguageRow(t, q, config.LanguageEnglish)
 	if strings.Contains(q.raw.String(), "Finish or cancel the run before changing settings") {
 		t.Fatalf("settings was refused during a run:\n%s", q.raw.String())
 	}
-	// Let the run settle while the picker stays open.
+	// The picker changes immediately, but the tool follow-up belongs to the
+	// same run and must keep its original prompt and tool descriptions.
+	q.write("\r")
+	selected := regexp.MustCompile(`→ 语\s*言\s+简\s*体\s*中\s*文`)
+	waitLanguageScreenMatch(t, q, selected)
 	release <- struct{}{}
-	liveWaitBody(t, bodies)
+	second := liveWaitBody(t, bodies)
+	assertPromptLanguage(t, anthropicSystemText(t, second), config.LanguageEnglish)
+	if !reflect.DeepEqual(first["tools"], second["tools"]) {
+		t.Error("tool declarations changed language within the run")
+	}
 	release <- struct{}{}
 	q.wait("DONE")
-	// Picker must still be open and usable after settlement.
-	q.waitScreen("Auto-compact")
+	// DONE can arrive before the run settles and restores the cursor.
+	waitScreenState(q, "idle settings picker", func(screen *testutil.VTModel) bool {
+		return screen.CursorVisible && selected.MatchString(screen.Text())
+	})
 	q.write("\x1b")
 	// Wait for the picker to close before quitting; /quit is ignored while
 	// the picker captures input.
-	liveWaitScreenAbsence(t, q, "Auto-compact")
+	waitLanguageScreenGone(t, q, selected)
 	q.prompt()
 	q.write("/quit\r")
 	q.finish()

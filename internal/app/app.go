@@ -2942,20 +2942,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		r.draw(console)
 	}
 	console.Commands = terminal.CommandNames()
-	console.CompletionDescriptions = terminal.CommandDescriptions()
-	for command, description := range map[string]string{
-		"help": "show AC help and session status", "status": "show context and compaction settings",
-		"compact": "compact; resume unfinished work", "threshold": "set the adaptive target",
-		"end-turn": "set the completed-run threshold", "end-turn-delay": "set the delay in minutes",
-		"compactor": "select or clear the summary model", "enable": "enable proactive compaction",
-		"disable": "disable proactive compaction",
-	} {
-		console.CompletionDescriptions[command] = description
-	}
-	for _, skill := range r.skills {
-		console.Skills = append(console.Skills, skill.Name)
-		console.CompletionDescriptions["/skill:"+skill.Name] = skill.Description
-	}
+	r.refreshCompletion(console)
 	emitReplayBlock := func(block terminal.DocumentBlock) bool {
 		for checked := 0; checked < 64; checked++ {
 			select {
@@ -5200,10 +5187,20 @@ func (r *runtime) repl(console *terminal.Console) error {
 						r.settingsPicker.Index = index
 					} else if path != nil {
 						if err := r.persistSettingsValue(path, value.Value); err != nil {
-							notice(terminal.NoticeError, "Saved for this session only: "+err.Error())
+							notice(terminal.NoticeError, r.localized("notice.saved-session-only", err.Error()))
+						} else if item.ID == "language" && r.options.Language != "" {
+							notice(terminal.NoticeInfo, r.localized("notice.language-default-stored"))
 						}
 					}
 					if err == nil {
+						// A language change rebuilds every label, description, and
+						// hint; keep the selected row under the cursor.
+						if item.ID == "language" && r.options.Language == "" {
+							r.refreshCompletion(console)
+							index := r.settingsPicker.Index
+							r.settingsPicker = r.newSettingsPicker()
+							r.settingsPicker.Index = index
+						}
 						if item.ID == "theme" || item.ID == "color-mode" {
 							if watch != nil {
 								watch.SetSelected(r.selectedUserThemePath())
@@ -5760,7 +5757,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "settings" {
 						if strings.TrimSpace(cmd.Arg) != "" {
-							notice(terminal.NoticeError, "use /settings")
+							notice(terminal.NoticeError, r.localized("notice.use-settings"))
 						} else {
 							openSettings()
 						}
@@ -6026,7 +6023,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "settings" {
 					if strings.TrimSpace(cmd.Arg) != "" {
-						notice(terminal.NoticeError, "use /settings")
+						notice(terminal.NoticeError, r.localized("notice.use-settings"))
 						r.draw(console)
 						continue
 					}
@@ -6213,6 +6210,7 @@ func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {
 		return false, err
 	}
 	if r.lifecycle != nil && r.lifecycle.console != nil {
+		r.refreshCompletion(r.lifecycle.console)
 		r.lifecycle.console.SetTerminalColorSchemeNotifications(r.themeFollowsAppearance() && !noColorEnvironment())
 	}
 	status := r.localized("notice.reloaded-resources")
