@@ -192,7 +192,7 @@ Pi also labels a retried response that the user cancels
 `Retry failed after n attempts: Retry cancelled`. The Phi bridge shows a retry
 as a busy run and has no retry indicator.
 
-Providers can omit optional fields or reject a local credential. MiniMax uses the global M Plan endpoint only. A custom inference endpoint requires consent for each manual lookup. Consent does not enable footer polling.
+Providers can omit optional fields or reject a local credential. MiniMax uses the global M Plan endpoint only. Kimi requires the `usages` ratio format. A custom inference endpoint requires consent for each manual lookup. Consent does not enable footer polling.
 
 On `anthropic-messages`, ordinary chat can include [prompt-cache markers](providers.md#prompt-cache-markers).
 Compaction summaries omit explicit markers but still use a system array.
