@@ -19,21 +19,20 @@ type searchResponse struct {
 	unresponsive []string
 }
 
-func (c *Client) searchDefinition() provider.ToolDef {
+func (c *Client) searchDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
-		Name: ToolSearch,
-		Description: "Search the web with one query or up to three queries. Returns ranked result metadata and a responseId. " +
-			"Optional domain and recency filters; includeContent stores fetched pages for get_search_content.",
+		Name:        ToolSearch,
+		Description: definitionDescription(language, "search"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"query":          map[string]any{"type": "string", "description": "Search query, at most 4 KiB"},
-				"queries":        map[string]any{"type": "array", "minItems": 1, "maxItems": maxBatchQueries, "items": map[string]any{"type": "string"}, "description": "One to three queries"},
-				"numResults":     map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": "Results per query (default 5)"},
-				"includeContent": map[string]any{"type": "boolean", "description": "Fetch and store each result page using the configured fetch mode; requires selected and enabled fetch_content"},
-				"recencyFilter":  map[string]any{"type": "string", "enum": []string{"day", "month", "year"}, "description": "Restrict to recent results"},
-				"domainFilter":   map[string]any{"type": "array", "maxItems": 20, "items": map[string]any{"type": "string"}, "description": "Hostnames to include; a leading - excludes"},
-				"provider":       map[string]any{"type": "string", "enum": []string{"auto", "searxng", "exa"}, "description": "Search provider"},
+				"query":          map[string]any{"type": "string", "description": definitionDescription(language, "search.query")},
+				"queries":        map[string]any{"type": "array", "minItems": 1, "maxItems": maxBatchQueries, "items": map[string]any{"type": "string"}, "description": definitionDescription(language, "search.queries")},
+				"numResults":     map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": definitionDescription(language, "search.count")},
+				"includeContent": map[string]any{"type": "boolean", "description": definitionDescription(language, "search.include")},
+				"recencyFilter":  map[string]any{"type": "string", "enum": []string{"day", "month", "year"}, "description": definitionDescription(language, "search.recency")},
+				"domainFilter":   map[string]any{"type": "array", "maxItems": 20, "items": map[string]any{"type": "string"}, "description": definitionDescription(language, "search.domains")},
+				"provider":       map[string]any{"type": "string", "enum": []string{"auto", "searxng", "exa"}, "description": definitionDescription(language, "search.engine")},
 			},
 			"additionalProperties": false,
 		},

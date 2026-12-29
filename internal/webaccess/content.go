@@ -12,20 +12,19 @@ import (
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
-func (c *Client) contentDefinition() provider.ToolDef {
+func (c *Client) contentDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
-		Name: ToolContent,
-		Description: "Page content held in memory under a responseId. Use offset and limit for continuation, " +
-			"or findText to jump to a match. Unknown or evicted IDs cannot be recovered.",
+		Name:        ToolContent,
+		Description: definitionDescription(language, "content"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"responseId": map[string]any{"type": "string", "description": "ID returned by fetch_content or web_search"},
-				"url":        map[string]any{"type": "string", "description": "Stored URL to select instead of the default page"},
-				"urlIndex":   map[string]any{"type": "integer", "minimum": 0, "description": "Zero-based stored page or result index"},
-				"offset":     map[string]any{"type": "integer", "minimum": 0, "description": "Zero-based Unicode scalar offset"},
-				"limit":      map[string]any{"type": "integer", "minimum": 1, "description": "Maximum Unicode scalars to return"},
-				"findText":   map[string]any{"type": "string", "description": "Jump to an exact, case-insensitive, or whitespace-normalized match"},
+				"responseId": map[string]any{"type": "string", "description": definitionDescription(language, "content.id")},
+				"url":        map[string]any{"type": "string", "description": definitionDescription(language, "content.url")},
+				"urlIndex":   map[string]any{"type": "integer", "minimum": 0, "description": definitionDescription(language, "content.index")},
+				"offset":     map[string]any{"type": "integer", "minimum": 0, "description": definitionDescription(language, "content.offset")},
+				"limit":      map[string]any{"type": "integer", "minimum": 1, "description": definitionDescription(language, "content.limit")},
+				"findText":   map[string]any{"type": "string", "description": definitionDescription(language, "content.find")},
 			},
 			"required":             []string{"responseId"},
 			"additionalProperties": false,

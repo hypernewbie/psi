@@ -34,20 +34,16 @@ type syncboardCall struct {
 	value  []byte
 }
 
-func syncboardToolDefinition() provider.ToolDef {
+func syncboardToolDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
-		Name: syncboardToolName,
-		Description: "Read and update messages on the shared Syncboard configured by this Phi process. " +
-			"Values can contain JSON card data. Supports list, get, upsert, and delete. " +
-			"Read or update messages on Phi Syncboard. " +
-			"Use list before acting when the current board state is not known. " +
-			"Do not retry an upsert or delete when its outcome is unknown. Read the key after reconnection first.",
+		Name:        syncboardToolName,
+		Description: requestText(language, "syncboard"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"operation": map[string]any{"type": "string", "enum": []string{"list", "get", "upsert", "delete"}},
-				"key":       map[string]any{"type": "string", "description": "Message key for get, upsert, and delete"},
-				"value":     map[string]any{"description": "JSON value for upsert"},
+				"key":       map[string]any{"type": "string", "description": requestText(language, "syncboard.key")},
+				"value":     map[string]any{"description": requestText(language, "syncboard.value")},
 			},
 			"required":             []string{"operation"},
 			"additionalProperties": false,

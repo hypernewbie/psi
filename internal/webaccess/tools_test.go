@@ -40,7 +40,7 @@ func TestFetchDefinitionMatchesAcceptedModes(t *testing.T) {
 		{name: "stale default", cfg: Config{FetchModes: []string{"raw"}, FetchMode: "readable"}, want: "raw"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			def := testClient(tc.cfg).fetchDefinition()
+			def := testClient(tc.cfg).fetchDefinition("en")
 			mode := def.Schema["properties"].(map[string]any)["mode"].(map[string]any)
 			enum := mode["enum"].([]string)
 			if len(enum) == 0 || enum[0] != tc.want {

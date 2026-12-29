@@ -15,22 +15,20 @@ const readSessionToolName = "read_session"
 // readSessionToolDefinition advertises a bounded read of the raw active-branch
 // history. The compaction-aware projection hides entries that a summary
 // replaced, so this tool exists to recover one specific missing fact.
-func readSessionToolDefinition() provider.ToolDef {
+func readSessionToolDefinition(language string) provider.ToolDef {
 	return provider.ToolDef{
-		Name: readSessionToolName,
-		Description: "Read a small, specific raw excerpt from earlier messages on the active branch of the current session, including compacted history. " +
-			"Use list or search to find IDs. Use read for a narrow range. Use page with entryId for one tool result, user message, visible assistant reply or compaction summary. " +
-			"Output is bounded. Each page starts with a JSON header and a blank line. Pass nextOffset as offset until nextOffset is null.",
+		Name:        readSessionToolName,
+		Description: requestText(language, "read-session"),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"action":       map[string]any{"type": "string", "enum": []string{"list", "search", "read", "page"}},
-				"query":        map[string]any{"type": "string", "description": "Literal text to search for; required for search"},
-				"startEntryId": map[string]any{"type": "string", "description": "First entry ID to read; required for read"},
-				"endEntryId":   map[string]any{"type": "string", "description": "Last entry ID to read; required for read"},
-				"entryId":      map[string]any{"type": "string", "description": "Exact entry ID for page (required)"},
-				"offset":       map[string]any{"type": "integer", "minimum": 0, "description": "Zero-based Unicode scalar offset for page (default 0)"},
-				"maxTokens":    map[string]any{"type": "integer", "minimum": 500, "maximum": 8000, "description": "Maximum estimated output tokens for read or page (default 4000); list and search use separate limits"},
+				"query":        map[string]any{"type": "string", "description": requestText(language, "read-session.query")},
+				"startEntryId": map[string]any{"type": "string", "description": requestText(language, "read-session.start")},
+				"endEntryId":   map[string]any{"type": "string", "description": requestText(language, "read-session.end")},
+				"entryId":      map[string]any{"type": "string", "description": requestText(language, "read-session.entry")},
+				"offset":       map[string]any{"type": "integer", "minimum": 0, "description": requestText(language, "read-session.offset")},
+				"maxTokens":    map[string]any{"type": "integer", "minimum": 500, "maximum": 8000, "description": requestText(language, "read-session.limit")},
 			},
 			"required": []string{"action"},
 		},
