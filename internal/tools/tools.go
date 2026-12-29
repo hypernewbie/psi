@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/hypernewbie/psi/internal/event"
 )
@@ -19,6 +20,7 @@ import (
 // Names in the supported subset.
 const (
 	Read       = "read"
+	ReadMany   = "read_many"
 	Write      = "write"
 	Edit       = "edit"
 	Bash       = "bash"
@@ -57,6 +59,7 @@ type Invocation struct {
 type Registry struct {
 	Cwd        string
 	Read       *ReadTool
+	ReadMany   *ReadManyTool
 	Write      *WriteTool
 	Edit       *EditTool
 	Bash       *BashTool
@@ -67,9 +70,11 @@ func NewRegistry(cwd string) *Registry {
 	// One mutation queue is shared by write and edit so same-file mutations
 	// serialize across both tools, like Pi's file-mutation-queue.
 	mutations := NewMutationQueue()
+	read := &ReadTool{Cwd: cwd}
 	return &Registry{
 		Cwd:        cwd,
-		Read:       &ReadTool{Cwd: cwd},
+		Read:       read,
+		ReadMany:   &ReadManyTool{Read: read},
 		Write:      &WriteTool{Cwd: cwd, Mutations: mutations},
 		Edit:       &EditTool{Cwd: cwd, Mutations: mutations},
 		Bash:       &BashTool{Cwd: cwd},
@@ -106,6 +111,8 @@ func (r *Registry) DispatchCtx(ctx context.Context, inv Invocation) Result {
 	switch inv.Name {
 	case Read:
 		return r.Read.ExecuteCtx(ctx, inv)
+	case ReadMany:
+		return r.ReadMany.ExecuteCtx(ctx, inv)
 	case Write:
 		return r.Write.ExecuteCtx(ctx, inv)
 	case Edit:
@@ -115,13 +122,29 @@ func (r *Registry) DispatchCtx(ctx context.Context, inv Invocation) Result {
 	case PowerShell:
 		return r.PowerShell.ExecuteCtx(ctx, inv)
 	default:
-		return Result{Content: []Block{{Type: "text", Text: fmt.Sprintf("unknown tool %q: supported built-in tools are read, write, edit, bash, powershell", inv.Name)}}, IsError: true}
+		return Result{Content: []Block{{Type: "text", Text: fmt.Sprintf("unknown tool %q: supported built-in tools are read, read_many, write, edit, bash, powershell", inv.Name)}}, IsError: true}
 	}
 }
 
 func textResult(s string) Result { return Result{Content: []Block{{Type: "text", Text: s}}} }
 func errResult(s string) Result {
 	return Result{Content: []Block{{Type: "text", Text: s}}, IsError: true}
+}
+
+// resultText joins a result's text blocks with newlines and counts its image
+// blocks.
+func resultText(result Result) (string, int) {
+	var texts []string
+	images := 0
+	for _, block := range result.Content {
+		switch block.Type {
+		case "text":
+			texts = append(texts, block.Text)
+		case "image":
+			images++
+		}
+	}
+	return strings.Join(texts, "\n"), images
 }
 
 func argString(args map[string]any, key string) (string, bool) {

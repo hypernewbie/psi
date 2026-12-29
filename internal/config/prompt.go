@@ -21,6 +21,7 @@ const defaultPreamble = "You are psi, a minimal Go coding agent. Use the declare
 // not import tools, because tools imports provider and provider imports config.
 var toolSnippets = map[string]string{
 	"read":               "Read file contents",
+	"read_many":          "Read multiple files in one call",
 	"bash":               "Run commands in the selected shell (the tool name is not a Bash-language guarantee)",
 	"powershell":         "Execute PowerShell commands",
 	"edit":               "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
@@ -33,6 +34,10 @@ var toolSnippets = map[string]string{
 
 var toolGuidelines = map[string][]string{
 	"read": {"Use read to examine files instead of cat or sed."},
+	"read_many": {
+		"Use read_many to read several files in a single call; the files share one 2000-line / 50 KiB output budget and image attachments are summarized in text.",
+		"Prefer read for a single file, for an image payload, or to continue a truncated file with offset and limit.",
+	},
 	"bash": {"Use the selected shell's syntax and a matching shellCommandPrefix; explicitly invoke an available sh or bash when a command requires that language."},
 	"edit": {
 		"Use edit for precise changes (edits[].oldText must match exactly)",

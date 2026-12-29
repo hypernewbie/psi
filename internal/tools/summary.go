@@ -30,10 +30,11 @@ var (
 
 // SummarizeArguments extracts only the display fields for psi's built-in tools.
 // It never copies hidden write/edit bodies into an event or summary cache.
+// A multi-file tool has no display fields, so its row shows only the name.
 func SummarizeArguments(name string, args map[string]any, cwd, home string) event.ToolSummary {
 	out := event.ToolSummary{Kind: name, Available: true}
 	switch name {
-	case "read", "write", "edit", "bash", "powershell", "read_session":
+	case "read", ReadMany, "write", "edit", "bash", "powershell", "read_session":
 	default:
 		out.Available = false
 		return out
@@ -110,7 +111,7 @@ func SummarizeArguments(name string, args map[string]any, cwd, home string) even
 func SummarizeArgumentsJSON(name string, data []byte, cwd, home string) event.ToolSummary {
 	out := event.ToolSummary{Kind: name, Available: true}
 	switch name {
-	case "read", "write", "edit", "bash", "powershell", "read_session":
+	case "read", ReadMany, "write", "edit", "bash", "powershell", "read_session":
 	default:
 		out.Available = false
 		return out

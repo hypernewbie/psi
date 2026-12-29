@@ -349,6 +349,9 @@ func TestDefaultToolsSemantics(t *testing.T) {
 		{"remove web tools", []string{"-web_search", "-fetch_content", "-get_search_content"}, []string{"read", "bash", "edit", "write"}},
 		{"add to plain selection", []string{"get_search_content", "+bash"}, []string{"bash", "get_search_content"}},
 		{"swap bash for powershell", []string{"-bash", "+powershell", "-web_search", "-fetch_content", "-get_search_content"}, []string{"read", "powershell", "edit", "write"}},
+		{"add read_many", []string{"+read_many"}, []string{"read", "read_many", "bash", "edit", "write", "web_search", "fetch_content", "get_search_content"}},
+		{"read_many needs read", []string{"-read", "+read_many"}, []string{"bash", "edit", "write", "web_search", "fetch_content", "get_search_content"}},
+		{"read_many without read", []string{"read_many"}, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

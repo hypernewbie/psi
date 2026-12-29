@@ -16,6 +16,7 @@ MCP OAuth 超时由用户在 settings.json 的 timeouts.mcpOAuth 下设置。如
 
 var chineseToolSnippets = map[string]string{
 	"read":               "读取文件内容",
+	"read_many":          "一次调用读取多个文件",
 	"bash":               "在选定的 shell 中执行命令（工具名不保证使用 Bash 语法）",
 	"powershell":         "执行 PowerShell 命令",
 	"edit":               "使用精确文本替换进行文件编辑，支持在一次调用中修改多个不相交的位置",
@@ -28,6 +29,10 @@ var chineseToolSnippets = map[string]string{
 
 var chineseToolGuidelines = map[string][]string{
 	"read": {"使用 read 查看文件，不要使用 cat 或 sed。"},
+	"read_many": {
+		"使用 read_many 在一次调用中读取多个文件；这些文件共享一份 2000 行 / 50 KiB 的输出预算，图片附件会在文本中概括。",
+		"单个文件、图片载荷，或用 offset 和 limit 继续读取被截断的文件时，优先使用 read。",
+	},
 	"bash": {"使用选定 shell 的语法和与之匹配的 shellCommandPrefix；如果命令需要 sh 或 Bash 语法，请显式调用可用的 sh 或 bash。"},
 	"edit": {
 		"使用 edit 进行精确修改（edits[].oldText 必须完全匹配）。",
