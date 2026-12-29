@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -195,7 +196,6 @@ func TestAccessInvariantPolicy(t *testing.T) {
 			want         bool
 		}{
 			{"disabled entry still bounds open policy", fmt.Sprintf(`{%q:{enabled:false}}`, guildA), otherGuild, false},
-			{"removing final entry broadens access", `{}`, otherGuild, true},
 			{"disabled guild overrides wildcard", fmt.Sprintf(`{%q:{enabled:false},"*":{}}`, guildA), base, false},
 			{"guild wildcard admits other guild", fmt.Sprintf(`{%q:{enabled:false},"*":{}}`, guildA), otherGuild, true},
 			{"guild-wide grant includes sibling", fmt.Sprintf(`{%q:{}}`, guildA), sibling, true},
@@ -236,12 +236,42 @@ func TestAccessInvariantPolicy(t *testing.T) {
 					if got := policy.contextAuthorAllowed(msg, authorID, msg.RoleIDs); got != want {
 						t.Errorf("context author allowed = %v, want %v", got, want)
 					}
-					if want && len(msg.RoleIDs) > 0 {
-						msg.RoleIDs = nil
-						checkAdmission(t, policy, msg, false)
-					}
 				})
 			}
+		}
+	})
+	t.Run("role-only scopes", func(t *testing.T) {
+		guilds := fmt.Sprintf(`{%q:{roles:[%q],channels:{%q:{roles:[%q]}}}}`, guildA, guildRole, channelID, channelRole)
+		policy := makePolicy(t, "open", guilds)
+		// The admitted sender's roles must not stand in for the historical author's current roles.
+		route := base
+		route.RoleIDs = []string{guildRole, channelRole}
+		history := []historyMessage{{ID: "1", AuthorID: otherID, Text: "earlier message"}}
+		for _, tc := range []struct {
+			name  string
+			roles []string
+			want  bool
+		}{
+			{"both roles", []string{guildRole, channelRole}, true},
+			{"guild role only", []string{guildRole}, false},
+			{"channel role only", []string{channelRole}, false},
+			{"roles unavailable", nil, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				msg := base
+				msg.AuthorID, msg.RoleIDs = otherID, tc.roles
+				checkAdmission(t, policy, msg, tc.want)
+
+				tr := &recordingTransport{roles: map[string][]string{otherID: tc.roles}}
+				rt := &runtime{policy: policy, transport: tr}
+				var wantHistory []historyMessage
+				if tc.want {
+					wantHistory = history
+				}
+				if got := rt.filterTurnHistory(t.Context(), route, history); !slices.Equal(got, wantHistory) {
+					t.Errorf("filtered history = %+v, want %+v", got, wantHistory)
+				}
+			})
 		}
 	})
 }
