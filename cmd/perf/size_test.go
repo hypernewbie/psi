@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/managedproc"
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 type syntheticAssets struct {
@@ -334,6 +336,133 @@ func assetsDigestMap(t *testing.T, candidate *candidateInfo) map[string]string {
 		result[artifact.Target] = artifact.Digest
 	}
 	return result
+}
+
+type strictCheckoutFixture struct {
+	root   string
+	gitEnv []string
+	runner *runner
+}
+
+func newStrictCheckoutFixture(t *testing.T, separateAdmin bool) strictCheckoutFixture {
+	t.Helper()
+	parent, home := t.TempDir(), t.TempDir()
+	r, err := newRunner(t.TempDir(), os.LookupEnv, managedStarter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := strictCheckoutFixture{
+		root:   filepath.Join(parent, "repo"),
+		gitEnv: testutil.ChildEnv(home, map[string]string{"GIT_CONFIG_NOSYSTEM": "1"}),
+		runner: r,
+	}
+	args := []string{"init", "-q"}
+	if separateAdmin {
+		args = append(args, "--separate-git-dir", filepath.Join(parent, "admin"))
+	}
+	f.git(t, parent, append(args, f.root)...)
+	if err := os.WriteFile(filepath.Join(f.root, "tracked.txt"), []byte("fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(t, f.root, "add", "tracked.txt")
+	f.git(t, f.root, "-c", "user.name=Perf Fixture", "-c", "user.email=perf@example.invalid", "commit", "-qm", "fixture")
+	return f
+}
+
+func (f strictCheckoutFixture) git(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = root
+	cmd.Env = f.gitEnv
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %q: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (f strictCheckoutFixture) linked(t *testing.T, name string) string {
+	t.Helper()
+	root := filepath.Join(filepath.Dir(f.root), name)
+	f.git(t, f.root, "worktree", "add", "--detach", "-q", root, "HEAD")
+	return root
+}
+
+func (f strictCheckoutFixture) check(t *testing.T, root string) (string, error) {
+	t.Helper()
+	r := f.runner
+	gitEnv := append(gitEnvironment(r.lookup, r.home, r.tmp), "GIT_CONFIG_NOSYSTEM=1")
+	return r.strictCheckout(t.Context(), root, gitEnv)
+}
+
+func TestStrictCheckoutAdmitsLinkedWorktree(t *testing.T) {
+	f := newStrictCheckoutFixture(t, false)
+	root := f.linked(t, "linked with spaces")
+	want := f.git(t, f.root, "rev-parse", "HEAD")
+	if got, err := f.check(t, root); err != nil || got != want {
+		t.Fatalf("strictCheckout = %q, %v; want %q", got, err, want)
+	}
+
+	admin, err := filepath.EvalSymlinks(f.git(t, root, "rev-parse", "--absolute-git-dir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(admin, filepath.Join(resolvedRoot, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(relative+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.check(t, root); err != nil || got != want {
+		t.Fatalf("strictCheckout with relative backlink = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestStrictCheckoutRejectsInvalidGitfileCheckouts(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		separateAdmin bool
+		want          string
+	}{
+		{name: "separate Git directory", separateAdmin: true, want: "invalid linked worktree layout"},
+		{name: "wrong linked admin", want: "invalid linked worktree layout"},
+		{name: "unterminated backlink", want: "invalid or unreadable linked worktree gitdir backlink"},
+		{name: "hidden index entry", want: "assume-unchanged or skip-worktree"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStrictCheckoutFixture(t, tc.separateAdmin)
+			root := f.root
+			if !tc.separateAdmin {
+				root = f.linked(t, "linked")
+			}
+			switch tc.name {
+			case "wrong linked admin":
+				other := f.linked(t, "other")
+				gitfile, err := os.ReadFile(filepath.Join(other, ".git"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, ".git"), gitfile, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "unterminated backlink":
+				backlink := filepath.Join(f.git(t, root, "rev-parse", "--absolute-git-dir"), "gitdir")
+				if err := os.WriteFile(backlink, []byte(filepath.Join(root, ".git")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "hidden index entry":
+				f.git(t, root, "update-index", "--assume-unchanged", "tracked.txt")
+			}
+			if _, err := f.check(t, root); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("strictCheckout error = %v, want %q", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestCandidateRunRejectsStrictCheckoutAndFinalSnapshot(t *testing.T) {
