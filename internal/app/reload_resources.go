@@ -34,7 +34,7 @@ func (r *runtime) reloadResources() error {
 	for _, source := range r.options.AppendSystemPrompts {
 		appendPrompts = append(appendPrompts, resolveCLIPrompt(source))
 	}
-	sections := config.BuildPromptSections(cwd, instructions, []string{skills.FormatForPrompt(sk)}, promptToolNames(r.settings.DefaultTools, r.web), resolveCLIPrompt(r.options.SystemPrompt), r.options.SystemPrompt != "", appendPrompts)
+	sections := config.BuildPromptSections(cwd, instructions, []string{skills.FormatForPrompt(sk, config.LanguageEnglish)}, promptToolNames(r.settings.DefaultTools, r.web), resolveCLIPrompt(r.options.SystemPrompt), r.options.SystemPrompt != "", appendPrompts, config.LanguageEnglish)
 	prompt := config.RenderSections(sections)
 	r.skills, r.prompt, r.sections = sk, prompt, sections
 	r.settings.Skills = loaded.Settings.Skills

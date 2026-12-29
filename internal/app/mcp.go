@@ -240,7 +240,7 @@ func (r *runtime) mcpSections(sections []config.PromptSection, toolsAtRequest []
 		return sections
 	}
 	out := append([]config.PromptSection(nil), sections...)
-	out = append(out, config.MCPPromptSection())
+	out = append(out, config.MCPPromptSection(config.LanguageEnglish))
 	return out
 }
 
