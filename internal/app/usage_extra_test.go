@@ -53,7 +53,7 @@ func TestUsageDetailReporting(t *testing.T) {
 		if !report.usable() || report.detail == nil || report.reason != "" {
 			t.Fatalf("usable detail was not preserved: %+v", report)
 		}
-		rows := usageDetailRows(report.detail)
+		rows := usageDetailRows(false, report.detail)
 		want := []string{"Rolling  unavailable", "Weekly   1% left", "Monthly  87% left", "Limit reached"}
 		if len(rows) != len(want) {
 			t.Fatalf("rows = %+v, want %q", rows, want)
@@ -96,7 +96,7 @@ func TestUsageDetailReporting(t *testing.T) {
 			if !report.usable() || report.detail == nil || report.reason != "" {
 				t.Fatalf("usable detail was not preserved: %+v", report)
 			}
-			if rows := usageDetailRows(report.detail); len(rows) != 1 || rows[0].text != tc.text {
+			if rows := usageDetailRows(false, report.detail); len(rows) != 1 || rows[0].text != tc.text {
 				t.Errorf("rows = %+v, want only %q", rows, tc.text)
 			}
 			windows := usageCLIJSONWindows(report.detail.Windows)
@@ -193,7 +193,7 @@ func TestUsageCodexThroughREPL(t *testing.T) {
 			waitAppOutput(t, out, tc.rows[0])
 			if tc.name == "full" {
 				// One key per detail row reaches the last page even at minimum height.
-				writeUsageKeys(t, input, strings.Repeat("\x1b[6~", len(report.panelRows())))
+				writeUsageKeys(t, input, strings.Repeat("\x1b[6~", len(report.panelRows(false))))
 			}
 			waitAppOutput(t, out, tc.rows[len(tc.rows)-1])
 			stopDetailTestREPL(t, input, result)

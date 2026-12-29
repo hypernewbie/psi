@@ -3,7 +3,9 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -40,7 +42,7 @@ func TestContextPanelBinary(t *testing.T) {
 
 	q := startReviewPTY(t, home, work, agentDir,
 		"--deny-project", "--no-mcp", "--no-skills", "--no-context-files", "--session", store.File())
-	q.prompt()
+	waitLanguageEditorReady(t, q)
 	// The default review PTY is tall enough to show the entire root.
 	// Use a shorter viewport so the root exceeds one page and exercises paging.
 	if err := pty.Setsize(q.master, &pty.Winsize{Rows: 20, Cols: 80}); err != nil {
@@ -160,6 +162,39 @@ func TestContextPanelBinary(t *testing.T) {
 	q.waitScreen("Keys (fixed")
 	q.write("/quit\r")
 	q.finish()
+
+	t.Run("Simplified Chinese", func(t *testing.T) {
+		q := startReviewPTY(t, home, work, agentDir,
+			"--deny-project", "--no-mcp", "--no-skills", "--no-context-files", "--language", "zh", "--session", store.File())
+		waitLanguageEditorReady(t, q)
+		before, err := os.ReadFile(store.File())
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.write("/context\r")
+		root := regexp.MustCompile(`构\s*成\s*合\s*计\s+29`)
+		waitLanguageScreenMatch(t, q, root)
+		q.write("\x1b[B")
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`→ 工\s*具\s*定\s*义\s+16`))
+		q.write("\r")
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`上\s*下\s*文\s+› 工\s*具\s*定\s*义`))
+		q.write("\r")
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`read\s+16 个\s*令\s*牌`))
+		q.write("\x1b[D\x1b[D")
+		waitLanguageScreenMatch(t, q, root)
+		q.write("\x1b[B\r")
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(regexp.QuoteMeta(userID)+`\s+user\s+11 个\s*令\s*牌`))
+		q.write("\x1b")
+		q.waitScreenMatch("context closed", func(screen string) bool {
+			return semanticEditorReady(q.screen) && !strings.Contains(screen, userID)
+		})
+		after, err := os.ReadFile(store.File())
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("context navigation changed the session file: %v", err)
+		}
+		q.write("/quit\r")
+		q.finish()
+	})
 }
 
 func TestContextPanelBinaryMissingSchema(t *testing.T) {

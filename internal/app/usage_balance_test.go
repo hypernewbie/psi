@@ -261,17 +261,17 @@ func waitBalanceResult(t *testing.T, q *quotaOwner) quotaResult {
 
 func TestUsageDeepSeekFooterPriority(t *testing.T) {
 	balance := deepSeekBalanceSample(time.Time{}).Balance
-	if text, token := deepSeekQuotaSuffix(balance); text != "DeepSeek USD 1.23" || token != terminal.TokenText {
-		t.Fatalf("preferred USD: %q %q", text, token)
+	if badge := deepSeekQuotaBadge(balance); badge.label(false) != "DeepSeek USD 1.23" || badge.label(true) != "DeepSeek USD 1.23" || badge.token != terminal.TokenText {
+		t.Fatalf("preferred USD: %+v", badge)
 	}
 	balance.Balances = balance.Balances[:1]
-	if text, token := deepSeekQuotaSuffix(balance); text != "DeepSeek CNY 0.00" || token != terminal.TokenError {
-		t.Fatalf("alternate zero balance: %q %q", text, token)
+	if badge := deepSeekQuotaBadge(balance); badge.label(false) != "DeepSeek CNY 0.00" || badge.token != terminal.TokenError {
+		t.Fatalf("alternate zero balance: %+v", badge)
 	}
 	balance.Balances[0].Total = "4.23"
 	available := false
 	balance.Available = &available
-	if text, token := deepSeekQuotaSuffix(balance); text != "DeepSeek unavailable" || token != terminal.TokenError {
-		t.Fatalf("explicit unavailability: %q %q", text, token)
+	if badge := deepSeekQuotaBadge(balance); badge.label(false) != "DeepSeek unavailable" || badge.label(true) != "DeepSeek 不可用" || badge.token != terminal.TokenError {
+		t.Fatalf("explicit unavailability: %+v", badge)
 	}
 }
