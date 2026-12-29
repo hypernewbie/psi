@@ -31,6 +31,10 @@ var requestCatalog = i18n.Catalog{
 	},
 	"syncboard.key":   {English: "Message key for get, upsert, and delete", Chinese: "get、upsert 和 delete 操作使用的消息键"},
 	"syncboard.value": {English: "JSON value for upsert", Chinese: "upsert 操作使用的 JSON 值"},
+	"web-search.fetch-excluded": {
+		English: "web_search failed: validation: includeContent requires fetch_content to be enabled",
+		Chinese: "web_search 验证失败：includeContent 要求启用 fetch_content",
+	},
 }
 
 func requestText(language string, key i18n.Key) string {

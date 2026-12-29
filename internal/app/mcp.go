@@ -225,12 +225,12 @@ func concurrentMCPTool(manager *mcp.Manager, toolsAtRequest []mcp.Tool, name str
 // mcpSections appends availability guidance without mutating shared slices.
 // A custom system prompt suppresses automatic guidance, so the MCP section is
 // omitted there even when MCP declarations remain in the request.
-func (r *runtime) mcpSections(sections []config.PromptSection, toolsAtRequest []mcp.Tool) []config.PromptSection {
+func mcpSections(sections []config.PromptSection, toolsAtRequest []mcp.Tool, language string) []config.PromptSection {
 	if len(toolsAtRequest) == 0 {
 		return sections
 	}
 	automatic := false
-	for _, section := range r.sections {
+	for _, section := range sections {
 		if section.Name == "docs" {
 			automatic = true
 			break
@@ -240,7 +240,7 @@ func (r *runtime) mcpSections(sections []config.PromptSection, toolsAtRequest []
 		return sections
 	}
 	out := append([]config.PromptSection(nil), sections...)
-	out = append(out, config.MCPPromptSection(config.LanguageEnglish))
+	out = append(out, config.MCPPromptSection(language))
 	return out
 }
 

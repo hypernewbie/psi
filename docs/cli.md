@@ -364,6 +364,10 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 
 ## Prompts and process
 
+- `--language en|zh` selects the language for built-in prompts, supported tool descriptions, and early option errors. It overrides the saved language and survives `/reload`.
+  If option parsing fails before a valid `--language` takes effect, errors use
+  the saved user language or English. Project settings do not select this language.
+
 - `--system-prompt <text|file>` replaces the base preamble. A path that exists
   is read as a file.
 - `--append-system-prompt <text|file>` appends a section, repeatable.
