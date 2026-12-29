@@ -35,6 +35,8 @@ more than 8,192 Unicode code points of text.
   shell full-output notice, psi leaves the result unchanged.
 
 Psi saves a replacement only if it reduces the estimated token count.
+Each replacement refers to the saved overflow checkpoint, even if you
+rename the session before Psi finishes shortening the results.
 Manual, threshold, and adaptive compaction do not shorten retained tool results.
 
 Psi saves the checkpoint and each replacement separately. A failed checkpoint

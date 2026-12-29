@@ -235,6 +235,11 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 				}
 				completedOverflow++
 				switch tc.mode {
+				case "overflow":
+					// A terminal /name command can move the leaf before pruning.
+					if _, err := store.AppendSessionInfo("renamed during recovery"); err != nil {
+						t.Fatal(err)
+					}
 				case "first replacement fails":
 					store.FailWritesForTest(diskErr)
 				case "second replacement fails":

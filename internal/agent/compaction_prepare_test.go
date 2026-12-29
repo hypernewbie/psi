@@ -72,6 +72,7 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 		want       CompactionDisposition
 	}{
 		{"multiple valid replacements", "valid", CompactionAlreadyDone},
+		{"shadowed replacement", "shadowed", CompactionEligible},
 		{"wrong checkpoint", "wrong", CompactionWithinBudget},
 		{"missing checkpoint", "missing", CompactionWithinBudget},
 		{"omission", "omit", CompactionWithinBudget},
@@ -100,8 +101,13 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 			if _, err := store.AppendContextEdit(targets[0], replacement(checkpoint, short)); err != nil {
 				t.Fatal(err)
 			}
+			keep := 20000
 			target, raw := targets[1], replacement(checkpoint, short)
 			switch tc.edit {
+			case "shadowed":
+				// Only the last edit applies. A smaller budget permits a new cut.
+				keep = 1
+				target = targets[0]
 			case "wrong":
 				raw = replacement("different-checkpoint", short)
 			case "missing":
@@ -122,7 +128,7 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 				}
 				appendAssistantText(t, store, "another answer")
 			}
-			if got := prepareFromStore(t, store, 20000).Disposition; got != tc.want {
+			if got := prepareFromStore(t, store, keep).Disposition; got != tc.want {
 				t.Errorf("live disposition = %s, want %s", got, tc.want)
 			}
 			store.Unlock()
@@ -131,7 +137,7 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Unlock()
-			if got := prepareFromStore(t, reopened, 20000).Disposition; got != tc.want {
+			if got := prepareFromStore(t, reopened, keep).Disposition; got != tc.want {
 				t.Errorf("reopened disposition = %s, want %s", got, tc.want)
 			}
 			if tc.edit == "valid" {
