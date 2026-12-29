@@ -35,13 +35,20 @@ more than 8,192 Unicode code points of text.
   shell full-output notice, psi leaves the result unchanged.
 
 Psi saves a replacement only if it reduces the estimated token count.
+Each replacement refers to the saved overflow checkpoint, even if you
+rename the session before Psi finishes shortening the results.
 Manual, threshold, and adaptive compaction do not shorten retained tool results.
 
 Psi saves the checkpoint and each replacement separately. A failed checkpoint
-leaves the retained text unchanged. If a replacement fails or cancellation
-occurs, psi stops before the retry and keeps the checkpoint and replacements
-that it already saved. Otherwise psi retries once without rerunning any tool.
-A second limit error ends the run.
+leaves the retained text unchanged. If a replacement fails or you cancel,
+psi stops before the retry. Psi also stops if it detects a session write
+error, even when no result needs a replacement. Psi keeps the checkpoint
+and all replacements that it already saved.
+
+Otherwise psi retries the request with the updated context. A second
+context-limit error ends the run. If a transient network error interrupts
+that request, the normal `retry` settings apply. These retries do not
+repeat the overflow checkpoint or rerun completed tools.
 
 A failed automatic threshold or adaptive summary leaves the active context
 unchanged. Psi reports the failure and continues the run when it can.

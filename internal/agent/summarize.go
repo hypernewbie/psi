@@ -234,11 +234,34 @@ func (l *Loop) CheckCompaction(cfg Config) (CompactionPreparation, error) {
 	return prepared, nil
 }
 
-func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason string) (runErr error) {
+func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason string) error {
 	applyLiveSettings(&cfg, l)
+	checkpoint, err := l.saveCompactionCheckpoint(ctx, cfg, focus, reason)
+	if err != nil || reason != event.CompactionOverflow {
+		return err
+	}
+	// CompactionEnd reports the saved checkpoint. A session change can
+	// move the leaf before pruning, but cannot change the checkpoint ID.
+	pruneErr := pruneOverflowToolResults(ctx, l.store, checkpoint)
+	if pruneErr != nil {
+		pruneErr = fmt.Errorf("shorten retained tool results: %w", pruneErr)
+	}
+	// Even a partial set of replacements invalidates the cached projection.
+	if _, err := l.store.Projection(); err != nil {
+		pruneErr = errors.Join(pruneErr, err)
+	}
+	// Cancellation or short results can skip all replacement writes.
+	// Keep a concurrent session write failure unless pruning reported it.
+	if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(pruneErr, writeErr) {
+		return errors.Join(pruneErr, fmt.Errorf("storage failure, stopping: %w", writeErr))
+	}
+	return pruneErr
+}
+
+func (l *Loop) saveCompactionCheckpoint(ctx context.Context, cfg Config, focus, reason string) (checkpoint string, runErr error) {
 	prepared, err := l.CheckCompaction(cfg)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if cfg.ACPolicy != nil {
 		cfg.ACPolicy.SetCompacting(true)
@@ -262,13 +285,12 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 	}
 
 	summaryProvider, summaryModel := l.prov, cfg.Model
-	cleanup := func() {}
 	overrideUsed := false
 	if cfg.CompactionProvider != nil {
 		resolvedProvider, resolvedModel, closeProvider, resolveErr := cfg.CompactionProvider()
 		if resolveErr != nil {
 			record(resolveErr)
-			return resolveErr
+			return "", resolveErr
 		}
 		if resolvedProvider != nil {
 			summaryProvider = resolvedProvider
@@ -279,12 +301,11 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 			overrideUsed = true
 		}
 		if closeProvider != nil {
-			cleanup = closeProvider
+			defer closeProvider()
 		}
 	}
-	defer cleanup()
 	cfg.SummaryRetryReason = reason
-	err = l.compactPrepared(ctx, cfg, focus, prepared, summaryProvider, summaryModel, overrideUsed)
+	checkpoint, err = l.compactPrepared(ctx, cfg, focus, prepared, summaryProvider, summaryModel, overrideUsed)
 	// A cancelled stream can end with a transport error. After recording
 	// partial usage, report cancellation to the caller without masking a
 	// storage failure or discarding a committed checkpoint.
@@ -292,7 +313,7 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 		err = ctx.Err()
 	}
 	record(err)
-	return err
+	return checkpoint, err
 }
 
 func compactionSourceName(reason string) string {
@@ -310,12 +331,9 @@ func compactionSourceName(reason string) string {
 	}
 }
 
-func (l *Loop) compactPrepared(ctx context.Context, cfg Config, focus string, prepared CompactionPreparation, summaryProvider provider.Provider, summaryModel provider.ModelMeta, overrideUsed bool) error {
-	if prepared.Disposition != CompactionEligible {
-		return &CompactionNoWorkError{Disposition: prepared.Disposition}
-	}
+func (l *Loop) compactPrepared(ctx context.Context, cfg Config, focus string, prepared CompactionPreparation, summaryProvider provider.Provider, summaryModel provider.ModelMeta, overrideUsed bool) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", err
 	}
 	summaryCfg := cfg
 	summaryCfg.Model = summaryModel
@@ -333,21 +351,21 @@ func (l *Loop) compactPrepared(ctx context.Context, cfg Config, focus string, pr
 		}
 		return nil
 	}
-	failAfterSummary := func(cause error, note string) error {
+	failAfterSummary := func(cause error, note string) (string, error) {
 		if err := recordCompleted(note); err != nil {
-			return err // storage errors are terminal, not retryable summary failures
+			return "", err // storage errors are terminal, not retryable summary failures
 		}
-		return cause
+		return "", cause
 	}
 	const cancelledBeforeCommit = "summary completed but compaction was cancelled before commit"
 	if len(prepared.Messages) > 0 {
 		transcript := summaryTranscript(session.ConvertToLLM(prepared.Messages))
 		if strings.TrimSpace(transcript) == "" {
-			return &SummaryFailure{Err: fmt.Errorf("no conversation text to summarize; original context is unchanged")}
+			return "", &SummaryFailure{Err: fmt.Errorf("no conversation text to summarize; original context is unchanged")}
 		}
 		resp, err := l.requestSummary(ctx, summaryProvider, summaryCfg, focus, transcript, prepared.PreviousSummary, false)
 		if err != nil {
-			return err
+			return "", err
 		}
 		historyText = resp.Text
 		completed = append(completed, summaryUsage{summaryCfg.Model, resp.Usage})
@@ -387,7 +405,7 @@ func (l *Loop) compactPrepared(ctx context.Context, cfg Config, focus string, pr
 		completed = append(completed, summaryUsage{summaryCfg.Model, resp.Usage})
 	}
 	if strings.TrimSpace(historyText) == "" {
-		return &SummaryFailure{Err: fmt.Errorf("summary is incomplete; original context is unchanged")}
+		return "", &SummaryFailure{Err: fmt.Errorf("summary is incomplete; original context is unchanged")}
 	}
 	if err := ctx.Err(); err != nil {
 		return failAfterSummary(err, cancelledBeforeCommit)
@@ -397,7 +415,7 @@ func (l *Loop) compactPrepared(ctx context.Context, cfg Config, focus string, pr
 		// The checkpoint cannot name both models. Keep attributed records
 		// instead, and omit the checkpoint totals to avoid counting twice.
 		if err := recordCompleted("split-turn summary used different models"); err != nil {
-			return err
+			return "", err
 		}
 	} else {
 		var total provider.Usage
@@ -407,11 +425,11 @@ func (l *Loop) compactPrepared(ctx context.Context, cfg Config, focus string, pr
 		usage := sessionUsage(total)
 		checkpointUsage = &usage
 	}
-	_, err := Compact(ctx, l.store, historyText, prepared.FirstKeptEntryID, float64(prepared.TokensBefore), checkpointUsage)
+	checkpoint, err := Compact(ctx, l.store, historyText, prepared.FirstKeptEntryID, float64(prepared.TokensBefore), checkpointUsage)
 	if checkpointUsage != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		return failAfterSummary(err, cancelledBeforeCommit)
 	}
-	return err
+	return checkpoint, err
 }
 
 // SummaryFailure marks a compaction failure caused by summary generation:
