@@ -124,7 +124,7 @@ Psi 不支持以下 Pi 选项：
 - `@file`、`--api-key`、`--models`、`--fork` 和 `--export`。
 - 扩展和提示词模板。
 
-MCP 服务器使用 `<agentDir>/mcp.json` 和受信任的 `.pi/mcp.json`。见 [MCP 服务器](../mcp.md)。`--no-mcp` 在本次运行中禁用客户端。
+MCP 服务器使用 `<agentDir>/mcp.json` 和受信任的 `.pi/mcp.json`。见 [MCP 服务器](mcp.md)。`--no-mcp` 在本次运行中禁用客户端。
 
 按键：`Enter` 提交，`Ctrl+J` 换行，`Up/Down` 在可见行之间移动（或选择补全项和面板条目），`Ctrl+P` 循环切换模型，斜杠补全显示五行，`Ctrl+L` 打开模型选择面板，`Shift+Tab` 循环切换思考级别，`Ctrl+S` 在 `/thinking` 中保存高亮级别，`Ctrl+T` 显示或隐藏推理。`Ctrl+C` 取消选择面板或运行（空闲时清空编辑器，编辑器为空时退出），`Ctrl+D` 删除或退出，粘贴按原样输入。`Escape` 关闭补全或取消选择面板。
 
