@@ -45,8 +45,9 @@ Precedence for the session directory:
 3. `sessionDir` in `settings.json`
 4. the per-workspace default above
 
-`--no-session` keeps the conversation in memory and writes no file. `/session`
-prints the active file, workspace, provider, model, thinking level, and usage.
+`--no-session` keeps the conversation in memory. It does not disable execution
+traces in [profiling builds](cli.md#profiling-builds). `/session` prints the
+active file, workspace, provider, model, thinking level, and usage.
 
 Interactive `!command` saves one Pi v3 `bashExecution` entry with the command,
 sanitized bounded output, exit or cancellation state, and truncation metadata.
