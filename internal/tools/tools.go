@@ -47,6 +47,7 @@ type Invocation struct {
 	ID        string
 	Name      string
 	Arguments map[string]any
+	Language  string // Selects tool-authored prose, not arguments or result data.
 	// Report optionally streams display-only progress for this call. It is
 	// nil for non-interactive callers and never affects execution.
 	Report func(event.WebProgress)

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/agent"
-	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/tools"
 	"github.com/hypernewbie/psi/internal/webaccess"
@@ -68,7 +67,9 @@ func (r *runtime) webHandlers() map[string]agent.InternalToolHandler {
 		return nil
 	}
 	client := r.web
-	definitions := r.webDefinitions(config.LanguageEnglish)
+	language := effectivePromptLanguage(r.options, r.settings)
+	definitions := r.webDefinitions(language)
+	fetchExcludedText := requestText(language, "web-search.fetch-excluded")
 	fetchEnabled := false
 	retrievalAdvertised := false
 	for _, def := range definitions {
@@ -86,7 +87,7 @@ func (r *runtime) webHandlers() map[string]agent.InternalToolHandler {
 			// also apply to page requests made indirectly through web_search.
 			if invocation.Name == webaccess.ToolSearch && invocation.Arguments["includeContent"] == true && !fetchEnabled {
 				return tools.Result{IsError: true, Content: []tools.Block{{
-					Type: "text", Text: "web_search failed: validation: includeContent requires fetch_content to be enabled",
+					Type: "text", Text: fetchExcludedText,
 				}}}
 			}
 			// The advertised retrieval tool is a display fact for this request;

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/config"
@@ -25,7 +24,7 @@ func resolveConfiguredModelOption(o Options, models *config.ModelsFile) (Options
 			}
 		}
 		if matched == "" {
-			return o, fmt.Errorf("unsupported provider %q (available: %s)", o.Provider, strings.Join(ids, ", "))
+			return o, badOption("provider", o.Provider, strings.Join(ids, ", "))
 		}
 		o.Provider = matched
 	}
@@ -39,14 +38,14 @@ func resolveConfiguredModelOption(o Options, models *config.ModelsFile) (Options
 				continue
 			}
 			if o.Provider != "" && !strings.EqualFold(o.Provider, id) {
-				return o, fmt.Errorf("--model provider %q conflicts with --provider %q", id, o.Provider)
+				return o, badOption("model-conflict", id, o.Provider)
 			}
 			o.Provider, o.Model = id, o.Model[i+1:]
 			break
 		}
 	}
 	if strings.TrimSpace(o.Model) == "" {
-		return o, fmt.Errorf("--model requires a model ID")
+		return o, badOption("no-model")
 	}
 	return o, nil
 }

@@ -195,21 +195,25 @@ func (s *rpcRunner) runConfig() agent.Config {
 	// Fast mode can change between runs, so the live setting, not the copy
 	// configure made at startup, decides the next request's tier.
 	cfg.ServiceTier = r.currentServiceTier()
+	language := effectivePromptLanguage(r.options, r.settings)
+	cfg.Language = language
+	selectedDefinitions := r.selectedToolDefinitions(language)
+	basePrompt, baseSections := r.prompt, r.sections
 	mcpManager := r.mcpManager()
 	var mcpToolsAtRequest []mcp.Tool
 	cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
-		definitions := r.selectedToolDefinitions(config.LanguageEnglish)
+		definitions := append([]provider.ToolDef(nil), selectedDefinitions...)
 		if r.syncboardAvailable() {
-			definitions = append(definitions, syncboardToolDefinition(config.LanguageEnglish))
+			definitions = append(definitions, syncboardToolDefinition(language))
 		}
-		definitions = append(definitions, readSessionToolDefinition(config.LanguageEnglish))
+		definitions = append(definitions, readSessionToolDefinition(language))
 		var mcpDefinitions []provider.ToolDef
 		mcpToolsAtRequest, mcpDefinitions = requestMCPSnapshot(mcpManager)
 		definitions = append(definitions, mcpDefinitions...)
 		if len(mcpToolsAtRequest) == 0 {
-			return r.prompt, r.sections, definitions
+			return basePrompt, baseSections, definitions
 		}
-		sections := r.mcpSections(r.sections, mcpToolsAtRequest)
+		sections := mcpSections(baseSections, mcpToolsAtRequest, language)
 		return config.RenderSections(sections), sections, definitions
 	}
 	cfg.ConcurrentTools = func(name string) (agent.InternalToolHandler, bool) {

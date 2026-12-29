@@ -56,24 +56,13 @@ func activateSessionWithStore(o Options, cwd, agentDir string, st *config.Settin
 	// A provider from models.json resolves after the file loads.
 	o, err = resolveConfiguredModelOption(o, models)
 	if err != nil {
+		return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, displayCLIError(effectivePromptLanguage(o, *st), err)
+	}
+	resources, err := preparePromptResources(o, cwd, agentDir, *st, promptToolNames(st.DefaultTools, web), consent)
+	if err != nil {
 		return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, err
 	}
-	var instructions []config.InstructionFile
-	if !o.NoContextFiles {
-		instructions, err = config.DiscoverInstructions(cwd, agentDir, consent)
-		if err != nil {
-			return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, err
-		}
-	}
-	if !o.NoSkills {
-		sk, diagnostics = skills.Discover(cwd, agentDir, st.Skills, consent)
-	}
-	var appendSystemPrompts []string
-	for _, source := range o.AppendSystemPrompts {
-		appendSystemPrompts = append(appendSystemPrompts, resolveCLIPrompt(source))
-	}
-	sections = config.BuildPromptSections(cwd, instructions, []string{skills.FormatForPrompt(sk, config.LanguageEnglish)}, promptToolNames(st.DefaultTools, web), resolveCLIPrompt(o.SystemPrompt), o.SystemPrompt != "", appendSystemPrompts, config.LanguageEnglish)
-	prompt = config.RenderSections(sections)
+	sk, diagnostics, prompt, sections = resources.skills, resources.diagnostics, resources.prompt, resources.sections
 	ov = config.ResolveStartup(o.Provider, o.Model, o.Thinking, o.SessionDir, o.NoSession, "", "", "", *st, os.Getenv("PI_CODING_AGENT_SESSION_DIR"))
 	if prepared != nil {
 		store = prepared
@@ -152,7 +141,7 @@ func runRPC(o Options, version string) error {
 	// same provider as the startup selection.
 	o, err = resolveConfiguredModelOption(o, models)
 	if err != nil {
-		return err
+		return displayCLIError(effectivePromptLanguage(o, st), err)
 	}
 	if err := store.TryLock(); err != nil {
 		return err
