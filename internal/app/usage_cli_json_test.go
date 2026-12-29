@@ -60,6 +60,7 @@ func TestCLIUsageJSONReports(t *testing.T) {
 		balance    provider.QuotaUsageResult
 		replaceKey bool
 		want       string
+		wantText   string
 	}{
 		{
 			name:    "DeepSeek balances",
@@ -67,14 +68,16 @@ func TestCLIUsageJSONReports(t *testing.T) {
 			want:    `{"name":"DeepSeek","status":"ok","balances":[{"currency":"CNY","total":"0.00","granted":"0.00"},{"currency":"USD","total":"1.23","toppedUp":"1.00"}]}`,
 		},
 		{
-			name:    "DeepSeek false and money strings",
-			balance: provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Balance: &provider.DeepSeekBalance{Available: &unavailable, Balances: []provider.DeepSeekCurrencyBalance{{Currency: "USD", Total: "10.01", Granted: "0.00", ToppedUp: "10.01"}}}},
-			want:    `{"name":"DeepSeek","status":"ok","available":false,"balances":[{"currency":"USD","total":"10.01","granted":"0.00","toppedUp":"10.01"}]}`,
+			name:     "DeepSeek false and money strings",
+			balance:  provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Balance: &provider.DeepSeekBalance{Available: &unavailable, Balances: []provider.DeepSeekCurrencyBalance{{Currency: "USD", Total: "10.01", Granted: "0.00", ToppedUp: "10.01"}}}},
+			want:     `{"name":"DeepSeek","status":"ok","available":false,"balances":[{"currency":"USD","total":"10.01","granted":"0.00","toppedUp":"10.01"}]}`,
+			wantText: "DeepSeek\n  Account unavailable\n  Balance: USD 10.01\n    Granted: USD 0.00\n    Topped up: USD 10.01\n",
 		},
 		{
-			name:    "unavailable without amounts",
-			balance: provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Balance: &provider.DeepSeekBalance{Available: &unavailable}},
-			want:    `{"name":"DeepSeek","status":"ok","available":false}`,
+			name:     "unavailable without amounts",
+			balance:  provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: http.StatusOK, Balance: &provider.DeepSeekBalance{Available: &unavailable}},
+			want:     `{"name":"DeepSeek","status":"ok","available":false}`,
+			wantText: "DeepSeek\n  Account unavailable\n",
 		},
 		{
 			name:       "DeepSeek stored key replaced during fetch",
@@ -86,6 +89,12 @@ func TestCLIUsageJSONReports(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stdout := runDeepSeekUsageCLIFixture(t, []string{"--provider", "DeepSeek", "--json"}, tc.balance, tc.replaceKey)
 			assertUsageProvider(t, stdout, "deepseek", tc.want)
+			if tc.wantText != "" {
+				text := runDeepSeekUsageCLIFixture(t, []string{"--provider", "DeepSeek"}, tc.balance, false)
+				if text != tc.wantText {
+					t.Fatalf("text output = %q, want %q", text, tc.wantText)
+				}
+			}
 		})
 	}
 	t.Run("failure is one canonical report", func(t *testing.T) {
