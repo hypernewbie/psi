@@ -22,6 +22,8 @@ import (
 	"github.com/hypernewbie/psi/internal/terminal"
 )
 
+const expectProfile = true
+
 // Trace ownership, sampling and forced GC counts are process-wide. Run only
 // the named case in a fresh process, then analyze files in the parent.
 func profileChild(t *testing.T, debug string) (dir string, child bool) {
