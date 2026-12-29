@@ -167,6 +167,10 @@ Psi natively ports the installed `pi-loop-minimal` and `pi-ac` behaviors; it doe
 | `/quit` | Releases the terminal first, then settles and exits | No quit request | No quit command; use `abort` or stdin EOF |
 | Other supported `/settings` options | Display changes are immediate; request settings apply to the next request | No general settings control | No general settings control |
 
+## Optional profiling build
+
+The `profile` build tag enables automatic execution traces for interactive and RPC runs. It adds `/heap` only to the idle editor. During a run the command returns to the draft. Default builds treat `/heap` as ordinary input. Neither build adds an RPC command, a model tool or a session entry type. See [Profiling builds](docs/cli.md#profiling-builds) for file handling and comparisons.
+
 ## Platform
 
 - Linux and WSL2 have local runtime and PTY evidence (WSLg is not required; the TUI is text-only).

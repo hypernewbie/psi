@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
+	"runtime/pprof"
 	"runtime/trace"
 	"strconv"
 	"strings"
@@ -18,7 +20,8 @@ import (
 
 const profileHelp = `Profile build: interactive and RPC runs automatically trace to psi-profile-* in the launch directory.
 --no-session does not disable tracing. Psi requests a stop at 64 MiB or at exit.
-Keep captures private. See --docs cli for limits.
+Use /heap in the idle editor to save a heap profile. Each save pauses for garbage collection.
+Keep captures private. See --docs cli for comparisons and limits.
 `
 
 type runProfile struct {
@@ -198,6 +201,30 @@ func (p *runProfile) record(c *capture, limit int64) error {
 		close(p.done)
 	}()
 	return nil
+}
+
+func (p *runProfile) heap(out io.Writer) {
+	if p == nil || p.dir == "" {
+		fmt.Fprintln(out, "Profiling unavailable: no capture directory")
+		return
+	}
+	if err := p.checkDir(); err != nil {
+		fmt.Fprintln(out, profileError(err))
+		return
+	}
+	f, err := os.CreateTemp(p.dir, "heap-*.pprof.partial")
+	if err != nil {
+		fmt.Fprintln(out, profileError(err))
+		return
+	}
+	c := &capture{file: f}
+	goruntime.GC()
+	path, err := c.finish(p, pprof.WriteHeapProfile(c))
+	if err != nil {
+		fmt.Fprintln(out, profileError(err))
+		return
+	}
+	fmt.Fprintln(out, terminal.Sanitize("Heap saved: "+strconv.Quote(path)))
 }
 
 func (p *runProfile) stop() {

@@ -691,6 +691,7 @@ func Run(args []string, version string) error {
 		}
 	}
 	r.refreshPresentation(console)
+	r.profile = profile
 	return r.repl(console)
 }
 
@@ -727,6 +728,7 @@ func (c *liveConfig) snapshot() (agent.LiveSettings, *config.ModelsFile) {
 }
 
 type runtime struct {
+	profile          *runProfile
 	store            *session.Store
 	version          string
 	reg              *tools.Registry
@@ -5613,6 +5615,9 @@ func (r *runtime) command(cmd *terminal.Command, out io.Writer) (bool, error) {
 		return r.handleHotkeysCommand(cmd.Arg, out)
 	case "session":
 		return r.handleSessionCommand(cmd.Arg, out)
+	case "heap":
+		r.profile.heap(out)
+		return false, nil
 	case "settings":
 		return r.handleSettingsCommand(cmd.Arg, out)
 	case "login":
