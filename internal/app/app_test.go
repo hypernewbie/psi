@@ -1413,6 +1413,52 @@ func TestFooterThinkingLabelFollowsPi(t *testing.T) {
 	}
 }
 
+func TestCheckpointEvictionTerminalFooterAndBridge(t *testing.T) {
+	fake := &provider.Fake{Responses: []*provider.Response{
+		{Text: "previous answer", StopReason: "stop", Usage: provider.Usage{Input: 12000, Output: 200, TotalTokens: 12200}},
+		{Text: "summary", StopReason: "stop"},
+		{Text: "new answer", StopReason: "stop", Usage: provider.Usage{Input: 3500, Output: 25, TotalTokens: 3525}},
+	}}
+	r := testRuntime(t)
+	store := r.store
+	r.prov, r.authErr = fake, nil
+	r.cfg.Model.ContextWindow = 22000
+	r.cfg.KeepRecentTokens = 2000
+	r.cfg.EvictToolResults = true
+	r.publishLive()
+	if err := agent.New(store, r.reg, fake, nil).Submit(t.Context(), "establish old usage", r.cfg); err != nil {
+		t.Fatal(err)
+	}
+	id := seedCheckpointEviction(t, store, strings.Repeat("old output ", 240))
+	console, out, send, finish := startBumpREPL(t, r)
+	send("/compact\r")
+	waitBumpOutput(t, out, "[compaction]")
+	send("/quit\r")
+	finish()
+	r.refreshPresentation(console)
+	before := bridgeSnapshot(r)
+	label := r.footerSnapshot.ContextUsageLabel
+	cached, _, _, hasUsage := store.CachedContextUsage()
+	if cached == nil || cached.EditOutcome(id) != session.ContextEditReplaced || hasUsage || !before.HasContextTokens || label == "" {
+		t.Fatal("settled terminal did not publish the final estimate after eviction")
+	}
+	snap, err := store.ContextSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := agent.ContextBreakdown(snap, r.cfg)
+	if b.HasUsage || before.ContextTokens != float64(b.Headline) || label != formatFooterFixedOneDecimal(100*before.ContextTokens/before.ContextWindow, "%") {
+		t.Fatalf("footer=%q bridge=%v context=%d provider anchor=%t", label, before.ContextTokens, b.Headline, b.HasUsage)
+	}
+	if err := agent.New(store, r.reg, fake, nil).Submit(t.Context(), "after checkpoint", r.cfg); err != nil {
+		t.Fatal(err)
+	}
+	r.refreshPresentation(console)
+	if got := bridgeSnapshot(r); !got.HasContextTokens || got.ContextTokens != 3525 || fake.CallCount() != 3 {
+		t.Fatalf("wrong new usage anchor: %v, sends=%d", got.ContextTokens, fake.CallCount())
+	}
+}
+
 func TestFooterContextTracksProviderUsageAcrossProjectionCacheAndCompaction(t *testing.T) {
 	r := testRuntime(t)
 	r.cfg.Model.ContextWindow = 100000
@@ -1834,9 +1880,9 @@ func TestCheckpointEditShellDoesNotReleaseDeferredStartup(t *testing.T) {
 	r := testRuntime(t)
 	r.state, r.authErr = StateIdle, nil
 	r.options.Messages = []string{"first prompt", "PENDING_STARTUP"}
-	// Inject the worker result at the REPL boundary. Real overflow
-	// cancellation is exercised by TestReloadAfterOverflowCheckpoint.
-	p := &provider.Fake{Errors: []error{errors.Join(agent.ErrCheckpointEdit, context.Canceled)}}
+	// Deliver the real post-commit error to REPL settlement without racing
+	// cancellation against the local edit writes.
+	p := &provider.Fake{Errors: []error{cancelCheckpointEdits(t, false)}}
 	assertStartupStaysQueuedAfterShell(t, r, p, "checkpoint saved")
 }
 

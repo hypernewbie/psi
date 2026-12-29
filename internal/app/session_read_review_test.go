@@ -8,11 +8,136 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/event"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/tools"
 )
+
+func seedCheckpointEviction(t *testing.T, store *session.Store, source string) string {
+	t.Helper()
+	for _, text := range []string{"prior exchange", strings.Repeat("u", 12000)} {
+		if _, err := store.AppendMessage(agentMessageUser(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, target := seedHistoryPairWithID(t, store, "old-call", source)
+	seedHistoryPairWithID(t, store, "new-call", "newest result")
+	return target
+}
+
+func cancelCheckpointEdits(t *testing.T, bump bool) error {
+	t.Helper()
+	fake := &provider.Fake{Responses: []*provider.Response{{Text: "summary", StopReason: "stop"}}}
+	s, store, _ := newRPCTestRunner(t, fake, nil, 2000)
+	seedCheckpointEviction(t, store, strings.Repeat("recorded ", 200))
+	s.r.cfg.EvictToolResults = true
+	s.r.cfg.AutoCompact = true
+	s.r.cfg.ReserveTokens = s.r.cfg.Model.ContextWindow - 1000
+	cfg := s.runConfig()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	agentLoop := agent.New(store, s.r.reg, fake, func(e event.Event) {
+		if e.Type == event.CompactionEnd && e.Err == nil {
+			cancel()
+		}
+	})
+	var err error
+	if bump {
+		err = agentLoop.Bump(ctx, cfg)
+	} else {
+		err = agentLoop.Submit(ctx, "saved work", cfg)
+	}
+	if store.CompactionCount() != 1 || !errors.Is(err, context.Canceled) || fake.CallCount() != 1 {
+		t.Fatalf("checkpoints=%d sends=%d err=%v", store.CompactionCount(), fake.CallCount(), err)
+	}
+	return err
+}
+
+func TestCheckpointEvictionReloadDoesNotReplaySavedCheckpoint(t *testing.T) {
+	for _, bump := range []bool{false, true} {
+		if err := cancelCheckpointEdits(t, bump); reloadCanReplayCancellation(err) {
+			t.Fatalf("reload would replay after commit (bump=%t): %v", bump, err)
+		}
+	}
+}
+
+func TestCheckpointEvictionReferenceTransport(t *testing.T) {
+	failure := &provider.ProviderError{Kind: provider.ErrTransport, Message: "connection reset"}
+	// Lose a partial answer, then lose the retry before any text arrives.
+	interrupted := &provider.StreamInterrupt{Err: &provider.ProviderError{Kind: provider.ErrTransport, Message: "unexpected EOF"}}
+	fake := &provider.Fake{
+		Responses:  []*provider.Response{{Text: "summary", StopReason: "stop"}},
+		TextDeltas: [][]string{nil, {"partial answer"}},
+		Errors:     []error{nil, interrupted, failure},
+	}
+	s, store, _ := newRPCTestRunner(t, fake, nil, 2000)
+	s.r.cfg.EvictToolResults = true
+	cfg := s.runConfig()
+	cfg.RetryAttempts = 1
+	cfg.RetryBaseDelayMs = 0
+	source := strings.Repeat("recorded data\n", 200)
+	target := seedCheckpointEviction(t, store, source)
+	if err := s.loop.Compact(t.Context(), cfg, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.loop.Submit(t.Context(), "send reference", cfg); !errors.Is(err, failure) {
+		t.Fatalf("send=%v", err)
+	}
+	requests := fake.Requests()
+	if len(requests) != 3 {
+		t.Fatalf("got %d sends, want summary, reference and retry", len(requests))
+	}
+	if !reflect.DeepEqual(requests[1].Messages, requests[2].Messages) {
+		t.Fatal("retry changed the projected history after a partial answer")
+	}
+	findRef := func(req provider.Request) string {
+		for _, msg := range req.Messages {
+			if msg.Role == "toolResult" && msg.ToolCallID == "old-call" && len(msg.Content) == 1 {
+				return msg.Content[0].Text
+			}
+		}
+		return ""
+	}
+	before := findRef(requests[1])
+	if !strings.Contains(before, target) || len(before) >= len(source) {
+		t.Fatal("failed send did not contain the reference")
+	}
+	store.Unlock()
+	reopened, err := session.OpenFile(store.File(), store.Cwd(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Unlock()
+	s.r.store = reopened
+	resumed := &provider.Fake{Responses: []*provider.Response{{Text: "answer", StopReason: "stop"}}}
+	starts := 0
+	loop := agent.New(reopened, s.r.reg, resumed, func(e event.Event) {
+		if e.Type == event.ToolStart {
+			starts++
+		}
+	})
+	if err := loop.Bump(t.Context(), s.runConfig()); err != nil {
+		t.Fatal(err)
+	}
+	requests = resumed.Requests()
+	if starts != 0 || len(requests) != 1 || findRef(requests[0]) != before {
+		t.Fatal("resume changed reference or repeated work")
+	}
+	edits := 0
+	for _, e := range reopened.Entries() {
+		if e.ContextEdit != nil && e.ContextEdit.TargetID == target {
+			edits++
+		}
+	}
+	page := reopened.PageHistory(target, 0, 1000)
+	_, payload, _ := strings.Cut(page.Text, "\n\n")
+	if edits != 1 || !page.OK || payload != source {
+		t.Fatalf("edits=%d, original recovered=%t", edits, page.OK && payload == source)
+	}
+}
 
 func TestRPCSessionHistoryToolWorksBeforeCompaction(t *testing.T) {
 	fake := &provider.Fake{Responses: []*provider.Response{

@@ -210,10 +210,10 @@ func assertCompactedToolRequest(t *testing.T, req provider.Request) {
 // compacts once without asking for another reply.
 func TestCleanFinalReplyOverNativeThresholdCompacts(t *testing.T) {
 	store, reg, _, _, _ := testSetup(t)
-	if _, err := store.AppendMessage(userMsg("old task")); err != nil {
-		t.Fatal(err)
-	}
-	appendAssistantText(t, store, strings.Repeat("older context ", 80))
+	defer store.Unlock()
+	kept, batch := seedEvictionHistory(t, store)
+	old := batch("old")[0]
+	batch("protected")
 	var events []event.Event
 	calls := 0
 	fake := reviewProvider(func(_ context.Context, req provider.Request, _ func(provider.Delta)) (*provider.Response, error) {
@@ -225,25 +225,17 @@ func TestCleanFinalReplyOverNativeThresholdCompacts(t *testing.T) {
 			Usage: provider.Usage{Input: 95_000, Output: 20, TotalTokens: 95_020}}, nil
 	})
 	loop := New(store, reg, fake, func(e event.Event) { events = append(events, e) })
-	cfg := Config{
-		Model:    provider.ModelMeta{ID: "small", API: "anthropic-messages", ContextWindow: 100_000, MaxTokens: 2_000},
-		Thinking: "off", AutoCompact: true, ReserveTokens: 16_384, KeepRecentTokens: 20,
-	}
+	cfg := evictionConfig()
+	cfg.Model.ContextWindow = 100_000
+	cfg.AutoCompact = true
+	cfg.ReserveTokens = 16_384
 	if err := loop.Submit(t.Context(), "finish", cfg); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 {
 		t.Fatalf("calls=%d; want final plus one summary", calls)
 	}
-	checkpoints := 0
-	for _, entry := range store.Entries() {
-		if entry.Compaction != nil {
-			checkpoints++
-		}
-	}
-	if checkpoints != 1 {
-		t.Fatalf("checkpoints=%d; want 1", checkpoints)
-	}
+	requireCheckpointEdits(t, store, kept, old)
 	foundThreshold := false
 	for _, e := range events {
 		if e.Type == event.CompactionStart && e.State == event.CompactionThreshold {

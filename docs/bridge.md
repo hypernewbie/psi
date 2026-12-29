@@ -104,7 +104,10 @@ settled context. It does not replay the interrupted prompt. Accepted but
 undelivered steering or follow-up input returns to the editor. A second
 `/compact` or bridge request is refused without disturbing the first. The
 operation ends with one terminal `completed`, `failed`, or `cancelled`; a lost
-receipt is unknown and is never resent.
+receipt is unknown and is never resent. `completed` means Psi saved the
+checkpoint. If a later tool-result edit stops or fails, Psi reports it in the
+terminal and preserves confirmed writes. The bridge does not send a second
+result.
 
 The Phi browser button is unchanged: it still holds its press until the pane
 reports idle and sends no instructions. The v2 path is for callers of the

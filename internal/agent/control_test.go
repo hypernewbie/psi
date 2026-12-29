@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/provider"
-	"github.com/hypernewbie/psi/internal/session"
 )
 
 func TestClearFollowUpDrainsQueueInOrder(t *testing.T) {
@@ -126,40 +125,30 @@ func TestContinuePendingDeliversQueuedFollowUp(t *testing.T) {
 
 func TestCompactAndResumeSummarizesBeforeResuming(t *testing.T) {
 	store, _, fake, loop, _ := testSetup(t)
-	if _, err := store.AppendMessage(userMsg("original task")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
-		Role: "assistant", Content: []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "completed work"}}},
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	defer store.Unlock()
+	kept, batch := seedEvictionHistory(t, store)
+	old := batch("old")[0]
+	batch("protected")
 	fake.Responses = []*provider.Response{
 		{Text: "checkpoint", StopReason: "stop"},
 		{Text: "continued", StopReason: "stop"},
 	}
-	cfg := Config{Model: modelMeta(), Tools: toolDefs(), KeepRecentTokens: 0}
-	if err := loop.CompactAndResume(context.Background(), cfg, ""); err != nil {
+	cfg := evictionConfig()
+	cfg.Tools = toolDefs()
+	if err := loop.CompactAndResume(t.Context(), cfg, ""); err != nil {
 		t.Fatal(err)
 	}
 	requests := fake.Requests()
 	if len(requests) != 2 {
 		t.Fatalf("provider requests = %d, want summary then continuation", len(requests))
 	}
-	if !strings.Contains(requests[0].Messages[0].Content[0].Text, "original task") {
-		t.Fatalf("summary request omitted prior task: %+v", requests[0].Messages)
+	if !requests[0].CompactionSummary || !strings.Contains(stringifyMessages(requests[0].Messages), "older question") {
+		t.Fatal("summary request omitted prior task")
 	}
+	requireCheckpointEdits(t, store, kept, old)
+	requireEvictionReference(t, requests[1], "old", old)
 	last := requests[1].Messages[len(requests[1].Messages)-1]
 	if last.Role != "user" || !strings.Contains(last.Content[0].Text, "Continue the current task from the compacted context") {
 		t.Fatalf("continuation request did not follow compaction: %+v", requests[1].Messages)
-	}
-	compactions := 0
-	for _, entry := range store.Entries() {
-		if entry.Kind == "compaction" {
-			compactions++
-		}
-	}
-	if compactions != 1 {
-		t.Fatalf("compaction entries = %d, want 1", compactions)
 	}
 }

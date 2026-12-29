@@ -219,6 +219,7 @@ func (s *rpcRunner) runConfig() agent.Config {
 	cfg.ConcurrentTools = func(name string) (agent.InternalToolHandler, bool) {
 		return concurrentMCPTool(mcpManager, mcpToolsAtRequest, name)
 	}
+	cfg.SessionPagingAvailable = true
 	cfg.InternalTools = map[string]agent.InternalToolHandler{
 		syncboardToolName:   r.syncboardInternalHandler,
 		readSessionToolName: r.readSessionHandler,

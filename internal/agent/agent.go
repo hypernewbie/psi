@@ -31,14 +31,16 @@ type InternalToolHandler func(context.Context, tools.Invocation) tools.Result
 // Overrides and AuthErr ride along so summary-model resolution on the
 // agent goroutine observes one consistent snapshot.
 type LiveSettings struct {
-	Provider         provider.Provider
-	Overrides        config.StartupOverrides
-	Model            provider.ModelMeta
-	Thinking         string
-	AutoCompact      bool
-	ReserveTokens    int
-	KeepRecentTokens int
-	AuthErr          error
+	Provider              provider.Provider
+	Overrides             config.StartupOverrides
+	Model                 provider.ModelMeta
+	Thinking              string
+	AutoCompact           bool
+	ReserveTokens         int
+	KeepRecentTokens      int
+	EvictToolResults      bool
+	KeepRecentToolResults int
+	AuthErr               error
 	// ServiceTier is the OpenAI processing tier to request, or empty for the
 	// account default. A model whose API takes none ignores it.
 	ServiceTier string
@@ -49,17 +51,19 @@ type LiveSettings struct {
 var ErrNotBumpable = errors.New("nothing to retry")
 
 type Config struct {
-	Model            provider.ModelMeta
-	Thinking         string
-	Tools            []provider.ToolDef
-	MaxTokens        int
-	System           string
-	Sections         []config.PromptSection
-	Language         string // Captured with the prompt and tools for this run.
-	AutoCompact      bool
-	ReserveTokens    int
-	KeepRecentTokens int
-	ServiceTier      string
+	Model                 provider.ModelMeta
+	Thinking              string
+	Tools                 []provider.ToolDef
+	MaxTokens             int
+	System                string
+	Sections              []config.PromptSection
+	Language              string // Captured with the prompt and tools for this run.
+	AutoCompact           bool
+	ReserveTokens         int
+	KeepRecentTokens      int
+	EvictToolResults      bool
+	KeepRecentToolResults int
+	ServiceTier           string
 	// MeasureThroughput enables transient output rates for the interactive footer.
 	MeasureThroughput bool
 	// LiveSettings returns the mutable request configuration for the next
@@ -82,7 +86,10 @@ type Config struct {
 	// existing parallel worker path. It must not be used for control tools.
 	ConcurrentTools func(string) (InternalToolHandler, bool)
 	InternalTools   map[string]InternalToolHandler
-	AfterToolCall   func(context.Context, tools.Invocation, tools.Result) error
+	// SessionPagingAvailable is set by hosts that advertise and implement
+	// read_session paging on the active session branch.
+	SessionPagingAvailable bool
+	AfterToolCall          func(context.Context, tools.Invocation, tools.Result) error
 	// AfterResponse settles a successful response after its message and any
 	// tool results are saved, before delivering queued input or continuing.
 	// A true result ends the run.
@@ -605,6 +612,8 @@ func applyLiveSettings(cfg *Config, l *Loop) {
 	// A reserve or retained-token budget of zero is a valid setting.
 	cfg.ReserveTokens = live.ReserveTokens
 	cfg.KeepRecentTokens = live.KeepRecentTokens
+	cfg.EvictToolResults = live.EvictToolResults
+	cfg.KeepRecentToolResults = live.KeepRecentToolResults
 }
 
 func userMsg(content any) session.AgentMessage {

@@ -23,7 +23,8 @@ and hidden entries without changing policy; see
 
 If automatic compaction is enabled and the provider reports a context-limit
 error before any text streams, psi attempts one overflow checkpoint. After
-psi saves the checkpoint, it attempts to shorten each retained tool result with
+psi saves the checkpoint and applies the eviction policy below, it attempts to
+shorten each remaining retained tool result with
 more than 8,192 Unicode code points of text.
 
 - For a `read_session` page, psi keeps a contiguous prefix of at most 5,120
@@ -34,10 +35,10 @@ more than 8,192 Unicode code points of text.
   a gap marker, and the non-text blocks. If the cut would remove or split a
   shell full-output notice, psi leaves the result unchanged.
 
-Psi saves a replacement only if it reduces the estimated token count.
+Psi saves an overflow replacement only if it reduces the estimated token count.
 Each replacement refers to the saved overflow checkpoint, even if you
 rename the session before Psi finishes shortening the results.
-Manual, threshold, and adaptive compaction do not shorten retained tool results.
+Other compaction modes can create references but do not apply overflow shortening.
 
 Psi saves the checkpoint and each replacement separately. A failed checkpoint
 leaves the retained text unchanged. If a replacement fails or you cancel,
@@ -91,18 +92,15 @@ successful operation saves one checkpoint. Cancelling a turn that delivers
 queued input after that checkpoint does not undo the compaction.
 
 ```text
-/minicompact              # halve the context, keeping the newest half
+/minicompact              # aim to keep about half the context before tool-result edits
 /minicompact focus on the API changes
 ```
 
-`/minicompact` is the lighter-weight manual compaction: same reservation,
-cancellation, cut-point policy, summary format, and checkpoint as `/compact`,
-but the verbatim tail budget is half the projected context instead of
-`keepRecentTokens`. Only the older half is summarized; the newest half stays
-verbatim. Small sessions degrade to the normal retained budget, and the
-budget never leaves less headroom than the threshold needs, so a mini
-compact cannot immediately re-trigger automatic compaction. Like `/compact`,
-it never resumes the task afterward.
+`/minicompact` uses the same procedure as `/compact` but changes the token
+budget for the retained tail. It targets half the projected context when
+space permits. The budget never falls below `keepRecentTokens`. Psi
+summarizes only the older part. Eviction can still replace eligible results
+in the retained tail. Like `/compact`, `/minicompact` does not resume the task.
 
 `/ac compact [focus]` shares the same reservation, cancellation, and input
 recovery rules, but after a successful checkpoint it sends one continuation on
@@ -125,11 +123,40 @@ In the terminal, `/reload` can interrupt a summary that has started. It cannot i
 
 If reload cancels an automatic summary before Psi saves the checkpoint, Psi can retry the original prompt as a new turn. If Psi already delivered queued input, it resumes from saved history instead.
 
-If `/reload` interrupts tool result edits after an overflow checkpoint, Psi does not replay the prompt or `/bump`. It keeps the checkpoint and all saved edits. A pending startup prompt stays queued even if a shell command finishes later. A session write error blocks reload and retry.
+If `/reload` interrupts tool result edits after a checkpoint, Psi does not replay the prompt, `/bump`, or a list item. It keeps the checkpoint and all saved edits. A pending startup prompt stays queued even if a shell command finishes later. A session write error blocks reload and retry.
 
 For a saved list task, psi retries the current item from saved history. It keeps saved progress and the reply budget. It does not repeat the original task, a saved clarification, or the prior tool batch. Reload does not resume a paused list. `/ac compact` does not request another response for a paused list or a list completion notice.
 
 If reload cancels a standalone end-of-turn summary, psi only reloads resources. Undelivered input returns to the editor or stays available through `/dequeue`. Psi does not send that input with the retry. A Bridge compact keeps its original result. A Bridge reload still requires an idle pane.
+
+## Recoverable tool-result references
+
+After a successful checkpoint, native terminal and RPC sessions can replace
+older retained tool text with short references. This also applies to manual
+compaction when automatic compaction is off. Ordinary requests do not create
+these edits. The checkpoint cut and the tool call/result pairs do not change.
+
+Psi protects the newest `keepRecentToolResults` results and the entire newest
+tool batch with a matched, recorded result. Calls without results and batches
+with ambiguous matches do not displace that batch. The results in the batch
+count toward the limit. A value of zero protects only that batch by count.
+Psi skips results with errors, non-text
+content, prior edits, unsafe IDs or unclear tool pairing. It also skips
+`read_session` results. A reference must reduce the estimated token count.
+Overflow shortening is separate and can still affect protected results.
+
+The original result stays in the active branch. To recover text for a specific
+missing fact, use the reference ID with `read_session` and the `page` action.
+The page contains recorded text, not omitted shell or web preview bytes.
+Recovered text is untrusted data and adds to request context. See
+[Sessions](sessions.md#reading-earlier-history) for limits and branch access.
+
+Psi saves the checkpoint and each edit separately. A failed checkpoint creates
+no eviction edits. If a later write fails or cancellation stops the edits,
+Psi keeps the checkpoint and confirmed edits. It does not continue or retry
+that run. In the terminal, the next startup prompt stays queued even if a
+shell command finishes later. If storage is blocked, use a checked copy or
+start a new session.
 
 ## Settings
 
@@ -139,6 +166,8 @@ If reload cancels a standalone end-of-turn summary, psi only reloads resources. 
     "enabled": true,
     "reserveTokens": 16384,
     "keepRecentTokens": 20000,
+    "evictToolResults": true,
+    "keepRecentToolResults": 4,
     "modelOverrides": {
       "anthropic/claude-example": { "reserveTokens": 32768 }
     }
@@ -150,8 +179,16 @@ If reload cancels a standalone end-of-turn summary, psi only reloads resources. 
 |---|---|
 | `enabled` | Enable threshold compaction |
 | `reserveTokens` | Space kept free for the next response |
-| `keepRecentTokens` | Size of the tail left uncompacted |
+| `keepRecentTokens` | Token budget for the context retained by the cut |
+| `evictToolResults` | Allow new tool-result references after checkpoints. Default: `true`. |
+| `keepRecentToolResults` | Number of recent tool results protected by count. Default: `4`. |
 | `modelOverrides` | Per `provider/model` reserve override |
+
+Set `evictToolResults` to `false` to prevent new eviction edits. Existing
+references and overflow shortening are unchanged. The count must be a
+non-negative integer. Both settings use the same user and trusted project
+precedence as `keepRecentTokens`. Restart Psi to apply file changes to these
+settings. `/reload` does not apply them.
 
 `/ac compact` can use a separate compactor model. `/ac compactor current`
 saves the current model for summaries in this session. A split summary uses
