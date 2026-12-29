@@ -1827,12 +1827,27 @@ func TestListLoopShellDoesNotReleaseDeferredStartup(t *testing.T) {
 	state := seedList(t, r, "[alpha] Review {}", 9)
 	r.options.Messages = []string{loop.BuildPrompt(state), "PENDING_STARTUP"}
 	p := &provider.Fake{Responses: []*provider.Response{{Text: "LAST_REPLY", StopReason: "stop"}}}
+	assertStartupStaysQueuedAfterShell(t, r, p, "List loop stopped after 10 replies")
+}
+
+func TestCheckpointEditShellDoesNotReleaseDeferredStartup(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	r.options.Messages = []string{"first prompt", "PENDING_STARTUP"}
+	// Inject the worker result at the REPL boundary. Real overflow
+	// cancellation is exercised by TestReloadAfterOverflowCheckpoint.
+	p := &provider.Fake{Errors: []error{errors.Join(agent.ErrCheckpointEdit, context.Canceled)}}
+	assertStartupStaysQueuedAfterShell(t, r, p, "checkpoint saved")
+}
+
+func assertStartupStaysQueuedAfterShell(t *testing.T, r *runtime, p *provider.Fake, settled string) {
+	t.Helper()
 	r.prov = p
 	r.shellRunner = func(context.Context, *tools.BashTool, string, func([]byte)) tools.BashRunResult {
 		return tools.BashRunResult{ExitCode: intPtr(3)}
 	}
 	_, out, send, finish := startBumpREPL(t, r)
-	waitBumpOutput(t, out, "List loop stopped after 10 replies")
+	waitBumpOutput(t, out, settled)
 	send("!local\r")
 	waitBumpOutput(t, out, "(exit 3)")
 	send("/quit\r")

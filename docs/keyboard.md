@@ -75,7 +75,7 @@ When a list pauses, stops, or finishes, psi returns undelivered steering and fol
 
 For an ordinary interrupted prompt, psi can submit the original input once as a new turn. After psi delivers steering or a follow-up, it resumes from saved history instead. For an active list with a saved task, psi retries the current item once from saved history. It does not submit the original task or a saved clarification again. An unsaved clarification returns to the editor for deliberate resubmission.
 
-Psi does not retry a list that paused, stopped, or completed during settlement. A retry can repeat tool effects. It does not undo them. The Phi bridge still requires an idle pane for reload. See [Compaction](compaction.md#reload-during-compaction) for summary behavior.
+If `/reload` interrupts tool result edits after an overflow checkpoint, Psi does not retry the turn. Psi also does not retry a list that paused, stopped, or completed during settlement. A retry can repeat tool effects. It does not undo them. The Phi bridge still requires an idle pane for reload. See [Compaction](compaction.md#reload-during-compaction) for summary behavior.
 
 **Recover queued text:** The editor holds up to 256 KiB of UTF-8 text per draft. If a batch does not fit, psi keeps the remaining whole messages in order. Make room in the draft, then use `/dequeue` again. Psi never sends that retained text automatically. It keeps the text only until you switch sessions or exit.
 

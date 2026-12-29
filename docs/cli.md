@@ -139,6 +139,13 @@ A response that fails with a transient error is retried like in the terminal
 UI: clients receive `auto_retry_start` before each wait and one
 `auto_retry_end` with `success`, `attempt`, and, on failure, `finalError`.
 `abort` cancels a wait and ends the retry with `Retry cancelled`.
+
+For overflow recovery, a successful `compaction_end` means that Psi saved the
+checkpoint. Edits to retained tool results can still fail. If a write fails
+during these edits or while Psi records their interruption, Psi sends
+`extension_error` before `agent_settled`, even if `aborted` is `true`.
+Cancellation alone does not cause an `extension_error`.
+
 `set_fast_mode` turns the session's OpenAI Fast mode on or off with a required
 boolean `on`, the same setting as `/fast` (see [providers.md](providers.md));
 it is accepted during a run and reaches the next request. Its response and
