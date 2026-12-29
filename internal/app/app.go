@@ -34,6 +34,7 @@ import (
 	"github.com/hypernewbie/psi/internal/buildinfo"
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/event"
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/loop"
 	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/pibridge"
@@ -51,7 +52,7 @@ import (
 type Options struct {
 	Help, Version, Continue, Resume                                      bool
 	SessionPath, SessionID, Provider, Model, Thinking, SessionDir, Tools string
-	Name, ExcludeTools, Mode, TUIMode, SystemPrompt                      string
+	Name, ExcludeTools, Mode, TUIMode, SystemPrompt, Language            string
 	AppendSystemPrompts                                                  []string
 	ListModels                                                           bool
 	ListModelsFilter                                                     string
@@ -93,7 +94,7 @@ func normalizeModelOption(o *Options) error {
 		for _, providerID := range providerregistry.IDs() {
 			if strings.EqualFold(prefix, providerID) {
 				if o.Provider != "" && !strings.EqualFold(o.Provider, providerID) {
-					return fmt.Errorf("--model provider %q conflicts with --provider %q", providerID, o.Provider)
+					return badOption("model-conflict", providerID, o.Provider)
 				}
 				o.Provider, o.Model = providerID, o.Model[i+1:]
 				break
@@ -101,7 +102,7 @@ func normalizeModelOption(o *Options) error {
 		}
 	}
 	if strings.TrimSpace(o.Model) == "" {
-		return fmt.Errorf("--model requires a model ID")
+		return badOption("no-model")
 	}
 	if o.Provider != "" {
 		for _, providerID := range providerregistry.IDs() {
@@ -170,6 +171,18 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 		o.AppendSystemPrompts = append(o.AppendSystemPrompts, value)
 		return nil
 	})
+	var callbackError *cliOptionError
+	rejectOption := func(key i18n.Key) error {
+		callbackError = badOption(key)
+		return callbackError
+	}
+	fs.Func("language", "language for built-in prompts and supported interface text: en or zh (Psi-only, this run only)", func(value string) error {
+		if !config.ValidLanguage(value) {
+			return rejectOption("language")
+		}
+		o.Language = value
+		return nil
+	})
 	registerOptional("list-models", "list models from the local Pi catalog (optional search text)", func(value string) error {
 		o.ListModels, o.ListModelsFilter = true, value
 		return nil
@@ -181,34 +194,35 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 	fs.StringVar(&o.UseTheme, "use-theme", "", "select a Pi theme for this invocation")
 	fs.Func("theme", "load an additional local theme file or directory (repeatable)", func(value string) error {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("--theme path must not be empty")
+			return rejectOption("theme-path")
 		}
 		o.ThemePaths = append(o.ThemePaths, value)
 		return nil
 	})
-	printUnsupportedErr := errors.New("Pi print mode is not supported; psi requires an interactive terminal")
-	printRequested := false
-	unsupportedPrint := func(string) error {
-		printRequested = true
-		return printUnsupportedErr
-	}
+	unsupportedPrint := func(string) error { return rejectOption("print") }
 	fs.BoolFunc("print", "unsupported Pi print mode", unsupportedPrint)
 	fs.BoolFunc("p", "unsupported Pi print mode (Pi alias)", unsupportedPrint)
 	remainder, err := argv.Parse(fs, args, rules)
 	if err != nil {
-		if printRequested {
-			return o, fs, printUnsupportedErr
+		if callbackError != nil {
+			// Keep the historical standalone print-mode error. For the
+			// other callbacks preserve flag.FlagSet's English diagnostic.
+			option := *callbackError
+			if option.key != "print" {
+				option.cause = err
+			}
+			return o, fs, &option
 		}
 		return o, fs, err
 	}
 	o.Messages = append(remainder.Positionals, remainder.Tail...)
 	for _, message := range o.Messages {
 		if strings.HasPrefix(message, "@") {
-			return o, fs, fmt.Errorf("Pi @file arguments are not supported; pass file content in a message or use the read tool")
+			return o, fs, badOption("at-file")
 		}
 	}
 	if o.AllowProj && o.DenyProj {
-		return o, fs, fmt.Errorf("--approve/--allow-project and --no-approve/--deny-project conflict")
+		return o, fs, badOption("trust-conflict")
 	}
 	count := 0
 	for _, selected := range []bool{o.Continue, o.Resume, o.SessionPath != "", o.SessionID != ""} {
@@ -217,24 +231,24 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 		}
 	}
 	if count > 1 {
-		return o, fs, fmt.Errorf("choose only one of --continue, --resume, --session, and --session-id")
+		return o, fs, badOption("session-choice")
 	}
 	if o.SessionID != "" {
 		if err := session.AssertValidSessionID(o.SessionID); err != nil {
-			return o, fs, fmt.Errorf("--session-id: %v", err)
+			return o, fs, badOption("session-id", err)
 		}
 	}
 	if o.Name != "" {
 		o.Name = strings.TrimSpace(o.Name)
 		if o.Name == "" {
-			return o, fs, fmt.Errorf("--name requires a non-empty value")
+			return o, fs, badOption("no-name")
 		}
 	}
 	if o.Mode != "text" && o.Mode != "rpc" {
-		return o, fs, fmt.Errorf("psi supports only --mode text and --mode rpc; print and JSON modes are not supported")
+		return o, fs, badOption("mode")
 	}
 	if o.TUIMode != "regular" {
-		return o, fs, fmt.Errorf("psi uses the regular inline terminal; --tui-mode fullscreen is not supported")
+		return o, fs, badOption("tui-mode")
 	}
 	if err := normalizeModelOption(&o); err != nil {
 		return o, fs, err
@@ -381,6 +395,8 @@ Pi-compatible options:
   --approve, -a              Allow project resources
   --no-approve, -na          Deny project resources
   --theme <path>             Load a theme (repeatable)
+  --language <en|zh>         Language for built-in prompts, tool descriptions, and supported interface text
+  Option errors use the saved user language or English if parsing fails before a valid --language takes effect.
   --use-theme <name>         Select a theme
   --no-themes                Disable theme loading
   --no-skills, -ns           Disable skills
@@ -452,6 +468,22 @@ Not supported: --print/-p, Pi JSON event mode, fullscreen mode, @file, --api-key
 `, version, config.DefaultToolsCSV())
 }
 
+// offlineOutputLanguage does not load project settings or initialize the app.
+func offlineOutputLanguage(override string) string {
+	if override != "" {
+		return override
+	}
+	path := filepath.Join(session.AgentDir(), "settings.json")
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return config.LanguageEnglish
+	}
+	loaded, err := config.LoadSettings(path, "", false)
+	if err != nil {
+		return config.LanguageEnglish
+	}
+	return loaded.Settings.Language
+}
+
 func Run(args []string, version string) error {
 	if len(args) > 0 && args[0] == "usage" {
 		// Let a closed stdout or stderr return a write error instead of
@@ -466,7 +498,7 @@ func Run(args []string, version string) error {
 	}
 	o, _, err := Parse(args)
 	if err != nil {
-		return err
+		return displayCLIError(offlineOutputLanguage(o.Language), err)
 	}
 	if o.Version {
 		// The release number alone cannot tell two builds apart, so the report adds
@@ -582,7 +614,7 @@ func Run(args []string, version string) error {
 	// model picker use the same provider as the startup selection.
 	o, err = resolveConfiguredModelOption(o, models)
 	if err != nil {
-		return err
+		return displayCLIError(effectivePromptLanguage(o, st), err)
 	}
 	if err := store.TryLock(); err != nil {
 		return err
@@ -1109,7 +1141,8 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	// model or the level changes, so a model that does not advertise the
 	// current level takes the nearest level it supports.
 	ov.Thinking = provider.ClampThinkingLevel(pm, ov.Thinking)
-	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: r.selectedToolDefinitions(config.LanguageEnglish), System: r.prompt, Sections: r.sections,
+	language := effectivePromptLanguage(r.options, r.settings)
+	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: r.selectedToolDefinitions(language), System: r.prompt, Sections: r.sections, Language: language,
 		AutoCompact: r.settings.Compaction.Enabled, ReserveTokens: r.settings.Compaction.ReserveForModel(ov.Provider, ov.Model), KeepRecentTokens: r.settings.Compaction.KeepRecentTokens,
 		RetryAttempts: r.settings.MaxRetries, RetryBaseDelayMs: r.settings.RetryBaseDelayMs,
 		RetryMaxAgentDelayMs: r.settings.RetryMaxAgentDelayMs, ServiceTier: r.currentServiceTier()}
@@ -3061,8 +3094,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// run goroutine never reads r.settings while the settings picker
 		// writes it.
 		compactionSettings := r.settings
-		defaultTools := r.settings.DefaultTools
-		webDefinitions := r.webDefinitions(config.LanguageEnglish)
+		language := effectivePromptLanguage(r.options, compactionSettings)
+		cfg.Language = language
+		selectedDefinitions := r.selectedToolDefinitions(language)
+		baseSections := r.sections
 		setRetryObserver := func(prov provider.Provider) {
 			if observable, ok := prov.(interface {
 				SetRetryObserver(func(provider.RetryInfo))
@@ -3111,17 +3146,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 			state := r.loops.Snapshot()
 			listTurn = state.ListTurn()
 			response = loop.ListResponse{}
-			definitions := append(tools.Definitions(defaultTools), webDefinitions...)
+			definitions := append([]provider.ToolDef(nil), selectedDefinitions...)
 			definitions = append(definitions, loop.ToolDefinitions(state)...)
 			if r.syncboardAvailable() {
-				definitions = append(definitions, syncboardToolDefinition(config.LanguageEnglish))
+				definitions = append(definitions, syncboardToolDefinition(language))
 			}
-			definitions = append(definitions, readSessionToolDefinition(config.LanguageEnglish))
+			definitions = append(definitions, readSessionToolDefinition(language))
 			var mcpDefinitions []provider.ToolDef
 			mcpToolsAtRequest, mcpDefinitions = requestMCPSnapshot(mcpManager)
 			definitions = append(definitions, mcpDefinitions...)
-			sections := r.sections
-			sections = r.mcpSections(sections, mcpToolsAtRequest)
+			sections := mcpSections(baseSections, mcpToolsAtRequest, language)
 			if addition := strings.TrimSpace(loop.SystemPromptAddition(state)); addition != "" {
 				sections = append(append([]config.PromptSection(nil), sections...), config.PromptSection{Name: "loop", Body: "<loop>\n" + addition + "\n</loop>"})
 			}

@@ -55,6 +55,7 @@ type Config struct {
 	MaxTokens        int
 	System           string
 	Sections         []config.PromptSection
+	Language         string // Captured with the prompt and tools for this run.
 	AutoCompact      bool
 	ReserveTokens    int
 	KeepRecentTokens int

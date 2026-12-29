@@ -103,7 +103,7 @@ func (l *Loop) runBatch(ctx context.Context, calls []provider.Block, cfg Config,
 	// Preflight phase: populate plans, prepare builtin tools, and emit ToolStart in call order.
 	for i, tc := range calls {
 		plan := &batchPlan{
-			invocation: tools.Invocation{ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments},
+			invocation: tools.Invocation{ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments, Language: cfg.Language},
 			summary:    tools.SummarizeArguments(tc.Name, tc.Arguments, l.store.Cwd(), home),
 		}
 		if call, ok := webCalls[tc.ID]; ok {
