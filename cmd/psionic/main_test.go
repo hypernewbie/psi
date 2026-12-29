@@ -49,6 +49,103 @@ func TestCheckDoesNotWriteOrConnect(t *testing.T) {
 	}
 }
 
+func TestAccessWarnings(t *testing.T) {
+	const (
+		owners              = `["123456789012345678"]`
+		openDM              = "channels.discord.dmPolicy configures open direct-message access"
+		openGuild           = "channels.discord.groupPolicy configures open guild access"
+		wildcardSender      = "channels.discord.allowFrom contains a wildcard sender"
+		wildcardGroupDM     = "channels.discord.dm.groupChannels contains a wildcard channel"
+		wildcardGuildKey    = "channels.discord.guilds contains a wildcard guild entry"
+		wildcardChannelKey  = "channels.discord.guilds[].channels contains a wildcard channel entry"
+		wildcardGuildUser   = "channels.discord.guilds[].users contains a wildcard user"
+		wildcardGuildRole   = "channels.discord.guilds[].roles contains a wildcard role"
+		wildcardChannelUser = "channels.discord.guilds[].channels[].users contains a wildcard user"
+		wildcardChannelRole = "channels.discord.guilds[].channels[].roles contains a wildcard role"
+	)
+	runCheck := func(t *testing.T, discord, ownerAllowFrom string, referenced bool, wantErr string, warnings ...string) string {
+		t.Helper()
+		configDir, agentDir, workspace, stateDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+		writeTestModels(t, agentDir)
+		writeConfig := func(name, body string) string {
+			t.Helper()
+			path := filepath.Join(configDir, name)
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}
+		channels := `channels:{discord:{token:"synthetic-warning-token",` + discord + `}}`
+		main := `{commands:{ownerAllowFrom:` + ownerAllowFrom + `},`
+		if referenced {
+			writeConfig("referenced.json5", "{"+channels+"}")
+			main += `discordConfig:"referenced.json5"}`
+		} else {
+			main += channels + "}"
+		}
+		configPath := writeConfig("config.json5", main)
+		var stdout, stderr bytes.Buffer
+		err := run([]string{"--check", "--config", configPath, "--workspace", workspace,
+			"--agent-dir", agentDir, "--state-dir", stateDir}, &stdout, &stderr)
+		if wantErr == "" {
+			if err != nil {
+				t.Errorf("check: %v", err)
+			}
+		} else if err == nil || err.Error() != wantErr {
+			t.Errorf("check error = %v, want %q", err, wantErr)
+		}
+		var want strings.Builder
+		for _, warning := range warnings {
+			fmt.Fprintln(&want, "psionic: warning: "+warning)
+		}
+		if stderr.String() != want.String() {
+			t.Errorf("stderr = %q, want %q", stderr.String(), want.String())
+		}
+		if entries, err := os.ReadDir(stateDir); err != nil || len(entries) != 0 {
+			t.Errorf("check changed state: %v, %v", entries, err)
+		}
+		return stdout.String()
+	}
+	allSettings := `dmPolicy:"open", groupPolicy:"open", allowFrom:[" * ","*","123456789012345678"],
+		dm:{enabled:false,groupChannels:["*","323456789012345678"]}, guilds:{
+			"*":{users:["*"],roles:["*"],channels:{"*":{users:["*"],roles:["*"]}}},
+			"223456789012345678":{enabled:false,users:["*"],roles:["*"],channels:{
+				"*":{enabled:false,users:["*"],roles:["*"]},
+				"323456789012345678":null,
+			}},
+		}`
+	allWarnings := []string{openDM, openGuild, wildcardSender, wildcardGroupDM, wildcardGuildKey,
+		wildcardChannelKey, wildcardGuildUser, wildcardGuildRole, wildcardChannelUser, wildcardChannelRole}
+	t.Run("inline and referenced", func(t *testing.T) {
+		inlineOutput := runCheck(t, allSettings, owners, false, "", allWarnings...)
+		if output := runCheck(t, allSettings, owners, true, "", allWarnings...); output != inlineOutput {
+			t.Errorf("referenced check summary = %q, want inline summary %q", output, inlineOutput)
+		}
+	})
+	for _, tc := range []struct {
+		name, discord string
+		warnings      []string
+	}{
+		{"narrow", `guilds:{" * ":{channels:{" * ":{tools:{allow:["*"]}}}},"223456789012345678":null}`, nil},
+		{"open DM with wildcard sender", `dmPolicy:"open",allowFrom:[" * "]`, []string{openDM, wildcardSender}},
+		{"open guild", `groupPolicy:"open"`, []string{openGuild}},
+		{"group DM channels", `dm:{groupChannels:[" * "]}`, []string{wildcardGroupDM}},
+		{"guild key", `guilds:{"*":null}`, []string{wildcardGuildKey}},
+		{"channel key", `guilds:{"223456789012345678":{channels:{"*":null}}}`, []string{wildcardChannelKey}},
+		{"guild users", `guilds:{"223456789012345678":{users:["*"]}}`, []string{wildcardGuildUser}},
+		{"guild roles", `guilds:{"223456789012345678":{enabled:false,roles:["*"]}}`, []string{wildcardGuildRole}},
+		{"channel users", `guilds:{"223456789012345678":{channels:{"323456789012345678":{users:["*"]}}}}`, []string{wildcardChannelUser}},
+		{"channel roles", `guilds:{"223456789012345678":{channels:{"323456789012345678":{roles:["*"]}}}}`, []string{wildcardChannelRole}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runCheck(t, tc.discord, owners, false, "", tc.warnings...)
+		})
+	}
+	t.Run("invalid owners", func(t *testing.T) {
+		runCheck(t, `groupPolicy:"open"`, `["*"]`, false, "settings: commands.ownerAllowFrom must name explicit owners")
+	})
+}
+
 func TestCheckOutputOmitsConfiguredIdentifiers(t *testing.T) {
 	settings := &fileSettings{
 		Channels: &channelsSettings{Discord: &discordSettings{
