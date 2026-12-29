@@ -2,6 +2,8 @@ package terminal
 
 import (
 	"strings"
+
+	"github.com/hypernewbie/psi/internal/i18n"
 )
 
 // AppName is the product name psi shows in place of Pi's APP_NAME.
@@ -28,40 +30,48 @@ type CommandSpec struct {
 // (adaptive compaction and the loop). Pi's commands that psi does not
 // implement yet stay absent.
 var commandSpecs = append([]CommandSpec{
-	{Name: "settings", Description: "Open settings menu"},
-	{Name: "model", Description: "Select model (opens selector UI)", ArgumentHint: "<provider/model>"},
-	{Name: "thinking", Description: "Set thinking level", ArgumentHint: "<level>"},
-	{Name: "name", Description: "Set session display name"},
-	{Name: "session", Description: "Show session info and stats"},
-	{Name: "usage", Description: "Show provider usage with account choices", ArgumentHint: "[provider]"},
-	{Name: "context", Description: "Show what is using the context window"},
-	{Name: "agents", Description: "Manage session researchers", ArgumentHint: "[on [parallel]|off [finish|cancel]|[<id>] [stop|send <text>]]"},
-	{Name: "hotkeys", Description: "Show all keyboard shortcuts"},
-	{Name: "clone", Description: "Duplicate the current session at the current position"},
-	{Name: "trust", Description: "Save project trust decision for future sessions"},
-	{Name: "login", Description: "Configure provider authentication", ArgumentHint: "[provider]"},
-	{Name: "logout", Description: "Remove a stored API key or OAuth credential"},
-	{Name: "new", Description: "Start a new session"},
-	{Name: "compact", Description: "Manually compact the session context"},
-	{Name: "minicompact", Description: "Compact with a retained tail of about half the context"},
-	{Name: "b", Description: "Request another response without a new prompt"},
-	{Name: "bump", Description: "Request another response without a new prompt"},
-	{Name: "dequeue", Description: "Restore whole queued messages to the editor"},
-	{Name: "resume", Description: "Resume another session"},
-	{Name: "reload", Description: "Reload local resources, interrupting an active run first"},
-	{Name: "mcp", Description: "Show status or manage MCP servers", ArgumentHint: "[status|add|remove|enable|disable|reconnect|login|logout]"},
-	{Name: "quit", Description: "Quit " + AppName},
+	{Name: "settings"},
+	{Name: "model", ArgumentHint: "<provider/model>"},
+	{Name: "thinking", ArgumentHint: "<level>"},
+	{Name: "name"},
+	{Name: "session"},
+	{Name: "usage", ArgumentHint: "[provider]"},
+	{Name: "context"},
+	{Name: "agents", ArgumentHint: "[on [parallel]|off [finish|cancel]|[<id>] [stop|send <text>]]"},
+	{Name: "hotkeys"},
+	{Name: "clone"},
+	{Name: "trust"},
+	{Name: "login", ArgumentHint: "[provider]"},
+	{Name: "logout"},
+	{Name: "new"},
+	{Name: "compact"},
+	{Name: "minicompact"},
+	{Name: "b"},
+	{Name: "bump"},
+	{Name: "dequeue"},
+	{Name: "resume"},
+	{Name: "reload"},
+	{Name: "mcp", ArgumentHint: "[status|add|remove|enable|disable|reconnect|login|logout]"},
+	{Name: "quit"},
 	// Embedded extensions requested for psi: adaptive compaction and the loop.
-	{Name: "ac", Description: "adaptive automatic compaction controls"},
-	{Name: "autocompact", Description: "alias for /ac"},
-	{Name: "loop", Description: "run a list of tasks, work toward a goal, repeat N passes, or run until stopped"},
-	{Name: "loop-stop", Description: "stop the active loop"},
+	{Name: "ac"},
+	{Name: "autocompact"},
+	{Name: "loop"},
+	{Name: "loop-stop"},
 	// psi's own: OpenAI Fast mode has no Pi command.
-	{Name: "fast", Description: "toggle OpenAI Fast mode (faster replies, about twice the token price)", ArgumentHint: "[on|off|status]"},
+	{Name: "fast", ArgumentHint: "[on|off|status]"},
 }, profileCommands...)
 
 // CommandMetadata returns a copy of the command table.
-func CommandMetadata() []CommandSpec { return append([]CommandSpec(nil), commandSpecs...) }
+func CommandMetadata() []CommandSpec { return commandMetadata("en") }
+
+func commandMetadata(language string) []CommandSpec {
+	specs := append([]CommandSpec(nil), commandSpecs...)
+	for i := range specs {
+		specs[i].Description = commandCatalog.Text(language == "zh", i18n.Key(specs[i].Name))
+	}
+	return specs
+}
 
 // CommandNames returns the command names in Pi's order.
 func CommandNames() []string {
@@ -86,9 +96,12 @@ func CommandDescription(spec CommandSpec) string {
 
 // CommandDescriptions maps every command name to the completion description
 // Pi's autocomplete shows.
-func CommandDescriptions() map[string]string {
+func CommandDescriptions() map[string]string { return CommandDescriptionsForLanguage("en") }
+
+// CommandDescriptionsForLanguage changes only prose, not names or argument hints.
+func CommandDescriptionsForLanguage(language string) map[string]string {
 	descriptions := make(map[string]string, len(commandSpecs))
-	for _, spec := range commandSpecs {
+	for _, spec := range commandMetadata(language) {
 		descriptions["/"+spec.Name] = CommandDescription(spec)
 	}
 	return descriptions
