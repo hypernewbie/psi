@@ -32,16 +32,16 @@ func TestBashObserverDrain(t *testing.T) {
 	defer func() { unblock(); <-done }()
 	<-observing
 	clock.Add(int64(time.Hour))
-	if capture.idle() {
-		t.Fatal("blocked observation consumed the idle grace")
+	if idle, err := capture.idle(); err != nil || idle {
+		t.Fatalf("blocked observation: idle=%t err=%v; want active", idle, err)
 	}
 	unblock()
 	<-done
-	if capture.idle() {
-		t.Fatal("idle grace did not restart when observation completed")
+	if idle, err := capture.idle(); err != nil || idle {
+		t.Fatalf("after observation: idle=%t err=%v; want fresh grace period", idle, err)
 	}
 	clock.Add(int64(idleDrainGrace + time.Nanosecond))
-	if !capture.idle() {
-		t.Fatal("quiet capture never became idle")
+	if idle, err := capture.idle(); err != nil || !idle {
+		t.Fatalf("after grace period: idle=%t err=%v; want idle", idle, err)
 	}
 }
