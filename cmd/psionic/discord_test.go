@@ -904,6 +904,58 @@ func TestGuildBoundary(t *testing.T) {
 	}
 }
 
+func TestAccessInvariantContext(t *testing.T) {
+	const (
+		guildA    = "123456789012345678"
+		guildB    = "223456789012345678"
+		channelID = "323456789012345678"
+	)
+	entry := historyMessage{ID: "423456789012345678", AuthorID: "523456789012345678", Text: "quoted history"}
+	msg := inboundMessage{GuildID: guildB, ChannelID: channelID, MessageID: "623456789012345678", ReferenceID: entry.ID}
+	for _, tc := range []struct {
+		name, setting       string
+		wantTool, wantQuote bool
+	}{
+		{"default", "", false, false},
+		{"allowlist_quote", `contextVisibility:"allowlist_quote",`, false, true},
+		{"all", `contextVisibility:"all",`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := mustSettings(t, `{channels:{discord:{groupPolicy:"open",guilds:{"`+guildA+`":{}},`+tc.setting+`}}}`)
+			roleLookups := 0
+			tr := &recordingTransport{
+				history: []historyMessage{entry}, reference: &entry,
+				onRoleLookup: func(context.Context) { roleLookups++ },
+			}
+			rt := &runtime{policy: newAccessPolicy(settings), transport: tr}
+			routeIO := routeConversationIO{rt: rt, msg: msg, next: tr}
+			ctx := context.Background()
+			matchesEntry := func(got historyMessage) bool { return got.ID == entry.ID && got.Text == entry.Text }
+			history, err := routeIO.readMessages(ctx, channelID, 1, "", "")
+			if err != nil {
+				t.Errorf("tool history: %v", err)
+			} else if tc.wantTool && (len(history) != 1 || !matchesEntry(history[0])) || !tc.wantTool && len(history) != 0 {
+				t.Errorf("tool history = %+v (want entry=%v)", history, tc.wantTool)
+			}
+			message, err := routeIO.message(ctx, channelID, entry.ID)
+			if tc.wantTool {
+				if err != nil || !matchesEntry(message) {
+					t.Errorf("tool message = %+v, %v; want entry %+v", message, err, entry)
+				}
+			} else if err == nil || err.Error() != "message is unavailable" {
+				t.Errorf("tool message error = %v, want message is unavailable", err)
+			}
+			quote := rt.turnReference(ctx, msg)
+			if tc.wantQuote && (quote == nil || !matchesEntry(*quote)) || !tc.wantQuote && quote != nil {
+				t.Errorf("turn reference = %+v (want entry=%v)", quote, tc.wantQuote)
+			}
+			if roleLookups != 0 {
+				t.Errorf("unlisted guild caused %d role lookups", roleLookups)
+			}
+		})
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

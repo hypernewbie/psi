@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"log"
 	"path/filepath"
@@ -132,6 +133,117 @@ func TestAdmissionOpenGuildWithoutEntry(t *testing.T) {
 	if got := policy.admit(inboundMessage{GuildID: "323456789012345678", ChannelID: "423456789012345678", AuthorID: "123456789012345678"}, true); !got.Allowed {
 		t.Fatalf("open guild denied: %s", got.Reason)
 	}
+}
+
+func TestAccessInvariantPolicy(t *testing.T) {
+	const (
+		guildA      = "123456789012345678"
+		guildB      = "223456789012345678"
+		channelID   = "323456789012345678"
+		siblingID   = "423456789012345678"
+		threadID    = "523456789012345678"
+		authorID    = "623456789012345678"
+		otherID     = "723456789012345678"
+		guildRole   = "823456789012345678"
+		channelRole = "923456789012345678"
+	)
+	base := inboundMessage{GuildID: guildA, ChannelID: channelID, AuthorID: authorID}
+	makePolicy := func(t *testing.T, mode, guilds string) *accessPolicy {
+		t.Helper()
+		var groupPolicy string
+		if mode != "default" {
+			groupPolicy = fmt.Sprintf(`groupPolicy:%q,`, mode)
+		}
+		return newAccessPolicy(mustSettings(t, `{channels:{discord:{`+groupPolicy+`guilds:`+guilds+`}}}`))
+	}
+	checkAdmission := func(t *testing.T, policy *accessPolicy, msg inboundMessage, want bool) {
+		t.Helper()
+		if got := policy.admit(msg, true); got.Allowed != want {
+			t.Errorf("admission for guild %s channel %s (parent %q) = %+v, want allowed=%v",
+				msg.GuildID, msg.ChannelID, msg.ParentID, got, want)
+		}
+	}
+	t.Run("guild policy", func(t *testing.T) {
+		for _, mode := range []string{"default", "allowlist", "open", "disabled"} {
+			t.Run(mode, func(t *testing.T) {
+				for _, tc := range []struct {
+					name, guilds   string
+					allowA, allowB bool
+				}{
+					{"listed", fmt.Sprintf(`{%q:{}}`, guildA), mode != "disabled", false},
+					{"empty", `{}`, mode == "open", mode == "open"},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						policy := makePolicy(t, mode, tc.guilds)
+						checkAdmission(t, policy, base, tc.allowA)
+						otherGuild := base
+						otherGuild.GuildID = guildB
+						checkAdmission(t, policy, otherGuild, tc.allowB)
+					})
+				}
+			})
+		}
+	})
+	t.Run("destination rules", func(t *testing.T) {
+		otherGuild, sibling, thread := base, base, base
+		otherGuild.GuildID = guildB
+		sibling.ChannelID = siblingID
+		thread.ChannelID, thread.ParentID, thread.IsThread = threadID, channelID, true
+		for _, tc := range []struct {
+			name, guilds string
+			msg          inboundMessage
+			want         bool
+		}{
+			{"disabled entry still bounds open policy", fmt.Sprintf(`{%q:{enabled:false}}`, guildA), otherGuild, false},
+			{"removing final entry broadens access", `{}`, otherGuild, true},
+			{"disabled guild overrides wildcard", fmt.Sprintf(`{%q:{enabled:false},"*":{}}`, guildA), base, false},
+			{"guild wildcard admits other guild", fmt.Sprintf(`{%q:{enabled:false},"*":{}}`, guildA), otherGuild, true},
+			{"guild-wide grant includes sibling", fmt.Sprintf(`{%q:{}}`, guildA), sibling, true},
+			{"channel map excludes sibling", fmt.Sprintf(`{%q:{channels:{%q:{}}}}`, guildA, channelID), sibling, false},
+			{"disabled channel overrides wildcard", fmt.Sprintf(`{%q:{channels:{%q:{enabled:false},"*":{}}}}`, guildA, channelID), base, false},
+			{"channel wildcard admits sibling", fmt.Sprintf(`{%q:{channels:{%q:{enabled:false},"*":{}}}}`, guildA, channelID), sibling, true},
+			{"allowed parent overrides disabled thread", fmt.Sprintf(`{%q:{channels:{%q:{},%q:{enabled:false}}}}`, guildA, channelID, threadID), thread, true},
+			{"disabled parent overrides allowed thread", fmt.Sprintf(`{%q:{channels:{%q:{enabled:false},%q:{}}}}`, guildA, channelID, threadID), thread, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				checkAdmission(t, makePolicy(t, "open", tc.guilds), tc.msg, tc.want)
+			})
+		}
+	})
+	t.Run("sender scopes", func(t *testing.T) {
+		for _, guildMatch := range []string{"user", "role", "neither"} {
+			for _, channelMatch := range []string{"user", "role", "neither"} {
+				t.Run("guild "+guildMatch+" channel "+channelMatch, func(t *testing.T) {
+					msg := base
+					guildUser, channelUser := otherID, otherID
+					if guildMatch == "user" {
+						guildUser = authorID
+					}
+					if channelMatch == "user" {
+						channelUser = authorID
+					}
+					if guildMatch == "role" {
+						msg.RoleIDs = append(msg.RoleIDs, guildRole)
+					}
+					if channelMatch == "role" {
+						msg.RoleIDs = append(msg.RoleIDs, channelRole)
+					}
+					guilds := fmt.Sprintf(`{%q:{users:[%q],roles:[%q],channels:{%q:{users:[%q],roles:[%q]}}}}`,
+						guildA, guildUser, guildRole, channelID, channelUser, channelRole)
+					policy := makePolicy(t, "open", guilds)
+					want := guildMatch != "neither" && channelMatch != "neither"
+					checkAdmission(t, policy, msg, want)
+					if got := policy.contextAuthorAllowed(msg, authorID, msg.RoleIDs); got != want {
+						t.Errorf("context author allowed = %v, want %v", got, want)
+					}
+					if want && len(msg.RoleIDs) > 0 {
+						msg.RoleIDs = nil
+						checkAdmission(t, policy, msg, false)
+					}
+				})
+			}
+		}
+	})
 }
 
 func TestNormalizeUserID(t *testing.T) {
