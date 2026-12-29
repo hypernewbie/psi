@@ -1918,6 +1918,60 @@ func TestListLoopInvalidControlsPause(t *testing.T) {
 	}
 }
 
+func TestListLoopBumpAfterFailureUsesSavedItem(t *testing.T) {
+	for _, trigger := range []string{"", "/bump"} {
+		t.Run("enter"+trigger, func(t *testing.T) {
+			r := testRuntime(t)
+			r.state, r.authErr = StateIdle, nil
+			p := &provider.Fake{
+				Responses: []*provider.Response{listNext("first"), nil, listNext("last")},
+				Errors:    []error{nil, errors.New("REQUEST_FAILED")},
+			}
+			r.prov = p
+			_, out, send, finish := startBumpREPL(t, r)
+			send("/loop [alpha,beta] Review {}\r")
+			waitBumpOutput(t, out, "REQUEST_FAILED")
+			send(trigger + "\r")
+			waitBumpOutput(t, out, "Loop complete — all 2 items done.")
+			send("/quit\r")
+			finish()
+			requests := p.Requests()
+			if len(requests) != 3 || !strings.Contains(requests[2].System, "Review beta") || userMessages(r.store) != 1 {
+				t.Fatalf("bump lost the current task: requests=%d users=%d", len(requests), userMessages(r.store))
+			}
+		})
+	}
+}
+
+func TestListLoopPauseRestoresBothQueues(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	gate := listReplyGate{make(chan struct{}), make(chan struct{})}
+	p := &listReplyProvider{
+		Fake: &provider.Fake{Responses: []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{
+			Type: "toolCall", ID: "question", Name: "loop_pause", Arguments: map[string]any{"reason": "Which file?"},
+		}}}, listNext("finish")}},
+		gates: map[int]listReplyGate{1: gate},
+	}
+	r.prov = p
+	_, out, send, finish := startBumpREPL(t, r)
+	send("/loop [alpha] Review {}\r")
+	waitBumpSettlement(t, gate.started)
+	send("STEER_ME\rFOLLOW_ME\x1b\r")
+	waitBumpOutput(t, out, "Follow-up: FOLLOW_ME")
+	close(gate.release)
+	waitBumpOutput(t, out, "List loop paused: Which file?")
+	// Edit the recovered draft to distinguish deliberate submission from queue delivery.
+	send("\x1b[1;5H#\r")
+	waitBumpOutput(t, out, "Loop complete — all 1 items done.")
+	send("/quit\r")
+	finish()
+	users := rpcStoredUserTexts(r.store)
+	if len(users) != 2 || users[1] != "#STEER_ME\n\nFOLLOW_ME" || p.CallCount() != 2 {
+		t.Fatalf("after clarification: requests=%d users=%q", p.CallCount(), users)
+	}
+}
+
 func TestListLoopStopRejectsInFlightControl(t *testing.T) {
 	for _, tc := range []struct{ name, stop string }{{"command", "/loop-stop\r"}, {"hotkey", "\x18"}} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2052,6 +2106,33 @@ func TestListLoopBadSavedStateWarnsAtStartup(t *testing.T) {
 	finish()
 	if requests := p.Requests(); len(requests) != 1 || strings.Contains(requests[0].System, "<loop>") || strings.Contains(out.String(), "PRIVATE_BAD_REFERENCE") {
 		t.Fatal("invalid list was not safely disabled")
+	}
+}
+
+func TestListLoopStopBeforeRetryKeepsFollowUp(t *testing.T) {
+	r := testRuntime(t)
+	r.state, r.authErr = StateIdle, nil
+	r.cfg.RetryAttempts, r.cfg.RetryBaseDelayMs = 1, 0
+	gate := listReplyGate{make(chan struct{}), make(chan struct{})}
+	p := &listReplyProvider{
+		Fake:  &provider.Fake{Errors: []error{errors.New("overloaded_error")}},
+		gates: map[int]listReplyGate{1: gate},
+	}
+	settled := make(chan struct{}, 1)
+	r.prov = &settleNotifyProvider{Provider: p, notified: settled}
+	_, out, send, finish := startBumpREPL(t, r)
+	send("/loop [alpha] Review {}\r")
+	waitBumpSettlement(t, gate.started)
+	send("KEEP_DRAFT\x1b\r/loop-stop\r")
+	waitBumpOutput(t, out, "Loop stopped")
+	close(gate.release)
+	waitBumpSettlement(t, settled)
+	send("\x01#")
+	waitBumpOutput(t, out, "#KEEP_DRAFT")
+	send("\x05\x15/quit\r")
+	finish()
+	if p.CallCount() != 1 || userMessages(r.store) != 1 {
+		t.Fatalf("stopped list retried or consumed input: requests=%d users=%d", p.CallCount(), userMessages(r.store))
 	}
 }
 

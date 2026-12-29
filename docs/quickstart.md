@@ -129,7 +129,7 @@ If the model calls `loop_pause` for clarification, psi shows the reason. Invalid
 To resume the same item, submit a nonempty ordinary reply from the idle editor. The reply budget does not reset.
 Empty `Enter`, `/bump`, and queued input do not resume the pause.
 
-Use `/loop-stop` to stop the active loop, including a paused list. Use `Ctrl+X` to also abort its active turn.
+Use `/loop-stop` to stop the active loop, including a paused list. A response or summary in progress can finish, but psi does not retry the stopped list item or start the next one. Use `Ctrl+X` to also abort the active turn.
 See [Keyboard](keyboard.md#reload-during-a-run) for reload and recovery.
 
 `/loop goal <description>` repeats work until the model's completion claim passes a check.

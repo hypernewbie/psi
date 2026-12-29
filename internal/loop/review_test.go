@@ -84,6 +84,72 @@ func TestListLoopReconstructFromActiveBranch(t *testing.T) {
 	}
 }
 
+func TestListLoopStopRevokesPendingControls(t *testing.T) {
+	store, c := newTestController(t)
+	state, err := c.Start("[alpha,beta] Review {}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := state.ListTurn()
+	next := ListResponse{Calls: 1, Control: NextToolName}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	before := store.EntryCount()
+	if stop, err := c.SettleList(cancelled, turn, next); !stop || !errors.Is(err, context.Canceled) || store.EntryCount() != before || c.Snapshot() != state {
+		t.Fatalf("cancelled advance: stop=%v, err=%v, state=%+v", stop, err, c.Snapshot())
+	}
+	if stop, err := c.SettleList(t.Context(), turn, ListResponse{Calls: 1, Control: PauseToolName, Reason: "Which file?"}); !stop || err != nil {
+		t.Fatalf("pause: stop=%v, err=%v", stop, err)
+	}
+	before = store.EntryCount()
+	if _, err := c.Start("goal replace paused list"); err == nil || store.EntryCount() != before {
+		t.Fatal("a second loop displaced the pause")
+	}
+	if _, stopped, err := c.Stop("manual"); err != nil || !stopped {
+		t.Fatalf("manual stop: stopped=%v, err=%v", stopped, err)
+	}
+	if err := c.Reconstruct(); err != nil || c.InvalidListReplay() || !c.Snapshot().Done || c.Snapshot().Active || c.Snapshot().ListComplete() {
+		t.Fatalf("manual stop lost on replay: state=%+v, err=%v", c.Snapshot(), err)
+	}
+	fresh, err := c.Start("[fresh] Review {}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = store.EntryCount()
+	if err := c.ResumeList(turn); err == nil {
+		t.Fatal("stale clarification resumed another list")
+	}
+	if stop, err := c.SettleList(t.Context(), turn, next); !stop || err != nil || c.Snapshot() != fresh || store.EntryCount() != before {
+		t.Fatalf("late control changed a new list at the same cursor: stop=%v err=%v", stop, err)
+	}
+}
+
+func TestListLoopInvalidDefinitionDisablesPreviousList(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		entry any
+	}{
+		{"empty", listDefinition{Kind: listDefinitionKind, Template: "{}"}},
+		{"blank", listDefinition{Kind: listDefinitionKind, Template: "{}", Items: []string{"alpha", " "}}},
+		{"no_placeholder", listDefinition{Kind: listDefinitionKind, Template: "task", Items: []string{"alpha"}}},
+		{"legacy_flags", map[string]any{"kind": listDefinitionKind, "items": []string{"alpha"}, "template": "{}", "forever": true}},
+		{"unknown_kind", map[string]any{"kind": "list-unknown"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, c := newTestController(t)
+			if _, err := c.Start("[previous] Review {}"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.AppendCustomEntry(StateEntryType, tc.entry); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Reconstruct(); err != nil || !c.InvalidListReplay() || c.Snapshot().Active {
+				t.Fatalf("unsafe replay: state=%+v err=%v", c.Snapshot(), err)
+			}
+		})
+	}
+}
+
 func TestListLoopCorruptProgressDoesNotRollBack(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -141,13 +207,21 @@ func TestListLoopIncompleteProgressCannotResumePause(t *testing.T) {
 }
 
 func TestListLoopSettlementWriteFailures(t *testing.T) {
-	for _, operation := range []string{"progress", "iteration", "completion", "safety"} {
+	for _, operation := range []string{"definition", "manual stop", "progress", "iteration", "completion", "safety"} {
 		t.Run(operation, func(t *testing.T) {
 			store, controller := newTestController(t)
 			if _, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: "start"}}); err != nil {
 				t.Fatal(err)
 			}
+			injected := errors.New("test storage failure")
 			args := "[alpha,beta] Review {}"
+			if operation == "definition" {
+				store.FailWritesForTest(injected)
+				if _, err := controller.Start(args); !errors.Is(err, injected) || controller.Snapshot().Active {
+					t.Fatalf("failed definition activated list: err=%v", err)
+				}
+				return
+			}
 			if operation == "completion" {
 				args = "[alpha] Review {}"
 			}
@@ -155,8 +229,14 @@ func TestListLoopSettlementWriteFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if operation == "manual stop" {
+				store.FailWritesForTest(injected)
+				if _, stopped, err := controller.Stop("manual"); !errors.Is(err, injected) || stopped || controller.Snapshot() != state {
+					t.Fatalf("failed stop changed list: stopped=%v err=%v", stopped, err)
+				}
+				return
+			}
 			ctx := context.Background()
-			injected := errors.New("test storage failure")
 			response := ListResponse{Calls: 1, Control: NextToolName}
 			if operation == "safety" {
 				response = ListResponse{}

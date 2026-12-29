@@ -400,7 +400,7 @@ Positional messages are sent in order after the terminal starts. A paused list h
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
-/loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list; Ctrl+X also aborts the active turn. See --docs quickstart.
+/loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list without retrying the item or starting another. Ctrl+X also aborts the active turn. See --docs quickstart.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] shows the active or named direct Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
@@ -3211,9 +3211,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if paused, _ := state.ListPause(); paused.ID != "" {
 				listID = paused.ID
 			}
-			cfg.DeferAfterCompact = func() bool {
-				return listID != "" && r.loops.Snapshot().ListTurn().ID != listID
-			}
 		}
 		run := &runLaunch{
 			input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store,
@@ -3230,6 +3227,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 					return fmt.Errorf("resume list loop: %w", err)
 				}
 				return nil
+			}
+		}
+		// Advancing an item keeps the same owner. Stopping the list revokes
+		// continuation, even during a summary or a retry of a failed request.
+		if owner := run.listID; owner != "" {
+			cfg.StopBeforeContinue = func() bool {
+				return r.loops.Snapshot().ListTurn().ID != owner
 			}
 		}
 		setRetryObserver(r.prov)

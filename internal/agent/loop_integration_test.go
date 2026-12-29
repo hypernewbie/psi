@@ -92,6 +92,85 @@ func containsBlockText(blocks []provider.Block, want string) bool {
 	return false
 }
 
+func TestListLoopStopDuringLateRequestPreparation(t *testing.T) {
+	_, _, fake, l, _ := testSetup(t)
+	l.FollowUp("late input")
+	stopped := false
+	cfg := Config{
+		Model:              modelMeta(),
+		StopBeforeContinue: func() bool { return stopped },
+		DynamicConfig: func() (string, []config.PromptSection, []provider.ToolDef) {
+			// The user stops after queue admission, while tools are being selected.
+			stopped = true
+			return "stale task", nil, nil
+		},
+	}
+	if err := l.ContinuePending(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !stopped || fake.CallCount() != 0 {
+		t.Fatalf("stopped during preparation=%v requests=%d", stopped, fake.CallCount())
+	}
+}
+
+func TestListLoopStopDuringEndTurnSummaryRetry(t *testing.T) {
+	store, reg, fake, _, _ := testSetup(t)
+	if _, err := store.AppendMessage(userMsg("older task")); err != nil {
+		t.Fatal(err)
+	}
+	appendAssistantText(t, store, strings.Repeat("older context ", 2000))
+	fake.Errors = []error{errors.New(autoRetryTransientError)}
+	fake.Responses = []*provider.Response{nil, {Text: "checkpoint", StopReason: "stop"}}
+	stopped := false
+	l := New(store, reg, fake, func(e event.Event) {
+		if e.Type == event.SummarizationRetryScheduled {
+			stopped = true
+		}
+	})
+	l.Steer("pending")
+	cfg := Config{Model: modelMeta(), KeepRecentTokens: 10, RetryAttempts: 1, StopBeforeContinue: func() bool { return stopped }}
+	if err := l.CompactEndTurn(t.Context(), cfg, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Stop permits the checkpoint to finish but must not start queued work.
+	reqs := fake.Requests()
+	if len(reqs) != 2 || !reqs[0].CompactionSummary || !reqs[1].CompactionSummary || store.CompactionCount() != 1 {
+		t.Fatalf("requests=%d checkpoints=%d", len(reqs), store.CompactionCount())
+	}
+	if got := l.PendingSteering(); len(got) != 1 || got[0] != "pending" {
+		t.Fatalf("pending steering = %q", got)
+	}
+}
+
+func TestListLoopStopDuringRetryAndLateContinuation(t *testing.T) {
+	calls := 0
+	h := newAutoRetryHarness(t, func(context.Context, provider.Request, func(provider.Delta)) (*provider.Response, error) {
+		calls++
+		return nil, errors.New(autoRetryTransientError)
+	}, 1)
+	h.cfg.RetryBaseDelayMs = 0
+	stopped := false
+	h.cfg.StopBeforeContinue = func() bool { return stopped }
+	h.loop.sink = func(e event.Event) {
+		h.rec.record(e)
+		if e.Type == event.AutoRetryStart {
+			h.loop.FollowUp("retain this")
+			stopped = true
+		}
+	}
+	if err := h.loop.Submit(h.ctx, "task", h.cfg); err != nil {
+		t.Fatal(err)
+	}
+	h.rec.wantCancelledEnd(t, 1)
+	// An independent late-queue attempt must respect the same stop.
+	if err := h.loop.ContinuePending(h.ctx, h.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.loop.ClearFollowUp(); calls != 1 || len(got) != 1 || got[0] != "retain this" {
+		t.Fatalf("sends=%d, recovered follow-up=%q", calls, got)
+	}
+}
+
 func TestListLoopResponseSettlementRequiresCompleteResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

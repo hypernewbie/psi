@@ -90,9 +90,10 @@ type Config struct {
 	// AfterUserAppend runs only if the initial user append was attempted.
 	// A failed write has an uncertain outcome. Never retry it as unsent.
 	AfterUserAppend func(saved bool) error
-	// DeferAfterCompact lets the host retain queued input after standalone compaction.
-	DeferAfterCompact func() bool
-	ACPolicy          *ac.Controller
+	// StopBeforeContinue lets the host withdraw permission for another turn
+	// without cancelling an in-flight response or discarding queued input.
+	StopBeforeContinue func() bool
+	ACPolicy           *ac.Controller
 	// CompactionProvider optionally supplies a separate model/provider for the
 	// summary call. The normal provider remains active for resumed user work.
 	CompactionProvider func() (provider.Provider, provider.ModelMeta, func(), error)
@@ -566,6 +567,10 @@ func (l *Loop) submit(ctx context.Context, input UserInput, cfg Config) error {
 	return l.run(ctx, cfg, false)
 }
 
+func (cfg *Config) continuationStopped() bool {
+	return cfg.StopBeforeContinue != nil && cfg.StopBeforeContinue()
+}
+
 func refreshDynamicConfig(cfg *Config) {
 	if cfg.DynamicConfig != nil {
 		cfg.System, cfg.Sections, cfg.Tools = cfg.DynamicConfig()
@@ -717,6 +722,9 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 			return err
 		}
 		applyLiveSettings(&cfg, l)
+		if cfg.continuationStopped() {
+			break
+		}
 		// Turn boundary: deliver steering queued while the previous turn ran,
 		// before the next model request (Pi's getSteeringMessages poll). Pi skips
 		// this poll when the previous iteration already delivered a batch, so
@@ -754,6 +762,9 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 				// Pi reports the failed auto-compaction through compaction_end and
 				// keeps the run alive; the next turn retries with the same context.
 			}
+			if cfg.continuationStopped() {
+				break
+			}
 			// Compaction can take long enough for the user to queue steering.
 			// Pi polls again after next-turn preparation, before the next model
 			// request; do the same here so steering is not stranded until the
@@ -787,6 +798,10 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		if err != nil {
 			return err
 		}
+		// Configuration and request preparation can outlive the host's task.
+		if cfg.continuationStopped() {
+			break
+		}
 		// Completion barrier (P2-014, P2-055): track streamed prefix for reconciliation.
 		// Transient deltas vs durable completion are distinct; final is authoritative.
 		var streamed strings.Builder
@@ -817,7 +832,7 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		if err != nil {
 			outcome = event.OutcomeInterrupted
 			var pe *provider.ProviderError
-			if ctx.Err() == nil && streamed.Len() == 0 && cfg.AutoCompact && errors.As(err, &pe) && pe.Kind == provider.ErrContextLimit && recovery.CanRetry() {
+			if ctx.Err() == nil && streamed.Len() == 0 && cfg.AutoCompact && !cfg.continuationStopped() && errors.As(err, &pe) && pe.Kind == provider.ErrContextLimit && recovery.CanRetry() {
 				recovery.NoteAttempt()
 				// Pi reports the failed retries before it recovers from the overflow.
 				l.endAutoRetry(err)
@@ -857,13 +872,16 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 				outcome = event.OutcomeUnsaved
 				return errors.Join(cause, aerr)
 			}
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !cfg.continuationStopped() {
 				retrying, rerr := l.scheduleAutoRetry(ctx, cfg, failedID, cause)
 				if rerr != nil {
 					outcome = event.OutcomeUnsaved
 					return errors.Join(cause, rerr)
 				}
 				if retrying {
+					if cfg.continuationStopped() {
+						break
+					}
 					// Pi's continue() sends a queued follow-up in place of the failed
 					// request. Steering is delivered by the turn boundary below.
 					if len(l.PendingSteering()) == 0 {
@@ -1097,6 +1115,10 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 			return err
 		}
 	}
+	// The host stopped continuation. Close any announced retry without
+	// marking a completed response as a failed attempt.
+	l.endAutoRetry(errRetryCancelled)
+	return nil
 }
 
 // projectedContextTokens anchors on the newest provider-reported usage for the
