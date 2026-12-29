@@ -189,21 +189,53 @@ func TestUsageEnterRequiresVisibleAccountChoice(t *testing.T) {
 	view.showReport(usageReport{providerID: "zai", plan: zaiPlanSample(27.5, 40).Plan})
 	view.showAccounts([]string{"zai", "deepseek"})
 	view.moveAccount(1)
-	view.view(80, 12, true, nil)
-	view.view(80, 1, true, nil)
-	if got := view.selectedAccount(); got != "deepseek" {
+	console := authCommandConsole(t)
+	width, height := 80, 24
+	console.SizeFunc = func() (int, int) { return width, height }
+	r := &runtime{usagePanel: view}
+	r.refreshPickerRows(console)
+	console.Draw()
+	height = 6 // Only one picker row fits.
+	r.refreshPickerRows(console)
+	console.Draw()
+	if got := view.confirmedAccount(console); got != "deepseek" {
 		t.Fatalf("visible choice = %q, want deepseek", got)
 	}
 	view.pageDetail(1)
-	if rows := view.view(80, 1, true, nil); len(rows) != 1 || !strings.Contains(rows[0], "5 hour") {
+	rows := view.view(width, 1, true, nil)
+	console.SetPickerChoiceRows(rows)
+	console.Draw()
+	if len(rows) != 1 || !strings.Contains(rows[0], "5 hour") {
 		t.Errorf("Page Down after shrinking to one row skipped the first reading: %q", rows)
 	}
-	if got := view.selectedAccount(); got != "" {
+	if got := view.confirmedAccount(console); got != "" {
 		t.Errorf("Enter would load hidden choice %q", got)
 	}
-	view.view(80, 12, true, nil)
-	if got := view.selectedAccount(); got != "deepseek" {
+	width, height = 12, 24
+	r.refreshPickerRows(console)
+	console.Draw()
+	if got := view.confirmedAccount(console); got != "" {
+		t.Errorf("Enter would load clipped choice %q", got)
+	}
+	// Resize prepares the rows before the scheduled frame emits them.
+	width = 13
+	r.refreshPickerRows(console)
+	console.RequestResizeDraw()
+	if got := view.confirmedAccount(console); got != "" {
+		t.Errorf("Enter would load %q before the wider frame was drawn", got)
+	}
+	console.Flush()
+	if got := view.confirmedAccount(console); got != "deepseek" {
 		t.Errorf("choice after resizing = %q, want deepseek", got)
+	}
+	width = 12
+	if got := view.confirmedAccount(console); got != "" {
+		t.Errorf("Enter after shrinking would load %q before resize notification", got)
+	}
+	// A status redraw can reuse the wider rows before resize is handled.
+	console.Draw()
+	if got := view.confirmedAccount(console); got != "" {
+		t.Errorf("Enter would load %q from a clipped redraw", got)
 	}
 }
 
