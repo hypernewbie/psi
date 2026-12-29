@@ -8,6 +8,21 @@ import (
 	"testing"
 )
 
+func TestActualAppChineseEditorNotices(t *testing.T) {
+	f := newQuitFixture(t)
+	q := startReviewPTY(t, f.home, f.work, f.agentDir, "--deny-project", "--no-tools", "--language", "zh")
+	waitLanguageEditorReady(t, q)
+	q.write("\x0f")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`Shell\s*、\s*技\s*能\s*和\s*网\s*页\s*输\s*出\s*：\s*已\s*展\s*开`))
+	q.write("quit\r")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`再\s*次\s*输\s*入\s+quit\s+或\s+exit\s+退\s*出`))
+	q.write("exit\r")
+	q.finish()
+	if n := f.requests.Load(); n != 0 {
+		t.Fatalf("provider requests = %d, want 0", n)
+	}
+}
+
 func TestActualAppChineseStartupDiagnostics(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")

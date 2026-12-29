@@ -544,7 +544,7 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 	}
 	auto := ""
 	if snapshot.AutoCompact && caption != "" {
-		auto = " (auto)"
+		auto = chromeText(snapshot.Language, "footer.auto")
 	}
 	leftText := strings.TrimSpace(usage + " " + caption + auto)
 	leftWidth := CellWidth(leftText)

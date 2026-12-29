@@ -77,18 +77,27 @@ func TestPiCLICompatibilityAliasesAndInitialMessages(t *testing.T) {
 
 func TestLocalModelListUsesCachedCatalog(t *testing.T) {
 	var output bytes.Buffer
-	if err := listAvailableModels(&output, t.TempDir(), "claude-sonnet"); err != nil {
+	if err := listAvailableModels(&output, t.TempDir(), "claude-sonnet", "en"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "anthropic") || !strings.Contains(output.String(), "claude-sonnet") || !strings.Contains(output.String(), "context") {
 		t.Fatalf("model list output = %s", output.String())
 	}
 	output.Reset()
-	if err := listAvailableModels(&output, t.TempDir(), "not-a-model"); err != nil {
+	if err := listAvailableModels(&output, t.TempDir(), "not-a-model", "en"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), `No models matching "not-a-model"`) {
 		t.Fatalf("empty search output = %s", output.String())
+	}
+	output.Reset()
+	if err := listAvailableModels(&output, t.TempDir(), "claude-sonnet", "zh"); err != nil {
+		t.Fatal(err)
+	}
+	header, rows, _ := strings.Cut(output.String(), "\n")
+	if !strings.HasPrefix(header, "提供方") || !strings.Contains(header, "上下文") ||
+		!strings.Contains(rows, "anthropic") || !strings.Contains(rows, "claude-sonnet") {
+		t.Fatalf("Chinese model list lost headers or identifiers: %s", output.String())
 	}
 }
 
