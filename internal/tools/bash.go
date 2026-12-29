@@ -83,6 +83,7 @@ var shellTimeoutContext = context.WithTimeout
 // Wait joins it. Platform adapters normalize an intentional stop.
 type shellOutput interface {
 	StartPump(dst io.Writer) error
+	CanStopForIdle() bool
 	Stop()
 	Done() <-chan struct{}
 	Wait() error
@@ -266,6 +267,7 @@ func runShellCommand(
 		return result
 	}
 	defer proc.retire()
+	capture.output = output
 	if err := output.StartPump(capture); err != nil {
 		killErr := proc.kill()
 		exited := proc.wait()
@@ -616,6 +618,7 @@ func bashTimeoutStatus(timeout time.Duration, started, deadline, exited time.Tim
 // Keep only the last 50 KiB in memory. Spool at most 256 MiB to disk, then
 // cancel the process group instead of exhausting storage.
 type tailCapture struct {
+	output  shellOutput
 	mu      sync.Mutex
 	file    *os.File
 	write   func([]byte) (int, error) // test seam; nil delegates to file
@@ -649,7 +652,10 @@ func (c *tailCapture) touch() {
 func (c *tailCapture) idle() bool {
 	c.progressMu.Lock()
 	defer c.progressMu.Unlock()
-	return !c.observing && c.nowTime().Sub(c.last) > idleDrainGrace
+	// A delayed pump can leave data queued long after the last write.
+	// Check its state while the capture timestamp is still current.
+	return !c.observing && c.nowTime().Sub(c.last) > idleDrainGrace &&
+		(c.output == nil || c.output.CanStopForIdle())
 }
 
 func (c *tailCapture) observe(p []byte) {

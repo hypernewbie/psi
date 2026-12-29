@@ -36,6 +36,8 @@ func (o *pipeShellOutput) StartPump(dst io.Writer) error {
 	return o.pipe.StartRead(dst)
 }
 
+func (o *pipeShellOutput) CanStopForIdle() bool { return o.pipe.WaitingForInput() }
+
 func (o *pipeShellOutput) Stop() { o.pipe.Stop() }
 
 func (o *pipeShellOutput) Done() <-chan struct{} { return o.pipe.Done() }

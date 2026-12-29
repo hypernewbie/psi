@@ -154,6 +154,39 @@ func TestWinManagedPipe(t *testing.T) {
 		}
 	})
 
+	t.Run("completed read is not waiting for input", func(t *testing.T) {
+		read, child, err := NewReadPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = child.Close() })
+		t.Cleanup(func() { _ = read.Close() })
+		pending, resume := make(chan struct{}), make(chan struct{})
+		read.pendingHook = sync.OnceFunc(func() {
+			close(pending)
+			<-resume
+		})
+		defer close(resume)
+		if err := read.StartRead(io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		waitPipePending(t, pending, "read")
+		if !read.WaitingForInput() {
+			t.Fatal("quiet pipe was not eligible for idle release")
+		}
+		// Let Windows complete the read without letting the pump collect it.
+		if _, err := child.WriteString("ready"); err != nil {
+			t.Fatal(err)
+		}
+		event, err := windows.WaitForSingleObject(read.completeEvent, uint32(pipeTestWatchdog/time.Millisecond))
+		if err != nil || event != windows.WAIT_OBJECT_0 {
+			t.Fatalf("wait for read completion = %#x, %v", event, err)
+		}
+		if read.WaitingForInput() {
+			t.Fatal("completed read was eligible for idle release")
+		}
+	})
+
 	t.Run("read stop before submission", func(t *testing.T) {
 		read, child, err := NewReadPipe()
 		if err != nil {

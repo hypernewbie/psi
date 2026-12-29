@@ -130,6 +130,72 @@ func winManagedShellResolver(exe, mode string, transport shellutil.CommandTransp
 	}
 }
 
+func TestWinManagedShellDrainKeepsQueuedOutput(t *testing.T) {
+	output, child, err := openShellOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer func() {
+		unblock()
+		child.Close()
+		output.Stop()
+		output.Wait()
+	}()
+
+	// Hold the pump inside the first spool write while the child finishes.
+	// No second read can start until the idle decision has been made.
+	now := time.Unix(0, 0)
+	var spool strings.Builder
+	capture := &tailCapture{
+		output: output,
+		now:    func() time.Time { return now },
+		write: func(p []byte) (int, error) {
+			if spool.Len() == 0 {
+				close(first)
+				<-release
+			}
+			return spool.Write(p)
+		},
+	}
+	if err := output.StartPump(capture); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := child.WriteString("first"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-first:
+	case <-time.After(winManagedShellWait):
+		t.Fatal("pump did not reach first write")
+	}
+	if _, err := child.WriteString("-queued"); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+	capture.touch() // Leader exit restarts the grace period.
+	now = now.Add(idleDrainGrace + time.Nanosecond)
+	if capture.idle() {
+		output.Stop()
+	}
+	unblock()
+	select {
+	case <-output.Done():
+	case <-time.After(winManagedShellWait):
+		t.Fatal("pump did not finish after child closed")
+	}
+	if err := output.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if got := spool.String(); got != "first-queued" {
+		t.Fatalf("drain captured %q, want first-queued", got)
+	}
+}
+
 func TestWinManagedShellWaitErrors(t *testing.T) {
 	// A failed wait has no observed status, even though the launcher's
 	// fallback code is also a valid shell exit code.
