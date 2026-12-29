@@ -1,4 +1,4 @@
-//go:build profile && !unix
+//go:build profile && !unix && !windows
 
 package app
 

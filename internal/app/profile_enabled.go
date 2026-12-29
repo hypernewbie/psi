@@ -17,7 +17,8 @@ import (
 )
 
 const profileHelp = `Profile build: interactive and RPC runs automatically trace to psi-profile-* in the launch directory.
-The trace stops near 64 MiB or at exit. Keep captures private. See --docs cli for limits.
+--no-session does not disable tracing. Psi requests a stop at 64 MiB or at exit.
+Keep captures private. See --docs cli for limits.
 `
 
 type runProfile struct {
@@ -59,13 +60,14 @@ func (c *capture) finish(p *runProfile, apiErr error) (string, error) {
 	path := c.file.Name()
 	info, statErr := c.file.Stat()
 	closeErr := c.file.Close()
-	if err := errors.Join(c.err, apiErr); err != nil {
-		apiErr = fmt.Errorf("write %s: %w", path, err)
+	writeErr := errors.Join(c.err, apiErr)
+	if writeErr != nil {
+		writeErr = fmt.Errorf("write %s: %w", path, writeErr)
 	}
 	if closeErr != nil {
 		closeErr = fmt.Errorf("close %s: %w", path, closeErr)
 	}
-	if err := errors.Join(apiErr, statErr, closeErr); err != nil {
+	if err := errors.Join(writeErr, statErr, closeErr); err != nil {
 		return "", err
 	}
 	// A trace can stay open for the whole session. Even the original file
@@ -83,13 +85,13 @@ func (c *capture) finish(p *runProfile, apiErr error) (string, error) {
 	final := strings.TrimSuffix(path, ".partial")
 	// Refuse observed collisions and any that appear during publication.
 	_, err = os.Lstat(final)
-	if err == nil {
+	switch {
+	case err == nil:
 		err = os.ErrExist
+	case errors.Is(err, os.ErrNotExist):
+		err = fileutil.RenameNoReplace(path, final)
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("publish %s as %s: %w", path, final, err)
-	}
-	if err := fileutil.RenameNoReplace(path, final); err != nil {
+	if err != nil {
 		return "", fmt.Errorf("publish %s as %s: %w", path, final, err)
 	}
 	return final, nil
@@ -116,8 +118,9 @@ func startProfile(cwd string, rpc bool) *runProfile {
 	}
 	profileNotice(terminal.Sanitize("Profiling directory: " + strconv.Quote(dir)))
 	p.reportLate = rpc
-	if info, err := os.Stderr.Stat(); err == nil && info.Mode()&os.ModeCharDevice == 0 {
-		p.reportLate = true
+	if !rpc {
+		info, err := os.Stderr.Stat()
+		p.reportLate = err == nil && info.Mode()&os.ModeCharDevice == 0
 	}
 	if err := p.startTrace(); err != nil {
 		profileNotice(profileError(err))
@@ -171,7 +174,9 @@ func (p *runProfile) startTrace() error {
 	if err := p.checkDir(); err != nil {
 		return err
 	}
-	path := filepath.Join(p.dir, "trace.out.partial")
+	// Keep the exact directory we checked. filepath.Join would collapse a
+	// symlink followed by .. in a logical launch path before the OS sees it.
+	path := p.dir + string(os.PathSeparator) + "trace.out.partial"
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err

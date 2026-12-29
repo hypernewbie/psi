@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func checkTrace(t *testing.T, path string) {
@@ -28,6 +30,22 @@ func profileTool(t *testing.T, args ...string) []byte {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", append([]string{"tool"}, args...)...)
+	// Both tools read local files. Do not inherit the developer's profile
+	// or let Go select and download another toolchain for the repository.
+	home := t.TempDir()
+	// Go can build trace and pprof on demand. Reuse the build cache rather
+	// than recompiling the tools for each capture in a fresh home.
+	cache := os.Getenv("GOCACHE")
+	if cache == "" {
+		if dir, err := os.UserCacheDir(); err == nil {
+			cache = filepath.Join(dir, "go-build")
+		}
+	}
+	cmd.Env = testutil.ChildEnv(home, map[string]string{
+		"GOCACHE": cache, "GOENV": "off", "GOWORK": "off",
+		"GOPROXY": "off", "GOTOOLCHAIN": "local",
+		"TMPDIR": home, "TMP": home, "TEMP": home,
+	})
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	data, err := cmd.Output()

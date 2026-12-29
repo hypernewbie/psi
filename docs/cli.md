@@ -269,7 +269,8 @@ psi --session ~/.pi/agent/sessions/--work-proj--/0193f2b1-7c4a-7d1e-9f0a-3b6c8d2
 - `--session <path|id>` opens a session file or an ID prefix.
 - `--session-id <id>` reuses that session ID in this workspace or creates it.
 - `--session-dir <dir>` overrides the session directory for this run.
-- `--no-session` keeps the session in memory and writes no file.
+- `--no-session` keeps the conversation in memory. It does not disable
+  execution traces in [profiling builds](#profiling-builds).
 - `-n`, `--name <name>` sets the session display name.
 
 Forking and session export are not supported. Use `/clone` to copy a session.
@@ -384,7 +385,9 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 
 Build with `go build -tags profile -o psi-profile .` to enable execution traces. The default build does not record traces.
 
-The tagged build starts one execution trace after the editor checks for a terminal, or after RPC checks its arguments. Both modes need a working directory. Help, version, documentation, model lists and MCP management do not start a trace. A later startup failure can leave a capture.
+The tagged build starts one execution trace after the editor checks for a terminal or after RPC validates its arguments. Both modes need a working directory. A later startup failure can leave a capture.
+
+Help, version, documentation, model lists, `psi usage` and MCP management commands do not start a trace.
 
 Psi reports the `psi-profile-*` directory on stderr. It creates this directory under the launch directory, even for a session from another directory. Session changes do not restart the trace or move captures. RPC stdout stays JSONL.
 
@@ -392,7 +395,9 @@ Psi reports the `psi-profile-*` directory on stderr. It creates this directory u
 
 Psi stops the trace at shutdown or requests a stop after writing 64 MiB. The final flush can make `trace.out` larger. The trace never restarts.
 
-Capture errors do not end the session or change the exit status. Psi reports startup errors on stderr. Late trace errors go to RPC stderr or redirected editor stderr, not a released terminal. On Unix, a full or disconnected stderr pipe can lose these notices without stopping the session.
+Capture errors do not end the session or change the exit status. Psi reports startup errors on stderr. Late trace errors go to RPC stderr or redirected editor stderr, not a released terminal.
+
+A full or disconnected stderr pipe can lose notices without stopping the session. Unix uses a nonblocking write. On Windows, Psi requests cancellation of a stalled pipe write after one second.
 
 Only successful captures lose the `.partial` suffix. Blocked storage can delay shutdown. Abrupt termination can lose data. Psi does not rotate or delete captures. Check free space and protect these files as described in `--docs security`.
 
