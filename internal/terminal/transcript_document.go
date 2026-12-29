@@ -86,7 +86,7 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 	case DocumentBoundary:
 		return []string{"--- " + Sanitize(block.Text) + " ---", ""}
 	case DocumentNotice:
-		return formatNoticeWithDisplay(block.NoticeKind, block.Text, width, noColor, display, theme)
+		return formatNoticeWithDisplay(block.NoticeKind, block.Text, width, noColor, display, presentation.Language, theme)
 	case DocumentGap:
 		return []string{""}
 	case DocumentStatus:
