@@ -1255,6 +1255,8 @@ func TestAccessInvariantRecovery(t *testing.T) {
 			{name: "success", status: http.StatusOK, body: channelJSON, wantAdmission: true},
 			// Exercise a second lookup on the same session after a transport failure.
 			{name: "transport error", transportErr: fmt.Errorf("metadata transport failed"), lookupOnRedelivery: true},
+			// A rate limit must not trigger an inline retry or consume the event.
+			{name: "rate limited", status: http.StatusTooManyRequests, body: `{"retry_after":0}`, lookupOnRedelivery: true},
 			// A connection can fail after delivering a complete JSON object.
 			{name: "body read error", status: http.StatusOK, body: channelJSON, bodyErr: io.ErrUnexpectedEOF},
 			// A valid channel body must not override an HTTP failure.
@@ -1302,7 +1304,6 @@ func TestAccessInvariantRecovery(t *testing.T) {
 
 				var d *discordTransport
 				var responses *[]discordgo.InteractionResponse
-				caseT := t // The recorder can outlive the initial delivery subtest.
 				deliver := func(t *testing.T, redelivery bool) {
 					t.Helper()
 					ctx, cancel := context.WithCancel(context.Background())
@@ -1317,7 +1318,7 @@ func TestAccessInvariantRecovery(t *testing.T) {
 						})
 					}
 					if !redelivery || !tc.lookupOnRedelivery {
-						d, responses = newInteractionTransport(caseT, botID, channels...)
+						d, responses = newInteractionTransport(t, botID, channels...)
 					}
 					before := len(*responses)
 					client := d.session.Client
@@ -1333,7 +1334,8 @@ func TestAccessInvariantRecovery(t *testing.T) {
 						// Check the endpoint without recording the interaction token.
 						requests = append(requests, req.Method)
 						switch {
-						case wantLookup && req.Method == http.MethodGet && url == channelURL:
+						// Reject retries immediately, even for a zero-delay rate limit.
+						case wantLookup && lookupCtx == nil && req.Method == http.MethodGet && url == channelURL:
 							lookupCtx = req.Context()
 							if redelivery {
 								return jsonHTTPResponse(req, http.StatusOK, channelJSON), nil
@@ -1389,9 +1391,9 @@ func TestAccessInvariantRecovery(t *testing.T) {
 					}
 					checkAdmission(t, (*responses)[before:], admitted)
 				}
-				t.Run("initial delivery", func(t *testing.T) {
-					deliver(t, false)
-				})
+				// Run the first attempt in the parent so -run cannot select a
+				// redelivery without first exercising the failed lookup.
+				deliver(t, false)
 				if !tc.wantAdmission {
 					t.Run("redelivery", func(t *testing.T) {
 						deliver(t, true)
