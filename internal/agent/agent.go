@@ -51,7 +51,7 @@ type LiveSettings struct {
 var ErrNotBumpable = errors.New("nothing to retry")
 
 // ErrOutputLimit reports that the partial response was saved without executing
-// tool calls from that response.
+// any of its unfinished tool calls.
 var ErrOutputLimit = errors.New("model reached its output limit; response saved, tool calls were not executed")
 
 type Config struct {

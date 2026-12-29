@@ -58,6 +58,40 @@ func TestListLoopSyntax(t *testing.T) {
 	}
 }
 
+func TestListLoopLanguageAtSettlement(t *testing.T) {
+	store, controller := newTestController(t)
+	state, err := controller.Start("[alpha,beta] Review {}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := ToolDefinitions(state, "zh")
+	if len(defs) != 2 || defs[0].Name != NextToolName || defs[1].Name != PauseToolName || !strings.Contains(defs[1].Description, "澄清") {
+		t.Fatalf("list controls: %+v", defs)
+	}
+	for _, tc := range []struct {
+		language string
+		stop     bool
+		want     string
+	}{
+		{"zh", false, "第 2 项，共 2 项\n任务：Review beta"},
+		{"en", true, "Loop complete — all 2 items done."},
+	} {
+		response := ListResponse{Language: tc.language, Calls: 1, Control: NextToolName}
+		stop, err := controller.SettleList(t.Context(), controller.Snapshot().ListTurn(), response)
+		if err != nil || stop != tc.stop {
+			t.Fatalf("%s: stop=%v, err=%v", tc.language, stop, err)
+		}
+		path, err := store.ActivePath()
+		if err != nil || len(path) == 0 {
+			t.Fatalf("active path: length=%d, err=%v", len(path), err)
+		}
+		message := path[len(path)-1].CustomMessage
+		if message == nil || !strings.Contains(message.Content.(string), tc.want) {
+			t.Fatalf("%s: saved message = %+v", tc.language, message)
+		}
+	}
+}
+
 func TestListLoopExpansionLimitAndRejectedStart(t *testing.T) {
 	store, controller := newTestController(t)
 	before := store.EntryCount()
@@ -86,28 +120,28 @@ func TestLoopDoneClaimsAndApproveConfirms(t *testing.T) {
 	if _, err := controller.Start("goal complete the task"); err != nil {
 		t.Fatal(err)
 	}
-	claim := controller.HandleDone(map[string]any{"reason": "all checks pass"})
+	claim := controller.HandleDone(map[string]any{"reason": "all checks pass"}, "en")
 	if claim.Error || !claim.State.Active || !claim.State.Evaluating || claim.State.ClaimReason != "all checks pass" {
 		t.Fatalf("claim result = %+v", claim)
 	}
 	if !strings.Contains(claim.Text, "Claim recorded") {
 		t.Fatalf("claim text = %q", claim.Text)
 	}
-	stale := controller.HandleDone(map[string]any{"reason": "second claim"})
+	stale := controller.HandleDone(map[string]any{"reason": "second claim"}, "en")
 	if !stale.Error || !strings.Contains(stale.Text, "already being checked") {
 		t.Fatalf("stale claim = %+v", stale)
 	}
-	rejected := controller.HandleApprove(map[string]any{"verdict": "not_reached", "reason": "tests fail"})
+	rejected := controller.HandleApprove(map[string]any{"verdict": "not_reached", "reason": "tests fail"}, "en")
 	if rejected.Error || !rejected.State.Active || rejected.State.Evaluating {
 		t.Fatalf("rejected verdict = %+v", rejected)
 	}
 	if !strings.Contains(rejected.Text, "loop stays open") {
 		t.Fatalf("rejected text = %q", rejected.Text)
 	}
-	if result := controller.HandleDone(map[string]any{"reason": "fixed the tests"}); result.Error || !result.State.Evaluating {
+	if result := controller.HandleDone(map[string]any{"reason": "fixed the tests"}, "en"); result.Error || !result.State.Evaluating {
 		t.Fatalf("second claim = %+v", result)
 	}
-	approved := controller.HandleApprove(map[string]any{"verdict": "reached", "reason": "tests and lint pass"})
+	approved := controller.HandleApprove(map[string]any{"verdict": "reached", "reason": "tests and lint pass"}, "en")
 	if approved.Error || approved.State.Active || !approved.State.Done || approved.State.Evaluating {
 		t.Fatalf("approved verdict = %+v", approved)
 	}
@@ -125,12 +159,12 @@ func TestLoopDoneRequiresReasonAndApproveRequiresClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range []map[string]any{{}, {"reason": "   "}, {"summary": "legacy"}, {"status": "next", "summary": "legacy next"}} {
-		result := controller.HandleDone(args)
+		result := controller.HandleDone(args, "en")
 		if !result.Error || result.State.Evaluating || !strings.Contains(result.Text, "needs a reason") {
 			t.Fatalf("HandleDone(%v) = %+v", args, result)
 		}
 	}
-	result := controller.HandleApprove(map[string]any{"verdict": "reached", "reason": "done"})
+	result := controller.HandleApprove(map[string]any{"verdict": "reached", "reason": "done"}, "en")
 	if !result.Error || !strings.Contains(result.Text, "only available") {
 		t.Fatalf("verdict without claim = %+v", result)
 	}
@@ -138,7 +172,7 @@ func TestLoopDoneRequiresReasonAndApproveRequiresClaim(t *testing.T) {
 		t.Fatalf("state after rejected calls = %+v", state)
 	}
 	// A legacy { status: "done", summary } claim folds into the current shape.
-	legacy := controller.HandleDone(map[string]any{"status": "done", "summary": "legacy done"})
+	legacy := controller.HandleDone(map[string]any{"status": "done", "summary": "legacy done"}, "en")
 	if legacy.Error || !legacy.State.Evaluating || legacy.State.ClaimReason != "legacy done" {
 		t.Fatalf("legacy done claim = %+v", legacy)
 	}
@@ -151,7 +185,7 @@ func TestTurnEndAdvancesLoopAndCheckResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for want := 1; want <= 2; want++ {
-		messageType, prompt, ok, err := controller.ContinuePrompt()
+		messageType, prompt, ok, err := controller.ContinuePrompt("en")
 		if err != nil || !ok || messageType != IterationMessageType {
 			t.Fatalf("continue = %q %v", messageType, ok)
 		}
@@ -160,10 +194,10 @@ func TestTurnEndAdvancesLoopAndCheckResumes(t *testing.T) {
 			t.Fatalf("advance %d state = %+v prompt = %q", want, state, prompt)
 		}
 	}
-	if result := controller.HandleDone(map[string]any{"reason": "looks done"}); result.Error {
+	if result := controller.HandleDone(map[string]any{"reason": "looks done"}, "en"); result.Error {
 		t.Fatal(result.Text)
 	}
-	messageType, prompt, ok, err := controller.ContinuePrompt()
+	messageType, prompt, ok, err := controller.ContinuePrompt("en")
 	if err != nil || !ok || messageType != ResumeMessageType {
 		t.Fatalf("check-turn continue = %q %v", messageType, ok)
 	}
@@ -174,7 +208,7 @@ func TestTurnEndAdvancesLoopAndCheckResumes(t *testing.T) {
 	if !strings.Contains(prompt, "not confirmed") || !strings.Contains(prompt, "looks done") {
 		t.Fatalf("resume prompt = %q", prompt)
 	}
-	if _, _, ok, err := controller.ContinuePrompt(); err != nil || !ok {
+	if _, _, ok, err := controller.ContinuePrompt("en"); err != nil || !ok {
 		t.Fatalf("resumed loop stopped advancing: %v", err)
 	}
 }
@@ -184,20 +218,23 @@ func TestEvaluationAndResumePromptsFollowClaim(t *testing.T) {
 	if _, err := controller.Start("goal verify"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := controller.EvaluationPrompt(); ok {
+	if _, ok := controller.EvaluationPrompt("zh"); ok {
 		t.Fatal("evaluation prompt appeared without a claim")
 	}
-	controller.HandleDone(map[string]any{"reason": "seems done"})
-	prompt, ok := controller.EvaluationPrompt()
-	if !ok || !strings.Contains(prompt, "Confirmation check") || !strings.Contains(prompt, "seems done") {
+	claim := controller.HandleDone(map[string]any{"reason": "seems done"}, "zh")
+	if claim.Error || !strings.Contains(claim.Text, "已记录声明") {
+		t.Fatalf("claim = %+v", claim)
+	}
+	prompt, ok := controller.EvaluationPrompt("zh")
+	if !ok || !strings.Contains(prompt, "验证完成情况") || !strings.Contains(prompt, "seems done") || !strings.Contains(prompt, `verdict 设为 "not_reached"`) {
 		t.Fatalf("evaluation prompt = %q %v", prompt, ok)
 	}
-	if _, ok := controller.ResumePrompt(""); ok {
+	if _, ok := controller.ResumePrompt("", "zh"); ok {
 		t.Fatal("resume prompt appeared during a pending check")
 	}
-	controller.HandleApprove(map[string]any{"verdict": "not_reached", "reason": "missing tests"})
-	resume, ok := controller.ResumePrompt("missing tests")
-	if !ok || !strings.Contains(resume, "missing tests") {
+	controller.HandleApprove(map[string]any{"verdict": "not_reached", "reason": "missing tests"}, "zh")
+	resume, ok := controller.ResumePrompt("missing tests", "zh")
+	if !ok || !strings.Contains(resume, "循环仍在运行：missing tests") {
 		t.Fatalf("resume prompt = %q %v", resume, ok)
 	}
 }
@@ -208,24 +245,24 @@ func TestForeverLoopHasNoToolAndCannotBeControlled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defs := ToolDefinitions(state); len(defs) != 0 {
+	if defs := ToolDefinitions(state, "en"); len(defs) != 0 {
 		t.Fatalf("forever loop exposed loop tools: %+v", defs)
 	}
-	addition := SystemPromptAddition(state)
+	addition := SystemPromptAddition(state, "en")
 	for _, tool := range []string{"loop_done", "loop_approve"} {
 		if strings.Contains(addition, tool) {
 			t.Fatalf("forever system prompt exposed %s: %q", tool, addition)
 		}
 	}
 	for _, result := range []ControlResult{
-		controller.HandleDone(map[string]any{"reason": "stale"}),
-		controller.HandleApprove(map[string]any{"verdict": "reached"}),
+		controller.HandleDone(map[string]any{"reason": "stale"}, "en"),
+		controller.HandleApprove(map[string]any{"verdict": "reached"}, "en"),
 	} {
 		if !result.Error || !result.State.Active || !strings.Contains(result.Text, "unavailable") {
 			t.Fatalf("forever tool call = %+v", result)
 		}
 	}
-	messageType, prompt, ok, err := controller.ContinuePrompt()
+	messageType, prompt, ok, err := controller.ContinuePrompt("en")
 	if err != nil || !ok || messageType != NudgeMessageType || !strings.Contains(prompt, "Only the user can stop") {
 		t.Fatalf("forever continuation = %q %q %v", messageType, prompt, ok)
 	}
@@ -233,24 +270,24 @@ func TestForeverLoopHasNoToolAndCannotBeControlled(t *testing.T) {
 
 func TestBuildPromptAndNudgePromptAllModes(t *testing.T) {
 	foreverState := State{Active: true, Forever: true, Goal: "run test suite"}
-	bp := BuildPrompt(foreverState)
+	bp := BuildPrompt(foreverState, "en")
 	if !strings.Contains(bp, "Forever Loop") || !strings.Contains(bp, "run test suite") {
 		t.Errorf("BuildPrompt forever = %q", bp)
 	}
-	if np := NudgePrompt(foreverState); !strings.Contains(np, "The forever loop remains active") {
+	if np := NudgePrompt(foreverState, "en"); !strings.Contains(np, "The forever loop remains active") {
 		t.Errorf("NudgePrompt forever = %q", np)
 	}
 
 	countState := State{Active: true, CurrentStep: 1, MaxSteps: 3, Goal: "polish"}
-	if bp := BuildPrompt(countState); !strings.Contains(bp, "Pass 2 of 3") || !strings.Contains(bp, "refinement pass") {
+	if bp := BuildPrompt(countState, "en"); !strings.Contains(bp, "Pass 2 of 3") || !strings.Contains(bp, "refinement pass") {
 		t.Errorf("BuildPrompt count = %q", bp)
 	}
-	if np := NudgePrompt(countState); !strings.Contains(np, "pass 2/3") {
+	if np := NudgePrompt(countState, "en"); !strings.Contains(np, "pass 2/3") {
 		t.Errorf("NudgePrompt count = %q", np)
 	}
 
 	goalState := State{Active: true, CurrentStep: 1, Goal: "fix bugs"}
-	bp = BuildPrompt(goalState)
+	bp = BuildPrompt(goalState, "en")
 	if !strings.Contains(bp, "Iteration 2") || !strings.Contains(bp, "fix bugs") || !strings.Contains(bp, "loop_done") {
 		t.Errorf("BuildPrompt goal = %q", bp)
 	}
@@ -260,23 +297,23 @@ func TestBuildPromptAndNudgePromptAllModes(t *testing.T) {
 }
 
 func TestSystemPromptAdditionAndToolDefinition(t *testing.T) {
-	if got := SystemPromptAddition(State{Active: false}); got != "" {
+	if got := SystemPromptAddition(State{Active: false}, "en"); got != "" {
 		t.Errorf("SystemPromptAddition(inactive) = %q, want empty", got)
 	}
 	forever := State{Active: true, Forever: true, Goal: "monitor"}
-	if got := SystemPromptAddition(forever); !strings.Contains(got, "Active Forever Loop") {
+	if got := SystemPromptAddition(forever, "en"); !strings.Contains(got, "Active Forever Loop") {
 		t.Errorf("SystemPromptAddition(forever) = %q", got)
 	}
 
 	working := State{Active: true, CurrentStep: 0, Goal: "ship feature"}
-	gotWorking := SystemPromptAddition(working)
+	gotWorking := SystemPromptAddition(working, "en")
 	if !strings.Contains(gotWorking, "Iteration: 1") || !strings.Contains(gotWorking, "loop_done") {
 		t.Errorf("SystemPromptAddition(working) = %q", gotWorking)
 	}
 	if strings.Contains(gotWorking, "loop_next") {
 		t.Errorf("goal loop advertises loop_next: %q", gotWorking)
 	}
-	workingDefs := ToolDefinitions(working)
+	workingDefs := ToolDefinitions(working, "en")
 	if len(workingDefs) != 1 || workingDefs[0].Name != DoneToolName {
 		t.Fatalf("goal working tool definitions = %+v", workingDefs)
 	}
@@ -287,7 +324,7 @@ func TestSystemPromptAdditionAndToolDefinition(t *testing.T) {
 	if required, _ := done.Schema["required"].([]string); len(required) != 1 || required[0] != "reason" {
 		t.Errorf("loop_done required = %#v", done.Schema["required"])
 	}
-	countDefs := ToolDefinitions(State{Active: true, MaxSteps: 3, Goal: "ship feature"})
+	countDefs := ToolDefinitions(State{Active: true, MaxSteps: 3, Goal: "ship feature"}, "en")
 	if len(countDefs) != 2 || countDefs[0].Name != NextToolName || countDefs[1].Name != DoneToolName {
 		t.Fatalf("count working tool definitions = %+v", countDefs)
 	}
@@ -296,11 +333,11 @@ func TestSystemPromptAdditionAndToolDefinition(t *testing.T) {
 	}
 
 	checking := State{Active: true, CurrentStep: 2, Goal: "ship feature", Evaluating: true, ClaimReason: "shipped"}
-	gotChecking := SystemPromptAddition(checking)
+	gotChecking := SystemPromptAddition(checking, "en")
 	if !strings.Contains(gotChecking, "Confirmation check") || !strings.Contains(gotChecking, "loop_approve") {
 		t.Errorf("SystemPromptAddition(checking) = %q", gotChecking)
 	}
-	checkingDefs := ToolDefinitions(checking)
+	checkingDefs := ToolDefinitions(checking, "en")
 	if len(checkingDefs) != 1 || checkingDefs[0].Name != ApproveToolName {
 		t.Fatalf("checking tool definitions = %+v", checkingDefs)
 	}
@@ -309,7 +346,7 @@ func TestSystemPromptAdditionAndToolDefinition(t *testing.T) {
 		t.Errorf("loop_approve required = %#v", approve.Schema["required"])
 	}
 
-	if defs := ToolDefinitions(State{Active: false, Goal: "x"}); len(defs) != 0 {
+	if defs := ToolDefinitions(State{Active: false, Goal: "x"}, "en"); len(defs) != 0 {
 		t.Errorf("inactive loop exposed tools: %+v", defs)
 	}
 }
@@ -319,10 +356,10 @@ func TestLoopStateReconstructsFromActiveSessionBranch(t *testing.T) {
 	if _, err := controller.Start("goal persist state"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := controller.ContinuePrompt(); err != nil || !ok {
+	if _, _, ok, err := controller.ContinuePrompt("en"); err != nil || !ok {
 		t.Fatalf("turn end did not advance: %v", err)
 	}
-	controller.HandleDone(map[string]any{"reason": "persisted claim"})
+	controller.HandleDone(map[string]any{"reason": "persisted claim"}, "en")
 
 	restored := NewController(store)
 	if err := restored.Reconstruct(); err != nil {
@@ -355,7 +392,7 @@ func TestStatusLineAndSetStore(t *testing.T) {
 	if status := controller.StatusLine(); !strings.Contains(status, "iter 1") || !strings.Contains(status, "write tests") {
 		t.Errorf("StatusLine(goal) = %q", status)
 	}
-	controller.HandleDone(map[string]any{"reason": "claim"})
+	controller.HandleDone(map[string]any{"reason": "claim"}, "en")
 	if status := controller.StatusLine(); !strings.Contains(status, "evaluating") {
 		t.Errorf("StatusLine(checking) = %q", status)
 	}
@@ -390,8 +427,8 @@ func TestControllerConcurrentUsage(t *testing.T) {
 			for j := 0; j < 50; j++ {
 				_ = controller.Snapshot()
 				_ = controller.StatusLine()
-				_, _ = controller.EvaluationPrompt()
-				_, _ = controller.ResumePrompt("")
+				_, _ = controller.EvaluationPrompt("en")
+				_, _ = controller.ResumePrompt("", "en")
 			}
 		}()
 	}

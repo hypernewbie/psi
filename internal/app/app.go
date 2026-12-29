@@ -608,7 +608,7 @@ Psi 专用选项：
 
 提示可在开头或正文中引用 /skill:<name>。Psi 先发送原始提示，再发送各项可用技能的指令。技能不可用时发出警告，不阻止提示提交。参见 --docs skills。
 
-终端启动后按顺序发送位置参数中的消息。列表暂停时暂不发送。切换会话会丢弃尚未发送的位置参数消息。选项可出现在消息之前或之后。需要值的选项不能将 -- 或其他已注册选项作为独立的值；请使用 --name=--version 这样的内联形式。
+终端启动后按顺序发送位置参数中的消息。列表暂停时暂缓发送；切换会话会丢弃未发送的位置参数消息。选项可出现在消息之前或之后。需要值的选项不能将 -- 或其他已注册选项作为独立的值；请使用 --name=--version 这样的内联形式。
 交互模式下按 Enter 提交；空闲时直接按 Enter 可重试未完成的轮次。/b 和 /bump 请求根据当前上下文再次回复。运行 shell 命令时，拒绝的请求退回草稿。其他拒绝不显示通知；忙碌时丢弃这类请求；已经启动的运行照常报告失败。
 只提交 quit 或 exit 会要求确认；再次提交其中任一命令即可退出。提交其他内容会取消确认。要立即退出，或终端无法显示确认提示时，请用 /quit。
 运行期间，/session、/hotkeys、/name、/dequeue、/usage 和 /context 不会取消运行。/dequeue 将完整的排队消息退回编辑器，不超过草稿容量。未知的斜杠命令会作为普通输入排队。命令和队列行为见 --docs keyboard。
@@ -1214,8 +1214,8 @@ func (r *runtime) listPaused() bool {
 	return reason != ""
 }
 
-func listPauseNotice(reason string) string {
-	return "List loop paused: " + terminal.SanitizeStatusRow(reason) + ". Send an ordinary reply from the idle editor to resume, or use /loop-stop."
+func (r *runtime) listPauseNotice(reason string) string {
+	return r.localized("notice.list-paused", terminal.SanitizeStatusRow(reason))
 }
 
 // Unlike a hidden iteration prompt, a list completion is a terminal notice.
@@ -1335,7 +1335,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	// current level takes the nearest level it supports.
 	ov.Thinking = provider.ClampThinkingLevel(pm, ov.Thinking)
 	language := effectivePromptLanguage(r.options, r.settings)
-	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: r.selectedToolDefinitions(language), System: r.prompt, Sections: r.sections, Language: language,
+	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Language: language, Tools: r.selectedToolDefinitions(language), System: r.prompt, Sections: r.sections,
 		AutoCompact: r.settings.Compaction.Enabled, ReserveTokens: r.settings.Compaction.ReserveForModel(ov.Provider, ov.Model), KeepRecentTokens: r.settings.Compaction.KeepRecentTokens,
 		EvictToolResults: r.settings.Compaction.EvictToolResults, KeepRecentToolResults: r.settings.Compaction.KeepRecentToolResults,
 		RetryAttempts: r.settings.MaxRetries, RetryBaseDelayMs: r.settings.RetryBaseDelayMs,
@@ -2184,10 +2184,10 @@ func (r *runtime) replace(next *session.Store) error {
 		}
 		if r.recoveryNotify != nil {
 			if r.loops.InvalidListReplay() {
-				r.recoveryNotify("Ignored invalid saved list loop state.")
+				r.recoveryNotify(r.localized("notice.list-invalid"))
 			}
 			if _, reason := r.loops.Snapshot().ListPause(); reason != "" {
-				r.recoveryNotify(listPauseNotice(reason))
+				r.recoveryNotify(r.listPauseNotice(reason))
 			}
 		}
 	}
@@ -3341,7 +3341,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// bumps, and compaction require an idle shell.
 		if r.shellActive && mode != inputPrompt {
 			if mode == inputListClarification {
-				notice(terminal.NoticeInfo, "Finish or cancel the shell command before resuming the list.")
+				notice(terminal.NoticeInfo, r.localized("notice.list-shell"))
 			}
 			return false, "shell"
 		}
@@ -3468,9 +3468,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
 			state := r.loops.Snapshot()
 			listTurn = state.ListTurn()
-			response = loop.ListResponse{}
+			response = loop.ListResponse{Language: language}
 			definitions := append([]provider.ToolDef(nil), selectedDefinitions...)
-			definitions = append(definitions, loop.ToolDefinitions(state)...)
+			definitions = append(definitions, loop.ToolDefinitions(state, language)...)
 			if r.syncboardAvailable() {
 				definitions = append(definitions, syncboardToolDefinition(language))
 			}
@@ -3479,7 +3479,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			mcpToolsAtRequest, mcpDefinitions = requestMCPSnapshot(mcpManager)
 			definitions = append(definitions, mcpDefinitions...)
 			sections := mcpSections(baseSections, mcpToolsAtRequest, language)
-			if addition := strings.TrimSpace(loop.SystemPromptAddition(state)); addition != "" {
+			if addition := strings.TrimSpace(loop.SystemPromptAddition(state, language)); addition != "" {
 				sections = append(append([]config.PromptSection(nil), sections...), config.PromptSection{Name: "loop", Body: "<loop>\n" + addition + "\n</loop>"})
 			}
 			if researchers.available() {
@@ -3502,31 +3502,31 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cfg.SessionPagingAvailable = true
 		cfg.InternalTools = map[string]agent.InternalToolHandler{
 			loop.DoneToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
-				result := r.loops.HandleDone(invocation.Arguments)
+				result := r.loops.HandleDone(invocation.Arguments, language)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
 			loop.ApproveToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
-				result := r.loops.HandleApprove(invocation.Arguments)
+				result := r.loops.HandleApprove(invocation.Arguments, language)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
 			loop.NextToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
 				if listTurn.ID != "" {
 					if summary, present := invocation.Arguments["summary"]; present {
 						if _, valid := summary.(string); !valid {
-							return tools.Result{Content: []tools.Block{{Type: "text", Text: "loop_next summary must be a string when supplied."}}, IsError: true}
+							return tools.Result{Content: []tools.Block{{Type: "text", Text: requestText(language, "list.invalid-summary")}}, IsError: true}
 						}
 					}
-					return tools.Result{Content: []tools.Block{{Type: "text", Text: "Received loop_next for the current item."}}}
+					return tools.Result{Content: []tools.Block{{Type: "text", Text: requestText(language, "list.next")}}}
 				}
-				result := r.loops.HandleNext(invocation.Arguments)
+				result := r.loops.HandleNext(invocation.Arguments, language)
 				return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result.State, IsError: result.Error}
 			},
 			loop.PauseToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
 				reason, _ := invocation.Arguments["reason"].(string)
 				if strings.TrimSpace(reason) == "" {
-					return tools.Result{Content: []tools.Block{{Type: "text", Text: "loop_pause needs a nonblank reason."}}, IsError: true}
+					return tools.Result{Content: []tools.Block{{Type: "text", Text: requestText(language, "list.empty-reason")}}, IsError: true}
 				}
-				return tools.Result{Content: []tools.Block{{Type: "text", Text: "Received loop_pause for the current item."}}}
+				return tools.Result{Content: []tools.Block{{Type: "text", Text: requestText(language, "list.pause")}}}
 			},
 			syncboardToolName:   r.syncboardInternalHandler,
 			readSessionToolName: r.readSessionHandler,
@@ -3549,24 +3549,24 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// A completed count loop announces itself once; otherwise the
 				// same run starts working on the iteration it advanced to.
 				if state := r.loops.Snapshot(); state.Done {
-					_, err := r.store.AppendCustomMessage(loop.CompleteMessageType, loop.CompletionText(state), true, nil)
+					_, err := r.store.AppendCustomMessage(loop.CompleteMessageType, loop.CompletionText(state, language), true, nil)
 					return err
 				}
-				if content, ok := r.loops.IterationPrompt(); ok {
+				if content, ok := r.loops.IterationPrompt(language); ok {
 					_, err := r.store.AppendCustomMessage(loop.IterationMessageType, content, false, nil)
 					return err
 				}
 			case loop.DoneToolName:
 				// A recorded claim is checked in the same run: the next request
 				// must carry the confirmation prompt.
-				if content, ok := r.loops.EvaluationPrompt(); ok {
+				if content, ok := r.loops.EvaluationPrompt(language); ok {
 					_, err := r.store.AppendCustomMessage(loop.EvaluationMessageType, content, false, nil)
 					return err
 				}
 			case loop.ApproveToolName:
 				// A rejected claim resumes the work in the same run.
 				reason, _ := invocation.Arguments["reason"].(string)
-				if content, ok := r.loops.ResumePrompt(reason); ok {
+				if content, ok := r.loops.ResumePrompt(reason, language); ok {
 					_, err := r.store.AppendCustomMessage(loop.ResumeMessageType, content, false, nil)
 					return err
 				}
@@ -3584,7 +3584,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			return stop, nil
 		}
-		cfg.ContinueOnEnd = r.loops.ContinuePrompt
+		cfg.ContinueOnEnd = func() (string, string, bool, error) {
+			return r.loops.ContinuePrompt(language)
+		}
 		state := r.loops.Snapshot()
 		listID := state.ListTurn().ID
 		if compact {
@@ -3922,15 +3924,15 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		state, stopped, err := r.loops.Stop("Stopped by user")
 		if err != nil {
-			notice(terminal.NoticeError, "Could not stop loop: "+err.Error())
+			notice(terminal.NoticeError, r.localized("notice.loop-stop-failed", err.Error()))
 		} else if !stopped {
-			notice(terminal.NoticeInfo, "No active loop")
+			notice(terminal.NoticeInfo, r.localized("notice.no-active-loop"))
 		} else {
 			// A pending summary or its reload retry must not reselect resume.
 			if manualCompact != nil && launch != nil && launch.listID != "" {
 				manualCompact.resumeUnfinished = false
 			}
-			notice(terminal.NoticeWarning, fmt.Sprintf("Loop stopped after %d iteration(s)", state.CurrentStep+1))
+			notice(terminal.NoticeWarning, r.localized("notice.loop-stopped", state.CurrentStep+1))
 		}
 		console.SetLoopStatus(r.loops.StatusLine())
 		r.draw(console)
@@ -4166,10 +4168,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 	if r.loops != nil {
 		console.SetLoopStatus(r.loops.StatusLine())
 		if r.loops.InvalidListReplay() {
-			notice(terminal.NoticeWarning, "Ignored invalid saved list loop state.")
+			notice(terminal.NoticeWarning, r.localized("notice.list-invalid"))
 		}
 		if _, reason := r.loops.Snapshot().ListPause(); reason != "" {
-			notice(terminal.NoticeWarning, listPauseNotice(reason))
+			notice(terminal.NoticeWarning, r.listPauseNotice(reason))
 		}
 	}
 	if quota.observe(r) {
@@ -4621,11 +4623,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if listRun && finished.started && err == nil && r.store.WriteError() == nil {
 				switch {
 				case pauseReason != "":
-					notice(terminal.NoticeWarning, listPauseNotice(pauseReason))
+					notice(terminal.NoticeWarning, r.listPauseNotice(pauseReason))
 				case listState.ListSafetyStopped():
 					notice(terminal.NoticeWarning, listState.ReasonDone)
 				case listState.ListComplete():
-					notice(terminal.NoticeSuccess, loop.CompletionText(listState))
+					notice(terminal.NoticeSuccess, loop.CompletionText(listState, activeConfig.Language))
 				}
 			}
 			r.activeTools = nil
@@ -5796,7 +5798,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "loop-stop" {
 						if strings.TrimSpace(cmd.Arg) != "" {
-							notice(terminal.NoticeError, "use /loop-stop")
+							notice(terminal.NoticeError, r.localized("notice.use-loop-stop"))
 							r.draw(console)
 						} else {
 							stopLoopCommand()
@@ -5954,7 +5956,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						console.RefreshCompletion()
 						r.draw(console)
 					} else {
-						prompt := loop.BuildPrompt(state)
+						prompt := loop.BuildPrompt(state, effectivePromptLanguage(r.options, r.settings))
 						console.SetLoopStatus(r.loops.StatusLine())
 						start(prompt, prompt, "", "", "", false)
 					}
@@ -5962,7 +5964,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "loop-stop" {
 					if strings.TrimSpace(cmd.Arg) != "" {
-						notice(terminal.NoticeError, "use /loop-stop")
+						notice(terminal.NoticeError, r.localized("notice.use-loop-stop"))
 						r.draw(console)
 					} else {
 						stopLoopCommand()

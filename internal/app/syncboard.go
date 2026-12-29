@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/pibridge"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/tools"
@@ -26,6 +28,35 @@ const (
 	syncboardMaxValueBytes  = 64 * 1024
 	syncboardUncertaintyMsg = "Outcome unknown. Do not retry automatically. Read the key after reconnection before deciding what to do."
 )
+
+type syncboardFailure struct {
+	key       i18n.Key
+	args      []any // only fixed reason codes or an HTTP status, never response data
+	uncertain bool
+}
+
+func (e syncboardFailure) Error() string { return e.text(config.LanguageEnglish) }
+
+func (e syncboardFailure) text(language string) string {
+	text := requestText(language, e.key)
+	if len(e.args) > 0 {
+		text = fmt.Sprintf(text, e.args...)
+	}
+	if e.uncertain {
+		text += " " + syncboardUncertaintyMsg
+		if language == config.LanguageChinese {
+			text += " " + requestText(language, "syncboard.uncertainty")
+		}
+	}
+	return text
+}
+
+func syncboardErrorText(language string, err error) string {
+	if failure, ok := err.(syncboardFailure); ok {
+		return failure.text(language)
+	}
+	return err.Error()
+}
 
 type syncboardCall struct {
 	opName string
@@ -55,34 +86,31 @@ func syncboardToolDefinition(language string) provider.ToolDef {
 // work. Keys use the same rules as Phi's own validation.
 func validateSyncboardCall(args map[string]any) (syncboardCall, error) {
 	op, _ := args["operation"].(string)
+	key, keyIsString := args["key"].(string)
 	_, hasKey := args["key"]
 	_, hasValue := args["value"]
 	switch op {
 	case "list":
 		if hasKey || hasValue {
-			return syncboardCall{}, fmt.Errorf("List accepts no key or value.")
+			return syncboardCall{}, syncboardFailure{key: "syncboard.list-args"}
 		}
 		return syncboardCall{opName: "list", op: pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_LIST}, nil
 	case "get", "upsert", "delete":
 	default:
-		return syncboardCall{}, fmt.Errorf("Invalid Syncboard operation.")
+		return syncboardCall{}, syncboardFailure{key: "syncboard.operation"}
 	}
-	key, _ := args["key"].(string)
-	if !hasKey || args["key"] == nil {
-		return syncboardCall{}, fmt.Errorf("Operation requires a key.")
-	}
-	if _, ok := args["key"].(string); !ok {
-		return syncboardCall{}, fmt.Errorf("Operation requires a key.")
+	if !keyIsString {
+		return syncboardCall{}, syncboardFailure{key: "syncboard.missing-key"}
 	}
 	if op != "upsert" && hasValue {
-		return syncboardCall{}, fmt.Errorf("Get and delete accept no value.")
+		return syncboardCall{}, syncboardFailure{key: "syncboard.unexpected-value"}
 	}
 	if op == "upsert" && !hasValue {
-		return syncboardCall{}, fmt.Errorf("Upsert requires a JSON value.")
+		return syncboardCall{}, syncboardFailure{key: "syncboard.missing-value"}
 	}
 	key = strings.TrimSpace(key)
 	if !validSyncboardKey(key) {
-		return syncboardCall{}, fmt.Errorf("Invalid Syncboard key.")
+		return syncboardCall{}, syncboardFailure{key: "syncboard.invalid-key"}
 	}
 	switch op {
 	case "get":
@@ -91,14 +119,14 @@ func validateSyncboardCall(args map[string]any) (syncboardCall, error) {
 		return syncboardCall{opName: "delete", op: pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_DELETE, key: key}, nil
 	}
 	if !isSyncboardJSONValue(args["value"]) {
-		return syncboardCall{}, fmt.Errorf("Value must be valid JSON.")
+		return syncboardCall{}, syncboardFailure{key: "syncboard.invalid-value"}
 	}
 	text, err := json.Marshal(args["value"])
 	if err != nil {
-		return syncboardCall{}, fmt.Errorf("Value must be valid JSON.")
+		return syncboardCall{}, syncboardFailure{key: "syncboard.invalid-value"}
 	}
 	if len(text) == 0 || len(text) > syncboardMaxValueBytes {
-		return syncboardCall{}, fmt.Errorf("Syncboard value exceeds the 64 KiB limit.")
+		return syncboardCall{}, syncboardFailure{key: "syncboard.value-limit"}
 	}
 	return syncboardCall{opName: "upsert", op: pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_UPSERT, key: key, value: text}, nil
 }
@@ -156,12 +184,12 @@ func isSyncboardJSONValue(value any) bool {
 func parseSyncboardResult(res pibridge.SyncboardResult, call syncboardCall) (any, error) {
 	switch res.Outcome {
 	case pibridgepb.SyncboardOutcome_SYNCBOARD_OUTCOME_NOT_SENT:
-		return nil, fmt.Errorf("Syncboard request not sent (%s).", syncboardSafeReason(res.Reason))
+		return nil, syncboardFailure{key: "syncboard.not-sent", args: []any{syncboardSafeReason(res.Reason)}}
 	case pibridgepb.SyncboardOutcome_SYNCBOARD_OUTCOME_UNKNOWN:
-		return nil, fmt.Errorf("Syncboard result unavailable (%s). %s", syncboardSafeReason(res.Reason), syncboardUncertaintyMsg)
+		return nil, syncboardFailure{key: "syncboard.unknown", args: []any{syncboardSafeReason(res.Reason)}, uncertain: true}
 	case pibridgepb.SyncboardOutcome_SYNCBOARD_OUTCOME_HTTP_RESPONSE:
 	default:
-		return nil, fmt.Errorf("Syncboard result unavailable. %s", syncboardUncertaintyMsg)
+		return nil, syncboardFailure{key: "syncboard.unavailable", uncertain: true}
 	}
 	mutation := call.op == pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_UPSERT ||
 		call.op == pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_DELETE
@@ -172,35 +200,33 @@ func parseSyncboardResult(res pibridge.SyncboardResult, call syncboardCall) (any
 		return map[string]any{"deleted": true, "key": call.key, "already_absent": true}, nil
 	}
 	if res.HTTPStatus != 200 {
-		if mutation {
-			return nil, fmt.Errorf("Syncboard returned HTTP %d (%s). %s", res.HTTPStatus, syncboardSafeReason(res.Reason), syncboardUncertaintyMsg)
-		}
-		return nil, fmt.Errorf("Syncboard returned HTTP %d (%s).", res.HTTPStatus, syncboardSafeReason(res.Reason))
+		return nil, syncboardFailure{key: "syncboard.http-error", args: []any{res.HTTPStatus, syncboardSafeReason(res.Reason)}, uncertain: mutation}
 	}
+	invalid := syncboardFailure{key: "syncboard.invalid-response", uncertain: true}
 	if call.op == pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_DELETE {
 		if len(res.Body) != 0 {
-			return nil, fmt.Errorf("Syncboard response was invalid. %s", syncboardUncertaintyMsg)
+			return nil, invalid
 		}
 		return map[string]any{"deleted": true, "key": call.key, "already_absent": false}, nil
 	}
 	var body any
 	if err := json.Unmarshal(res.Body, &body); err != nil {
-		return nil, fmt.Errorf("Syncboard response was invalid. %s", syncboardUncertaintyMsg)
+		return nil, invalid
 	}
 	if call.op == pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_LIST {
 		rows, ok := body.([]any)
 		if !ok {
-			return nil, fmt.Errorf("Syncboard response was invalid. %s", syncboardUncertaintyMsg)
+			return nil, invalid
 		}
 		for _, row := range rows {
 			if !isSyncboardMessage(row, "") {
-				return nil, fmt.Errorf("Syncboard response was invalid. %s", syncboardUncertaintyMsg)
+				return nil, invalid
 			}
 		}
 		return rows, nil
 	}
 	if !isSyncboardMessage(body, call.key) {
-		return nil, fmt.Errorf("Syncboard response was invalid. %s", syncboardUncertaintyMsg)
+		return nil, invalid
 	}
 	return body, nil
 }
@@ -232,15 +258,17 @@ func isSyncboardMessage(value any, expectedKey string) bool {
 
 // syncboardCallErrorText formats a failed bridge call the way the reference
 // tool does: unknown outcomes carry the no-retry rule.
-func syncboardCallErrorText(err error) string {
+func syncboardCallErrorText(language string, err error) string {
 	se, ok := err.(*pibridge.SyncboardError)
 	if !ok {
-		return "Syncboard request failed."
+		return requestText(language, "syncboard.failed")
 	}
+	failure := syncboardFailure{key: "syncboard.not-sent", args: []any{syncboardSafeReason(se.Reason)}}
 	if se.Outcome == "unknown" {
-		return fmt.Sprintf("Syncboard result unavailable (%s). %s", syncboardSafeReason(se.Reason), syncboardUncertaintyMsg)
+		failure.key = "syncboard.unknown"
+		failure.uncertain = true
 	}
-	return fmt.Sprintf("Syncboard request not sent (%s).", syncboardSafeReason(se.Reason))
+	return failure.text(language)
 }
 
 func syncboardSafeReason(reason string) string {
@@ -262,25 +290,26 @@ func (r *runtime) syncboardAvailable() bool {
 
 // runSyncboard executes one validated tool call. Validation runs before the
 // bridge check so argument errors read the same with or without Phi.
-func (r *runtime) runSyncboard(ctx context.Context, args map[string]any) tools.Result {
+func (r *runtime) runSyncboard(ctx context.Context, args map[string]any, language string) tools.Result {
 	call, err := validateSyncboardCall(args)
 	if err != nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}}
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardErrorText(language, err)}}}
 	}
 	if r.bridge == nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard is unavailable because the Phi bridge is not connected."}}}
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: requestText(language, "syncboard.no-bridge")}}}
 	}
 	res, err := r.bridge.CallSyncboard(ctx, call.op, call.key, call.value)
 	if err != nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardCallErrorText(err)}}}
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardCallErrorText(language, err)}}}
 	}
 	value, err := parseSyncboardResult(res, call)
 	if err != nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: err.Error()}}, Details: map[string]any{"operation": call.opName}}
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: syncboardErrorText(language, err)}}, Details: map[string]any{"operation": call.opName}}
 	}
 	text, merr := json.MarshalIndent(value, "", "  ")
 	if merr != nil {
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: "Syncboard response was invalid. " + syncboardUncertaintyMsg}}}
+		failure := syncboardFailure{key: "syncboard.invalid-response", uncertain: true}
+		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: failure.text(language)}}}
 	}
 	return tools.Result{
 		Content: []tools.Block{{Type: "text", Text: string(text)}},
@@ -291,5 +320,5 @@ func (r *runtime) runSyncboard(ctx context.Context, args map[string]any) tools.R
 // syncboardInternalHandler adapts the tool to the agent's internal-tool
 // table. The error text distinguishes a failed call from a failed bridge.
 func (r *runtime) syncboardInternalHandler(ctx context.Context, invocation tools.Invocation) tools.Result {
-	return r.runSyncboard(ctx, invocation.Arguments)
+	return r.runSyncboard(ctx, invocation.Arguments, invocation.Language)
 }

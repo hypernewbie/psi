@@ -1841,7 +1841,7 @@ func TestListLoopReplyBudget(t *testing.T) {
 			r := testRuntime(t)
 			r.state, r.authErr = StateIdle, nil
 			state := seedList(t, r, tc.args, 0)
-			r.options.Messages = []string{loop.BuildPrompt(state)}
+			r.options.Messages = []string{loop.BuildPrompt(state, "en")}
 			responses := []*provider.Response{{StopReason: "toolUse", ToolCalls: []provider.Block{{ID: "history", Name: "read_session", Type: "toolCall", Arguments: map[string]any{"action": "list"}}}}}
 			for reply := 1; reply <= 9; reply++ {
 				responses = append(responses, &provider.Response{Text: fmt.Sprintf("PLAIN_%02d", reply), StopReason: "stop"})
@@ -1951,7 +1951,7 @@ func TestListLoopShellDoesNotReleaseDeferredStartup(t *testing.T) {
 	r := testRuntime(t)
 	r.state, r.authErr = StateIdle, nil
 	state := seedList(t, r, "[alpha] Review {}", 9)
-	r.options.Messages = []string{loop.BuildPrompt(state), "PENDING_STARTUP"}
+	r.options.Messages = []string{loop.BuildPrompt(state, "en"), "PENDING_STARTUP"}
 	p := &provider.Fake{Responses: []*provider.Response{{Text: "LAST_REPLY", StopReason: "stop"}}}
 	assertStartupStaysQueuedAfterShell(t, r, p, "List loop stopped after 10 replies")
 }
@@ -2008,7 +2008,7 @@ func TestListLoopCompletionIsNotAnUnfinishedTurn(t *testing.T) {
 	r := testRuntime(t)
 	r.state, r.authErr = StateIdle, nil
 	state := seedList(t, r, "[alpha] Review {}", 0)
-	appendBumpUser(t, r.store, loop.BuildPrompt(state))
+	appendBumpUser(t, r.store, loop.BuildPrompt(state, "en"))
 	if stop, err := r.loops.SettleList(t.Context(), state.ListTurn(), loop.ListResponse{Calls: 1, Control: loop.NextToolName}); !stop || err != nil {
 		t.Fatalf("finish list: stop=%v, err=%v", stop, err)
 	}
@@ -2052,7 +2052,7 @@ func TestListLoopInvalidControlsPause(t *testing.T) {
 			if got := p.CallCount(); got != 1 {
 				t.Fatalf("requests = %d, want 1", got)
 			}
-			if state := r.loops.Snapshot(); state.CurrentStep != 0 || !state.Active || state.Done || len(loop.ToolDefinitions(state)) != 0 {
+			if state := r.loops.Snapshot(); state.CurrentStep != 0 || !state.Active || state.Done || len(loop.ToolDefinitions(state, "en")) != 0 {
 				t.Fatalf("not paused on the first item: %+v", state)
 			}
 		})
@@ -2288,7 +2288,7 @@ func TestListLoopRetriesCurrentItemOnly(t *testing.T) {
 			r.state, r.authErr = StateIdle, nil
 			r.cfg.RetryAttempts, r.cfg.RetryBaseDelayMs = 2, 0
 			state := seedList(t, r, "[alpha,beta] Review {}", 0)
-			r.options.Messages = []string{loop.BuildPrompt(state), "STARTUP_MUST_WAIT"}
+			r.options.Messages = []string{loop.BuildPrompt(state, "en"), "STARTUP_MUST_WAIT"}
 			transient := errors.New("overloaded_error")
 			p := &provider.Fake{Responses: []*provider.Response{listNext("first"), nil, listNext("second")}, Errors: []error{nil, transient}}
 			wantCalls, wantStep := 3, 2
