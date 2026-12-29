@@ -18,9 +18,9 @@ review. A first reference is not a regression pass.
 - Use the Go toolchain selected by `go.mod` (Go 1.27 or later). The tool
   preserves `PATH`, selected Go cache locations, and offline settings, and it
   gives children a private home and temporary directory.
-- Do not use a linked worktree for the release candidate flow. Prepare a
-  completed local [release proof](release-proof.md) first, and use assets from
-  that proof. The proof rejects linked worktrees.
+- For a release candidate, complete the local [release proof](release-proof.md)
+  from a clean normal clone or linked worktree. Run the candidate command from
+  the same checkout and commit with that proof's assets.
 - Run comparisons on the same host with the same CPU class, operating system,
   architecture, Go version, and build tags. The report records unavailable CPU
   information as a note.
@@ -36,7 +36,7 @@ headers, child errors, or Git status filenames.
 ## Runtime suites and saved reports
 
 For diagnostics, use the ignored `temp/` directory in a development checkout.
-Keep the separate release clone clean, including ignored files.
+Keep diagnostics out of the release checkout, including ignored output.
 
 ```sh
 mkdir -p temp
@@ -78,9 +78,9 @@ Diagnostic reports are not release references.
 
 ## Complete release candidate flow
 
-Complete the local [release proof](release-proof.md) first from the clean
-normal clone at the candidate commit, then run all runtime suites with that
-proof:
+Complete the local [release proof](release-proof.md) first from a clean normal
+clone or linked worktree at the candidate commit. From that same checkout,
+run all runtime suites with the proof assets:
 
 ```sh
 go tool perf size -assets /path/to/proof/assets
@@ -100,10 +100,15 @@ candidate run. It rejects `-smoke`, requires all five runtime suites, and
 requires both the assets and output directory to be outside the checkout. The
 output must also be outside the assets directory, and parent symlinks are
 resolved before creation. Before asset checks and again before publication,
-the tool requires a real `.git` directory and a clean checkout (including
-ignored files). Git must return an empty prefix line and a nonempty list of
-tracked files without assume-unchanged or skip-worktree flags. A changed HEAD
-or any strict check failure prevents publication of `report.json`.
+the tool requires a clean checkout (including ignored files) with a real
+`.git` directory or a regular, non-symlink `.git` file for a linked worktree.
+The linked registration must be under the common Git directory's `worktrees`
+directory and point back to this checkout. Git must return an empty prefix
+line and a nonempty list of tracked files without `assume-unchanged` or
+`skip-worktree` flags. A changed HEAD or any strict check failure prevents
+publication of `report.json`. These snapshots do not lock the checkout or
+detect changes made and reverted between checks. Do not edit or switch the
+checkout during the run. Standalone `perf size` does not take these snapshots.
 
 The report records both strict check outcomes and candidate version, revision,
 target, toolchain, digest, and byte count separately from samples. Release
@@ -113,9 +118,7 @@ comparison shows bytes per target rather than comparing digests or version
 strings. The output label `release candidate: eligible` means the tool checks
 passed; it is not a timing verdict.
 
-Do not generate a proof from a linked worktree. Real proof ingestion and an
-external output directory require the same clean normal clone used for the
-proof. In a dirty development worktree, use diagnostic runs without `-assets`.
+In a dirty development worktree, use diagnostic runs without `-assets`.
 
 ## Profiles
 
@@ -165,8 +168,8 @@ proof failures follow the recovery procedure in
 Before tagging a release:
 
 1. Complete the local [release proof](release-proof.md) on the release commit
-   in a clean normal clone.
-2. Run the complete release candidate flow above from that same clone, using
+   in a clean normal clone or linked worktree.
+2. Run the complete release candidate flow above from that same checkout, using
    the completed proof assets and an output directory outside the checkout.
 3. Compare the candidate with an explicitly accepted prior report from the same
    host using `go tool perf compare`. Compare timing diagnostics and per-target

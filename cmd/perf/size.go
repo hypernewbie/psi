@@ -19,6 +19,7 @@ import (
 )
 
 const maxManifestBytes = 64 << 10
+const maxWorktreeBacklinkBytes = 64 << 10
 
 // sizeTarget is one release-proof build target.
 type sizeTarget struct {
@@ -373,8 +374,8 @@ func readCandidateAssets(assetsDir, version, revision, toolchain string, readInf
 
 func (r *runner) strictCheckout(ctx context.Context, root string, gitEnv []string) (string, error) {
 	dotGit, err := os.Lstat(filepath.Join(root, ".git"))
-	if err != nil || dotGit.Mode()&os.ModeSymlink != 0 || !dotGit.IsDir() {
-		return "", errors.New("release candidate requires a real .git directory")
+	if err != nil || dotGit.Mode()&os.ModeSymlink != 0 || (!dotGit.IsDir() && !dotGit.Mode().IsRegular()) {
+		return "", errors.New("release candidate requires a real .git directory or a valid linked worktree gitfile")
 	}
 	prefix, err := r.runChild(ctx, childSpec{
 		step: "git rev-parse prefix",
@@ -389,6 +390,11 @@ func (r *runner) strictCheckout(ctx context.Context, root string, gitEnv []strin
 	// At the root Git emits an empty line, not an empty response.
 	if string(prefix.stdout) != "\n" && string(prefix.stdout) != "\r\n" {
 		return "", errors.New("git prefix must be an empty line at the checkout root")
+	}
+	if dotGit.Mode().IsRegular() {
+		if err := r.checkLinkedWorktree(ctx, root, gitEnv); err != nil {
+			return "", err
+		}
 	}
 	headOut, err := r.runChild(ctx, childSpec{
 		step: "git rev-parse HEAD",
@@ -434,6 +440,141 @@ func (r *runner) strictCheckout(ctx context.Context, root string, gitEnv []strin
 		return "", err
 	}
 	return head, nil
+}
+
+func (r *runner) checkLinkedWorktree(ctx context.Context, root string, gitEnv []string) error {
+	query := func(flag string) (string, error) {
+		step := "git rev-parse " + flag
+		out, err := r.runChild(ctx, childSpec{
+			step: step,
+			path: "git",
+			args: []string{"rev-parse", flag},
+			dir:  root,
+			env:  gitEnv,
+		})
+		if err != nil {
+			return "", err
+		}
+		path := gitPathLine(out.stdout)
+		if path == "" {
+			return "", stepError(step, "output", "invalid directory reply")
+		}
+		return path, nil
+	}
+	top, err := query("--show-toplevel")
+	if err != nil {
+		return err
+	}
+	admin, err := query("--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	common, err := query("--git-common-dir")
+	if err != nil {
+		return err
+	}
+	layoutErr := errors.New("invalid linked worktree layout")
+	if !filepath.IsAbs(top) || !filepath.IsAbs(admin) {
+		return layoutErr
+	}
+	if !filepath.IsAbs(common) {
+		if !plainRelativeGitPath(common) {
+			return layoutErr
+		}
+		common = root + string(filepath.Separator) + common
+	}
+	_, rootInfo := resolvedGitDirectory(root)
+	_, topInfo := resolvedGitDirectory(top)
+	admin, adminInfo := resolvedGitDirectory(admin)
+	common, commonInfo := resolvedGitDirectory(common)
+	if rootInfo == nil || topInfo == nil || !os.SameFile(rootInfo, topInfo) ||
+		adminInfo == nil || commonInfo == nil || os.SameFile(adminInfo, commonInfo) {
+		return layoutErr
+	}
+	_, worktreesInfo := resolvedGitDirectory(filepath.Join(common, "worktrees"))
+	_, adminParentInfo := resolvedGitDirectory(filepath.Dir(admin))
+	if worktreesInfo == nil || adminParentInfo == nil || !os.SameFile(worktreesInfo, adminParentInfo) {
+		return layoutErr
+	}
+
+	backlink, err := readWorktreeBacklink(filepath.Join(admin, "gitdir"))
+	if err != nil {
+		return err
+	}
+	absolute := filepath.IsAbs(backlink)
+	if !absolute && !plainRelativeGitPath(backlink) {
+		return layoutErr
+	}
+	parent, name := filepath.Split(backlink)
+	if name != ".git" {
+		return layoutErr
+	}
+	if !absolute {
+		// Join would collapse link/.. before the symlink is resolved.
+		parent = admin + string(filepath.Separator) + parent
+	}
+	_, parentInfo := resolvedGitDirectory(parent)
+	if parentInfo == nil || !os.SameFile(parentInfo, rootInfo) {
+		return layoutErr
+	}
+	return nil
+}
+
+// gitPathLine removes only the record terminator, not bytes in the path.
+func gitPathLine(data []byte) string {
+	if len(data) == 0 || data[len(data)-1] != '\n' || bytes.IndexByte(data, 0) >= 0 {
+		return ""
+	}
+	path := string(data[:len(data)-1])
+	if runtime.GOOS == "windows" {
+		path = strings.TrimSuffix(path, "\r")
+	}
+	return path
+}
+
+// On Windows, reject drive-relative and current-drive-rooted paths as well
+// as fully qualified paths.
+func plainRelativeGitPath(path string) bool {
+	return path != "" && filepath.VolumeName(path) == "" && !os.IsPathSeparator(path[0])
+}
+
+func resolvedGitDirectory(path string) (string, os.FileInfo) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return "", nil
+	}
+	return resolved, info
+}
+
+func readWorktreeBacklink(path string) (string, error) {
+	backlinkErr := errors.New("invalid or unreadable linked worktree gitdir backlink")
+	before, err := os.Lstat(path)
+	if err != nil || !before.Mode().IsRegular() || before.Size() < 1 || before.Size() > maxWorktreeBacklinkBytes {
+		return "", backlinkErr
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", backlinkErr
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) || info.Size() < 1 || info.Size() > maxWorktreeBacklinkBytes {
+		_ = file.Close()
+		return "", backlinkErr
+	}
+	data, readErr := readBoundedOutput(file, maxWorktreeBacklinkBytes)
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil || int64(len(data)) != info.Size() {
+		return "", backlinkErr
+	}
+	backlink := gitPathLine(data)
+	if backlink == "" {
+		return "", backlinkErr
+	}
+	return backlink, nil
 }
 
 func checkIndexFlags(data []byte) error {

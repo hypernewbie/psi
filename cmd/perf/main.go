@@ -529,7 +529,7 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "Run without a command to measure all runtime suites.")
 	fmt.Fprintln(writer, "  -smoke          Run one smoke sample per case with one iteration.")
 	fmt.Fprintln(writer, "  -out NEW_DIR    Save raw child output and report.json in a new directory.")
-	fmt.Fprintln(writer, "  -assets DIR     With -out, run a complete release candidate from proof assets.")
+	fmt.Fprintln(writer, "  -assets DIR     With -out, run a full candidate with proof assets from the same clean clone or linked worktree.")
 	fmt.Fprintln(writer, "Use -out=NAME or -assets=NAME if a directory name matches a flag or --.")
 	fmt.Fprintln(writer, "Saving a report requires a filesystem that supports hard links.")
 	fmt.Fprintln(writer, "Run commands from the psi checkout root. Compare reads only saved reports; size never builds or runs assets.")
@@ -541,7 +541,7 @@ func printRunUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "Run all runtime suites. Without -out, print a diagnostic summary. Saved reports require hard links.")
 	fmt.Fprintln(writer, "  -smoke          Run one smoke sample per case with one iteration.")
 	fmt.Fprintln(writer, "  -out NEW_DIR    Save raw child output and report.json in a new directory.")
-	fmt.Fprintln(writer, "  -assets DIR     With -out, run a complete release candidate from proof assets.")
+	fmt.Fprintln(writer, "  -assets DIR     With -out, run a full candidate with proof assets from the same clean clone or linked worktree.")
 	fmt.Fprintln(writer, "Measurements are disabled when CI or GITHUB_ACTIONS is 1 or true.")
 }
 

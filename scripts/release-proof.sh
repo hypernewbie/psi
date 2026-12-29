@@ -30,6 +30,65 @@ physical_directory() (
   printf '%s/' "$PWD"
 )
 
+git_path_reply() {
+  local reply
+  # Keep the final LF through command substitution, without hiding Git failures.
+  reply=$(git rev-parse "$1" 2>/dev/null && printf '.') || return 1
+  case "$reply" in
+    ?*$'\n.') printf '%s/' "${reply%$'\n.'}" ;;
+    *) return 1 ;;
+  esac
+}
+
+require_linked_layout() {
+  local top admin common worktrees backlink size parent
+  local target=''
+  local layout_error='invalid linked worktree layout'
+  local backlink_error='invalid or unreadable linked worktree gitdir backlink'
+  [[ -f "$ROOT_PHYS/.git" && ! -L "$ROOT_PHYS/.git" ]] || fail "$layout_error"
+  top=$(git_path_reply --show-toplevel) || fail "cannot read Git top-level directory"
+  admin=$(git_path_reply --absolute-git-dir) || fail "cannot read Git admin directory"
+  common=$(git_path_reply --git-common-dir) || fail "cannot read Git common directory"
+  # git_path_reply uses a final slash to preserve trailing path bytes.
+  top=${top%/}
+  admin=${admin%/}
+  common=${common%/}
+  [[ "$top" = /* && "$admin" = /* ]] || fail "$layout_error"
+  [[ "$common" = /* ]] || common="$ROOT_PHYS/$common"
+  top=$(physical_directory "$top" 2>/dev/null) || fail "$layout_error"
+  admin=$(physical_directory "$admin" 2>/dev/null) || fail "$layout_error"
+  common=$(physical_directory "$common" 2>/dev/null) || fail "$layout_error"
+  worktrees=$(physical_directory "${common}worktrees" 2>/dev/null) || fail "$layout_error"
+  admin=${admin%/}
+  [[ "$top" -ef "$ROOT_PHYS/" && ! "$admin/" -ef "$common" && "${admin%/*}/" -ef "$worktrees" ]] || fail "$layout_error"
+
+  backlink="$admin/gitdir"
+  [[ -f "$backlink" && ! -L "$backlink" ]] || fail "$backlink_error"
+  if [ "$UNAME_S" = Darwin ]; then
+    size=$(stat -f '%z' "$backlink" 2>/dev/null) || fail "$backlink_error"
+  else
+    size=$(stat -c '%s' "$backlink" 2>/dev/null) || fail "$backlink_error"
+  fi
+  [[ "$size" =~ ^[0-9]+$ && ${#size} -le 5 ]] || fail "$backlink_error"
+  # Limit the complete file to 64 KiB. A successful read found a NUL or overflow.
+  # If opening fails, target stays empty and cannot match the checked size.
+  (( 10#$size >= 1 && 10#$size <= 65536 )) || fail "$backlink_error"
+  if IFS= read -r -d '' -n 65537 target 2>/dev/null < "$backlink"; then
+    fail "$backlink_error"
+  fi
+  [[ ${#target} -eq $size && "$target" = *$'\n' ]] || fail "$backlink_error"
+  target=${target%$'\n'}
+  [ -n "$target" ] || fail "$backlink_error"
+  [ "${target##*/}" = .git ] || fail "$layout_error"
+  case "$target" in
+    /*) parent="${target%/*}/" ;;
+    */*) parent="$admin/${target%/*}/" ;;
+    *) parent="$admin/" ;;
+  esac
+  parent=$(physical_directory "$parent" 2>/dev/null) || fail "$layout_error"
+  [[ "$parent" -ef "$ROOT_PHYS/" ]] || fail "$layout_error"
+}
+
 if [ "$#" -ne 2 ]; then
   printf 'usage: release-proof.sh <tag> <absolute-run-directory>\n' >&2
   exit 2
@@ -69,14 +128,26 @@ case "$RUN" in
 esac
 
 # Run from the root of a Git work tree.
-ROOT_PREFIX=$(git rev-parse --show-prefix) || fail "not inside a Git work tree"
-[ -z "$ROOT_PREFIX" ] || fail "run from the Git root"
-ROOT_PHYS=$(physical_directory .) || fail "cannot resolve repository root"
+ROOT_PHYS=$(physical_directory "$PWD") || fail "cannot resolve repository root"
 ROOT_PHYS=${ROOT_PHYS%/}
-
-# Go skips VCS stamping when .git is a file (linked worktree or submodule).
-if [ ! -d "$ROOT_PHYS/.git" ]; then
-  fail "checkout must be a normal clone, not a linked worktree or submodule: $ROOT_PHYS"
+UNAME_S=$(uname -s)
+LINKED=false
+if [[ -f "$ROOT_PHYS/.git" && ! -L "$ROOT_PHYS/.git" ]]; then
+  LINKED=true
+  # Inspect the registration selected by this checkout, not by caller overrides.
+  git_vars=$(git rev-parse --local-env-vars 2>/dev/null) || fail "cannot read Git repository environment names"
+  while IFS= read -r name; do
+    unset -- "$name" || fail "cannot unset Git repository environment"
+  done <<< "$git_vars"
+  # Git emits an empty line at the root. A sentinel preserves its LF.
+  ROOT_PREFIX=$(git rev-parse --show-prefix 2>/dev/null && printf '.') || fail "not inside a Git work tree"
+  [ "$ROOT_PREFIX" = $'\n.' ] || fail "run from the Git root"
+  # A gitfile can select another worktree's index even when its HEAD matches.
+  require_linked_layout
+else
+  ROOT_PREFIX=$(git rev-parse --show-prefix) || fail "not inside a Git work tree"
+  [ -z "$ROOT_PREFIX" ] || fail "run from the Git root"
+  [ -d "$ROOT_PHYS/.git" ] || fail "checkout must have a Git directory or a valid linked worktree gitfile"
 fi
 
 # The parent must stay outside the checkout, even through symlinks.
@@ -86,7 +157,6 @@ esac
 
 # The parent must belong to the current user and must not be group- or
 # other-writable.
-UNAME_S=$(uname -s)
 if [ "$UNAME_S" = Darwin ]; then
   PARENT_MODE=$(stat -f '%Lp' "$PARENT_PHYS") || fail "cannot read parent permissions: $PARENT_PHYS"
   PARENT_OWNER=$(stat -f '%u' "$PARENT_PHYS") || fail "cannot read parent owner: $PARENT_PHYS"
@@ -413,6 +483,9 @@ fi
 # Recheck state, then publish the result by renaming stage to assets.
 if [ -e "$RUN/assets" ] || [ -L "$RUN/assets" ]; then
   fail "run directory already contains assets: $RUN/assets"
+fi
+if [ "$LINKED" = true ]; then
+  require_linked_layout
 fi
 require_clean_checkout "checkout changed during proof"
 FINAL_HEAD=$(git rev-parse HEAD) || fail "git rev-parse HEAD failed"
