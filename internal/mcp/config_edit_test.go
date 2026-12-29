@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -175,7 +176,11 @@ func TestMCPConfigEditFailurePreservesFile(t *testing.T) {
 }
 
 func TestMCPConfigEditLeaseLossCleanup(t *testing.T) {
-	for _, scenario := range []string{"owned", "swap", "parentSwap"} {
+	scenarios := []string{"owned", "swap", "parentSwap"}
+	if runtime.GOOS != "windows" { // Windows can require a privilege to create symlinks.
+		scenarios = append(scenarios, "symlink")
+	}
+	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			parent := filepath.Join(root, "config")
@@ -199,26 +204,29 @@ func TestMCPConfigEditLeaseLossCleanup(t *testing.T) {
 			movedParent := filepath.Join(root, "moved-config")
 			movedStage := filepath.Join(parent, "moved-stage")
 			var stage string
-			var stageVerified, leaseRefused bool
+			var leaseRefused bool
 			stageAccess := func(file *os.File, _ os.FileInfo, prepare bool) error {
-				if prepare {
+				if !prepare {
 					stage = file.Name()
-				} else {
-					stageVerified = true
 				}
 				return nil
 			}
 			valid := func() bool {
-				if !stageVerified {
+				if stage == "" {
 					return true
 				}
 				// The writer has closed the stage before its final lease check.
 				switch scenario {
-				case "swap":
+				case "swap", "symlink":
 					if err := os.Rename(stage, movedStage); err != nil {
 						t.Fatal(err)
 					}
-					if err := os.WriteFile(stage, replacement, 0o600); err != nil {
+					if scenario == "symlink" {
+						// Following this link would match the original stage identity.
+						if err := os.Symlink(movedStage, stage); err != nil {
+							t.Fatal(err)
+						}
+					} else if err := os.WriteFile(stage, replacement, 0o600); err != nil {
 						t.Fatal(err)
 					}
 				case "parentSwap":
@@ -249,14 +257,83 @@ func TestMCPConfigEditLeaseLossCleanup(t *testing.T) {
 				return
 			}
 			assertFileBytes(t, path, []byte(original))
-			if scenario == "swap" {
+			switch scenario {
+			case "swap":
 				assertFileBytes(t, movedStage, output)
 				assertFileBytes(t, stage, replacement)
-			} else if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("owned stage was not removed: %v", err)
+			case "symlink":
+				assertFileBytes(t, movedStage, output)
+				if target, err := os.Readlink(stage); err != nil || target != movedStage {
+					t.Fatalf("replacement link changed: target %q, error %v", target, err)
+				}
+			case "owned":
+				if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("owned stage was not removed: %v", err)
+				}
 			}
 		})
 	}
+}
+
+func TestMCPConfigEditReleasesStageAfterRename(t *testing.T) {
+	parent := t.TempDir()
+	parentInfo, err := fileutil.SnapshotDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "mcp.json")
+	output := []byte(`{"mcpServers":{}}`)
+	var stage string
+	replace := func(from, to string) error {
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+		// Another writer reuses the name after publication. A hard link
+		// matches both snapshots, but the editor no longer owns this entry.
+		stage = from
+		if err := os.Link(to, stage); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	if err := writeEditedConfigWithStage(path, parent, parentInfo, configEditTarget{}, output, func() bool { return true }, nil, replace); err != nil {
+		t.Fatal(err)
+	}
+	assertFileBytes(t, path, output)
+	assertFileBytes(t, stage, output)
+}
+
+func TestMCPConfigEditLostRenameReply(t *testing.T) {
+	parent := t.TempDir()
+	parentInfo, err := fileutil.SnapshotDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "mcp.json")
+	output := []byte(`{"mcpServers":{}}`)
+	replacement := []byte("unrelated file")
+	var stage string
+	replace := func(from, to string) error {
+		if stage != "" {
+			t.Fatal("retried a rename with an unknown outcome")
+		}
+		// A remote filesystem applied the move, but the reply was lost.
+		// Another writer reused the stage name before the timeout surfaced.
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+		stage = from
+		if err := os.WriteFile(stage, replacement, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: context.DeadlineExceeded}
+	}
+	err = writeEditedConfigWithStage(path, parent, parentInfo, configEditTarget{}, output, func() bool { return true }, nil, replace)
+	if ErrorClass(err) != "io" || err.Error() != "cannot replace MCP config" {
+		t.Fatalf("write returned %v, want a path-free replacement error", err)
+	}
+	assertFileBytes(t, path, output)
+	assertFileBytes(t, stage, replacement)
 }
 
 func TestMCPConfigEditReplacedParent(t *testing.T) {

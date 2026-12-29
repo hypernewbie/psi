@@ -51,10 +51,13 @@ listings. Saved commands, arguments, and URLs remain in the selected JSON
 config file. Use file permissions appropriate for those values. When editing
 an existing file, management refuses the replacement if it cannot verify
 that ownership, permissions, and supported access controls match.
-MCP writers refuse a parent-directory replacement they observe. When cleaning
-up an abandoned temporary file, psi leaves it alone unless the parent and file
-still match the ones it recorded. These checks do not make a later rename or
-removal atomic with the check.
+
+When saving MCP configuration, project disable preferences, or OAuth grants,
+psi stops if it detects that the destination's parent directory was replaced.
+If the write fails, psi removes the staged file only if both the file and its
+parent directory still match their recorded identities. Either can change
+between the last check and the rename or removal.
+
 `psi mcp` and `psi mcp list` may read an untrusted project's regular
 `.pi/mcp.json` to show server names and transports. They do not apply its
 overrides, resolve its values, or start its servers. Interactive `/mcp` status

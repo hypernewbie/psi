@@ -553,10 +553,11 @@ preferences. A bad, unreadable, or non-regular file is reported with a fixed
 warning (`saved project disables were not applied: cannot read MCP disable
 preferences`) and is never overwritten; a fixed write error leaves the live
 route alone. Writes stage the new file and replace the target under a lock.
-They refuse symlinked targets or parent directories, a parent replacement
-observed during the update, and invalid/duplicate/null data. They bound reads
-and encoded data to 1 MiB and prune empty project entries. Clearing an absent
-choice does not create or rewrite the file.
+Writes fail if the file or its immediate parent directory is a symlink, or
+if psi detects that the directory was replaced during the update. Writes
+also reject invalid data, duplicate keys, and null values. Reads and encoded
+data are limited to 1 MiB. Writes prune empty project entries. Clearing an
+absent choice does not create or rewrite the file.
 
 Enabling or disabling writes the preference to disk first even if the live
 state already matches, then applies it to the same manager. On success the

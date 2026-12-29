@@ -70,13 +70,22 @@ func TestOAuthExpiredHandshakePreservesStoredGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lease.unlock()
-	if err := savePendingOAuthGrant(ctx, attempt, lease); ErrorClass(err) != "login-required" {
+	err = savePendingOAuthGrant(ctx, attempt, lease)
+	lease.unlock()
+	if ErrorClass(err) != "login-required" {
 		t.Errorf("expired grant save class = %q, want login-required", ErrorClass(err))
 	}
 	stored, err := readOAuthGrant(path, server.Name, server.URL)
 	if err != nil || stored == nil || stored.Token.AccessToken != "fixture-old" {
 		t.Fatal("expired handshake displaced the saved grant")
+	}
+	// The commit guard rejects the grant after the writer stages its tokens.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatal("expired handshake left files beside the OAuth store")
 	}
 }
 
