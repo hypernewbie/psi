@@ -375,7 +375,7 @@ func (t *ReadManyTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 
 		path, _ := argString(request, "path")
 		result := t.Read.ExecuteCtx(ctx, Invocation{ID: fmt.Sprintf("%s:%d", inv.ID, i), Name: Read, Arguments: request})
-		text, imageCount := resultText(result)
+		text, imageCount := joinResultText(result)
 
 		if result.IsError {
 			fullText := formatContentBlock(path, fmt.Sprintf("[Error: %s]", text), i+1)

@@ -219,7 +219,7 @@ func TestCheckpointEvictionSkipsUnsafeResults(t *testing.T) {
 	}
 	// The reference must not copy the preview or path. Paging must preserve
 	// Windows line endings and path separators even on a Unix host.
-	spill := tools.ShellSpillNotice(`output folder\synthetic-spill.txt`)
+	spill := tools.ShellSpillNotice(`output folder\synthetic-spill.txt`, "en")
 	preview := "preview-only\r\n" + evictionFixtureText("shell")
 	// Completions can return a normal stop with completed tool calls.
 	completed := batchResponse(call("shell", "bash"))
@@ -529,14 +529,16 @@ func overflowEditFixture(t *testing.T, bodies ...string) (store *session.Store, 
 func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 	const shortPath = "/synthetic/capture"
 	for _, tc := range []struct {
-		name, tool, path string
-		advertised       bool
-		wantEdit         bool
+		name, tool, path, language string
+		advertised               bool
+		wantEdit                 bool
 	}{
-		{"notice crosses tail boundary", tools.Bash, strings.Repeat("/component", 110) + shortPath, true, false},
-		{"PowerShell notice crosses tail boundary", tools.PowerShell, `C:` + strings.Repeat(`\component`, 110) + `\输出\capture.txt`, true, false},
-		{"notice fits in tail", tools.Bash, shortPath, true, true},
-		{"metadata without notice", tools.Bash, shortPath, false, true},
+		{"notice crosses tail boundary", tools.Bash, strings.Repeat("/component", 110) + shortPath, "en", true, false},
+		{"Chinese notice crosses tail boundary", tools.Bash, strings.Repeat("/component", 110) + shortPath, "zh", true, false},
+		{"PowerShell notice crosses tail boundary", tools.PowerShell, `C:` + strings.Repeat(`\component`, 110) + `\输出\capture.txt`, "en", true, false},
+		{"notice fits in tail", tools.Bash, shortPath, "en", true, true},
+		{"Chinese notice fits in tail", tools.Bash, shortPath, "zh", true, true},
+		{"metadata without notice", tools.Bash, shortPath, "en", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, _, _, _, _ := testSetup(t)
@@ -553,7 +555,7 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			notice := tools.ShellSpillNotice(tc.path)
+			notice := tools.ShellSpillNotice(tc.path, tc.language)
 			body := strings.Repeat("x", 9000)
 			if tc.advertised {
 				body += notice
@@ -570,7 +572,7 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil {
+			if err := pruneOverflowToolResults(t.Context(), store, checkpoint, tc.language); err != nil {
 				t.Fatal(err)
 			}
 			proj, err := store.Projection()
@@ -585,6 +587,9 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 					continue
 				}
 				text := msg.ToolResult.Content[0].Text.Text
+				if tc.wantEdit && tc.language == "zh" && !strings.Contains(text, "上下文超限，已省略部分工具输出") {
+					t.Fatal("overflow replacement lost the Chinese gap marker")
+				}
 				if strings.Contains(text, notice) != tc.advertised || (!tc.wantEdit && text != body) {
 					t.Fatal("pruning lost or restored a recovery notice")
 				}
@@ -612,7 +617,7 @@ func TestOverflowShortensFinalHistoryPage(t *testing.T) {
 		ToolName: "read_session", Details: details,
 		Content: []session.UserContentBlock{{Type: "text", Text: projected}},
 	}
-	short := shortenOverflowText(result)
+	short := shortenOverflowText(result, "en")
 	if len(short) != 1 || short[0].Text == nil {
 		t.Fatal("expected a shortened text page")
 	}
@@ -635,7 +640,7 @@ func TestOverflowShortensFinalHistoryPage(t *testing.T) {
 	// An earlier edit can change the framing or payload without updating details.
 	for _, invalid := range []string{"bad header\n\n" + payload, page.Text + "extra"} {
 		projected.Text = invalid
-		if shortenOverflowText(result) != nil {
+		if shortenOverflowText(result, "en") != nil {
 			t.Fatal("rewrote a page that no longer matches the saved cursor")
 		}
 	}
@@ -708,13 +713,13 @@ func TestPruneOverflowToolResultsUsesProjectedBlocks(t *testing.T) {
 	before := view(store)
 	old := blocksJSON(resultAt(before, targets[1]))
 	count := len(store.Entries())
-	if err := pruneOverflowToolResults(t.Context(), store, "wrong-checkpoint"); err == nil || len(store.Entries()) != count {
+	if err := pruneOverflowToolResults(t.Context(), store, "wrong-checkpoint", "en"); err == nil || len(store.Entries()) != count {
 		t.Fatal("accepted mismatched checkpoint")
 	}
-	if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil {
+	if err := pruneOverflowToolResults(t.Context(), store, checkpoint, "en"); err != nil {
 		t.Fatal(err)
 	}
-	if err := pruneOverflowToolResults(t.Context(), store, checkpoint); err != nil || len(store.Entries()) != count+1 {
+	if err := pruneOverflowToolResults(t.Context(), store, checkpoint, "zh"); err != nil || len(store.Entries()) != count+1 {
 		t.Fatalf("expected exactly one edit, even on reapplication: entries added=%d, err=%v", len(store.Entries())-count, err)
 	}
 	check := func(s *session.Store) {
