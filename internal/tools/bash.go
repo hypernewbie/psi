@@ -109,20 +109,20 @@ func (t *BashTool) ExecuteCtx(ctx context.Context, inv Invocation) Result {
 	if errRes != nil {
 		return *errRes
 	}
-	return executeShellCommand(ctx, t.Cwd, "bash", "psi-bash-*", t.resolveShell, nil, t.commandWithPrefix(cmdStr), timeout, t.now)
+	return executeShellCommand(ctx, t.Cwd, "bash", "psi-bash-*", t.resolveShell, nil, t.commandWithPrefix(cmdStr), timeout, t.now, inv.Language)
 }
 
 func parseShellInvocation(toolName string, inv Invocation) (string, time.Duration, *Result) {
 	cmdStr, _ := argString(inv.Arguments, "command")
 	if cmdStr == "" {
-		res := errResult(toolName + ": command is required")
+		res := errResult(resultText(inv.Language, "shell.command-required", toolName))
 		return "", 0, &res
 	}
 	var timeout time.Duration
 	if _, present := inv.Arguments["timeout"]; present {
 		f, ok := argFloat(inv.Arguments, "timeout")
 		if !ok || f <= 0 || !isFinite(f) || f > 2147483.647 {
-			res := errResult(toolName + ": timeout must be a finite number of seconds in (0, 2147483.647]")
+			res := errResult(resultText(inv.Language, "shell.timeout-range", toolName))
 			return "", 0, &res
 		}
 		timeout = time.Duration(f * float64(time.Second))
@@ -142,12 +142,13 @@ func executeShellCommand(
 	cmdStr string,
 	timeout time.Duration,
 	now func() time.Time,
+	language string,
 ) Result {
-	run := runShellCommand(ctx, cwd, shellName, tempFilePrefix, resolveShell, wrapCommand, cmdStr, timeout, true, nil, now)
+	run := runShellCommand(ctx, cwd, shellName, tempFilePrefix, resolveShell, wrapCommand, cmdStr, timeout, true, language, nil, now)
 	if run.modelResult != nil {
 		return *run.modelResult
 	}
-	rendered, _ := formatModelShellResult(run, "", "")
+	rendered, _ := formatModelShellResult(run, "", "", language)
 	return rendered
 }
 
@@ -163,7 +164,7 @@ func runShell(
 	onOutput func([]byte),
 	now func() time.Time,
 ) BashRunResult {
-	return runShellCommand(ctx, cwd, shellName, tempFilePrefix, resolveShell, wrapCommand, cmdStr, timeout, false, onOutput, now)
+	return runShellCommand(ctx, cwd, shellName, tempFilePrefix, resolveShell, wrapCommand, cmdStr, timeout, false, "", onOutput, now)
 }
 
 // runShellCommand owns one serial shell lifetime. It resolves the shell after
@@ -178,6 +179,7 @@ func runShellCommand(
 	cmdStr string,
 	timeout time.Duration,
 	modelMode bool,
+	language string,
 	onOutput func([]byte),
 	now func() time.Time,
 ) BashRunResult {
@@ -406,7 +408,7 @@ func runShellCommand(
 		if capture.total == int64(len(capture.tail)) {
 			result.Output = string(capture.tail)
 		}
-		rendered, spill := formatModelShellResult(result, prefix, f.Name())
+		rendered, spill := formatModelShellResult(result, prefix, f.Name(), language)
 		keepFile = spill
 		result.modelResult = &rendered
 		return result
@@ -418,11 +420,9 @@ func runShellCommand(
 	return result
 }
 
-const shellPreviewGap = "\n[... output omitted ...]\n"
-
 // ShellSpillNotice is the model-visible notice for a retained shell capture.
-func ShellSpillNotice(path string) string {
-	return "\n\n[Output truncated. Full output: " + path + "]"
+func ShellSpillNotice(path, language string) string {
+	return resultText(language, "shell.truncated", path)
 }
 
 // Read only the portion that could appear in the preview, through the owned
@@ -445,38 +445,39 @@ func readShellPreviewPrefix(f *os.File) string {
 	return string(buf)
 }
 
-func formatModelShellResult(run BashRunResult, prefix, path string) (result Result, keepSpill bool) {
+func formatModelShellResult(run BashRunResult, prefix, path, language string) (result Result, keepSpill bool) {
 	if run.InfraErr != nil {
 		// For example, failure to open a path includes that path in the error.
 		// Keep the diagnostic unless it cannot fit in a model result.
-		res := formatShellResult("", run)
+		res := formatShellResult(run, language)
 		text := shellPreviewUTF8(res.Content[0].Text)
 		if len(text) > ModelResultMaxBytes {
-			return errResult("Shell execution failed: error details exceed the output budget."), false
+			return errResult(resultText(language, "shell.error-budget")), false
 		}
 		res.Content[0].Text = text
 		return res, false
 	}
 	partial := run.TotalBytes > int64(len(run.Output))
 	output := shellPreviewUTF8(run.Output)
-	status := shellStatusFor(run)
+	status := shellStatusFor(run, language)
 	if !partial && len(output)+status.overhead() <= ModelResultMaxBytes {
 		lineLimited := lastShellLines(output, DefaultMaxLines)
 		if len(lineLimited) == len(output) {
 			return status.render(output, ""), false
 		}
-		notice := ShellSpillNotice(path)
+		notice := ShellSpillNotice(path, language)
 		if utf8.ValidString(notice) && len(lineLimited)+len(notice)+status.overhead() <= ModelResultMaxBytes {
 			return status.render(lineLimited+notice, path), true
 		}
 	}
-	notice := ShellSpillNotice(path)
+	notice := ShellSpillNotice(path, language)
+	shellPreviewGap := resultText(language, "shell.gap")
 	available := ModelResultMaxBytes - len(notice) - status.overhead()
 	if !partial || prefix != "" {
 		available -= len(shellPreviewGap)
 	}
 	if available <= 0 || !utf8.ValidString(notice) {
-		return errResult("Shell preview unavailable: recovery path or status cannot fit the output budget."), false
+		return errResult(resultText(language, "shell.preview-budget")), false
 	}
 	if partial && prefix == "" {
 		tail := lastShellLines(shellPreviewSuffix(output, available), DefaultMaxLines/2)
@@ -542,38 +543,39 @@ func lastShellLines(output string, maxLines int) string {
 
 // formatShellResult renders a typed run without changing the direct shell's
 // accepted output or its existing spill policy.
-func formatShellResult(_ string, run BashRunResult) Result {
+func formatShellResult(run BashRunResult, language string) Result {
 	if run.InfraErr != nil {
 		return Result{Content: []Block{{Type: "text", Text: run.InfraErr.Error()}}, IsError: true, Details: map[string]any{}}
 	}
 	output := lastShellLines(run.Output, DefaultMaxLines)
 	if run.FullOutputPath != "" {
-		output += ShellSpillNotice(run.FullOutputPath)
+		output += ShellSpillNotice(run.FullOutputPath, language)
 	}
-	return shellStatusFor(run).render(output, run.FullOutputPath)
+	return shellStatusFor(run, language).render(output, run.FullOutputPath)
 }
 
 type shellStatus struct {
 	before, after, separator string
+	language                 string
 	failed                   bool
 	exitCode                 *int
 }
 
-func shellStatusFor(run BashRunResult) shellStatus {
+func shellStatusFor(run BashRunResult, language string) shellStatus {
 	if run.Cancelled {
-		return shellStatus{before: "Command cancelled\n", failed: true}
+		return shellStatus{before: resultText(language, "shell.cancelled"), failed: true}
 	}
 	if run.TimedOut {
-		return shellStatus{after: bashTimeoutStatus(run.Timeout, run.StartedAt, run.Deadline, run.ExitedAt, run.ShellExitCode), separator: "\n\n", failed: true}
+		return shellStatus{after: bashTimeoutStatus(language, run.Timeout, run.StartedAt, run.Deadline, run.ExitedAt, run.ShellExitCode), separator: "\n\n", failed: true}
 	}
 	if run.ExitCode != nil && *run.ExitCode != 0 {
 		exitText := run.ExitText
 		if exitText == "" {
 			exitText = fmt.Sprintf("exit status %d", *run.ExitCode)
 		}
-		return shellStatus{after: fmt.Sprintf("\nCommand failed (exit %d): %s", *run.ExitCode, exitText), failed: true, exitCode: run.ExitCode}
+		return shellStatus{after: resultText(language, "shell.failed", *run.ExitCode, exitText), failed: true, exitCode: run.ExitCode}
 	}
-	return shellStatus{}
+	return shellStatus{language: language}
 }
 
 func (s shellStatus) overhead() int {
@@ -593,7 +595,7 @@ func (s shellStatus) render(output, path string) Result {
 	}
 	text := s.before + output + s.after
 	if text == "" {
-		text = "(no output)"
+		text = resultText(s.language, "shell.empty")
 	}
 	return Result{Content: []Block{{Type: "text", Text: text}}, IsError: s.failed, Details: details}
 }
@@ -608,11 +610,11 @@ func (c *tailCapture) tailString() string {
 
 // bashTimeoutStatus follows Pi's ShellTimeoutError reporting when the shell
 // exited before its deadline but descendants kept the output pipe open.
-func bashTimeoutStatus(timeout time.Duration, started, deadline, exited time.Time, code int) string {
-	status := fmt.Sprintf("Command timed out after %g seconds", timeout.Seconds())
+func bashTimeoutStatus(language string, timeout time.Duration, started, deadline, exited time.Time, code int) string {
+	status := resultText(language, "shell.timeout", timeout.Seconds())
 	if !exited.IsZero() && exited.Before(deadline) {
 		seconds := float64((exited.Sub(started)+50*time.Millisecond)/(100*time.Millisecond)) / 10
-		status += fmt.Sprintf(". The shell exited with code %d after %g seconds, but background processes it started kept writing output until the timeout.", code, seconds)
+		status += resultText(language, "shell.pipe-timeout", code, seconds)
 	}
 	return status
 }

@@ -49,6 +49,15 @@ var noticesCatalog = i18n.Catalog{
 	"thinking.current":          {English: "thinking %s (supported: %s)", Chinese: "推理 %s（支持：%s）"},
 	"thinking.selected":         {English: "Thinking level: %s", Chinese: "推理级别：%s"},
 	"auth.codex-login-required": {English: provider.ErrCodexLoginRequired.Error(), Chinese: "没有 Codex OAuth 登录；请运行 /login openai-codex（不会回退到 API 密钥）"},
+
+	"notice.shell-session-changed":        {English: "the session changed before the shell result could be saved", Chinese: "保存 shell 结果前会话已切换"},
+	"notice.shell-unsaved":                {English: "UNSAVED shell output. Storage is blocked; do not continue this session. %s", Chinese: "shell 输出未保存。存储已阻塞；请勿继续此会话。%s"},
+	"notice.shell-remaining-unsaved":      {English: "The remaining shell results are UNSAVED and will not be retried.", Chinese: "其余 shell 结果未保存，不会重试。"},
+	"notice.shell-session-change-blocked": {English: "Finish or cancel the shell command before changing the session.", Chinese: "请在 shell 命令结束或取消后切换会话。"},
+	"notice.shell-already-running":        {English: "Finish or cancel the running shell command before starting another.", Chinese: "请在当前 shell 命令结束或取消后运行另一条命令。"},
+	"notice.shell-pending":                {English: "Wait for the pending shell results to settle before running another shell command.", Chinese: "请等待尚未处理的 shell 结果处理完毕，再运行另一条 shell 命令。"},
+	"notice.shell-blocked":                {English: "Finish or cancel the current operation before running a shell command.", Chinese: "请在当前操作结束或取消后运行 shell 命令。"},
+
 	"notice.theme-watch-unavailable": {
 		English: "Theme file watching is unavailable; use /reload to apply theme changes.",
 		Chinese: "主题文件监视不可用；使用 /reload 应用主题更改。",
