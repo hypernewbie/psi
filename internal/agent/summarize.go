@@ -242,14 +242,20 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 	}
 	// CompactionEnd reports the saved checkpoint. A session change can
 	// move the leaf before pruning, but cannot change the checkpoint ID.
-	if err = pruneOverflowToolResults(ctx, l.store, checkpoint); err != nil {
-		err = fmt.Errorf("shorten retained tool results: %w", err)
+	pruneErr := pruneOverflowToolResults(ctx, l.store, checkpoint)
+	if pruneErr != nil {
+		pruneErr = fmt.Errorf("shorten retained tool results: %w", pruneErr)
 	}
 	// Even a partial set of replacements invalidates the cached projection.
-	if _, projectionErr := l.store.Projection(); projectionErr != nil {
-		return errors.Join(err, projectionErr)
+	if _, err := l.store.Projection(); err != nil {
+		pruneErr = errors.Join(pruneErr, err)
 	}
-	return err
+	// Cancellation or short results can skip all replacement writes.
+	// Keep a concurrent session write failure unless pruning reported it.
+	if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(pruneErr, writeErr) {
+		return errors.Join(pruneErr, fmt.Errorf("storage failure, stopping: %w", writeErr))
+	}
+	return pruneErr
 }
 
 func (l *Loop) saveCompactionCheckpoint(ctx context.Context, cfg Config, focus, reason string) (checkpoint string, runErr error) {
@@ -279,7 +285,6 @@ func (l *Loop) saveCompactionCheckpoint(ctx context.Context, cfg Config, focus, 
 	}
 
 	summaryProvider, summaryModel := l.prov, cfg.Model
-	cleanup := func() {}
 	overrideUsed := false
 	if cfg.CompactionProvider != nil {
 		resolvedProvider, resolvedModel, closeProvider, resolveErr := cfg.CompactionProvider()
@@ -296,10 +301,9 @@ func (l *Loop) saveCompactionCheckpoint(ctx context.Context, cfg Config, focus, 
 			overrideUsed = true
 		}
 		if closeProvider != nil {
-			cleanup = closeProvider
+			defer closeProvider()
 		}
 	}
-	defer cleanup()
 	cfg.SummaryRetryReason = reason
 	checkpoint, err = l.compactPrepared(ctx, cfg, focus, prepared, summaryProvider, summaryModel, overrideUsed)
 	// A cancelled stream can end with a transport error. After recording
@@ -328,9 +332,6 @@ func compactionSourceName(reason string) string {
 }
 
 func (l *Loop) compactPrepared(ctx context.Context, cfg Config, focus string, prepared CompactionPreparation, summaryProvider provider.Provider, summaryModel provider.ModelMeta, overrideUsed bool) (string, error) {
-	if prepared.Disposition != CompactionEligible {
-		return "", &CompactionNoWorkError{Disposition: prepared.Disposition}
-	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

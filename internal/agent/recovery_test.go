@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -106,8 +109,11 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 		replacements, failedAttemptOmit int
 		wantErr                         error
 	}{
-		{"overflow", 4, 2, 1, 2, 0, nil},
+		{"overflow", 5, 2, 1, 2, 1, nil},
+		{"host stops after checkpoint", 2, 2, 1, 2, 0, nil},
 		{"ordinary", 3, 1, 1, 0, 0, nil},
+		{"rename fails", 2, 2, 1, 0, 0, diskErr},
+		{"cancel after failed rename", 2, 2, 1, 0, 0, diskErr},
 		{"first replacement fails", 2, 2, 1, 0, 0, diskErr},
 		{"second replacement fails", 2, 2, 1, 1, 0, diskErr},
 		{"cancel after checkpoint", 2, 2, 1, 0, 0, context.Canceled},
@@ -127,7 +133,7 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 			if tc.mode == "ordinary" {
 				cfg.KeepRecentTokens = 12000
 			}
-			if tc.mode == "transport retry" {
+			if tc.mode == "transport retry" || tc.mode == "overflow" {
 				cfg.RetryAttempts = 1
 			}
 			if _, err := store.AppendMessage(userMsg("older request")); err != nil {
@@ -142,15 +148,25 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 				head, mid, tail := id+"-head", id+"-middle", id+"-tail"
 				text := head + strings.Repeat("A", 8*1024-len(head)) + mid
 				body[id] = text + strings.Repeat("Z", 16*1024-len(text)-len(tail)) + tail
+				if tc.mode == "rename fails" {
+					// No replacement write will detect the blocked store.
+					body[id] = head
+				}
 				writeFileFor(t, dir, id+".txt", body[id])
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var main, summaries, completedOverflow int
+			var renameID string
 			var executions []string
-			rejected := make(map[string]string)
+			var recovered []provider.Message
+			const steering = "use the retained results"
+			queueDuringPruning := tc.mode == "overflow" || tc.mode == "host stops after checkpoint" || tc.mode == "second replacement fails"
+			if tc.mode == "host stops after checkpoint" {
+				cfg.StopBeforeContinue = func() bool { return completedOverflow != 0 }
+			}
 			shortened := func(text string) string { return text[:4096] + overflowTextGap + text[len(text)-1024:] }
-			fake := reviewProvider(func(_ context.Context, req provider.Request, _ func(provider.Delta)) (*provider.Response, error) {
+			fake := reviewProvider(func(_ context.Context, req provider.Request, delta func(provider.Delta)) (*provider.Response, error) {
 				if req.System == summarizationSystemPrompt {
 					summaries++
 					if len(req.Tools) != 0 || summaries > tc.summaries {
@@ -191,13 +207,8 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 					}
 					text := msg.Content[0].Text
 					want := body[id]
-					if main == 2 {
-						rejected[id] = text
-					} else if tc.mode == "overflow" && rejected[id] != "" {
-						want = shortened(rejected[id])
-						if len(text)/4+5 >= len(rejected[id])/4+5 || strings.Count(text, overflowTextGap) != 1 {
-							t.Errorf("%s did not shrink to one gap on request %d: %d bytes", id, main, len(text))
-						}
+					if main > 2 && tc.mode == "overflow" && want != "" {
+						want = shortened(want)
 					}
 					if text != want {
 						t.Errorf("%s on request %d differs from its expected text (%d bytes, want %d)", id, main, len(text), len(want))
@@ -224,21 +235,65 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 					}
 					return nil, &provider.ProviderError{Kind: provider.ErrContextLimit, Status: 400, Message: "synthetic context limit"}
 				}
+				if tc.mode == "overflow" {
+					// Lose the stream after pruning. The transport retry must
+					// reuse the shortened context without the partial answer.
+					switch main {
+					case 3:
+						if got := strings.Count(requestText(req), steering); got != 1 {
+							t.Errorf("overflow retry received %d steering messages, want one", got)
+						}
+						recovered = req.Messages
+						delta(provider.Delta{Kind: provider.DeltaText, Text: "partial answer"})
+						return nil, &provider.StreamInterrupt{Err: io.ErrUnexpectedEOF}
+					case 4:
+						if !reflect.DeepEqual(req.Messages, recovered) {
+							t.Error("transport retry changed the recovered messages")
+						}
+					}
+				}
 				return &provider.Response{Text: "synthetic answer", StopReason: "stop"}, nil
 			})
-			loop := New(store, tools.NewRegistry(dir), fake, func(e event.Event) {
+			var releases int
+			cfg.CompactionProvider = func() (provider.Provider, provider.ModelMeta, func(), error) {
+				return fake, cfg.Model, func() { releases++ }, nil
+			}
+			var loop *Loop
+			loop = New(store, tools.NewRegistry(dir), fake, func(e event.Event) {
 				if e.Type == event.ToolStart {
 					executions = append(executions, e.ToolCallID)
 				}
-				if e.Type != event.CompactionEnd || e.State != event.CompactionOverflow || e.Err != nil {
+				if e.Type != event.CompactionEnd {
+					return
+				}
+				// The summary provider is done, but the run still owns the loop.
+				if releases != 1 || !loop.Running() {
+					t.Errorf("compaction end: provider releases=%d, running=%t", releases, loop.Running())
+				}
+				if e.State != event.CompactionOverflow || e.Err != nil {
 					return
 				}
 				completedOverflow++
+				// Queue input before the first edit. Only a successful continuation
+				// can consume it, never a host stop or a partial write.
+				if queueDuringPruning {
+					loop.Steer(steering)
+				}
 				switch tc.mode {
 				case "overflow":
 					// A terminal /name command can move the leaf before pruning.
-					if _, err := store.AppendSessionInfo("renamed during recovery"); err != nil {
+					var err error
+					renameID, err = store.AppendSessionInfo("renamed during recovery")
+					if err != nil {
 						t.Fatal(err)
+					}
+				case "rename fails", "cancel after failed rename":
+					store.FailWritesForTest(diskErr)
+					if _, err := store.AppendSessionInfo("rename refused"); !errors.Is(err, diskErr) {
+						t.Fatalf("rename: %v, want %v", err, diskErr)
+					}
+					if tc.mode == "cancel after failed rename" {
+						cancel()
 					}
 				case "first replacement fails":
 					store.FailWritesForTest(diskErr)
@@ -252,6 +307,16 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 			err = loop.Submit(ctx, promptStart+strings.Repeat("p", 20*1024-len(promptStart)), cfg)
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("submit: %v, want %v", err, tc.wantErr)
+			}
+			var pending []string
+			if queueDuringPruning && tc.mode != "overflow" {
+				pending = []string{steering}
+			}
+			if got := loop.PendingSteering(); !slices.Equal(got, pending) {
+				t.Errorf("pending steering = %q, want %q", got, pending)
+			}
+			if tc.mode == "cancel after failed rename" && !errors.Is(err, context.Canceled) {
+				t.Errorf("submit lost cancellation: %v", err)
 			}
 			if tc.mode == "ordinary" {
 				prepared, err := loop.CheckCompaction(cfg)
@@ -274,6 +339,8 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 			if main != tc.main || summaries != tc.summaries || completedOverflow != wantCompletedOverflow || !slices.Equal(executions, ids) {
 				t.Errorf("main=%d/%d summary=%d/%d successful overflow events=%d/%d tool starts=%v", main, tc.main, summaries, tc.summaries, completedOverflow, wantCompletedOverflow, executions)
 			}
+			// Sample the footer before reopening or forcing a projection rebuild.
+			cached, usage, anchor, hasUsage := store.CachedContextUsage()
 			store.Unlock()
 			reopened, err := session.OpenFile(store.File(), dir, true)
 			if err != nil {
@@ -283,6 +350,19 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 			proj, err := reopened.Projection()
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.mode == "host stops after checkpoint" {
+				if cached == nil && !hasUsage {
+					t.Fatal("no footer estimate after the host stopped the retry")
+				}
+				if got, want := FooterContext(cached, cfg, usage, anchor, hasUsage), EstimatedContext(proj, cfg); got != want {
+					t.Errorf("stopped footer estimate = %d, reopened context = %d", got, want)
+				}
+			}
+			// SessionName also sees sibling branches. The rename must remain
+			// on the same branch as the shortened results after reopening.
+			if tc.mode == "overflow" && !slices.ContainsFunc(proj.Entries, func(e *session.Entry) bool { return e.ID() == renameID }) {
+				t.Error("overflow recovery dropped the rename from the active branch")
 			}
 			var checkpoints, replacements, omissions int
 			var checkpoint string
@@ -297,7 +377,14 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 						continue
 					}
 					replacements++
-					if !strings.Contains(string(e.ContextEdit.Replacement), `"psiOverflowCheckpoint":"`+checkpoint+`"`) || proj.EditOutcome(e.ContextEdit.TargetID) != session.ContextEditReplaced {
+					var replacement map[string]any
+					if err := json.Unmarshal(e.ContextEdit.Replacement, &replacement); err != nil {
+						t.Fatal(err)
+					}
+					if checkpoint == "" || replacement["psiOverflowCheckpoint"] != checkpoint {
+						t.Errorf("replacement %s does not reference the saved overflow checkpoint", e.ID())
+					}
+					if proj.EditOutcome(e.ContextEdit.TargetID) != session.ContextEditReplaced {
 						t.Error("reopened replacement did not apply to its retained ID")
 					}
 				}
