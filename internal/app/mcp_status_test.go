@@ -24,35 +24,35 @@ func TestMCPStatusReasonTable(t *testing.T) {
 	configOff.EnabledSource = "project"
 	configOff.ProjectDisabled = true
 	configOff.State = "disabled"
-	if got := mcpServerReason(configOff); got != "disabled in the project mcp.json" {
+	if got := mcpServerReason("en", configOff); got != "disabled in the project mcp.json" {
 		t.Fatalf("config-off reason = %q", got)
 	}
 	configOff.EnabledSource = ""
-	if got := mcpServerReason(configOff); got != "disabled in the unknown mcp.json" {
+	if got := mcpServerReason("en", configOff); got != "disabled in the unknown mcp.json" {
 		t.Fatalf("unknown enabled scope reason = %q", got)
 	}
 	projectOff := base
 	projectOff.ProjectDisabled = true
 	projectOff.State = "disabled"
-	if got := mcpServerReason(projectOff); got != "disabled for this project" {
+	if got := mcpServerReason("en", projectOff); got != "disabled for this project" {
 		t.Fatalf("project-off reason = %q", got)
 	}
 	for _, state := range []string{"connecting", "reconnecting"} {
 		status := base
 		status.State = state
-		if got := mcpServerReason(status); got != "setup in progress" {
+		if got := mcpServerReason("en", status); got != "setup in progress" {
 			t.Fatalf("%s reason = %q", state, got)
 		}
 	}
 	collision := base
 	collision.ErrorClass = "tool-name-collision"
-	if got := mcpServerReason(collision); !strings.Contains(got, "collide") {
+	if got := mcpServerReason("en", collision); !strings.Contains(got, "collide") {
 		t.Fatalf("collision reason = %q", got)
 	}
 	zeroTools := base
 	zeroTools.Discovered = 0
 	zeroTools.Exposed = 0
-	if got := mcpServerReason(zeroTools); got != "connected; the server reports no tools" {
+	if got := mcpServerReason("en", zeroTools); got != "connected; the server reports no tools" {
 		t.Fatalf("zero-tools reason = %q", got)
 	}
 	hiddenOnly := base
@@ -60,7 +60,7 @@ func TestMCPStatusReasonTable(t *testing.T) {
 	hiddenOnly.Exposed = 0
 	hiddenOnly.Deferred = 1
 	hiddenOnly.Hidden = 2
-	if got := mcpServerReason(hiddenOnly); got != "all tools are withheld by exposure rules" {
+	if got := mcpServerReason("en", hiddenOnly); got != "all tools are withheld by exposure rules" {
 		t.Fatalf("policy-only reason = %q", got)
 	}
 	exposed := base
@@ -68,7 +68,7 @@ func TestMCPStatusReasonTable(t *testing.T) {
 	exposed.Exposed = 1
 	exposed.Deferred = 1
 	exposed.Hidden = 1
-	if got := mcpServerReason(exposed); got != "" {
+	if got := mcpServerReason("en", exposed); got != "" {
 		t.Fatalf("ready exposed reason = %q, want empty", got)
 	}
 	for _, class := range []string{
@@ -79,7 +79,7 @@ func TestMCPStatusReasonTable(t *testing.T) {
 		status := base
 		status.State = "failed"
 		status.ErrorClass = class
-		got := mcpServerReason(status)
+		got := mcpServerReason("en", status)
 		if got == "" || got == "setup failed" {
 			t.Fatalf("class %q reason = %q, want specific explanation", class, got)
 		}
@@ -87,7 +87,7 @@ func TestMCPStatusReasonTable(t *testing.T) {
 	fallback := base
 	fallback.State = "failed"
 	fallback.ErrorClass = "unknown-class"
-	if got := mcpServerReason(fallback); got != "setup failed" {
+	if got := mcpServerReason("en", fallback); got != "setup failed" {
 		t.Fatalf("unknown class reason = %q, want setup failed", got)
 	}
 
@@ -96,7 +96,7 @@ func TestMCPStatusReasonTable(t *testing.T) {
 		Discovered: 3, Exposed: 1, Deferred: 1, Hidden: 1, ErrorDetail: "input schema must be a JSON object",
 		RefreshWarning: "timeout", NotificationsUnavailable: true,
 	}}
-	lines := strings.Join(mcpServerDetailLines(detail), "\n")
+	lines := strings.Join(mcpServerDetailLines("en", detail), "\n")
 	for _, want := range []string{
 		"definition: user mcp.json", "enabled: yes · enabled key: project", "project preference: disabled",
 		"tools: 3 discovered · 1 exposed · 1 deferred · 1 hidden",
@@ -104,6 +104,17 @@ func TestMCPStatusReasonTable(t *testing.T) {
 	} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("detail lines missing %q: %q", want, lines)
+		}
+	}
+	r := &runtime{}
+	r.options.Language = "zh"
+	picker, actions := r.mcpActionPicker(detail)
+	if picker.Title != "MCP 服务器 s" || len(actions) == 0 || actions[0] != "enable" || picker.Options[0].Label != "在此项目中启用" {
+		t.Fatalf("Chinese picker changed the server or its action: %+v, %v", picker, actions)
+	}
+	for _, want := range []string{"定义：user mcp.json", "项目偏好：已禁用", "详情：input schema must be a JSON object", "刷新：失败（timeout）"} {
+		if !strings.Contains(picker.Context, want) {
+			t.Errorf("Chinese picker missing %q: %q", want, picker.Context)
 		}
 	}
 }
@@ -380,10 +391,10 @@ func TestMCPStatusProjectPresenceRefreshesOnReloadAction(t *testing.T) {
 }
 
 func TestMCPStatusLongNamesAndControls(t *testing.T) {
-	if got := mcpToolDisplayName("echo-1.tool_x"); got != "echo-1.tool_x" {
+	if got := mcpToolDisplayName("en", "echo-1.tool_x"); got != "echo-1.tool_x" {
 		t.Fatalf("valid tool display = %q", got)
 	}
-	if got := mcpToolDisplayName(strings.Repeat("a", 128)); got != strings.Repeat("a", 128) {
+	if got := mcpToolDisplayName("en", strings.Repeat("a", 128)); got != strings.Repeat("a", 128) {
 		t.Fatalf("128-byte tool display changed")
 	}
 	for _, bad := range []string{
@@ -393,7 +404,7 @@ func TestMCPStatusLongNamesAndControls(t *testing.T) {
 		"",
 		"space name",
 	} {
-		if got := mcpToolDisplayName(bad); got != "[invalid tool name]" {
+		if got := mcpToolDisplayName("en", bad); got != "[invalid tool name]" {
 			t.Fatalf("invalid tool display for %q = %q", bad, got)
 		}
 	}
