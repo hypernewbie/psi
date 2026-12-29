@@ -225,6 +225,18 @@ func usageRemainingPercent(used float64) *float64 {
 	return &left
 }
 
+func usageCLIJSONWindows(windows []provider.UsageWindow) []usageCLIJSONWindow {
+	var rows []usageCLIJSONWindow
+	for _, window := range windows {
+		_, name := usageWindowNames(window.Kind)
+		used := usageDetailDisplayUsed(window.Used)
+		if name != "" && used != nil {
+			rows = append(rows, usageCLIJSONWindow{Name: name, RemainingPercent: usageRemainingPercent(*used)})
+		}
+	}
+	return rows
+}
+
 func usageCLIJSONReport(providerID string, report usageReport, result provider.QuotaUsageResult, reason usageReason, checkedAt string, ctx context.Context) usageCLIJSONEnvelope {
 	providerResult := usageCLIJSONResult{Name: usageProviderName(providerID), Status: "error", Code: usageCLIErrorCode(result, reason, ctx)}
 	if report.usable() {

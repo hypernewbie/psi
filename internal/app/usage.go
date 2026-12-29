@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -84,19 +85,22 @@ type usageRow struct {
 	bold  bool
 }
 
-// usageReport is one sanitized reading. A usable report carries the plan
-// windows the panel renders; every other report carries only a fixed local
-// reason.
+// usageReport is one sanitized reading. It carries validated provider data
+// on success or a fixed local reason on failure.
 type usageReport struct {
 	providerID string
 	plan       *provider.PlanWindows
+	detail     *provider.UsageDetail
 	balance    *provider.DeepSeekBalance
 	reason     usageReason
 }
 
 // usable reports whether the provider returned any validated account data.
 func (report usageReport) usable() bool {
-	return report.balance != nil || report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
+	if report.balance != nil || report.detail.Usable() {
+		return true
+	}
+	return report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
 }
 
 func (report usageReport) title() string {
@@ -123,6 +127,48 @@ func (report usageReport) readingRows() []usageRow {
 		rows = append(rows, deepSeekBalanceRows(report.balance)...)
 	default:
 		rows = append(rows, usageRow{text: string(usageReasonUnsupported) + ".", token: terminal.TokenError})
+	}
+	return rows
+}
+
+func usageWindowNames(kind provider.UsageWindowKind) (label, jsonName string) {
+	switch kind {
+	case provider.UsageWindowFiveHour:
+		return "5 hour", "five_hour"
+	case provider.UsageWindowRolling:
+		return "Rolling", "rolling"
+	case provider.UsageWindowWeekly:
+		return "Weekly", "weekly"
+	case provider.UsageWindowMonthly:
+		return "Monthly", "monthly"
+	default:
+		return "Window", ""
+	}
+}
+
+// usageDetailDisplayUsed prevents subtraction from rounding a fractional
+// remainder up to a whole percent. Compare against the exact whole-percent
+// floor (100 minus usage rounded up), without changing the provider reading.
+func usageDetailDisplayUsed(used *float64) *float64 {
+	if used == nil {
+		return nil
+	}
+	remaining := 100 - *used
+	if math.Floor(remaining) > 100-math.Ceil(*used) {
+		adjusted := 100 - math.Nextafter(remaining, 0)
+		return &adjusted
+	}
+	return used
+}
+
+func usageDetailRows(detail *provider.UsageDetail) []usageRow {
+	rows := make([]usageRow, 0, len(detail.Windows)+1)
+	for _, window := range detail.Windows {
+		label, _ := usageWindowNames(window.Kind)
+		rows = append(rows, usageWindowRow(label, usageDetailDisplayUsed(window.Used)))
+	}
+	if detail.LimitReached {
+		rows = append(rows, usageRow{text: "Limit reached", token: terminal.TokenError})
 	}
 	return rows
 }
@@ -480,6 +526,12 @@ func usageReportFromResult(providerID string, result provider.QuotaUsageResult, 
 	}
 	if providerID == "deepseek" {
 		return usageReport{providerID: providerID, balance: result.Balance}
+	}
+	if providerID != "zai" {
+		if result.Detail.Usable() {
+			return usageReport{providerID: providerID, detail: result.Detail}
+		}
+		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
 	}
 	sample := result.Plan
 	if sample == nil && result.Sample {
