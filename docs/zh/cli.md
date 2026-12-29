@@ -122,7 +122,7 @@ psi --session ~/.pi/agent/sessions/--work-proj--/0193f2b1-7c4a-7d1e-9f0a-3b6c8d2
 
 ## 工具
 
-shell 工具和网页工具每次最多返回 49,983 字节的文本，包括状态和提示。直接运行 shell 命令和 `read` 的上限不变。如何读取省略的内容，见[执行 shell 命令](usage.md#执行-shell-命令)和[网页访问](../web.md)。
+shell 工具和网页工具每次最多返回 49,983 字节的文本，包括状态和提示。直接运行 shell 命令和 `read` 的上限不变。如何读取省略的内容，见[执行 shell 命令](usage.md#执行-shell-命令)和[网页访问](web.md)。
 
 ```sh
 psi --tools read,bash
@@ -135,7 +135,7 @@ psi --no-tools
 - `-nt` 或 `--no-tools` 禁用所有可选工具。
 - `-nbt` 或 `--no-builtin-tools` 与 `--no-tools` 相同。
 
-这些选项只影响 `--tools` 中列出的工具。`powershell` 是仅 Windows 可用的可选 shell 工具，默认关闭。用 `--tools` 或 `defaultTools` 选择，例如 `["-bash", "+powershell"]`。网页工具遵守 [网页访问](../web.md)中说明的 `web-search.json` 开关。排除 `fetch_content` 会在发出任何网络请求之前阻止设置了 `includeContent: true` 的 `web_search`，但仅查询元数据仍可用。可读的 `fetch_content` 调用在直接抓取失败时可使用已配置的 Crawl4AI 备用服务（`crawl4aiBaseUrl`）；`raw` 模式仅使用直接 HTTP。
+这些选项只影响 `--tools` 中列出的工具。`powershell` 是仅 Windows 可用的可选 shell 工具，默认关闭。用 `--tools` 或 `defaultTools` 选择，例如 `["-bash", "+powershell"]`。网页工具遵守 [网页访问](web.md)中说明的 `web-search.json` 开关。排除 `fetch_content` 会在发出任何网络请求之前阻止设置了 `includeContent: true` 的 `web_search`，但仅查询元数据仍可用。可读的 `fetch_content` 调用在直接抓取失败时可使用已配置的 Crawl4AI 备用服务（`crawl4aiBaseUrl`）；`raw` 模式仅使用直接 HTTP。
 
 目标循环可使用 `loop_done`，定次循环还可使用 `loop_next`。检查完成声明时只可使用 `loop_approve`。执行[列表循环](quickstart.md#列表循环)中的任务时可使用 `loop_next` 和 `loop_pause`。列表暂停时、没有活动循环时和无限循环中，均不提供循环控制工具。
 
@@ -160,7 +160,7 @@ psi --no-skills --no-context-files
 
 MCP 服务器使用 `<agentDir>/mcp.json` 和受信任的 `.pi/mcp.json`。`--no-mcp` 在本次运行中禁用客户端。使用 `psi mcp` 或 `psi mcp list` 列出已保存的服务器并检查状态。不启动当前项目禁用的服务器。使用 `psi mcp add/remove` 可在命令行编辑选定作用域而不连接。名称以连字符开头时，用 `--name=-demo` 代替位置参数中的名称。交互应用中，`/mcp` 打开服务器列表，`/mcp status` 始终输出文本，`/mcp add` 和 `/mcp remove` 管理条目，`/mcp enable|disable <name>` 和 `/mcp reconnect <name|all>` 无需打开面板。独立运行 `psi mcp` 时，输出使用用户保存的语言；`/mcp` 使用会话语言。
 
-项目禁用设置按精确的规范化工作目录保存在 `<agentDir>/mcp-disabled.json` 中。`mcp.json` 的 `enabled:false` 在所有项目中都强制禁用。移除服务器时，也会尝试清除其项目偏好。编辑项目文件不会授予信任。见 [MCP 服务器](../mcp.md)。
+项目禁用设置按精确的规范化工作目录保存在 `<agentDir>/mcp-disabled.json` 中。`mcp.json` 的 `enabled:false` 在所有项目中都强制禁用。移除服务器时，也会尝试清除其项目偏好。编辑项目文件不会授予信任。见 [MCP 服务器](mcp.md)。
 
 向用户作用域添加 HTTP 服务器时，使用 `--oauth` 启用动态客户端注册。要登录，在终端运行 `psi mcp login <name>` 或 `/mcp login <name>`。运行 `psi mcp logout <name>` 或 `/mcp logout <name>` 删除本地授权。退出登录不需要浏览器或就绪的连接。如果授权有经过验证的撤销端点，本地删除之后会尝试远程撤销。在用户 `settings.json` 的 `timeouts.mcpOAuth` 中设置共用的超时。
 

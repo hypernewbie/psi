@@ -49,7 +49,7 @@ psi --version
 | 启动 | `quietStartup` | 隐藏 Ψ 横幅、说明和提示行；仅内联模式 |
 | 终端 | 始终内联 | 忽略全屏模式和富显示偏好 |
 
-网页工具读取 `web-search.json`，而不是 `settings.json`。设置键、启用方式和限制见[网页访问](../web.md)。
+网页工具读取 `web-search.json`，而不是 `settings.json`。设置键、启用方式和限制见[网页访问](web.md)。
 
 `retry.enabled` 和 `retry.maxRetries` 设置三层重试的预算。提供商层重试开始接收回复流之前发生的限流和传输失败；智能体重试因临时错误失败的回复；压缩重试临时失败的总结。默认预算为 3。回复和总结的退避使用 `retry.baseDelayMs`（默认 2000）和 `retry.maxAgentDelayMs`（默认 60000）。不重试配额、计费或账户限制错误。见[恢复](../recovery.md)。
 
@@ -191,8 +191,8 @@ Anthropic 的思考预算必须低于模型的输出上限。自适应 Anthropic
 
 ## MCP 设置
 
-`mcp.allowProjectCommands` 是 `<agentDir>/settings.json` 中仅用户可设置的布尔值。默认 `false`。设为 true 后，受信任的项目 `mcp.json` 可以对 `env` 和 `headers` 中的完整值执行 `!command` 插值。项目设置文件无法设置或覆盖它。MCP 服务器定义在 `mcp.json` 而不是 `settings.json` 中，见 [MCP 服务器](../mcp.md)。stdio 服务器进程只接收其自身 `env` 配置解析后的值，不继承 psi 的通用环境。如果 Windows 的 `env` 没有 `SYSTEMROOT`，stdio 启动器会添加它。`!command` 使用独立的环境，见 [MCP 服务器](../mcp.md)。
+`mcp.allowProjectCommands` 是 `<agentDir>/settings.json` 中仅用户可设置的布尔值。默认 `false`。设为 true 后，受信任的项目 `mcp.json` 可以对 `env` 和 `headers` 中的完整值执行 `!command` 插值。项目设置文件无法设置或覆盖它。MCP 服务器定义在 `mcp.json` 而不是 `settings.json` 中，见 [MCP 服务器](mcp.md)。stdio 服务器进程只接收其自身 `env` 配置解析后的值，不继承 psi 的通用环境。如果 Windows 的 `env` 没有 `SYSTEMROOT`，stdio 启动器会添加它。`!command` 使用独立的环境，见 [MCP 服务器](mcp.md)。
 
-在 `mcp.json` 的用户 HTTP 服务器条目上设置 `oauth`。项目条目不能设置它。不要将 OAuth 令牌放入 `mcp.json`、`auth.json` 或 `settings.json`。Psi 将 MCP 授权保存在私有的明文文件 `<agentDir>/mcp-auth.json` 中。可用 OAuth 字段见 [MCP 服务器](../mcp.md)。
+在 `mcp.json` 的用户 HTTP 服务器条目上设置 `oauth`。项目条目不能设置它。不要将 OAuth 令牌放入 `mcp.json`、`auth.json` 或 `settings.json`。Psi 将 MCP 授权保存在私有的明文文件 `<agentDir>/mcp-auth.json` 中。可用 OAuth 字段见 [MCP 服务器](mcp.md)。
 
-在用户 `<agentDir>/settings.json` 中设置 `timeouts.mcpOAuth` 可调整 [MCP OAuth 超时](../mcp.md#mcp-oauth-timeouts)。项目设置无法覆盖此策略。
+在用户 `<agentDir>/settings.json` 中设置 `timeouts.mcpOAuth` 可调整 [MCP OAuth 超时](mcp.md#mcp-oauth-超时)。项目设置无法覆盖此策略。
