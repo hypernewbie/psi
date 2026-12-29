@@ -193,13 +193,7 @@ func visibleTexts(entry *Entry) (string, []string) {
 	case message.User != nil:
 		return "user", userTexts(message.User.Content)
 	case message.Assistant != nil:
-		var texts []string
-		for _, block := range message.Assistant.Content {
-			if block.Type == "text" && block.Text != nil {
-				texts = append(texts, block.Text.Text)
-			}
-		}
-		return "assistant", texts
+		return "assistant", assistantTexts(message.Assistant)
 	case message.ToolResult != nil:
 		var texts []string
 		for _, block := range message.ToolResult.Content {
@@ -210,6 +204,16 @@ func visibleTexts(entry *Entry) (string, []string) {
 		return "toolResult", texts
 	}
 	return "", nil
+}
+
+func assistantTexts(message *AssistantMessage) []string {
+	var texts []string
+	for _, block := range message.Content {
+		if block.Type == "text" && block.Text != nil {
+			texts = append(texts, block.Text.Text)
+		}
+	}
+	return texts
 }
 
 func userTexts(content any) []string {

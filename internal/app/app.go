@@ -410,7 +410,11 @@ Model shell previews and web results have a 49,983-byte limit. Direct shell limi
 For omitted output, use an advertised shell capture path or a retained web responseId while it is available.
 Inline search content requires selected and enabled fetch_content.
 Readable fetch_content may use a configured Crawl4AI fallback (crawl4aiBaseUrl) after a direct failure; raw mode is direct HTTP only.
-read_session remains available independently of tool-selection flags. loop_next/loop_done/loop_approve and syncboard have separate availability checks.
+read_session remains available independently of tool-selection flags. It reads the raw active branch.
+Use list or search to find IDs, read for a range, or page with entryId for one entry.
+Pass nextOffset as offset until nextOffset is null.
+After overflow, use the header on the retry page. See psi --docs sessions for limits.
+loop_next/loop_done/loop_approve and syncboard have separate availability checks.
 After a context-limit error, psi shortens retained tool text only after it saves an overflow checkpoint. See --docs compaction.
 Footer context caption: contextUsageDisplay is "percent" (default) or "tokens".
 Change it in /settings, or edit settings.json and run /reload. It is a settings key, not a CLI flag.

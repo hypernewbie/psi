@@ -24,11 +24,18 @@ and hidden entries without changing policy; see
 If automatic compaction is enabled and the provider reports a context-limit
 error before any text streams, psi attempts one overflow checkpoint. After
 psi saves the checkpoint, it attempts to shorten each retained tool result with
-more than 8,192 Unicode code points of text. It keeps the first 4,096 and last
-1,024 code points, a gap marker, and the non-text blocks. Psi leaves a result unchanged
-if the cut would remove or split its shell full-output notice, or if the
-estimated token count would not decrease. Manual, threshold, and adaptive
-compaction do not shorten retained tool results.
+more than 8,192 Unicode code points of text.
+
+- For a `read_session` page, psi keeps a contiguous prefix of at most 5,120
+  code points, including the header. It sets `nextOffset` to the first omitted
+  character, even on a previously final page. If the header or text length
+  conflicts with the saved page details, psi leaves the page unchanged.
+- For other results, psi keeps the first 4,096 and last 1,024 code points,
+  a gap marker, and the non-text blocks. If the cut would remove or split a
+  shell full-output notice, psi leaves the result unchanged.
+
+Psi saves a replacement only if it reduces the estimated token count.
+Manual, threshold, and adaptive compaction do not shorten retained tool results.
 
 Psi saves the checkpoint and each replacement separately. A failed checkpoint
 leaves the retained text unchanged. If a replacement fails or cancellation

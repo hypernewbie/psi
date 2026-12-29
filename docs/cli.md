@@ -247,6 +247,10 @@ available during an active goal or count loop, and `loop_approve` alone while a
 claim is checked. `read_session`
 is always available, independently of these flags, and reads bounded excerpts from
 the raw active branch, including entries hidden by compaction or context edits.
+Use `list` or `search` to find IDs. Use `read` for a range or `page` with
+`entryId` for one entry. To continue, pass `nextOffset` as `offset` until
+`nextOffset` is `null`. After overflow, use the header on the retry page.
+See `psi --docs sessions` for limits.
 `syncboard` remains available while the connected Phi bridge accepts that capability.
 
 Shell tools and web tools return up to 49,983 bytes of text per result.

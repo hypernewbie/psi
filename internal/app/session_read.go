@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"math"
 
 	"github.com/hypernewbie/psi/internal/provider"
@@ -20,15 +19,18 @@ func readSessionToolDefinition() provider.ToolDef {
 	return provider.ToolDef{
 		Name: readSessionToolName,
 		Description: "Read a small, specific raw excerpt from earlier messages on the active branch of the current session, including compacted history. " +
-			"Search or list first, then read a narrow range. Output is bounded and intended for specific missing facts, not whole sessions.",
+			"Use list or search to find IDs. Use read for a narrow range. Use page with entryId for one tool result, user message, visible assistant reply or compaction summary. " +
+			"Output is bounded. Each page starts with a JSON header and a blank line. Pass nextOffset as offset until nextOffset is null.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":       map[string]any{"type": "string", "enum": []string{"list", "search", "read"}},
+				"action":       map[string]any{"type": "string", "enum": []string{"list", "search", "read", "page"}},
 				"query":        map[string]any{"type": "string", "description": "Literal text to search for; required for search"},
 				"startEntryId": map[string]any{"type": "string", "description": "First entry ID to read; required for read"},
 				"endEntryId":   map[string]any{"type": "string", "description": "Last entry ID to read; required for read"},
-				"maxTokens":    map[string]any{"type": "integer", "minimum": 500, "maximum": 8000, "description": "Maximum estimated output tokens for read (default 4000); list and search use separate limits"},
+				"entryId":      map[string]any{"type": "string", "description": "Exact entry ID for page (required)"},
+				"offset":       map[string]any{"type": "integer", "minimum": 0, "description": "Zero-based Unicode scalar offset for page (default 0)"},
+				"maxTokens":    map[string]any{"type": "integer", "minimum": 500, "maximum": 8000, "description": "Maximum estimated output tokens for read or page (default 4000); list and search use separate limits"},
 			},
 			"required": []string{"action"},
 		},
@@ -36,43 +38,75 @@ func readSessionToolDefinition() provider.ToolDef {
 }
 
 func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocation) tools.Result {
-	action, _ := invocation.Arguments["action"].(string)
-	query, _ := invocation.Arguments["query"].(string)
-	startID, _ := invocation.Arguments["startEntryId"].(string)
-	endID, _ := invocation.Arguments["endEntryId"].(string)
-	maxTokens := historyTokenArgument(invocation.Arguments["maxTokens"])
-
-	path, err := r.store.ActivePath()
-	if err != nil {
-		result := session.HistoryResult{
-			Action: action,
-			Error:  "the active session branch is unavailable",
-			Text:   "Cannot read session history: the active session branch is unavailable.",
-		}
-		return tools.Result{Content: []tools.Block{{Type: "text", Text: result.Text}}, Details: result, IsError: true}
-	}
-
-	var result session.HistoryResult
-	switch action {
-	case session.HistoryActionList:
-		result = session.ListHistory(path, 0)
-	case session.HistoryActionSearch:
-		result = session.SearchHistory(path, query, 0)
-	case session.HistoryActionRead:
-		result = session.ReadHistory(path, startID, endID, maxTokens)
-	default:
-		message := fmt.Sprintf("Unknown action %q. Use list, search, or read.", action)
-		result = session.HistoryResult{
-			Action: action,
-			Error:  message,
-			Text:   "Cannot read session history: " + message,
-		}
-	}
+	result := r.readSession(invocation.Arguments)
 	return tools.Result{
 		Content: []tools.Block{{Type: "text", Text: result.Text}},
 		Details: result,
 		IsError: !result.OK,
 	}
+}
+
+func (r *runtime) readSession(args map[string]any) session.HistoryResult {
+	action, _ := args["action"].(string)
+	if action == session.HistoryActionPage {
+		id, _ := args["entryId"].(string)
+		return r.store.PageHistory(id, historyPageOffset(args), historyTokenArgument(args["maxTokens"]))
+	}
+
+	path, err := r.store.ActivePath()
+	if err != nil {
+		return session.HistoryBranchUnavailable(action)
+	}
+	switch action {
+	case session.HistoryActionList:
+		return session.ListHistory(path, 0)
+	case session.HistoryActionSearch:
+		query, _ := args["query"].(string)
+		return session.SearchHistory(path, query, 0)
+	case session.HistoryActionRead:
+		startID, _ := args["startEntryId"].(string)
+		endID, _ := args["endEntryId"].(string)
+		return session.ReadHistory(path, startID, endID, historyTokenArgument(args["maxTokens"]))
+	default:
+		// Do not copy arbitrary input into either the reply or persisted details.
+		const message = "Unknown action. Use list, search, read, or page."
+		return session.HistoryResult{Error: message, Text: "Cannot read session history: " + message}
+	}
+}
+
+// Only an omitted offset starts at zero. Pass invalid values as a negative
+// offset so PageHistory reports the same error as for an out-of-range index.
+func historyPageOffset(args map[string]any) int {
+	raw, ok := args["offset"]
+	if !ok {
+		return 0
+	}
+	// Keep offsets exact in clients that use IEEE 754 doubles for JSON numbers.
+	const maxSafeInteger = 1<<53 - 1
+	var n int64
+	switch v := raw.(type) {
+	case json.Number:
+		var err error
+		n, err = v.Int64()
+		if err != nil {
+			return -1
+		}
+	case int:
+		n = int64(v)
+	case int64:
+		n = v
+	case float64:
+		if v < 0 || v > maxSafeInteger || v != math.Trunc(v) {
+			return -1
+		}
+		n = int64(v)
+	default:
+		return -1
+	}
+	if n < 0 || n > maxSafeInteger || n > math.MaxInt {
+		return -1
+	}
+	return int(n)
 }
 
 // historyTokenArgument clamps before converting to int, including on 32-bit

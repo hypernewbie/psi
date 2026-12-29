@@ -28,6 +28,7 @@ const (
 	HistoryActionList   = "list"
 	HistoryActionSearch = "search"
 	HistoryActionRead   = "read"
+	HistoryActionPage   = "page"
 )
 
 // HistoryItem is one raw entry projected to context messages.
@@ -39,16 +40,25 @@ type HistoryItem struct {
 	Tokens   int
 }
 
+// HistoryPage offsets count Unicode scalars. A nil NextOffset marks the end.
+type HistoryPage struct {
+	EntryID    string `json:"entryId"`
+	Offset     int    `json:"offset"`
+	Total      int    `json:"total"`
+	NextOffset *int   `json:"nextOffset"`
+}
+
 // HistoryResult is the tool result: display text plus bounded details.
 type HistoryResult struct {
-	OK              bool     `json:"ok"`
-	Action          string   `json:"action"`
-	ReturnedIDs     []string `json:"returnedIds"`
-	NextEntryID     string   `json:"nextEntryId,omitempty"`
-	MoreAvailable   bool     `json:"moreAvailable"`
-	EstimatedTokens int      `json:"estimatedTokens"`
-	Error           string   `json:"error,omitempty"`
-	Text            string   `json:"-"`
+	OK              bool         `json:"ok"`
+	Action          string       `json:"action"`
+	ReturnedIDs     []string     `json:"returnedIds"`
+	NextEntryID     string       `json:"nextEntryId,omitempty"`
+	MoreAvailable   bool         `json:"moreAvailable"`
+	EstimatedTokens int          `json:"estimatedTokens"`
+	Page            *HistoryPage `json:"page,omitempty"`
+	Error           string       `json:"error,omitempty"`
+	Text            string       `json:"-"`
 }
 
 // historyItem keeps only metadata until an action actually needs the text.
@@ -228,6 +238,105 @@ func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int) H
 	return historySuccess(HistoryActionRead, returnedIDs, text, moreAvailable, nextEntryID)
 }
 
+// PageHistory reads one raw entry on the active branch. activeEntry releases
+// the store lock before we extract text or compute Unicode offsets.
+func (s *Store) PageHistory(entryID string, offset, requestedTokens int) HistoryResult {
+	entry, err := s.activeEntry(entryID)
+	if err != nil {
+		return HistoryBranchUnavailable(HistoryActionPage)
+	}
+	if strings.TrimSpace(entryID) == "" || !utf8.ValidString(entryID) {
+		return historyFailure(HistoryActionPage, "Provide a valid entryId.")
+	}
+	if offset < 0 {
+		return historyFailure(HistoryActionPage, "Invalid page offset.")
+	}
+	text, ok := historyPageSource(entry)
+	if !ok {
+		return historyFailure(HistoryActionPage, "Entry unavailable for paging on this branch.")
+	}
+	return historyPageText(entryID, text, offset, requestedTokens)
+}
+
+// Unlike search, paging excludes tool arguments and system declarations.
+// A supported entry can have no visible text (for example, an image).
+func historyPageSource(entry *Entry) (string, bool) {
+	if entry == nil {
+		return "", false
+	}
+	if entry.Kind == "compaction" && entry.Compaction != nil {
+		return entry.Compaction.Summary, true
+	}
+	if entry.Kind != "message" || entry.Message == nil {
+		return "", false
+	}
+	msg := entry.Message.Message
+	switch {
+	case msg.Role == "toolResult" && msg.ToolResult != nil:
+		return userContentText(msg.ToolResult.Content), true
+	case msg.Role == "user" && msg.User != nil:
+		return userContentText(msg.User.Content), true
+	case msg.Role == "assistant" && msg.Assistant != nil:
+		return strings.Join(assistantTexts(msg.Assistant), "\n"), true
+	}
+	return "", false
+}
+
+// The provider sees only Text, not Details. Include the same metadata in
+// both and charge the JSON header and separator against the byte budget.
+// Header includes the blank line between the model-visible cursor and payload.
+func (p HistoryPage) Header() string {
+	data, _ := json.Marshal(p) // Only strings and integers.
+	return string(data) + "\n\n"
+}
+
+func historyPageText(id, text string, offset, requestedTokens int) HistoryResult {
+	budget := clampHistoryTokens(requestedTokens) * 4
+	const noSpace = "Page header or next character exceeds the budget."
+	if len(id) > budget {
+		return historyFailure(HistoryActionPage, noSpace)
+	}
+	if !utf8.ValidString(text) {
+		return historyFailure(HistoryActionPage, "Invalid UTF-8 in session text.")
+	}
+	page := HistoryPage{EntryID: id, Offset: offset, Total: utf8.RuneCountInString(text)}
+	if offset > page.Total {
+		return historyFailure(HistoryActionPage, "Invalid page offset.")
+	}
+	start := len(text)
+	remaining := offset
+	for i := range text {
+		if remaining == 0 {
+			start = i
+			break
+		}
+		remaining--
+	}
+	payload := text[start:]
+	header := page.Header()
+	if len(payload) > budget-len(header) {
+		// Reserve the widest possible cursor, including null for short totals.
+		page.NextOffset = &page.Total
+		space := budget - max(len(header), len(page.Header()))
+		// The actual cursor can be shorter. Try at least one whole rune
+		// and check the final header and payload against the budget below.
+		_, firstWidth := utf8.DecodeRuneInString(payload)
+		payload = clipHistoryHead(payload, max(space, firstWidth))
+		next := offset + utf8.RuneCountInString(payload)
+		if next <= offset || next >= page.Total {
+			return historyFailure(HistoryActionPage, noSpace)
+		}
+		page.NextOffset = &next
+		header = page.Header()
+	}
+	if len(header)+len(payload) > budget {
+		return historyFailure(HistoryActionPage, noSpace)
+	}
+	result := historySuccess(HistoryActionPage, []string{id}, header+payload, page.NextOffset != nil, "")
+	result.Page = &page
+	return result
+}
+
 func historySuccess(action string, returnedIDs []string, text string, moreAvailable bool, nextEntryID string) HistoryResult {
 	if returnedIDs == nil {
 		returnedIDs = []string{}
@@ -236,6 +345,20 @@ func historySuccess(action string, returnedIDs []string, text string, moreAvaila
 		OK: true, Action: action, ReturnedIDs: returnedIDs, NextEntryID: nextEntryID,
 		MoreAvailable: moreAvailable, EstimatedTokens: historyTokens(text), Text: text,
 	}
+}
+
+// HistoryBranchUnavailable keeps internal errors and unrecognized action
+// strings out of both the reply and the saved tool details.
+func HistoryBranchUnavailable(action string) HistoryResult {
+	result := HistoryResult{
+		Error: "the active session branch is unavailable",
+		Text:  "Cannot read session history: the active session branch is unavailable.",
+	}
+	switch action {
+	case HistoryActionList, HistoryActionSearch, HistoryActionRead, HistoryActionPage:
+		result.Action = action
+	}
+	return result
 }
 
 func historyFailure(action, message string) HistoryResult {
