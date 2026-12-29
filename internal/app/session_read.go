@@ -36,7 +36,7 @@ func readSessionToolDefinition(language string) provider.ToolDef {
 }
 
 func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocation) tools.Result {
-	result := r.readSession(invocation.Arguments)
+	result := r.readSession(invocation.Arguments, invocation.Language)
 	return tools.Result{
 		Content: []tools.Block{{Type: "text", Text: result.Text}},
 		Details: result,
@@ -44,31 +44,32 @@ func (r *runtime) readSessionHandler(_ context.Context, invocation tools.Invocat
 	}
 }
 
-func (r *runtime) readSession(args map[string]any) session.HistoryResult {
+func (r *runtime) readSession(args map[string]any, language string) session.HistoryResult {
 	action, _ := args["action"].(string)
 	if action == session.HistoryActionPage {
 		id, _ := args["entryId"].(string)
-		return r.store.PageHistory(id, historyPageOffset(args), historyTokenArgument(args["maxTokens"]))
+		return r.store.PageHistory(id, historyPageOffset(args), historyTokenArgument(args["maxTokens"]), language)
 	}
 
 	path, err := r.store.ActivePath()
 	if err != nil {
-		return session.HistoryBranchUnavailable(action)
+		return session.HistoryBranchUnavailable(action, language)
 	}
 	switch action {
 	case session.HistoryActionList:
-		return session.ListHistory(path, 0)
+		return session.ListHistory(path, 0, language)
 	case session.HistoryActionSearch:
 		query, _ := args["query"].(string)
-		return session.SearchHistory(path, query, 0)
+		return session.SearchHistory(path, query, 0, language)
 	case session.HistoryActionRead:
 		startID, _ := args["startEntryId"].(string)
 		endID, _ := args["endEntryId"].(string)
-		return session.ReadHistory(path, startID, endID, historyTokenArgument(args["maxTokens"]))
+		return session.ReadHistory(path, startID, endID, historyTokenArgument(args["maxTokens"]), language)
 	default:
 		// Do not copy arbitrary input into either the reply or persisted details.
-		const message = "Unknown action. Use list, search, read, or page."
-		return session.HistoryResult{Error: message, Text: "Cannot read session history: " + message}
+		result := session.HistoryFailure(language, "", requestText(language, "read-session.unknown-action"))
+		result.ReturnedIDs = nil
+		return result
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/hypernewbie/psi/internal/i18n"
 )
 
 // Session-history reads for the read_session tool. The index walks the raw
@@ -78,7 +80,7 @@ func loadHistoryText(item *HistoryItem) {
 }
 
 // ListHistory renders the newest entries first.
-func ListHistory(entries []*Entry, limit int) HistoryResult {
+func ListHistory(entries []*Entry, limit int, language string) HistoryResult {
 	limit = clampHistoryLimit(limit, HistoryListLimit)
 	var items []HistoryItem
 	for i := len(entries) - 1; i >= 0 && len(items) < limit; i-- {
@@ -90,27 +92,27 @@ func ListHistory(entries []*Entry, limit int) HistoryResult {
 	lines := make([]string, 0, len(items))
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
-		lines = append(lines, "id: "+item.ID+" | "+item.Role+" | ~"+strconv.Itoa(item.Tokens)+" tokens | "+quoteHistoryPreview(item.Text))
+		lines = append(lines, historyText(language, "index.row", item.ID, item.Role, item.Tokens, quoteHistoryPreview(item.Text)))
 		ids = append(ids, item.ID)
 	}
-	text := "Session history index is empty."
+	text := historyText(language, "index.empty")
 	if len(lines) > 0 {
-		text = "Session history index (newest first)\n" + strings.Join(lines, "\n")
+		text = historyText(language, "index.title") + strings.Join(lines, "\n")
 	}
 	return historySuccess(HistoryActionList, ids, text, false, "")
 }
 
 // SearchHistory scans the raw index for a literal, case-insensitive query.
-func SearchHistory(entries []*Entry, query string, limit int) HistoryResult {
+func SearchHistory(entries []*Entry, query string, limit int, language string) HistoryResult {
 	needle := strings.TrimSpace(query)
 	if needle == "" {
-		return historyFailure(HistoryActionSearch, "Search requires a non-empty query.")
+		return HistoryFailure(language, HistoryActionSearch, historyText(language, "query.empty"))
 	}
 	// FindStringIndex returns offsets into the original text, even when Unicode
 	// case folding changes the byte length of a character.
 	pattern, err := regexp.Compile("(?i)" + regexp.QuoteMeta(needle))
 	if err != nil {
-		return historyFailure(HistoryActionSearch, "Search query is not valid UTF-8.")
+		return HistoryFailure(language, HistoryActionSearch, historyText(language, "query.invalid"))
 	}
 	limit = clampHistoryLimit(limit, HistorySearchLimit)
 	var items []HistoryItem
@@ -127,13 +129,13 @@ func SearchHistory(entries []*Entry, query string, limit int) HistoryResult {
 	lines := make([]string, 0, len(items))
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
-		lines = append(lines, "id: "+item.ID+" | "+item.Role+" | ~"+strconv.Itoa(item.Tokens)+" tokens | "+quoteHistoryPreview(matchExcerpt(item.Text, pattern)))
+		lines = append(lines, historyText(language, "index.row", item.ID, item.Role, item.Tokens, quoteHistoryPreview(matchExcerpt(item.Text, pattern))))
 		ids = append(ids, item.ID)
 	}
 	queryPreview := quoteHistoryPreview(query)
-	text := "No raw session entries match " + queryPreview + "."
+	text := historyText(language, "query.no-match", queryPreview)
 	if len(lines) > 0 {
-		text = "Session history matches for " + queryPreview + " (newest first)\n" + strings.Join(lines, "\n")
+		text = historyText(language, "query.matches", queryPreview) + strings.Join(lines, "\n")
 	}
 	return historySuccess(HistoryActionSearch, ids, text, false, "")
 }
@@ -141,9 +143,9 @@ func SearchHistory(entries []*Entry, query string, limit int) HistoryResult {
 // ReadHistory renders a bounded excerpt from startID through endID. Tool
 // call/result pairs are always returned whole, and an over-long first group is
 // bounded head/tail instead of being split.
-func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int) HistoryResult {
+func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int, language string) HistoryResult {
 	if startID == "" || endID == "" {
-		return historyFailure(HistoryActionRead, "Read requires both startEntryId and endEntryId from list or search.")
+		return HistoryFailure(language, HistoryActionRead, historyText(language, "read.missing"))
 	}
 	index := make([]HistoryItem, 0, len(entries))
 	for _, entry := range entries {
@@ -161,10 +163,10 @@ func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int) H
 		}
 	}
 	if start < 0 || end < 0 {
-		return historyFailure(HistoryActionRead, "One or both entry IDs are not on the active raw session branch.")
+		return HistoryFailure(language, HistoryActionRead, historyText(language, "read.unknown-id"))
 	}
 	if start > end {
-		return historyFailure(HistoryActionRead, "startEntryId must come before or equal endEntryId on the active branch.")
+		return HistoryFailure(language, HistoryActionRead, historyText(language, "read.order"))
 	}
 	pairs := historyToolPairs(index)
 	start, end = expandHistoryPairs(start, end, pairs)
@@ -199,7 +201,7 @@ func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int) H
 			if len(rendered) > 0 {
 				break
 			}
-			return historyFailure(HistoryActionRead, "This tool-call group cannot fit within the requested bound. Increase maxTokens.")
+			return HistoryFailure(language, HistoryActionRead, historyText(language, "read.group-limit"))
 		}
 		if len(rendered) > 0 {
 			usedChars += len("\n\n")
@@ -212,7 +214,7 @@ func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int) H
 		cursor = groupEnd + 1
 	}
 	if len(returnedIDs) == 0 {
-		return historyFailure(HistoryActionRead, "The requested range could not fit the bounded output. Use list or search to select a narrower range.")
+		return HistoryFailure(language, HistoryActionRead, historyText(language, "read.range-limit"))
 	}
 	moreAvailable := cursor <= end
 	nextEntryID := ""
@@ -220,42 +222,36 @@ func ReadHistory(entries []*Entry, startID, endID string, requestedTokens int) H
 		nextEntryID = index[cursor].ID
 	}
 	body := strings.Join(rendered, "\n\n")
-	moreText := "no"
+	moreText := historyText(language, "read.no")
 	if moreAvailable {
-		moreText = "yes (continue from " + nextEntryID + ")"
+		moreText = historyText(language, "read.yes", nextEntryID)
 	}
-	header := strings.Join([]string{
-		"Session history excerpt",
-		"- Source: active branch raw entries",
-		"- Returned: " + returnedIDs[0] + " .. " + returnedIDs[len(returnedIDs)-1],
-		"- Estimated size: ~" + strconv.Itoa(historyTokens(body)) + " tokens",
-		"- More available: " + moreText,
-	}, "\n")
+	header := historyText(language, "read.header", returnedIDs[0], returnedIDs[len(returnedIDs)-1], historyTokens(body), moreText)
 	text := header + "\n\n" + body
 	if len(text) > maxTokens*4 {
-		return historyFailure(HistoryActionRead, "Entry metadata cannot fit within the requested bound. Increase maxTokens.")
+		return HistoryFailure(language, HistoryActionRead, historyText(language, "read.metadata-limit"))
 	}
 	return historySuccess(HistoryActionRead, returnedIDs, text, moreAvailable, nextEntryID)
 }
 
 // PageHistory reads one raw entry on the active branch. activeEntry releases
 // the store lock before we extract text or compute Unicode offsets.
-func (s *Store) PageHistory(entryID string, offset, requestedTokens int) HistoryResult {
+func (s *Store) PageHistory(entryID string, offset, requestedTokens int, language string) HistoryResult {
 	entry, err := s.activeEntry(entryID)
 	if err != nil {
-		return HistoryBranchUnavailable(HistoryActionPage)
+		return HistoryBranchUnavailable(HistoryActionPage, language)
 	}
 	if strings.TrimSpace(entryID) == "" || !utf8.ValidString(entryID) {
-		return historyFailure(HistoryActionPage, "Provide a valid entryId.")
+		return historyPageFailure(language, "page.id")
 	}
 	if offset < 0 {
-		return historyFailure(HistoryActionPage, "Invalid page offset.")
+		return historyPageFailure(language, "page.offset")
 	}
 	text, ok := historyPageSource(entry)
 	if !ok {
-		return historyFailure(HistoryActionPage, "Entry unavailable for paging on this branch.")
+		return historyPageFailure(language, "page.unavailable")
 	}
-	return historyPageText(entryID, text, offset, requestedTokens)
+	return historyPageText(entryID, text, offset, requestedTokens, language)
 }
 
 // Unlike search, paging excludes tool arguments and system declarations.
@@ -290,18 +286,17 @@ func (p HistoryPage) Header() string {
 	return string(data) + "\n\n"
 }
 
-func historyPageText(id, text string, offset, requestedTokens int) HistoryResult {
+func historyPageText(id, text string, offset, requestedTokens int, language string) HistoryResult {
 	budget := clampHistoryTokens(requestedTokens) * 4
-	const noSpace = "Page header or next character exceeds the budget."
 	if len(id) > budget {
-		return historyFailure(HistoryActionPage, noSpace)
+		return historyPageFailure(language, "page.budget")
 	}
 	if !utf8.ValidString(text) {
-		return historyFailure(HistoryActionPage, "Invalid UTF-8 in session text.")
+		return historyPageFailure(language, "page.utf8")
 	}
 	page := HistoryPage{EntryID: id, Offset: offset, Total: utf8.RuneCountInString(text)}
 	if offset > page.Total {
-		return historyFailure(HistoryActionPage, "Invalid page offset.")
+		return historyPageFailure(language, "page.offset")
 	}
 	start := len(text)
 	remaining := offset
@@ -324,13 +319,13 @@ func historyPageText(id, text string, offset, requestedTokens int) HistoryResult
 		payload = clipHistoryHead(payload, max(space, firstWidth))
 		next := offset + utf8.RuneCountInString(payload)
 		if next <= offset || next >= page.Total {
-			return historyFailure(HistoryActionPage, noSpace)
+			return historyPageFailure(language, "page.budget")
 		}
 		page.NextOffset = &next
 		header = page.Header()
 	}
 	if len(header)+len(payload) > budget {
-		return historyFailure(HistoryActionPage, noSpace)
+		return historyPageFailure(language, "page.budget")
 	}
 	result := historySuccess(HistoryActionPage, []string{id}, header+payload, page.NextOffset != nil, "")
 	result.Page = &page
@@ -349,10 +344,10 @@ func historySuccess(action string, returnedIDs []string, text string, moreAvaila
 
 // HistoryBranchUnavailable keeps internal errors and unrecognized action
 // strings out of both the reply and the saved tool details.
-func HistoryBranchUnavailable(action string) HistoryResult {
+func HistoryBranchUnavailable(action, language string) HistoryResult {
 	result := HistoryResult{
-		Error: "the active session branch is unavailable",
-		Text:  "Cannot read session history: the active session branch is unavailable.",
+		Error: historyText(language, "branch.unavailable"),
+		Text:  historyText(language, "branch.unavailable-notice"),
 	}
 	switch action {
 	case HistoryActionList, HistoryActionSearch, HistoryActionRead, HistoryActionPage:
@@ -361,10 +356,15 @@ func HistoryBranchUnavailable(action string) HistoryResult {
 	return result
 }
 
-func historyFailure(action, message string) HistoryResult {
+func historyPageFailure(language string, key i18n.Key) HistoryResult {
+	return HistoryFailure(language, HistoryActionPage, historyText(language, key))
+}
+
+// HistoryFailure builds the display text for a failed history request.
+func HistoryFailure(language, action, message string) HistoryResult {
 	return HistoryResult{
 		Action: action, ReturnedIDs: []string{}, Error: message,
-		Text: "Cannot read session history: " + message,
+		Text: historyText(language, "failure", message),
 	}
 }
 

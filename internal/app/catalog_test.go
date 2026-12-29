@@ -313,7 +313,7 @@ func TestCompactionActivityFollowsPiPhases(t *testing.T) {
 		event.CompactionOverflow:  "Context overflow detected, Auto-compacting... (escape to cancel)",
 	}
 	for state, want := range cases {
-		if got := compactionActivity(state); got != want {
+		if got := compactionActivity(state, false); got != want {
 			t.Fatalf("compaction %s: got %q, want %q", state, got, want)
 		}
 	}

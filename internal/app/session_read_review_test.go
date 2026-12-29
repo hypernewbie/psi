@@ -157,7 +157,7 @@ func TestCheckpointEvictionReferenceTransport(t *testing.T) {
 			edits++
 		}
 	}
-	page := reopened.PageHistory(target, 0, 1000)
+	page := reopened.PageHistory(target, 0, 1000, "en")
 	_, payload, _ := strings.Cut(page.Text, "\n\n")
 	if edits != 1 || !page.OK || payload != source {
 		t.Fatalf("edits=%d, original recovered=%t", edits, page.OK && payload == source)

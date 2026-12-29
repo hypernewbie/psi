@@ -30,7 +30,7 @@ func TestHistoryReadKeepsAllParallelToolResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, selected := range []string{callID, firstID, secondID} {
-		read := ReadHistory(path, selected, selected, 500)
+		read := ReadHistory(path, selected, selected, 500, "en")
 		if !read.OK || len(read.ReturnedIDs) != 3 {
 			t.Fatalf("selected %s: result=%+v", selected, read)
 		}
@@ -66,7 +66,7 @@ func TestHistoryReadRefusesGroupWhoseFramesCannotFit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := ReadHistory(path, callID, callID, 500)
+	read := ReadHistory(path, callID, callID, 500, "en")
 	if read.OK || len(read.ReturnedIDs) != 0 || !strings.Contains(read.Text, "cannot fit") {
 		t.Fatalf("oversized atomic group must not silently omit members: %+v", read)
 	}
@@ -91,7 +91,7 @@ func TestHistoryReadPagesWithinExactBound(t *testing.T) {
 	}
 	seen := make(map[string]bool)
 	for start := first; start != ""; {
-		page := ReadHistory(path, start, last, 500)
+		page := ReadHistory(path, start, last, 500, "en")
 		if !page.OK || page.EstimatedTokens > 500 || len(page.Text) > 2000 {
 			t.Fatalf("unbounded history page: %+v", page)
 		}
@@ -131,7 +131,7 @@ func TestHistorySearchFindsContextEditedMessageWithoutCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := SearchHistory(path, "hidden edited detail", 0)
+	result := SearchHistory(path, "hidden edited detail", 0, "en")
 	if !result.OK || len(result.ReturnedIDs) != 1 || result.ReturnedIDs[0] != id {
 		t.Fatalf("raw context-edited history missing: %+v", result)
 	}
@@ -156,10 +156,10 @@ func TestHistorySearchExcludesSiblingBranches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result := SearchHistory(path, "sibling secret", 0); !result.OK || len(result.ReturnedIDs) != 0 {
+	if result := SearchHistory(path, "sibling secret", 0, "en"); !result.OK || len(result.ReturnedIDs) != 0 {
 		t.Fatalf("sibling branch leaked: %+v", result)
 	}
-	if result := SearchHistory(path, "active branch", 0); !result.OK || len(result.ReturnedIDs) != 1 {
+	if result := SearchHistory(path, "active branch", 0, "en"); !result.OK || len(result.ReturnedIDs) != 1 {
 		t.Fatalf("active branch missing: %+v", result)
 	}
 }
@@ -173,7 +173,7 @@ func TestHistorySearchBoundsEchoedQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := SearchHistory(path, strings.Repeat("x", 10_000), 0)
+	result := SearchHistory(path, strings.Repeat("x", 10_000), 0, "en")
 	if !result.OK || len(result.Text) > 600 {
 		t.Fatalf("unbounded query echo: %d bytes", len(result.Text))
 	}
@@ -190,7 +190,7 @@ func TestHistorySearchExcerptPreservesUnicodeAndMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := SearchHistory(path, "matchme", 0)
+	result := SearchHistory(path, "matchme", 0, "en")
 	if !result.OK || !strings.Contains(result.Text, "MATCHME") || !utf8.ValidString(result.Text) {
 		t.Fatalf("search lost or corrupted the match: %q", result.Text)
 	}
@@ -214,11 +214,11 @@ func TestHistoryIndexesOnlyTextFromGenericContentBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := ListHistory(path, 0)
+	list := ListHistory(path, 0, "en")
 	if !strings.Contains(list.Text, "searchable text") || strings.Contains(list.Text, "IMAGE_DATA_CANARY") {
 		t.Fatalf("unexpected list: %q", list.Text)
 	}
-	result := SearchHistory(path, "IMAGE_DATA_CANARY", 0)
+	result := SearchHistory(path, "IMAGE_DATA_CANARY", 0, "en")
 	if !result.OK || len(result.ReturnedIDs) != 0 {
 		t.Fatalf("image data was indexed: %+v", result)
 	}

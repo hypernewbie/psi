@@ -21,6 +21,7 @@ var requestCatalog = i18n.Catalog{
 		English: "Maximum estimated output tokens for read or page (default 4000); list and search use separate limits",
 		Chinese: "read 或 page 的估计输出词元上限（默认 4000）；list 和 search 各有独立上限",
 	},
+	"read-session.unknown-action": {English: "Unknown action. Use list, search, read, or page.", Chinese: "未知 action。请使用 list、search、read 或 page。"},
 	"syncboard": {
 		English: "Read and update messages on the shared Syncboard configured by this Phi process. " +
 			"Values can contain JSON card data. Supports list, get, upsert, and delete. " +

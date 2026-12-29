@@ -273,7 +273,7 @@ func TestCheckpointEvictionSkipsUnsafeResults(t *testing.T) {
 	if !slices.Equal(edits, []string{prior, shell, saves}) {
 		t.Fatalf("edited %v, want prior, shell and one-token saving only", edits)
 	}
-	page := store.PageHistory(shell, 0, 500)
+	page := store.PageHistory(shell, 0, 500, "en")
 	_, payload, _ := strings.Cut(page.Text, "\n\n")
 	if !page.OK || page.Page.Total != utf8.RuneCountInString(preview+"\n"+spill) || payload != preview+"\n"+spill {
 		t.Fatal("shell preview or spill notice changed")
@@ -371,7 +371,7 @@ func TestCheckpointEvictionCancellationBetweenEditsAndLaterCuts(t *testing.T) {
 		if visible != (keep == kept) || proj.EditOutcome(second) != session.ContextEditNone || proj.State.ThinkingLevel != "low" {
 			t.Fatal("later cut changed a protected result, selection, or target visibility")
 		}
-		page := store.PageHistory(target, 0, 500)
+		page := store.PageHistory(target, 0, 500, "en")
 		_, payload, _ := strings.Cut(page.Text, "\n\n")
 		if !page.OK || payload != evictionFixtureText("first") {
 			t.Fatal("later cut lost original recall")
@@ -604,7 +604,7 @@ func TestOverflowShortensFinalHistoryPage(t *testing.T) {
 	store, _, _, _, _ := testSetup(t)
 	payload := strings.Repeat("a界🙂", 3000)
 	id := appendAssistantText(t, store, "前言"+payload)
-	page := store.PageHistory(id, 2, session.MaxHistoryReadTokens)
+	page := store.PageHistory(id, 2, session.MaxHistoryReadTokens, "en")
 	if !page.OK || page.Page == nil || page.Page.NextOffset != nil {
 		t.Fatal("expected a final page")
 	}

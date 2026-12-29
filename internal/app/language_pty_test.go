@@ -576,6 +576,59 @@ func TestActualAppLanguageSettings(t *testing.T) {
 	}
 }
 
+func TestActualAppLanguageStreamFailure(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	requests := &languageRequestLog{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		turn := requests.add(body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if turn == 1 {
+			fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"partial\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"PARTIAL_OUTPUT\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n")
+			return
+		}
+		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"complete\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"LANG_DONE_%d\"}}\n\n", turn)
+		fmt.Fprint(w, "event: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {}\n\n")
+	}))
+	t.Cleanup(server.Close)
+	reviewSettings(t, agentDir, server.URL)
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","language":"zh","compaction":{"enabled":false},"retry":{"enabled":false}}`)
+
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project")
+	waitLanguageEditorReady(t, q)
+	q.write("partial\r")
+	q.wait("PARTIAL_OUTPUT")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`提\s*供\s*方\s*响\s*应\s*不\s*完\s*整\s*：\s*缺\s*少[\s\S]*message_stop`))
+	waitLanguageEditorReady(t, q)
+	assertPromptLanguage(t, requests.system(t, 0), config.LanguageChinese)
+
+	openLanguageRow(t, q, config.LanguageChinese)
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`→ 语\s*言\s+简\s*体\s*中\s*文`))
+	q.write("\r")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`→ Language\s+English`))
+	closeLanguageRow(t, q, config.LanguageEnglish)
+	q.write("second\r")
+	q.wait("LANG_DONE_2")
+	waitLanguageEditorReady(t, q)
+	assertPromptLanguage(t, requests.system(t, 1), config.LanguageEnglish)
+
+	q.write("/quit\r")
+	q.finish()
+	server.Close()
+	if got := requests.count(); got != 2 {
+		t.Fatalf("provider requests = %d, want exactly 2", got)
+	}
+}
+
 // TestChineseCommandErrorNotice proves that a command usage error is rendered
 // in Simplified Chinese when the language setting is zh. The test also runs
 // against a real binary through -psi-test-binary.
