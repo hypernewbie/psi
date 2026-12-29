@@ -400,8 +400,9 @@ func (r *runtime) installedUsagePolicy(providerID string, routes *usageRoutes) (
 		return provider.APIKeyInput{}, false, false
 	}
 	configured := r.models.Providers[providerID]
-	// SelectModel merges request headers but not the provider-level authHeader.
-	if !routes.provider(providerID, configured) || !routes.model(providerID, configured, meta) {
+	// SelectModel resolves the active endpoint and merges request headers,
+	// but not authHeader. A model can override the provider's default URL.
+	if configured.AuthHeader || !routes.model(providerID, configured, meta) {
 		return provider.APIKeyInput{}, false, false
 	}
 	base := strings.TrimSuffix(meta.BaseURL, "/")

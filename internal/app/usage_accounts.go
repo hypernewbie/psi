@@ -104,12 +104,13 @@ func discoverUsageAccounts(ctx context.Context, candidates []usageCapture) ([]st
 // usageView keeps the report and account choices in the same editor region.
 type usageView struct {
 	usagePanel
-	providerID       string
-	picker           *terminal.ChoicePicker
-	accounts         []string
-	accountRow       usageRow
-	oneRowDetail     bool // Give detail the row after paging or confirming a choice.
-	selectionVisible bool // Only a choice rendered in the last frame can be confirmed.
+	providerID   string
+	picker       *terminal.ChoicePicker
+	accounts     []string
+	accountRow   usageRow
+	oneRowDetail bool // Give detail the row after paging or confirming a choice.
+	// Geometry of the prepared account rows. A detail-only frame has no selection.
+	choiceWidth, choiceBudget int
 }
 
 func (v *usageView) setDetail(id string, rows []usageRow) {
@@ -157,26 +158,29 @@ func (v *usageView) removeAccount(id string) {
 	}
 }
 
-func (v *usageView) selectedAccount() string {
-	if !v.selectionVisible {
+func (v *usageView) confirmedAccount(console *terminal.Console) string {
+	if !console.PickerFrameCurrent(v.choiceWidth, v.choiceBudget) {
 		return ""
 	}
-	if _, ok := v.picker.SelectedOption(); ok {
-		return v.accounts[v.picker.Selected]
+	return v.selectedAccount()
+}
+
+func (v *usageView) selectedAccount() string {
+	option, ok := v.picker.SelectedOption()
+	// ChoicePicker reserves the last column to avoid wrapping.
+	if !ok || terminal.CellWidth("→   ")+terminal.CellWidth(option.Label) >= v.choiceWidth {
+		return ""
 	}
-	return ""
+	return v.accounts[v.picker.Selected]
 }
 
 func (v *usageView) view(width, budget int, noColor bool, palette *theme.Theme) []string {
-	v.selectionVisible = false
+	v.choiceWidth, v.choiceBudget = 0, 0
 	if v.picker != nil {
 		if budget == 1 && v.oneRowDetail {
 			return v.usagePanel.view(width, 1, noColor, palette)
 		}
-		if option, ok := v.picker.SelectedOption(); ok {
-			// Leave the last column empty to avoid wrapping a clipped choice.
-			v.selectionVisible = terminal.CellWidth("→   ")+terminal.CellWidth(option.Label) < width
-		}
+		v.choiceWidth, v.choiceBudget = width, budget
 		// Keep up to two detail rows before investing in more choice rows.
 		// BoundedRows always keeps the selection in the remaining space.
 		choices := v.picker.BoundedRows(width, max(1, budget-2), noColor, palette)
