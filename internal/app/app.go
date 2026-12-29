@@ -420,7 +420,7 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list without retrying the item or starting another. Ctrl+X also aborts the active turn. See --docs quickstart.
-/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
+/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload interrupts tool result edits after an overflow checkpoint, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] shows the active or named direct Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
@@ -463,6 +463,7 @@ MCP login requires a terminal and honors project disables. A project override ca
 MCP logout removes the local grant first, then attempts remote revocation when supported and credentials are available.
 Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
+RPC reports write failures during overflow edits or their interruption as extension_error before agent_settled, even after abort.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 Not supported: --print/-p, Pi JSON event mode, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
 `, version, config.DefaultToolsCSV())
@@ -3341,11 +3342,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 		console.RefreshCompletion()
 		r.draw(console)
 	}
-	// A shell can settle after the model. It must respect the same list
-	// boundary instead of releasing a startup prompt on its own.
-	stopListDispatch := r.listPaused()
+	// A shell can settle after the model. It must not release a startup
+	// prompt after a list pause or an interrupted checkpoint edit.
+	stopAutoDispatch := r.listPaused()
 	startInitialMessage := func() {
-		if len(r.initialMessages) == 0 || stopListDispatch {
+		if len(r.initialMessages) == 0 || stopAutoDispatch {
 			return
 		}
 		message := r.initialMessages[0]
@@ -4179,7 +4180,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 			listRun := finished != nil && finished.listID != ""
 			listState := r.loops.Snapshot()
 			_, pauseReason := listState.ListPause()
-			stopListDispatch = pauseReason != "" ||
+			checkpointEditStopped := errors.Is(err, agent.ErrCheckpointEdit)
+			stopAutoDispatch = checkpointEditStopped || pauseReason != "" ||
 				(listRun && (err != nil || listState.ListTurn().ID != finished.listID))
 			// A bump that never reached RunStart failed admission asynchronously.
 			// Suppress only its refusal notice; the original error still drives
@@ -4217,7 +4219,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if activeLoop != nil {
 				pendingSteering := activeLoop.PendingSteering()
 				pendingFollowUp := activeLoop.PendingFollowUp()
-				if err == nil && !stopListDispatch && !reloadRequested && !exiting && !outgoingManual && pendingFlushOK && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
+				if err == nil && !stopAutoDispatch && !reloadRequested && !exiting && !outgoingManual && pendingFlushOK && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
 					lateQueueLoop = activeLoop
 				} else {
 					undelivered = append(r.takeSteering(activeLoop), activeLoop.ClearFollowUp()...)
@@ -4276,7 +4278,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 			} else {
 				activityText = ""
 			}
-			if bumpBeforeStart {
+			if checkpointEditStopped {
+				if r.store.WriteError() != nil || runOutcome == event.OutcomeUnsaved {
+					r.state = StateStorageBlocked
+					notice(terminal.NoticeError, "Storage is blocked. Open a checked copy or use /new. "+err.Error())
+				} else {
+					notice(terminal.NoticeWarning, err.Error())
+				}
+			} else if bumpBeforeStart {
 				// Silent admission refusal before RunStart. Preserve the
 				// storage block without a notice; normal runs keep their
 				// failure, cancellation, and unsaved-output reports.
@@ -4394,7 +4403,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					// A complete answer may be persisted before the agent returns
 					// context.Canceled at its next turn boundary.
 					replayable := (finished.mode == inputPrompt && !finished.input.Empty()) || finished.mode == inputBump
-					cancelled := errors.Is(err, context.Canceled)
+					cancelled := reloadCanReplayCancellation(err)
 					retry := replayable && !retryFailedToStart && recoveredInFlight == 0 && cancelled &&
 						(!finished.started || runOutcome == event.OutcomeInterrupted || finished.cancelledSummary)
 					if listRun {
@@ -4453,7 +4462,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 				}
 			}
-			if !manualStarted && !busy && !skipDispatch && !stopListDispatch {
+			if !manualStarted && !busy && !skipDispatch && !stopAutoDispatch {
 				// Finish the current run's accepted input before a startup prompt
 				// replaces the loop that owns it.
 				if lateQueueLoop != nil && settledState == StateIdle {
@@ -5693,6 +5702,10 @@ func (r *runtime) handleSessionCommand(arg string, out io.Writer) (bool, error) 
 		print("theme fallback: " + r.themeFallback)
 	}
 	return false, nil
+}
+
+func reloadCanReplayCancellation(err error) bool {
+	return errors.Is(err, context.Canceled) && !errors.Is(err, agent.ErrCheckpointEdit)
 }
 
 func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {

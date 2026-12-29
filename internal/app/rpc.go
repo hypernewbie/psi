@@ -502,6 +502,23 @@ func (s *rpcRunner) handle(cmd rpcCommand) *rpcResponse {
 	}
 }
 
+func (s *rpcRunner) reportRunError(err error, aborted bool) {
+	if err == nil {
+		return
+	}
+	if aborted {
+		// An abort can follow a failed edit, or the write that records
+		// the interruption can fail. Only cancellation itself is silent.
+		if !errors.Is(err, agent.ErrCheckpointEdit) {
+			return
+		}
+		if errors.Is(err, context.Canceled) && s.r.store.WriteError() == nil {
+			return
+		}
+	}
+	s.emit(map[string]any{"type": "extension_error", "error": err.Error()})
+}
+
 // prompt validates synchronously, then submits on a goroutine so the command
 // loop stays responsive to abort.
 func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
@@ -580,9 +597,7 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 		if ctx.Err() == nil {
 			err := s.loop.Submit(ctx, text, cfg)
 			s.sweepDurable()
-			if err != nil && ctx.Err() == nil {
-				s.emit(map[string]any{"type": "extension_error", "error": err.Error()})
-			}
+			s.reportRunError(err, ctx.Err() != nil)
 		}
 		s.emit(map[string]any{"type": "agent_settled", "aborted": ctx.Err() != nil})
 		// Publish the terminal frame before allowing a new prompt. Hold the
@@ -853,9 +868,7 @@ func (s *rpcRunner) compactWorker(res *rpcCompactReservation, oldRun *rpcRunWork
 			// A queued turn is separate from the checkpoint. Its failure
 			// must not turn a committed compact into a retryable failure.
 			s.sweepDurable()
-			if compactErr != nil && !aborted {
-				s.emit(map[string]any{"type": "extension_error", "error": compactErr.Error()})
-			}
+			s.reportRunError(compactErr, aborted)
 		}
 		s.emit(map[string]any{"type": "agent_settled", "aborted": aborted})
 	}

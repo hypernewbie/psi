@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -62,6 +63,115 @@ func TestRPCModelSwitchRebuildsLoop(t *testing.T) {
 	}
 	if s.loop == old {
 		t.Fatal("model switch retained old agent loop and provider")
+	}
+}
+
+func newOverflowRunner(t *testing.T) (*rpcRunner, *provider.Fake, *rpcLog) {
+	t.Helper()
+	fake := &provider.Fake{
+		Errors:    []error{&provider.ProviderError{Kind: provider.ErrContextLimit, Status: 400, Message: "context full"}},
+		Responses: []*provider.Response{nil, {Text: "summary", StopReason: "stop"}},
+	}
+	s, store, log := newRPCTestRunner(t, fake, nil)
+	s.r.cfg.AutoCompact = true
+	// The second user message crosses the retention budget, so the cut
+	// preserves the read that exceeds the overflow text limit.
+	for _, text := range []string{"older request", strings.Repeat("u", 12000)} {
+		if _, err := store.AppendMessage(agentMessageUser(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedHistoryPair(t, store, strings.Repeat("x", 9000))
+	return s, fake, log
+}
+
+func TestReloadAfterOverflowCheckpoint(t *testing.T) {
+	for _, mode := range []string{"prompt", "bump"} {
+		t.Run(mode, func(t *testing.T) {
+			s, fake, _ := newOverflowRunner(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			worker := s.r.newLoop(func(e event.Event) {
+				if e.Type == event.CompactionEnd && e.Err == nil {
+					cancel()
+				}
+			})
+			var err error
+			if mode == "bump" {
+				err = worker.Bump(ctx, s.runConfig())
+			} else {
+				err = worker.Submit(ctx, "continue", s.runConfig())
+			}
+			if s.r.store.CompactionCount() != 1 || fake.CallCount() != 2 || !errors.Is(err, context.Canceled) {
+				t.Fatalf("checkpoints=%d sends=%d err=%v", s.r.store.CompactionCount(), fake.CallCount(), err)
+			}
+			if reloadCanReplayCancellation(err) {
+				t.Fatalf("reload would replay the interrupted turn after a saved checkpoint: %v", err)
+			}
+		})
+	}
+}
+
+func TestRPCOverflowAbortSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		abortAt   event.Type
+		failWrite bool
+	}{
+		{"cancel only", event.CompactionEnd, false},
+		{"edit fails before abort", event.RunEnd, true},
+		{"interruption marker fails after abort", event.CompactionEnd, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fake, log := newOverflowRunner(t)
+			store := s.r.store
+			failure := errors.New("synthetic post-checkpoint write failure")
+			s.loop = s.r.newLoop(func(e event.Event) {
+				s.sink(e)
+				if tc.failWrite && e.Type == event.CompactionEnd && e.Err == nil {
+					store.FailWritesForTest(failure)
+				}
+				if e.Type == tc.abortAt {
+					s.cancelActive()
+				}
+			})
+			if resp := s.handle(rpcCommand{Type: "prompt", Message: "continue"}); resp == nil || !resp.Success {
+				t.Fatalf("prompt: %+v", resp)
+			}
+			s.waitWorkers()
+			if store.CompactionCount() != 1 || fake.CallCount() != 2 || errors.Is(store.WriteError(), failure) != tc.failWrite {
+				t.Fatalf("checkpoints=%d sends=%d write error=%v", store.CompactionCount(), fake.CallCount(), store.WriteError())
+			}
+			var frames []string
+			for _, obj := range log.objects(t) {
+				kind, _ := obj["type"].(string)
+				switch kind {
+				case "compaction_end":
+					if obj["reason"] != event.CompactionOverflow || obj["result"] == nil {
+						t.Errorf("expected a saved overflow checkpoint: %v", obj)
+					}
+				case "extension_error":
+					message, _ := obj["error"].(string)
+					if !strings.Contains(message, failure.Error()) {
+						t.Errorf("missing write error: %v", obj)
+					}
+				case "agent_settled":
+					if obj["aborted"] != true {
+						t.Errorf("expected aborted settlement: %v", obj)
+					}
+				default:
+					continue
+				}
+				frames = append(frames, kind)
+			}
+			want := "compaction_end agent_settled"
+			if tc.failWrite {
+				want = "compaction_end extension_error agent_settled"
+			}
+			if got := strings.Join(frames, " "); got != want {
+				t.Fatalf("frames = %s, want %s", got, want)
+			}
+		})
 	}
 }
 
