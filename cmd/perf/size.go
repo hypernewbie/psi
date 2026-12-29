@@ -443,7 +443,8 @@ func (r *runner) strictCheckout(ctx context.Context, root string, gitEnv []strin
 }
 
 func (r *runner) checkLinkedWorktree(ctx context.Context, root string, gitEnv []string) error {
-	query := func(flag, step string) (string, error) {
+	query := func(flag string) (string, error) {
+		step := "git rev-parse " + flag
 		out, err := r.runChild(ctx, childSpec{
 			step: step,
 			path: "git",
@@ -460,15 +461,15 @@ func (r *runner) checkLinkedWorktree(ctx context.Context, root string, gitEnv []
 		}
 		return path, nil
 	}
-	top, err := query("--show-toplevel", "git rev-parse top-level directory")
+	top, err := query("--show-toplevel")
 	if err != nil {
 		return err
 	}
-	admin, err := query("--absolute-git-dir", "git rev-parse admin directory")
+	admin, err := query("--absolute-git-dir")
 	if err != nil {
 		return err
 	}
-	common, err := query("--git-common-dir", "git rev-parse common directory")
+	common, err := query("--git-common-dir")
 	if err != nil {
 		return err
 	}

@@ -226,7 +226,7 @@ func (f releaseProofFixture) git(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func (f releaseProofFixture) assertFailure(t *testing.T, tag, run, wantErr string) {
+func (f releaseProofFixture) assertFailure(t *testing.T, tag, run, wantErr string) string {
 	t.Helper()
 	cmd := exec.Command("bash", f.script, tag, run)
 	cmd.Dir = f.repo
@@ -236,6 +236,7 @@ func (f releaseProofFixture) assertFailure(t *testing.T, tag, run, wantErr strin
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(out), wantErr) {
 		t.Fatalf("want release proof failure %q, got %v\n%s", wantErr, err, out)
 	}
+	return string(out)
 }
 
 func assertDirectoryEntries(t *testing.T, path string, want ...string) {
@@ -268,12 +269,17 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 		{"untracked linked source hidden by ignore rules", "checkout must be clean"},
 		{"assume-unchanged source", "cannot verify checkout with assume-unchanged or skip-worktree paths"},
 		{"skip-worktree source", "cannot verify checkout with assume-unchanged or skip-worktree paths"},
+		{"missing linked prefix reply", "run from the Git root"},
+		{"missing linked admin", "release-proof: not inside a Git work tree"},
 		{"wrong linked admin", "invalid linked worktree layout"},
+		{"linked backlink with symlink and dot-dot", "invalid linked worktree layout"},
 		{"NUL in linked backlink", "invalid or unreadable linked worktree gitdir backlink"},
+		{"linked backlink disappears before read", "invalid or unreadable linked worktree gitdir backlink"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReleaseProofFixture(t)
 			tag := releaseProofTag
+			var movedBacklink string
 			switch tc.name {
 			case "mismatched version":
 				tag = "v9.0.0"
@@ -309,6 +315,19 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 				f.git(t, "update-index", "--assume-unchanged", "main.go")
 			case "skip-worktree source":
 				f.git(t, "update-index", "--skip-worktree", "main.go")
+			case "missing linked prefix reply":
+				f = f.linkedWorktree(t, "linked")
+				writeReleaseProofFile(t, filepath.Join(f.fakeBin, "git"), `#!/bin/sh
+if [ "$*" = 'rev-parse --show-prefix' ]; then
+  exit 0
+fi
+PATH=${PATH#*:} exec git "$@"
+`, 0o700)
+				writeReleaseProofFile(t, filepath.Join(f.fakeBin, "toolchain-unavailable"), "", 0o600)
+			case "missing linked admin":
+				f = f.linkedWorktree(t, "linked")
+				missing := filepath.Join(filepath.Dir(f.repo), "missing admin")
+				writeReleaseProofFile(t, filepath.Join(f.repo, ".git"), "gitdir: "+missing+"\n", 0o644)
 			case "wrong linked admin":
 				other := f.linkedWorktree(t, "other")
 				f = f.linkedWorktree(t, "linked")
@@ -317,6 +336,23 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 					t.Fatal(err)
 				}
 				writeReleaseProofFile(t, filepath.Join(f.repo, ".git"), string(gitfile), 0o644)
+			case "linked backlink with symlink and dot-dot":
+				other := f.linkedWorktree(t, "other")
+				f = f.linkedWorktree(t, "linked")
+				child := filepath.Join(other.repo, "child")
+				if err := os.Mkdir(child, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(f.repo, "link")
+				if err := os.Symlink(child, link); err != nil {
+					t.Fatal(err)
+				}
+				// Keep the symlink out of the clean-tree check so only layout can reject it.
+				f.git(t, "add", "link")
+				f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qm", "fixture symlink")
+				backlink := filepath.Join(f.git(t, "rev-parse", "--absolute-git-dir"), "gitdir")
+				// Cleaning link/.. first would point back to f.repo instead of other.repo.
+				writeReleaseProofFile(t, backlink, link+"/../.git\n", 0o644)
 			case "NUL in linked backlink":
 				f = f.linkedWorktree(t, "linked")
 				backlink := filepath.Join(f.git(t, "rev-parse", "--absolute-git-dir"), "gitdir")
@@ -325,9 +361,30 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 					t.Fatal(err)
 				}
 				writeReleaseProofFile(t, backlink, string(data)+"\x00", 0o644)
+			case "linked backlink disappears before read":
+				f = f.linkedWorktree(t, "linked")
+				admin := f.git(t, "rev-parse", "--absolute-git-dir")
+				movedBacklink = filepath.Join(admin, "gitdir.unavailable")
+				// Remove the backlink after a successful stat, before Bash opens it.
+				writeReleaseProofFile(t, filepath.Join(f.fakeBin, "stat"), `#!/bin/sh
+set -eu
+PATH=${PATH#*:} stat "$@"
+for path do :; done
+case "$path" in
+  */gitdir) mv "$path" "$path.unavailable" ;;
+esac
+`, 0o700)
 			}
 			run := filepath.Join(f.parent, "run")
-			f.assertFailure(t, tag, run, tc.wantErr)
+			out := f.assertFailure(t, tag, run, tc.wantErr)
+			if tc.name == "missing linked admin" && out != tc.wantErr+"\n" {
+				t.Fatalf("expected only the fixed diagnostic, got %q", out)
+			}
+			if movedBacklink != "" {
+				if _, err := os.Lstat(movedBacklink); err != nil {
+					t.Fatalf("fixture did not move the backlink after stat: %v", err)
+				}
+			}
 			assertDirectoryEntries(t, f.logDir)
 			if _, err := os.Lstat(run); !os.IsNotExist(err) {
 				t.Fatalf("unexpected run directory state after rejection: %v", err)
@@ -376,21 +433,29 @@ func (f releaseProofFixture) linkedWorktree(t *testing.T, name string) releasePr
 	return f
 }
 
-func TestReleaseProofAdmitsLinkedWorktree(t *testing.T) {
-	f := newReleaseProofFixture(t).linkedWorktree(t, "linked with spaces")
-	writeReleaseProofFile(t, filepath.Join(f.fakeBin, "toolchain-unavailable"), "", 0o600)
-	f.assertFailure(t, releaseProofTag, filepath.Join(f.parent, "run"), "cannot select Go toolchain")
-	assertDirectoryEntries(t, f.logDir, "toolchain")
-}
-
 func TestReleaseProofStopsWhenToolchainUnavailable(t *testing.T) {
-	f := newReleaseProofFixture(t)
-	run := filepath.Join(f.parent, "run")
-	writeReleaseProofFile(t, filepath.Join(f.fakeBin, "toolchain-unavailable"), "", 0o600)
-	f.assertFailure(t, releaseProofTag, run, "cannot select Go toolchain")
-	assertDirectoryEntries(t, f.logDir, "toolchain")
-	assertDirectoryEntries(t, run, "stage", "work")
-	assertDirectoryEntries(t, filepath.Join(run, "stage"))
+	for _, checkout := range []string{"normal clone", "linked worktree with Git overrides"} {
+		t.Run(checkout, func(t *testing.T) {
+			f := newReleaseProofFixture(t)
+			if checkout == "linked worktree with Git overrides" {
+				f = f.linkedWorktree(t, "linked with spaces")
+				// Admission must use the linked checkout even when the caller's
+				// Git environment names a different repository and index.
+				missing := filepath.Join(filepath.Dir(f.repo), "missing")
+				f.env = append(f.env,
+					"GIT_DIR="+filepath.Join(missing, ".git"),
+					"GIT_WORK_TREE="+missing,
+					"GIT_INDEX_FILE="+filepath.Join(missing, "index"),
+				)
+			}
+			run := filepath.Join(f.parent, "run")
+			writeReleaseProofFile(t, filepath.Join(f.fakeBin, "toolchain-unavailable"), "", 0o600)
+			f.assertFailure(t, releaseProofTag, run, "cannot select Go toolchain")
+			assertDirectoryEntries(t, f.logDir, "toolchain")
+			assertDirectoryEntries(t, run, "stage", "work")
+			assertDirectoryEntries(t, filepath.Join(run, "stage"))
+		})
+	}
 }
 
 func TestReleaseProofPackagesProductionAndDebug(t *testing.T) {
@@ -410,8 +475,20 @@ func TestReleaseProofPackagesProductionAndDebug(t *testing.T) {
 	f.git(t, "add", ".")
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qm", "licenses")
 
+	// Like the draft workflow, invoke a copy of the proof and its helper
+	// outside the checkout while building from the checkout root.
+	proofDir := t.TempDir()
+	for _, name := range []string{"release-proof.sh", "release-proof-go.sh"} {
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(f.script), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proofDir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := filepath.Join(f.parent, "both builds")
-	cmd := exec.Command("bash", f.script, releaseProofTag, run)
+	cmd := exec.Command("bash", filepath.Join(proofDir, filepath.Base(f.script)), releaseProofTag, run)
 	cmd.Dir = f.repo
 	// Info-ZIP normally takes these options from the caller. In particular,
 	// UNZIP=-p sends file contents to stdout instead of extracting the archive.

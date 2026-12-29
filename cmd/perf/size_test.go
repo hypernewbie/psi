@@ -465,6 +465,51 @@ func TestStrictCheckoutRejectsInvalidGitfileCheckouts(t *testing.T) {
 	}
 }
 
+func TestCandidateRunRejectsChangedLinkedRegistrationBeforePublication(t *testing.T) {
+	const version = "0.6.1"
+	f := newStrictCheckoutFixture(t, false)
+	if err := os.WriteFile(filepath.Join(f.root, "main.go"), []byte("package main\n\nvar version = \""+version+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(t, f.root, "add", "main.go")
+	f.git(t, f.root, "-c", "user.name=Perf Fixture", "-c", "user.email=perf@example.invalid", "commit", "-qm", "version")
+	root := f.linked(t, "linked with spaces")
+	backlink := filepath.Join(f.git(t, root, "rev-parse", "--absolute-git-dir"), "gitdir")
+	revision := f.git(t, root, "rev-parse", "HEAD")
+	assets := writeSyntheticAssets(t, version, revision, runtime.Version(), nil)
+	start, _ := newSuiteStarter(t, candidateScript(t, revision))
+	changed := false
+	deps := commandDeps{
+		lookup:    os.LookupEnv,
+		files:     defaultReportFileOps(),
+		buildInfo: syntheticBuildInfoReader(assets, nil),
+		start: func(ctx context.Context, spec managedproc.Spec) (childProcess, error) {
+			if spec.Path == "git" {
+				spec.Env = append(spec.Env, "GIT_CONFIG_NOSYSTEM=1")
+				return managedStarter(ctx, spec)
+			}
+			if spec.Path == "go" && spec.Args[0] == "test" && !changed {
+				// Change only the backlink after the first snapshot and asset checks.
+				if err := os.WriteFile(backlink, []byte(filepath.Join(f.root, ".git")+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				changed = true
+			}
+			return start(ctx, spec)
+		},
+	}
+	out := filepath.Join(t.TempDir(), "candidate")
+	options := suiteOptions{assets: assets.dir, assetsSet: true, out: out, outSet: true}
+	var stdout bytes.Buffer
+	err := executeSuite(t.Context(), runtimeSuiteNames(), options, root, deps, &stdout)
+	if !changed || err == nil || !strings.Contains(err.Error(), "invalid linked worktree layout") {
+		t.Fatalf("candidate run: changed backlink = %t, error = %v, stdout = %q", changed, err, stdout.String())
+	}
+	if _, err := os.Lstat(filepath.Join(out, "report.json")); !os.IsNotExist(err) {
+		t.Fatalf("report published after linked layout changed: %v", err)
+	}
+}
+
 func TestCandidateRunRejectsStrictCheckoutAndFinalSnapshot(t *testing.T) {
 	const version = "0.6.1"
 	cases := []struct {
