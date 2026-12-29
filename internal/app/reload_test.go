@@ -396,6 +396,53 @@ func freshBridgeState(t *testing.T, f *bridgePhi, id string) *pibridgepb.StateSn
 }
 
 func TestReloadInputRecovery(t *testing.T) {
+	t.Run("original prompt with new instructions", func(t *testing.T) {
+		const original = "original work"
+		const steering = "STRANDED_STEERING"
+		const initial = "INITIAL_INSTRUCTIONS_MARKER"
+		const updated = "UPDATED_INSTRUCTIONS_MARKER"
+		p := newReloadProvider()
+		close(p.settle)
+		p.retrying, p.allowRetry = make(chan struct{}), make(chan struct{})
+		p.later.Responses = []*provider.Response{{Text: "RETRY_DONE", StopReason: "stop"}}
+		r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+		r.state = StateIdle
+		instructions := filepath.Join(store.Cwd(), "AGENTS.md")
+		writeAppFile(t, instructions, initial)
+		if err := r.reloadResources(); err != nil {
+			t.Fatal(err)
+		}
+		_, out, send, finish := startBumpREPL(t, r)
+		send(original + "\r")
+		waitBumpOutput(t, out, quitPartial)
+		send(steering + "\r")
+		waitBumpOutput(t, out, "Steering: "+steering)
+		writeAppFile(t, instructions, updated)
+		send("/reload\r")
+		waitBumpSettlement(t, p.settled)
+		waitBumpSettlement(t, p.retrying)
+		assertAbortedQuitPartial(t, store.File())
+		close(p.allowRetry)
+		// The draft can appear while the retry is still running.
+		waitBumpSettlement(t, p.settled)
+		send("\x1b[1;5H#")
+		waitBumpOutput(t, out, "#"+steering)
+		send("\x03/quit\r")
+		finish()
+
+		retries := p.later.Requests()
+		if len(retries) != 1 || rpcLastUserText(t, p.original) != original || rpcLastUserText(t, retries[0]) != original {
+			t.Fatal("expected exactly one retry of the original prompt")
+		}
+		if !strings.Contains(p.original.System, initial) || strings.Contains(p.original.System, updated) ||
+			!strings.Contains(retries[0].System, updated) || strings.Contains(retries[0].System, initial) {
+			t.Fatal("retry did not replace the original instructions")
+		}
+		if users := rpcStoredUserTexts(store); !slices.Equal(users, []string{"seed", original, original}) {
+			t.Fatalf("unexpected saved prompts after reload: %q", users)
+		}
+	})
+
 	for _, fail := range []bool{false, true} {
 		name := "retry"
 		if fail {

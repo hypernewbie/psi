@@ -268,6 +268,32 @@ func TestLoadProjectSettingsRejectsInvalidProject(t *testing.T) {
 	}
 }
 
+func TestCheckpointEvictionSettings(t *testing.T) {
+	dir := t.TempDir()
+	user, project := filepath.Join(dir, "user.json"), filepath.Join(dir, "project.json")
+	writeJSON(t, user, `{"compaction":{"keepRecentToolResults":8}}`)
+	writeJSON(t, project, `{"compaction":{"evictToolResults":false,"keepRecentToolResults":0}}`)
+	for _, trusted := range []bool{false, true} {
+		loaded, err := LoadSettings(user, project, trusted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := loaded.Settings.Compaction
+		if trusted && (c.EvictToolResults || c.KeepRecentToolResults != 0) || !trusted && (!c.EvictToolResults || c.KeepRecentToolResults != 8) {
+			t.Fatalf("trusted=%v yielded eviction=%v count=%d", trusted, c.EvictToolResults, c.KeepRecentToolResults)
+		}
+	}
+	for _, input := range []string{
+		`"evictToolResults":null`, `"evictToolResults":"false"`, `"keepRecentToolResults":null`,
+		`"keepRecentToolResults":-1`, `"keepRecentToolResults":1.5`, `"keepRecentToolResults":999999999999999999999`,
+	} {
+		writeJSON(t, user, `{"compaction":{`+input+`}}`)
+		if _, err := LoadSettings(user, "", false); err == nil {
+			t.Errorf("accepted %s", input)
+		}
+	}
+}
+
 func TestCompactionModelOverrideMergeAndValidation(t *testing.T) {
 	dir := t.TempDir()
 	user := filepath.Join(dir, "user.json")

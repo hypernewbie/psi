@@ -420,7 +420,7 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list without retrying the item or starting another. Ctrl+X also aborts the active turn. See --docs quickstart.
-/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload interrupts tool result edits after an overflow checkpoint, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
+/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload interrupts tool result edits after a checkpoint, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] shows the active or named direct Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
@@ -436,7 +436,7 @@ Pass nextOffset as offset until nextOffset is null.
 After overflow, use the header on the retry page. See psi --docs sessions for limits.
 syncboard has separate availability checks.
 Goal and count loops use loop_done and loop_approve. Count loops also allow loop_next. A runnable list item offers loop_next and loop_pause. Only a solitary successful loop_next advances a list. A paused list resumes on the next nonempty ordinary editor reply while idle.
-After a context-limit error, psi shortens retained tool text only after it saves an overflow checkpoint. See --docs compaction.
+After a saved compaction checkpoint, psi can replace older retained tool results with read_session references. Set compaction.evictToolResults=false to prevent new references. Overflow shortening is separate. See --docs compaction.
 Footer context caption: contextUsageDisplay is "percent" (default) or "tokens".
 Change it in /settings, or edit settings.json and run /reload. It is a settings key, not a CLI flag.
 OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API key, or OPENAI_API_KEY. OpenAI Codex uses /login openai-codex and never falls back to an API key.
@@ -463,7 +463,7 @@ MCP login requires a terminal and honors project disables. A project override ca
 MCP logout removes the local grant first, then attempts remote revocation when supported and credentials are available.
 Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
-RPC reports write failures during overflow edits or their interruption as extension_error before agent_settled, even after abort.
+RPC reports write failures during checkpoint edits or their interruption as extension_error before agent_settled, even after abort.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 Not supported: --print/-p, Pi JSON event mode, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
 `, version, config.DefaultToolsCSV()) + profileHelp
@@ -1147,6 +1147,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	language := effectivePromptLanguage(r.options, r.settings)
 	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: r.selectedToolDefinitions(language), System: r.prompt, Sections: r.sections, Language: language,
 		AutoCompact: r.settings.Compaction.Enabled, ReserveTokens: r.settings.Compaction.ReserveForModel(ov.Provider, ov.Model), KeepRecentTokens: r.settings.Compaction.KeepRecentTokens,
+		EvictToolResults: r.settings.Compaction.EvictToolResults, KeepRecentToolResults: r.settings.Compaction.KeepRecentToolResults,
 		RetryAttempts: r.settings.MaxRetries, RetryBaseDelayMs: r.settings.RetryBaseDelayMs,
 		RetryMaxAgentDelayMs: r.settings.RetryMaxAgentDelayMs, ServiceTier: r.currentServiceTier()}
 	// The display hook is interactive-only: RPC keeps its config and the
@@ -1555,15 +1556,17 @@ func (r *runtime) publishLive() {
 
 func (r *runtime) requestSettings() agent.LiveSettings {
 	return agent.LiveSettings{
-		Provider:         r.prov,
-		Overrides:        r.ov,
-		Model:            r.cfg.Model,
-		Thinking:         r.cfg.Thinking,
-		AutoCompact:      r.cfg.AutoCompact,
-		ReserveTokens:    r.cfg.ReserveTokens,
-		KeepRecentTokens: r.cfg.KeepRecentTokens,
-		AuthErr:          r.authErr,
-		ServiceTier:      r.currentServiceTier(),
+		Provider:              r.prov,
+		Overrides:             r.ov,
+		Model:                 r.cfg.Model,
+		Thinking:              r.cfg.Thinking,
+		AutoCompact:           r.cfg.AutoCompact,
+		ReserveTokens:         r.cfg.ReserveTokens,
+		KeepRecentTokens:      r.cfg.KeepRecentTokens,
+		EvictToolResults:      r.cfg.EvictToolResults,
+		KeepRecentToolResults: r.cfg.KeepRecentToolResults,
+		AuthErr:               r.authErr,
+		ServiceTier:           r.currentServiceTier(),
 	}
 }
 
@@ -3121,8 +3124,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if compact && manualCompact != nil && manualCompact.mini &&
 			(mode == inputCompact || mode == inputCompactResume) {
-			// /minicompact keeps the newest half of the projected context
-			// verbatim. The budget overrides the retained-token setting for
+			// /minicompact targets a tail of half the projected context
+			// before tool-result edits. The budget overrides the retained-token setting for
 			// this operation only, through the same live-settings path the
 			// compactor reads, and is never persisted.
 			miniKeep := r.cfg.KeepRecentTokens
@@ -3167,6 +3170,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cfg.ConcurrentTools = func(name string) (agent.InternalToolHandler, bool) {
 			return concurrentMCPTool(mcpManager, mcpToolsAtRequest, name)
 		}
+		cfg.SessionPagingAvailable = true
 		cfg.InternalTools = map[string]agent.InternalToolHandler{
 			loop.DoneToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
 				result := r.loops.HandleDone(invocation.Arguments)

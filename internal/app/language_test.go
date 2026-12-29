@@ -334,6 +334,9 @@ func TestRPCLanguageStartup(t *testing.T) {
 	}
 	requestPrompt, _, definitions := active.DynamicConfig()
 	assertPromptLanguage(t, requestPrompt, config.LanguageChinese)
+	if !strings.Contains(requestPrompt, "工具结果引用中的 entryId") || !strings.Contains(requestPrompt, "不要重新运行原工具") {
+		t.Fatal("RPC prompt lacks Chinese guidance for recovering recorded tool results")
+	}
 	if len(definitions) != 2 || definitions[0].Name != "read" || definitions[0].Description != wantRead || definitions[1].Name != readSessionToolName {
 		t.Fatalf("RPC tools = %+v", definitions)
 	}

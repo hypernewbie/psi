@@ -105,7 +105,8 @@ const summarizationSystemPrompt = `You are a context summarization assistant. Yo
 Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`
 
 // Compact generates a real summary before appending any context-changing entry.
-// Provider errors, empty summaries, and cancellation leave the context intact.
+// Cancellation before the checkpoint leaves the context intact. After commit,
+// cancellation stops further edits without undoing confirmed writes.
 func (l *Loop) Compact(ctx context.Context, cfg Config, focus string) error {
 	return l.compactAndContinueWithReason(ctx, cfg, focus, "", event.CompactionManual)
 }
@@ -241,26 +242,36 @@ var ErrCheckpointEdit = errors.New("checkpoint saved, but edits to retained tool
 func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason string) error {
 	applyLiveSettings(&cfg, l)
 	checkpoint, err := l.saveCompactionCheckpoint(ctx, cfg, focus, reason)
-	if err != nil || reason != event.CompactionOverflow {
+	if err != nil {
 		return err
 	}
-	// CompactionEnd reports the saved checkpoint. A session change can
-	// move the leaf before pruning, but cannot change the checkpoint ID.
-	pruneErr := pruneOverflowToolResults(ctx, l.store, checkpoint)
+	evict := cfg.EvictToolResults && cfg.SessionPagingAvailable && cfg.InternalTools["read_session"] != nil
+	overflow := reason == event.CompactionOverflow
+	if !evict && !overflow {
+		return nil
+	}
+	// A session change can move the leaf after CompactionEnd. Use the saved
+	// checkpoint ID for both passes and shorten only the updated projection.
+	if evict {
+		err = evictRetainedToolResults(ctx, l.store, checkpoint, cfg.KeepRecentToolResults, l.store.AppendContextEdit)
+	}
+	if err == nil && overflow {
+		err = pruneOverflowToolResults(ctx, l.store, checkpoint)
+	}
 	// Even a partial set of replacements invalidates the cached projection.
-	if _, err := l.store.Projection(); err != nil {
-		pruneErr = errors.Join(pruneErr, err)
+	if _, projectionErr := l.store.Projection(); projectionErr != nil {
+		err = errors.Join(err, projectionErr)
 	}
 	// Cancellation or short results can skip all replacement writes.
-	// Keep a concurrent session write failure unless pruning reported it.
-	if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(pruneErr, writeErr) {
-		pruneErr = errors.Join(pruneErr, fmt.Errorf("storage failure, stopping: %w", writeErr))
+	// Keep a concurrent session write failure unless an edit reported it.
+	if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(err, writeErr) {
+		err = errors.Join(err, fmt.Errorf("storage failure, stopping: %w", writeErr))
 	}
-	if pruneErr == nil {
-		pruneErr = ctx.Err()
+	if err == nil {
+		err = ctx.Err()
 	}
-	if pruneErr != nil {
-		return fmt.Errorf("%w: %w", ErrCheckpointEdit, pruneErr)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCheckpointEdit, err)
 	}
 	return nil
 }
