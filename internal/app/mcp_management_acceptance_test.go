@@ -453,7 +453,12 @@ func panelAddHTTPMCP(t *testing.T, q *reviewPTY, scope, name, url, wait string) 
 	q.write("\x1b[B\r")
 	q.waitScreen("Streamable HTTP URL")
 	q.write(url + "\r")
-	q.waitScreen(wait)
+	if scope == "user" {
+		q.waitScreen("MCP authentication")
+		q.write("\r") // None: the fixture does not require OAuth.
+	}
+	// The previous removal's save notice can still be visible on screen.
+	q.wait(wait)
 }
 
 func panelRemoveMCP(t *testing.T, q *reviewPTY, scope, name string) {

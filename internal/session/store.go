@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hypernewbie/psi/internal/event"
+	"github.com/hypernewbie/psi/internal/fileutil"
 )
 
 // Store owns mutation of one active session. One goroutine owns mutation;
@@ -1214,7 +1215,7 @@ func (s *Store) TryLock() error {
 	if err := checkSessionLinks(source); err != nil {
 		return err
 	}
-	if err := renameNoReplace(source, target); err != nil {
+	if err := fileutil.RenameNoReplace(source, target); err != nil {
 		s.recoverRenamePath(target)
 		return fmt.Errorf("cannot rename session %s to %s: %w", source, target, err)
 	}

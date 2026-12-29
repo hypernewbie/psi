@@ -9,7 +9,8 @@ import (
 
 func TestMCPConfigEditKeepsFileSpecificAccessControls(t *testing.T) {
 	const original = `{"mcpServers":{"fixture":{"command":"fixture"}}}`
-	path := writeTestFile(t, t.TempDir(), "mcp.json", original)
+	dir := t.TempDir()
+	path := writeTestFile(t, dir, "mcp.json", original)
 	plain, err := readEditTarget(path, true)
 	if err != nil {
 		t.Fatal(err)
@@ -31,4 +32,13 @@ func TestMCPConfigEditKeepsFileSpecificAccessControls(t *testing.T) {
 		t.Fatal("refused edit changed the original file or its access controls")
 	}
 	assertFileBytes(t, path, []byte(original))
+
+	// The access check refuses the edit while the stage is still open.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "mcp.json" {
+		t.Fatalf("after access refusal, want only mcp.json, got %v", entries)
+	}
 }

@@ -23,6 +23,8 @@
 - Use comments to explain intent, constraints, and exceptions, not to repeat the syntax.
 - Read the changed code as a maintainer before you finish. Rewrite code that requires readers to decode literals or reconstruct unexplained rules.
 
+- Use `internal/fileutil` for identity snapshots, owned-stage cleanup, and no-overwrite moves where their contracts fit. Preserve deliberate replacement and rooted access. A path check does not make a later filesystem operation atomic.
+
 ## Secret handling
 
 - Prefer mutable byte buffers for secrets until a required string boundary. Keep secret lifetimes short and document each forced string or interface copy.
