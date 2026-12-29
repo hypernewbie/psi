@@ -30,7 +30,6 @@ import (
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/skills"
-	"github.com/hypernewbie/psi/internal/tools"
 )
 
 // rpcScannerBuffer is the longest accepted stdin line: a 10 MiB JSONL bound.
@@ -199,11 +198,11 @@ func (s *rpcRunner) runConfig() agent.Config {
 	mcpManager := r.mcpManager()
 	var mcpToolsAtRequest []mcp.Tool
 	cfg.DynamicConfig = func() (string, []config.PromptSection, []provider.ToolDef) {
-		definitions := append(tools.Definitions(r.settings.DefaultTools), r.webDefinitions()...)
+		definitions := r.selectedToolDefinitions(config.LanguageEnglish)
 		if r.syncboardAvailable() {
-			definitions = append(definitions, syncboardToolDefinition())
+			definitions = append(definitions, syncboardToolDefinition(config.LanguageEnglish))
 		}
-		definitions = append(definitions, readSessionToolDefinition())
+		definitions = append(definitions, readSessionToolDefinition(config.LanguageEnglish))
 		var mcpDefinitions []provider.ToolDef
 		mcpToolsAtRequest, mcpDefinitions = requestMCPSnapshot(mcpManager)
 		definitions = append(definitions, mcpDefinitions...)

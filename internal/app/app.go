@@ -1109,7 +1109,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	// model or the level changes, so a model that does not advertise the
 	// current level takes the nearest level it supports.
 	ov.Thinking = provider.ClampThinkingLevel(pm, ov.Thinking)
-	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: append(tools.Definitions(r.settings.DefaultTools), r.webDefinitions()...), System: r.prompt, Sections: r.sections,
+	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: r.selectedToolDefinitions(config.LanguageEnglish), System: r.prompt, Sections: r.sections,
 		AutoCompact: r.settings.Compaction.Enabled, ReserveTokens: r.settings.Compaction.ReserveForModel(ov.Provider, ov.Model), KeepRecentTokens: r.settings.Compaction.KeepRecentTokens,
 		RetryAttempts: r.settings.MaxRetries, RetryBaseDelayMs: r.settings.RetryBaseDelayMs,
 		RetryMaxAgentDelayMs: r.settings.RetryMaxAgentDelayMs, ServiceTier: r.currentServiceTier()}
@@ -3062,7 +3062,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// writes it.
 		compactionSettings := r.settings
 		defaultTools := r.settings.DefaultTools
-		webDefinitions := r.webDefinitions()
+		webDefinitions := r.webDefinitions(config.LanguageEnglish)
 		setRetryObserver := func(prov provider.Provider) {
 			if observable, ok := prov.(interface {
 				SetRetryObserver(func(provider.RetryInfo))
@@ -3114,9 +3114,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			definitions := append(tools.Definitions(defaultTools), webDefinitions...)
 			definitions = append(definitions, loop.ToolDefinitions(state)...)
 			if r.syncboardAvailable() {
-				definitions = append(definitions, syncboardToolDefinition())
+				definitions = append(definitions, syncboardToolDefinition(config.LanguageEnglish))
 			}
-			definitions = append(definitions, readSessionToolDefinition())
+			definitions = append(definitions, readSessionToolDefinition(config.LanguageEnglish))
 			var mcpDefinitions []provider.ToolDef
 			mcpToolsAtRequest, mcpDefinitions = requestMCPSnapshot(mcpManager)
 			definitions = append(definitions, mcpDefinitions...)
