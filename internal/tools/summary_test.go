@@ -258,11 +258,19 @@ func TestSummarizeReadSessionArguments(t *testing.T) {
 		{"read range", map[string]any{"action": "read", "startEntryId": "1a2b3c4d", "endEntryId": "9e8f7a6b"}, "read 1a2b3c4d…9e8f7a6b", false},
 		{"read same entry", map[string]any{"action": "read", "startEntryId": "1a2b3c4d", "endEntryId": "1a2b3c4d"}, "read 1a2b3c4d", false},
 		{"read clips long ids", map[string]any{"action": "read", "startEntryId": "1a2b3c4d-extra", "endEntryId": "9e8f7a6b-extra"}, "read 1a2b3c4d…9e8f7a6b", true},
+		{"page by ID", map[string]any{"action": "page", "entryId": "1a2b3c4d-extra", "offset": 700, "query": "not part of the label"}, "page 1a2b3c4d", true},
 		{"read missing ids", map[string]any{"action": "read"}, "read ?", false},
 		{"unknown action falls back to list", map[string]any{"action": "bogus"}, "list", false},
 	}
 	for _, tc := range cases {
 		got := SummarizeArguments("read_session", tc.args, "/workspace", "/home/test")
+		raw, err := json.Marshal(tc.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replay := SummarizeArgumentsJSON("read_session", raw, "/workspace", "/home/test"); replay != got {
+			t.Fatalf("%s: replay=%+v, live=%+v", tc.name, replay, got)
+		}
 		if !got.Available || got.Kind != "read_session" || got.Note != tc.wantNote || got.Truncated != tc.wantTruncated {
 			t.Fatalf("%s: summary=%+v, want note=%q truncated=%v", tc.name, got, tc.wantNote, tc.wantTruncated)
 		}

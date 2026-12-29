@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/hypernewbie/psi/internal/event"
 	"github.com/hypernewbie/psi/internal/provider"
@@ -238,6 +239,52 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 			}
 			t.Fatal("missing retained shell result")
 		})
+	}
+}
+
+func TestOverflowShortensFinalHistoryPage(t *testing.T) {
+	store, _, _, _, _ := testSetup(t)
+	payload := strings.Repeat("a界🙂", 3000)
+	id := appendAssistantText(t, store, "前言"+payload)
+	page := store.PageHistory(id, 2, session.MaxHistoryReadTokens)
+	if !page.OK || page.Page == nil || page.Page.NextOffset != nil {
+		t.Fatal("expected a final page")
+	}
+	details, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected := &session.TextContent{Type: "text", Text: page.Text}
+	result := &session.ToolResultMessage{
+		ToolName: "read_session", Details: details,
+		Content: []session.UserContentBlock{{Type: "text", Text: projected}},
+	}
+	short := shortenOverflowText(result)
+	if len(short) != 1 || short[0].Text == nil {
+		t.Fatal("expected a shortened text page")
+	}
+	text := short[0].Text.Text
+	line, prefix, ok := strings.Cut(text, "\n\n")
+	var header session.HistoryPage
+	if !ok || json.Unmarshal([]byte(line), &header) != nil || header.NextOffset == nil {
+		t.Fatal("cut final page lacks a valid continuation")
+	}
+	if header.EntryID != id || header.Offset != 2 || header.Total != page.Page.Total {
+		t.Fatal("overflow changed the entry or source range")
+	}
+	if prefix == "" || !utf8.ValidString(prefix) || !strings.HasPrefix(payload, prefix) {
+		t.Fatal("overflow did not retain a contiguous Unicode prefix")
+	}
+	if *header.NextOffset != 2+utf8.RuneCountInString(prefix) || utf8.RuneCountInString(text) > overflowHeadRunes+overflowTailRunes {
+		t.Fatal("page prefix or cursor violates the Unicode budget")
+	}
+
+	// An earlier edit can change the framing or payload without updating details.
+	for _, invalid := range []string{"bad header\n\n" + payload, page.Text + "extra"} {
+		projected.Text = invalid
+		if shortenOverflowText(result) != nil {
+			t.Fatal("rewrote a page that no longer matches the saved cursor")
+		}
 	}
 }
 

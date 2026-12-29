@@ -25,6 +25,7 @@ type Store struct {
 	header           *SessionHeader
 	entries          []*Entry
 	byID             map[string]*Entry
+	activeIDs        map[string]bool // raw branch membership; built lazily on first page
 	leafID           string
 	file             string
 	opened           string
@@ -240,6 +241,7 @@ func checkVersion(h *SessionHeader, path string) error {
 }
 
 func (s *Store) rebuildIndex() {
+	s.activeIDs = nil
 	s.byID = make(map[string]*Entry, len(s.entries))
 	for _, e := range s.entries {
 		s.byID[e.ID()] = e
@@ -745,6 +747,7 @@ func (s *Store) Branch(branchFromID string) error {
 		return fmt.Errorf("entry %s not found", branchFromID)
 	}
 	s.leafID = branchFromID
+	s.activeIDs = nil
 	s.projection = nil
 	return nil
 }
@@ -754,6 +757,24 @@ func (s *Store) GetEntry(id string) *Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.byID[id]
+}
+
+// activeEntry returns a borrowed, read-only raw entry, or nil if the ID
+// is absent from the active branch. A broken branch returns an error.
+func (s *Store) activeEntry(id string) (*Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeIDs == nil {
+		seen := map[string]bool{}
+		if err := walkParents(s.byID, s.entries, s.leafID, seen, nil); err != nil {
+			return nil, err
+		}
+		s.activeIDs = seen
+	}
+	if !s.activeIDs[id] {
+		return nil, nil
+	}
+	return s.byID[id], nil
 }
 
 // cacheProjectionAppendLocked grows the completed projection by one entry.
@@ -934,6 +955,15 @@ func (s *Store) appendLocked(e *Entry, payload any) (err error) {
 		s.sessionInfoCount++
 	}
 	s.leafID = e.ID()
+	if s.activeIDs != nil {
+		parent := e.ParentID()
+		if len(s.entries) == 1 || (parent != nil && *parent == oldLeaf && oldLeaf != "") {
+			s.activeIDs[e.ID()] = true
+		} else {
+			// An append off the old leaf changes the ancestor chain.
+			s.activeIDs = nil
+		}
+	}
 	if st != nil {
 		s.knownSize, s.knownInfo = st.Size(), st
 	}

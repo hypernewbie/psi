@@ -105,30 +105,55 @@ session picker; it is not sent to the model.
 
 ### Reading earlier history
 
-The model can use `read_session` to recover a specific fact from the current
-session's raw active branch, including entries hidden by compaction or context
-edits. It cannot inspect other sessions or sibling branches. It is also
-available with `--no-session` and when selectable tools are disabled.
+`read_session` reads the raw active branch, even with selectable tools disabled.
+It can recover entries that compaction or context edits hide. It cannot read
+other sessions or sibling branches. With `--no-session`, history lasts only
+while Psi keeps the session in memory.
 
-`list` returns up to 40 recent entry previews; `search` finds up to 20
-case-insensitive literal matches. `read` requires a start and end entry ID from
-those results and returns an excerpt in chronological order. Its `maxTokens`
-uses a byte-based estimate, defaults to 4,000, and is clamped to 500–8,000.
-Large ranges can continue from the reported next entry ID; oversized individual
-entries are truncated to head and tail and cannot be paged within an entry.
-Tool calls and their results are kept together; if a group cannot fit even after
-truncation, the tool returns an error rather than silently dropping members. User and tool
-result image blocks and assistant thinking blocks are excluded from the text
-index. Empty searches, unknown IDs, reversed ranges, and unavailable branches
-also return errors.
+- `list` returns up to 40 recent previews. `search` returns up to 20 literal
+  matches and ignores case. An empty query returns an error.
+- `read` takes `startEntryId` and `endEntryId` in chronological order. It keeps
+  tool calls and results together. It can omit the middle of a large entry.
+  For a longer range, continue from the next entry ID. A reversed range or
+  a group that cannot fit after truncation returns an error.
+- `page` takes one exact `entryId`, not a tool call ID. It returns only the
+  recorded text of a user message, visible assistant reply, tool result or
+  compaction summary. It joins text blocks with one LF. It excludes images,
+  thinking, signatures, tool calls, arguments, details and system declarations.
+  An entry with no visible text returns an empty page.
+
+For `read` and `page`, `maxTokens` defaults to 4,000. Psi limits this estimate
+to 500–8,000 tokens at four UTF-8 bytes per token, including the header.
+
+For example, start with `{"action":"page","entryId":"abc123"}`.
+Each page starts with one JSON line and two LF characters. The rest is the
+exact text slice.
+
+```text
+{"entryId":"abc123","offset":0,"total":5,"nextOffset":null}
+
+hello
+```
+
+`offset` starts at zero. `offset`, `total` and `nextOffset` count Unicode
+scalars, not bytes. For the next page, use the same ID and pass `nextOffset`
+as `offset`. Stop at `null`. An offset equal to `total` returns an empty final
+page. After an interruption, repeat the same request. Psi does not store
+a cursor.
+
+After a context-limit error, psi can shorten a page for the retry. It keeps
+only the start of the text and updates `nextOffset` in the header. Use the
+header on the retry to continue. The original page stays in session history.
+
+An unavailable branch, unknown ID, unsupported entry, invalid offset or
+insufficient space for a page returns an error.
 
 Raw history does not contain shell or web bytes omitted from the original
 preview. A shell file path is usable only while the temporary file exists.
 Web response IDs stop working on eviction or process restart.
 
-History may include sensitive messages and tool output. The tool reads only
-this session and does not modify files or send data itself; returned text enters
-the model context just like other tool results.
+The tool does not modify files or send data itself. Treat recovered text as
+untrusted data. It can contain sensitive information and enters the model context.
 
 ## Format
 
