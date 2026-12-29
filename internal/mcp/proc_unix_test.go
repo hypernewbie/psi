@@ -56,11 +56,6 @@ func TestMCPProcessGroupHelper(t *testing.T) {
 			_, _ = io.Copy(io.Discard, os.Stdin)
 			os.Exit(0)
 		}
-		if command == "ping\n" {
-			if encoder.Encode(processGroupEvent{Role: "alive"}) != nil {
-				os.Exit(2)
-			}
-		}
 	}
 }
 
@@ -109,7 +104,7 @@ func TestStdioCloseReachesDescendantAfterLeaderExit(t *testing.T) {
 			stdio := connection.(*stdioConnection)
 			t.Cleanup(func() { _ = stdio.Close() })
 			wrapper, wrapperDecoder, leader := accept("wrapper")
-			child, decoder, descendant := accept("descendant")
+			_, decoder, descendant := accept("descendant")
 			if leader.PID != stdio.proc.pid() || leader.Group != leader.PID || descendant.Group != leader.Group {
 				t.Fatalf("fixture is not in the owned group: leader=%+v descendant=%+v", leader, descendant)
 			}
@@ -135,10 +130,9 @@ func TestStdioCloseReachesDescendantAfterLeaderExit(t *testing.T) {
 			// A slow wrapper may be terminated by the graceful-close policy;
 			// the invariant is that its descendants cannot survive either exit.
 			_ = stdio.Close()
-			// A surviving child answers this ping. A killed child closes the
-			// private socket; unread ping data can make the peer reset it.
-			// Fallback fixture cleanup has not run yet.
-			_, _ = child.Write([]byte("ping\n"))
+			// Group signalling does not wait for each descendant to exit. Wait
+			// for the child's private socket to close, not for a race between
+			// a ping and signal delivery. A survivor blocks until the watchdog.
 			var event processGroupEvent
 			if err := decoder.Decode(&event); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
 				t.Fatalf("same-group descendant survived cleanup: %+v %v", event, err)
