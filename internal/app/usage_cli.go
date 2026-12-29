@@ -228,23 +228,11 @@ func usageRemainingPercent(used float64) *float64 {
 func usageCLIJSONWindows(windows []provider.UsageWindow) []usageCLIJSONWindow {
 	var rows []usageCLIJSONWindow
 	for _, window := range windows {
-		if window.Used == nil {
-			continue
+		_, name := usageWindowNames(window.Kind)
+		used := usageDetailDisplayUsed(window.Used)
+		if name != "" && used != nil {
+			rows = append(rows, usageCLIJSONWindow{Name: name, RemainingPercent: usageRemainingPercent(*used)})
 		}
-		var name string
-		switch window.Kind {
-		case provider.UsageWindowFiveHour:
-			name = "five_hour"
-		case provider.UsageWindowRolling:
-			name = "rolling"
-		case provider.UsageWindowWeekly:
-			name = "weekly"
-		case provider.UsageWindowMonthly:
-			name = "monthly"
-		default:
-			continue
-		}
-		rows = append(rows, usageCLIJSONWindow{Name: name, RemainingPercent: usageRemainingPercent(*window.Used)})
 	}
 	return rows
 }

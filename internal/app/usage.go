@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -96,7 +97,10 @@ type usageReport struct {
 
 // usable reports whether the provider returned any validated account data.
 func (report usageReport) usable() bool {
-	return report.balance != nil || report.detail.Usable() || report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
+	if report.balance != nil || report.detail.Usable() {
+		return true
+	}
+	return report.plan != nil && (report.plan.FiveHour != nil || report.plan.Weekly != nil)
 }
 
 func (report usageReport) title() string {
@@ -127,25 +131,41 @@ func (report usageReport) readingRows() []usageRow {
 	return rows
 }
 
-func usageWindowLabel(kind provider.UsageWindowKind) string {
+func usageWindowNames(kind provider.UsageWindowKind) (label, jsonName string) {
 	switch kind {
 	case provider.UsageWindowFiveHour:
-		return "5 hour"
+		return "5 hour", "five_hour"
 	case provider.UsageWindowRolling:
-		return "Rolling"
+		return "Rolling", "rolling"
 	case provider.UsageWindowWeekly:
-		return "Weekly"
+		return "Weekly", "weekly"
 	case provider.UsageWindowMonthly:
-		return "Monthly"
+		return "Monthly", "monthly"
 	default:
-		return "Window"
+		return "Window", ""
 	}
+}
+
+// usageDetailDisplayUsed prevents subtraction from rounding a fractional
+// remainder up to a whole percent. Compare against the exact whole-percent
+// floor (100 minus usage rounded up), without changing the provider reading.
+func usageDetailDisplayUsed(used *float64) *float64 {
+	if used == nil {
+		return nil
+	}
+	remaining := 100 - *used
+	if math.Floor(remaining) > 100-math.Ceil(*used) {
+		adjusted := 100 - math.Nextafter(remaining, 0)
+		return &adjusted
+	}
+	return used
 }
 
 func usageDetailRows(detail *provider.UsageDetail) []usageRow {
 	rows := make([]usageRow, 0, len(detail.Windows)+1)
 	for _, window := range detail.Windows {
-		rows = append(rows, usageWindowRow(usageWindowLabel(window.Kind), window.Used))
+		label, _ := usageWindowNames(window.Kind)
+		rows = append(rows, usageWindowRow(label, usageDetailDisplayUsed(window.Used)))
 	}
 	if detail.LimitReached {
 		rows = append(rows, usageRow{text: "Limit reached", token: terminal.TokenError})

@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"math"
@@ -89,11 +88,11 @@ func usageBoundedDecimal(raw json.RawMessage, upper uint64) (float64, bool) {
 	return value, true
 }
 
-// usageDecimalToken borrows raw and returns text for immediate validation.
+// usageDecimalToken borrows raw and returns number text or a decoded string
+// without trimming whitespace.
 // JSON string decoding and raw-to-string conversion can make transient copies.
 func usageDecimalToken(raw json.RawMessage) string {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) > 0 && raw[0] == '"' {
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
 		var text string
 		if json.Unmarshal(raw, &text) != nil {
 			return ""
@@ -103,6 +102,8 @@ func usageDecimalToken(raw json.RawMessage) string {
 	return string(raw)
 }
 
+// usageInteger borrows a field from a validated object. ParseInt needs a
+// string copy and, unlike unmarshaling into an int64, rejects JSON null.
 func usageInteger(raw json.RawMessage) (int64, bool) {
 	value, err := strconv.ParseInt(string(raw), 10, 64)
 	return value, err == nil
