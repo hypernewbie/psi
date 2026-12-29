@@ -31,6 +31,7 @@ func TestDeepSeekUsage(t *testing.T) {
 			body: `{"is_available":false,"balance_infos":[{"currency":"USD","total_balance":"20"}]}`,
 			want: &DeepSeekBalance{Available: &unavailable, Balances: []DeepSeekCurrencyBalance{{Currency: "USD", Total: "20.00"}}},
 		},
+		{name: "available alone is not a balance", body: `{"is_available":true}`},
 		{name: "unavailable without amounts", body: `{"is_available":false,"balance_infos":{}}`, want: &DeepSeekBalance{Available: &unavailable}},
 		{name: "invalid amounts and availability are not zero or false", body: `{"is_available":"false","balance_infos":[{"currency":"USD","total_balance":0},{"currency":"USD","total_balance":" 0"},{"currency":"usd","total_balance":"0"}]}`},
 		{name: "field names are exact", body: `{"IS_AVAILABLE":false,"balance_infos":[{"currency":"USD","Total_balance":"20"}]}`},
