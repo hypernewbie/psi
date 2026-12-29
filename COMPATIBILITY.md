@@ -57,7 +57,7 @@ Additional storage rules:
 | `sessionDir` | `PI_CODING_AGENT_SESSION_DIR` env + `--session-dir` + `sessionDir` key | Pi-compatible resolution (see below) |
 | `defaultTools` | names listed under `--tools` in `psi --help`, with replacement and `+`/`-` | unknown names rejected |
 | `skills` | `skills` path subset; `enableSkillCommands` is parsed but not wired | instructions only, no install/run at discovery |
-| `compaction` | `compaction.enabled,reserveTokens,keepRecentTokens,modelOverrides[provider/model].reserveTokens` | compatible entries, bounded summary; model-specific reserve |
+| `compaction` | `compaction.enabled,reserveTokens,keepRecentTokens,modelOverrides[provider/model].reserveTokens` | compatible entries, bounded summary; model-specific reserve. Psi also supports `compaction.evictToolResults` and `compaction.keepRecentToolResults` for recoverable references. |
 | `shell` | `shellPath`, `shellCommandPrefix` | explicit consent for project-supplied executables; shared by the `bash` tool and interactive `!`/`!!` |
 | `network` | idle timeout + bounded retries | one HTTP transport |
 | instructions | `AGENTS.override.md`, `AGENTS.md`, fallbacks, `SYSTEM.md`, `APPEND_SYSTEM.md` | documented discovery + consent |

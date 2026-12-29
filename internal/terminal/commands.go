@@ -42,7 +42,7 @@ var commandSpecs = []CommandSpec{
 	{Name: "logout", Description: "Remove a stored API key or OAuth credential"},
 	{Name: "new", Description: "Start a new session"},
 	{Name: "compact", Description: "Manually compact the session context"},
-	{Name: "minicompact", Description: "Halve the session context, keeping the newest half"},
+	{Name: "minicompact", Description: "Compact with a retained tail of about half the context"},
 	{Name: "b", Description: "Request another response without a new prompt"},
 	{Name: "bump", Description: "Request another response without a new prompt"},
 	{Name: "dequeue", Description: "Restore whole queued messages to the editor"},

@@ -436,7 +436,7 @@ Pass nextOffset as offset until nextOffset is null.
 After overflow, use the header on the retry page. See psi --docs sessions for limits.
 syncboard has separate availability checks.
 Goal and count loops use loop_done and loop_approve. Count loops also allow loop_next. A runnable list item offers loop_next and loop_pause. Only a solitary successful loop_next advances a list. A paused list resumes on the next nonempty ordinary editor reply while idle.
-After a context-limit error, psi shortens retained tool text only after it saves an overflow checkpoint. See --docs compaction.
+After a saved compaction checkpoint, psi can replace older retained tool results with read_session references. Set compaction.evictToolResults=false to prevent new references. Overflow shortening is separate. See --docs compaction.
 Footer context caption: contextUsageDisplay is "percent" (default) or "tokens".
 Change it in /settings, or edit settings.json and run /reload. It is a settings key, not a CLI flag.
 OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API key, or OPENAI_API_KEY. OpenAI Codex uses /login openai-codex and never falls back to an API key.
@@ -1144,6 +1144,7 @@ func (r *runtime) configure(ov config.StartupOverrides) error {
 	language := effectivePromptLanguage(r.options, r.settings)
 	cfg := agent.Config{Model: pm, Thinking: ov.Thinking, Tools: r.selectedToolDefinitions(language), System: r.prompt, Sections: r.sections, Language: language,
 		AutoCompact: r.settings.Compaction.Enabled, ReserveTokens: r.settings.Compaction.ReserveForModel(ov.Provider, ov.Model), KeepRecentTokens: r.settings.Compaction.KeepRecentTokens,
+		EvictToolResults: r.settings.Compaction.EvictToolResults, KeepRecentToolResults: r.settings.Compaction.KeepRecentToolResults,
 		RetryAttempts: r.settings.MaxRetries, RetryBaseDelayMs: r.settings.RetryBaseDelayMs,
 		RetryMaxAgentDelayMs: r.settings.RetryMaxAgentDelayMs, ServiceTier: r.currentServiceTier()}
 	// The display hook is interactive-only: RPC keeps its config and the
@@ -1552,15 +1553,17 @@ func (r *runtime) publishLive() {
 
 func (r *runtime) requestSettings() agent.LiveSettings {
 	return agent.LiveSettings{
-		Provider:         r.prov,
-		Overrides:        r.ov,
-		Model:            r.cfg.Model,
-		Thinking:         r.cfg.Thinking,
-		AutoCompact:      r.cfg.AutoCompact,
-		ReserveTokens:    r.cfg.ReserveTokens,
-		KeepRecentTokens: r.cfg.KeepRecentTokens,
-		AuthErr:          r.authErr,
-		ServiceTier:      r.currentServiceTier(),
+		Provider:              r.prov,
+		Overrides:             r.ov,
+		Model:                 r.cfg.Model,
+		Thinking:              r.cfg.Thinking,
+		AutoCompact:           r.cfg.AutoCompact,
+		ReserveTokens:         r.cfg.ReserveTokens,
+		KeepRecentTokens:      r.cfg.KeepRecentTokens,
+		EvictToolResults:      r.cfg.EvictToolResults,
+		KeepRecentToolResults: r.cfg.KeepRecentToolResults,
+		AuthErr:               r.authErr,
+		ServiceTier:           r.currentServiceTier(),
 	}
 }
 
@@ -3118,8 +3121,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if compact && manualCompact != nil && manualCompact.mini &&
 			(mode == inputCompact || mode == inputCompactResume) {
-			// /minicompact keeps the newest half of the projected context
-			// verbatim. The budget overrides the retained-token setting for
+			// /minicompact targets a tail of half the projected context
+			// before tool-result edits. The budget overrides the retained-token setting for
 			// this operation only, through the same live-settings path the
 			// compactor reads, and is never persisted.
 			miniKeep := r.cfg.KeepRecentTokens
@@ -3164,6 +3167,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		cfg.ConcurrentTools = func(name string) (agent.InternalToolHandler, bool) {
 			return concurrentMCPTool(mcpManager, mcpToolsAtRequest, name)
 		}
+		cfg.SessionPagingAvailable = true
 		cfg.InternalTools = map[string]agent.InternalToolHandler{
 			loop.DoneToolName: func(_ context.Context, invocation tools.Invocation) tools.Result {
 				result := r.loops.HandleDone(invocation.Arguments)
@@ -3341,11 +3345,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 		console.RefreshCompletion()
 		r.draw(console)
 	}
-	// A shell can settle after the model. It must respect the same list
-	// boundary instead of releasing a startup prompt on its own.
-	stopListDispatch := r.listPaused()
+	// A shell can settle after the model. It must not release a startup
+	// prompt after a list pause or an interrupted checkpoint edit.
+	stopAutoDispatch := r.listPaused()
 	startInitialMessage := func() {
-		if len(r.initialMessages) == 0 || stopListDispatch {
+		if len(r.initialMessages) == 0 || stopAutoDispatch {
 			return
 		}
 		message := r.initialMessages[0]
@@ -4179,7 +4183,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 			listRun := finished != nil && finished.listID != ""
 			listState := r.loops.Snapshot()
 			_, pauseReason := listState.ListPause()
-			stopListDispatch = pauseReason != "" ||
+			checkpointEditStopped := agent.CheckpointEditFailed(err)
+			stopAutoDispatch = checkpointEditStopped || pauseReason != "" ||
 				(listRun && (err != nil || listState.ListTurn().ID != finished.listID))
 			// A bump that never reached RunStart failed admission asynchronously.
 			// Suppress only its refusal notice; the original error still drives
@@ -4217,7 +4222,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if activeLoop != nil {
 				pendingSteering := activeLoop.PendingSteering()
 				pendingFollowUp := activeLoop.PendingFollowUp()
-				if err == nil && !stopListDispatch && !reloadRequested && !exiting && !outgoingManual && pendingFlushOK && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
+				if err == nil && !stopAutoDispatch && !reloadRequested && !exiting && !outgoingManual && pendingFlushOK && (len(pendingSteering) > 0 || len(pendingFollowUp) > 0) {
 					lateQueueLoop = activeLoop
 				} else {
 					undelivered = append(r.takeSteering(activeLoop), activeLoop.ClearFollowUp()...)
@@ -4276,7 +4281,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 			} else {
 				activityText = ""
 			}
-			if bumpBeforeStart {
+			if checkpointEditStopped {
+				if r.store.WriteError() != nil || runOutcome == event.OutcomeUnsaved {
+					r.state = StateStorageBlocked
+					notice(terminal.NoticeError, "Storage is blocked. Open a checked copy or use /new. "+err.Error())
+				} else {
+					notice(terminal.NoticeWarning, err.Error())
+				}
+			} else if bumpBeforeStart {
 				// Silent admission refusal before RunStart. Preserve the
 				// storage block without a notice; normal runs keep their
 				// failure, cancellation, and unsaved-output reports.
@@ -4394,7 +4406,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					// A complete answer may be persisted before the agent returns
 					// context.Canceled at its next turn boundary.
 					replayable := (finished.mode == inputPrompt && !finished.input.Empty()) || finished.mode == inputBump
-					cancelled := errors.Is(err, context.Canceled)
+					cancelled := reloadCanReplayCancellation(err)
 					retry := replayable && !retryFailedToStart && recoveredInFlight == 0 && cancelled &&
 						(!finished.started || runOutcome == event.OutcomeInterrupted || finished.cancelledSummary)
 					if listRun {
@@ -4453,7 +4465,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 				}
 			}
-			if !manualStarted && !busy && !skipDispatch && !stopListDispatch {
+			if !manualStarted && !busy && !skipDispatch && !stopAutoDispatch {
 				// Finish the current run's accepted input before a startup prompt
 				// replaces the loop that owns it.
 				if lateQueueLoop != nil && settledState == StateIdle {
@@ -5693,6 +5705,12 @@ func (r *runtime) handleSessionCommand(arg string, out io.Writer) (bool, error) 
 		print("theme fallback: " + r.themeFallback)
 	}
 	return false, nil
+}
+
+// An interrupted edit phase already has a saved checkpoint. Reload resources
+// normally, but leave further work to an explicit user continuation.
+func reloadCanReplayCancellation(err error) bool {
+	return errors.Is(err, context.Canceled) && !agent.CheckpointEditFailed(err)
 }
 
 func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {

@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -42,6 +46,339 @@ func prepareFromStore(t *testing.T, store *session.Store, keep int) CompactionPr
 	return prepared
 }
 
+func evictionConfig() Config {
+	return Config{Model: modelMeta(), KeepRecentTokens: 3500, EvictToolResults: true, SessionPagingAvailable: true,
+		InternalTools: map[string]InternalToolHandler{"read_session": func(context.Context, tools.Invocation) tools.Result {
+			return tools.Result{IsError: true}
+		}},
+	}
+}
+
+func seedEvictionHistory(t *testing.T, store *session.Store) (kept string, appendBatch func(ids ...string) []string) {
+	t.Helper()
+	breakdownAppend(t, store, userMsg("older question"))
+	appendAssistantText(t, store, "older answer")
+	kept = breakdownAppend(t, store, userMsg(strings.Repeat("t", 20000)))
+	return kept, func(ids ...string) []string {
+		t.Helper()
+		calls := make([]provider.Block, len(ids))
+		for i, id := range ids {
+			calls[i] = readCall(id, "synthetic.txt")
+		}
+		breakdownAppend(t, store, toSessionAssistant(batchResponse(calls...), evictionConfig()))
+		var targets []string
+		for _, id := range ids {
+			targets = append(targets, appendEvictionResult(t, store, id))
+		}
+		return targets
+	}
+}
+
+func appendEvictionResult(t *testing.T, store *session.Store, id string) string {
+	t.Helper()
+	return breakdownAppend(t, store, session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+		Role: "toolResult", ToolCallID: id, ToolName: "read",
+		Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: evictionFixtureText(id)}}},
+	}})
+}
+
+func evictionFixtureText(id string) string {
+	return id + "🐈\n" + strings.Repeat("recorded ", 45)
+}
+
+func requireCheckpointEdits(t *testing.T, store *session.Store, kept string, want ...string) {
+	t.Helper()
+	var cuts, edited []string
+	for _, e := range mustPath(t, store) {
+		if e.Compaction != nil {
+			cuts = append(cuts, e.Compaction.FirstKeptEntryID)
+		}
+		if e.ContextEdit != nil {
+			edited = append(edited, e.ContextEdit.TargetID)
+		}
+	}
+	if !slices.Equal(cuts, []string{kept}) || !slices.Equal(edited, want) {
+		t.Fatalf("cuts=%v edits=%v, want one cut at %s and edits %v", cuts, edited, kept, want)
+	}
+}
+
+func TestCheckpointEvictionRetention(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		keep, want int
+		tail       string
+		setup      func(*Config)
+	}{
+		{"zero", 0, 3, "aborted", nil},
+		{"default", 4, 3, "length", nil},
+		{"missing all results", 0, 3, "toolUse", nil},
+		{"duplicate result", 0, 3, "duplicate", nil},
+		{"eight", 8, 1, "", nil},
+		{"maximum", math.MaxInt, 0, "", nil},
+		{"disabled", 0, 0, "", func(cfg *Config) { cfg.EvictToolResults = false }},
+		{"unsupported host", 0, 0, "", func(cfg *Config) { cfg.SessionPagingAvailable = false }},
+		{"missing handler", 0, 0, "", func(cfg *Config) { cfg.InternalTools = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, reg, fake, _, _ := testSetup(t)
+			defer store.Unlock()
+			kept, batch := seedEvictionHistory(t, store)
+			// Keeping eight splits this older batch. Only the newest batch
+			// is protected as a whole, even when the count is zero.
+			ids := batch("one", "two", "three")
+			ids = append(ids, batch("four", "five", "six", "seven", "eight", "nine")...)
+			// Synthetic or ambiguous results must not displace the newest
+			// batch with an identifiable set of stored results.
+			switch tc.tail {
+			case "duplicate":
+				id := batch("ambiguous")[0]
+				breakdownAppend(t, store, store.GetEntry(id).Message.Message)
+			case "aborted", "length", "toolUse":
+				interrupted := batchResponse(readCall("interrupted", "synthetic.txt"))
+				interrupted.StopReason = tc.tail
+				breakdownAppend(t, store, toSessionAssistant(interrupted, evictionConfig()))
+				if tc.tail != "toolUse" {
+					// A matching result in imported history isolates the stop
+					// reason from the separate missing-result guard.
+					appendEvictionResult(t, store, "interrupted")
+				}
+			}
+			appendAssistantText(t, store, "not a tool batch")
+			cfg := evictionConfig()
+			cfg.KeepRecentToolResults = tc.keep
+			if tc.setup != nil {
+				tc.setup(&cfg)
+			}
+			fake.Responses = []*provider.Response{{Text: "checkpoint", StopReason: "stop"}}
+			if err := New(store, reg, fake, nil).Compact(t.Context(), cfg, ""); err != nil {
+				t.Fatal(err)
+			}
+			requireCheckpointEdits(t, store, kept, ids[:tc.want]...)
+		})
+	}
+}
+
+func TestCheckpointEvictionRequiresNewCheckpoint(t *testing.T) {
+	store, reg, fake, _, _ := testSetup(t)
+	defer store.Unlock()
+	kept, batch := seedEvictionHistory(t, store)
+	old := batch("old")[0]
+	batch("protected")
+	cfg := evictionConfig()
+	fake.Responses = []*provider.Response{{Text: "checkpoint", StopReason: "stop"}, {Text: "answer", StopReason: "stop"}}
+	loop := New(store, reg, fake, nil)
+	if err := loop.CompactEndTurn(t.Context(), cfg, ""); err != nil {
+		t.Fatal(err)
+	}
+	requireCheckpointEdits(t, store, kept, old)
+	if fake.CallCount() != 1 {
+		t.Fatal("idle checkpoint started an unrequested continuation")
+	}
+	var noWork *CompactionNoWorkError
+	if err := loop.Compact(t.Context(), cfg, ""); !errors.As(err, &noWork) || noWork.Disposition != CompactionAlreadyDone {
+		t.Fatalf("repeat compact = %v, want already compacted", err)
+	}
+	// The formerly protected batch is now eligible, but an ordinary send
+	// must keep its full text until another checkpoint is saved.
+	batch("newest")
+	if err := loop.Submit(t.Context(), "continue", cfg); err != nil {
+		t.Fatal(err)
+	}
+	requireCheckpointEdits(t, store, kept, old)
+	requests := fake.Requests()
+	if len(requests) != 2 || !requests[0].CompactionSummary || requests[1].CompactionSummary {
+		t.Fatal("expected one summary followed by one ordinary request")
+	}
+	for _, m := range requests[1].Messages {
+		if m.Role == "toolResult" && m.ToolCallID == "protected" && len(m.Content) == 1 && m.Content[0].Text == evictionFixtureText("protected") {
+			return
+		}
+	}
+	t.Fatal("ordinary request lost the previously protected result")
+}
+
+func TestCheckpointEvictionSkipsUnsafeResults(t *testing.T) {
+	store, reg, fake, _, _ := testSetup(t)
+	defer store.Unlock()
+	_, batch := seedEvictionHistory(t, store)
+	call := func(id, name string) provider.Block {
+		b := readCall(id, "synthetic.txt")
+		b.Name = name
+		return b
+	}
+	text := func(s string) session.UserContentBlock {
+		return session.UserContentBlock{Type: "text", Text: &session.TextContent{Type: "text", Text: s}}
+	}
+	result := func(id, name string, failed bool, blocks ...session.UserContentBlock) string {
+		return breakdownAppend(t, store, session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
+			Role: "toolResult", ToolCallID: id, ToolName: name, IsError: failed, Content: blocks,
+		}})
+	}
+	calls := func(blocks ...provider.Block) {
+		breakdownAppend(t, store, toSessionAssistant(batchResponse(blocks...), evictionConfig()))
+	}
+	// The reference must not copy the preview or path. Paging must preserve
+	// Windows line endings and path separators even on a Unix host.
+	spill := tools.ShellSpillNotice(`output folder\synthetic-spill.txt`)
+	preview := "preview-only\r\n" + evictionFixtureText("shell")
+	// Completions can return a normal stop with completed tool calls.
+	completed := batchResponse(call("shell", "bash"))
+	completed.StopReason = "stop"
+	breakdownAppend(t, store, toSessionAssistant(completed, evictionConfig()))
+	shell := result("shell", "bash", false, text(preview), text(spill))
+	calls(call("duplicate", "read"), call("duplicate", "read"))
+	result("duplicate", "read", false, text(preview))
+	calls(call("wrong", "read"))
+	result("wrong", "bash", false, text(preview))
+	calls(call("separated", "read"))
+	if _, err := store.AppendCustomMessage("test", "request boundary", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	result("separated", "read", false, text(preview))
+	prior := batch("prior edit")[0]
+	if _, err := store.AppendContextEdit(prior, json.RawMessage(`{"content":[{"type":"text","text":`+fmt.Sprintf("%q", strings.Repeat("keep", 100))+`}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	calls(call("present", "read"), call("missing", "read"))
+	result("present", "read", false, text(preview))
+	calls(call("mixed", "read"), call("failed", "read"), call("history", "read_session"), call("tie", "read"), call("saves", "read"))
+	result("mixed", "read", false, text(preview), session.UserContentBlock{Type: "image", Image: &session.ImageContent{Type: "image", MimeType: "image/png", Data: "eA=="}})
+	result("failed", "read", true, text(preview))
+	result("history", "read_session", false, text(preview))
+	// With an eight-digit ID and three-digit length, the reference is
+	// 115 bytes. The next byte crosses the four-byte token boundary.
+	result("tie", "read", false, text(strings.Repeat("x", 115)))
+	saves := result("saves", "read", false, text(strings.Repeat("x", 116)))
+	// The newest batch is incomplete but has a real result. Protect it
+	// without also protecting the earlier complete batches.
+	calls(call("protected", "read"), call("interrupted", "read"))
+	result("protected", "read", false, text(preview))
+	appendAssistantText(t, store, "done")
+	cfg := evictionConfig()
+	cfg.KeepRecentToolResults = 0
+	fake.Responses = []*provider.Response{{Text: "summary", StopReason: "stop"}}
+	if err := New(store, reg, fake, nil).Compact(t.Context(), cfg, ""); err != nil {
+		t.Fatal(err)
+	}
+	var edits []string
+	var shellReference string
+	for _, e := range mustPath(t, store) {
+		if e.ContextEdit != nil {
+			edits = append(edits, e.ContextEdit.TargetID)
+			if e.ContextEdit.TargetID == shell {
+				shellReference = string(e.ContextEdit.Replacement)
+			}
+		}
+	}
+	if !slices.Equal(edits, []string{prior, shell, saves}) {
+		t.Fatalf("edited %v, want prior, shell and one-token saving only", edits)
+	}
+	page := store.PageHistory(shell, 0, 500)
+	_, payload, _ := strings.Cut(page.Text, "\n\n")
+	if !page.OK || page.Page.Total != utf8.RuneCountInString(preview+"\n"+spill) || payload != preview+"\n"+spill {
+		t.Fatal("shell preview or spill notice changed")
+	}
+	if strings.Contains(shellReference, "preview-only") || strings.Contains(shellReference, "synthetic-spill.txt") {
+		t.Fatal("reference copied shell text or a spill path")
+	}
+	if !strings.Contains(shellReference, fmt.Sprintf("(%d Unicode scalars)", page.Page.Total)) {
+		t.Fatal("reference length disagrees with the paged preview and spill notice")
+	}
+}
+
+func TestCheckpointEvictionImportedIDs(t *testing.T) {
+	store, reg, fake, _, _ := testSetup(t)
+	defer store.Unlock()
+	kept, batch := seedEvictionHistory(t, store)
+	ids := batch("nonhex", "short", "fallback")
+	batch("protected")
+	store.Unlock()
+
+	// Import the same complete batch with two foreign IDs and one valid
+	// fallback ID. Rewrite both the IDs and their parent links.
+	raw, err := os.ReadFile(store.File())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fallback = "0123456789abcdef0123456789abcdef"
+	data := string(raw)
+	for i, replacement := range []string{"not-hex!", "abcd", fallback} {
+		data = strings.ReplaceAll(data, fmt.Sprintf("%q", ids[i]), fmt.Sprintf("%q", replacement))
+	}
+	if err := os.WriteFile(store.File(), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := session.OpenFile(store.File(), store.Cwd(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer imported.Unlock()
+	fake.Responses = []*provider.Response{{Text: "summary", StopReason: "stop"}}
+	if err := New(imported, reg, fake, nil).Compact(t.Context(), evictionConfig(), ""); err != nil {
+		t.Fatal(err)
+	}
+	requireCheckpointEdits(t, imported, kept, fallback)
+}
+
+func TestCheckpointEvictionCancellationBetweenEditsAndLaterCuts(t *testing.T) {
+	store, _, _, _, _ := testSetup(t)
+	defer store.Unlock()
+	kept, batch := seedEvictionHistory(t, store)
+	target := batch("first")[0]
+	second := batch("second")[0]
+	batch("third")
+	appendAssistantText(t, store, "done")
+	checkpoint, err := Compact(t.Context(), store, "summary", kept, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var writeIDs []string
+	err = evictRetainedToolResults(ctx, store, checkpoint, 0, func(id string, edit json.RawMessage) (string, error) {
+		writeIDs = append(writeIDs, id)
+		written, err := store.AppendContextEdit(id, edit)
+		if err == nil {
+			_, err = store.AppendThinkingLevelChange("low")
+		}
+		cancel()
+		return written, err
+	})
+	if !errors.Is(err, context.Canceled) || !slices.Equal(writeIDs, []string{target}) {
+		t.Fatalf("writes=%v err=%v", writeIDs, err)
+	}
+	next, err := store.AppendMessage(userMsg("later conversation"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, keep := range []string{kept, next} {
+		if _, err := Compact(t.Context(), store, "later summary", keep, 100, nil); err != nil {
+			t.Fatal(err)
+		}
+		proj, err := store.Projection()
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible := false
+		for i, e := range proj.Entries {
+			if e.ID() == target && projectedToolResult(proj.Messages[i]) {
+				visible = true
+				if !strings.Contains(proj.Messages[i][0].ToolResult.Content[0].Text.Text, target) {
+					t.Fatal("later cut lost the reference")
+				}
+			}
+		}
+		if visible != (keep == kept) || proj.EditOutcome(second) != session.ContextEditNone || proj.State.ThinkingLevel != "low" {
+			t.Fatal("later cut changed a protected result, selection, or target visibility")
+		}
+		page := store.PageHistory(target, 0, 500)
+		_, payload, _ := strings.Cut(page.Text, "\n\n")
+		if !page.OK || payload != evictionFixtureText("first") {
+			t.Fatal("later cut lost original recall")
+		}
+	}
+}
+
 func TestPrepareCompactionReportsNoWorkOutcomes(t *testing.T) {
 	store, _, _, _, _ := testSetup(t)
 	if got := prepareFromStore(t, store, 20_000).Disposition; got != CompactionEmpty {
@@ -72,6 +409,9 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 		want       CompactionDisposition
 	}{
 		{"multiple valid replacements", "valid", CompactionAlreadyDone},
+		{"mixed eviction and overflow", "mixed", CompactionAlreadyDone},
+		{"shadowed replacement", "shadowed", CompactionEligible},
+		{"conflicting eviction tag", "conflict", CompactionWithinBudget},
 		{"wrong checkpoint", "wrong", CompactionWithinBudget},
 		{"missing checkpoint", "missing", CompactionWithinBudget},
 		{"omission", "omit", CompactionWithinBudget},
@@ -100,8 +440,18 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 			if _, err := store.AppendContextEdit(targets[0], replacement(checkpoint, short)); err != nil {
 				t.Fatal(err)
 			}
+			keep := 20000
 			target, raw := targets[1], replacement(checkpoint, short)
 			switch tc.edit {
+			case "mixed", "shadowed":
+				raw = json.RawMessage(fmt.Sprintf(`{"content":%s,"psiEvictionCheckpoint":%q}`, short, checkpoint))
+				if tc.edit == "shadowed" {
+					// Only the last edit applies. A smaller budget permits a new cut.
+					keep = 1
+					target = targets[0]
+				}
+			case "conflict":
+				raw = json.RawMessage(fmt.Sprintf(`{"content":%s,"psiOverflowCheckpoint":%q,"psiEvictionCheckpoint":"another-checkpoint"}`, short, checkpoint))
 			case "wrong":
 				raw = replacement("different-checkpoint", short)
 			case "missing":
@@ -122,7 +472,7 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 				}
 				appendAssistantText(t, store, "another answer")
 			}
-			if got := prepareFromStore(t, store, 20000).Disposition; got != tc.want {
+			if got := prepareFromStore(t, store, keep).Disposition; got != tc.want {
 				t.Errorf("live disposition = %s, want %s", got, tc.want)
 			}
 			store.Unlock()
@@ -131,16 +481,16 @@ func TestPrepareCompactionAfterOverflowEdits(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Unlock()
-			if got := prepareFromStore(t, reopened, 20000).Disposition; got != tc.want {
+			if got := prepareFromStore(t, reopened, keep).Disposition; got != tc.want {
 				t.Errorf("reopened disposition = %s, want %s", got, tc.want)
 			}
-			if tc.edit == "valid" {
+			if tc.edit == "valid" || tc.edit == "mixed" {
 				proj, err := reopened.Projection()
 				if err != nil {
 					t.Fatal(err)
 				}
 				messages, err := json.Marshal(session.ConvertToLLM(proj.Flat))
-				if err != nil || strings.Contains(string(messages), "psiOverflowCheckpoint") {
+				if err != nil || strings.Contains(string(messages), "psiOverflowCheckpoint") || strings.Contains(string(messages), "psiEvictionCheckpoint") {
 					t.Fatalf("tag leaked into model messages: %v", err)
 				}
 			}

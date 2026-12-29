@@ -15,6 +15,54 @@ import (
 	"github.com/hypernewbie/psi/internal/provider"
 )
 
+func TestCheckpointEvictionSummaryTransport(t *testing.T) {
+	failure := &provider.StreamInterrupt{Err: providerErr("summary connection reset")}
+	for _, succeeds := range []bool{false, true} {
+		name := "exhausted"
+		if succeeds {
+			name = "recovered"
+		}
+		t.Run(name, func(t *testing.T) {
+			store, reg, fake, _, _ := testSetup(t)
+			defer store.Unlock()
+			_, batch := seedEvictionHistory(t, store)
+			older := batch("older")[0]
+			batch("protected")
+			appendAssistantText(t, store, "done")
+			cfg := evictionConfig()
+			cfg.KeepRecentToolResults = 0
+			cfg.RetryAttempts = 1
+			fake.Errors = []error{failure, failure}
+			want := 0
+			if succeeds {
+				fake.Errors[1] = nil
+				fake.Responses = []*provider.Response{nil, {Text: "checkpoint", StopReason: "stop"}}
+				want = 1
+			}
+			loop := New(store, reg, fake, nil)
+			err := loop.Compact(t.Context(), cfg, "")
+			if (succeeds && err != nil) || (!succeeds && !IsSummaryFailure(err)) || fake.CallCount() != 2 {
+				t.Fatalf("compact=%v sends=%d", err, fake.CallCount())
+			}
+			var checkpoints, edits int
+			for _, e := range mustPath(t, store) {
+				if e.Compaction != nil {
+					checkpoints++
+				}
+				if e.ContextEdit != nil {
+					edits++
+					if e.ContextEdit.TargetID != older {
+						t.Fatal("edited another result")
+					}
+				}
+			}
+			if checkpoints != want || edits != want {
+				t.Fatalf("checkpoints=%d edits=%d want=%d", checkpoints, edits, want)
+			}
+		})
+	}
+}
+
 func TestSummaryRequestRetriesTransientStreamFailure(t *testing.T) {
 	store, reg, fake, _, _ := testSetup(t)
 	var events []event.Event

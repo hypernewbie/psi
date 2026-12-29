@@ -125,6 +125,10 @@ while Psi keeps the session in memory.
 For `read` and `page`, `maxTokens` defaults to 4,000. Psi limits this estimate
 to 500–8,000 tokens at four UTF-8 bytes per token, including the header.
 
+Use the `entryId` in a checkpoint's tool-result reference directly. No
+preceding `list` or `search` is necessary. Recover only the recorded text
+needed for the missing fact. The original tool does not run again.
+
 For example, start with `{"action":"page","entryId":"abc123"}`.
 Each page starts with one JSON line and two LF characters. The rest is the
 exact text slice.
@@ -163,8 +167,8 @@ psi writes Pi session version 3. Reading:
 - A version newer than 3 is refused rather than rewritten.
 - Branch entries project onto the active path; sibling branches stay out of
   context.
-- Content edits use `replacement: {content} | null`, latest wins. An overflow
-  replacement also records its checkpoint ID. The ID does not enter model
+- Content edits use `replacement: {content} | null`, latest wins. A tool-result
+  reference or overflow replacement also records its checkpoint ID. The ID does not enter model
   messages. The original tool result remains in raw history.
 - Tool results stay in the file even though the terminal shows only a short
   status row.

@@ -307,10 +307,17 @@ follow the tool-selection flags:
 
 `read_session` is always available, independently of these flags, and reads bounded excerpts from
 the raw active branch, including entries hidden by compaction or context edits.
-Use `list` or `search` to find IDs. Use `read` for a range or `page` with
+Use an ID from a tool-result reference directly. Otherwise use `list` or
+`search` to find an ID. Use `read` for a range or `page` with
 `entryId` for one entry. To continue, pass `nextOffset` as `offset` until
 `nextOffset` is `null`. After overflow, use the header on the retry page.
-See `psi --docs sessions` for limits.
+See `psi --docs sessions` for limits. For checkpoint eviction settings, see
+`psi --docs compaction`. A successful RPC `compact` result reports the saved
+checkpoint. If a later edit fails during manual or automatic compaction,
+RPC reports `extension_error` before `agent_settled`. A subsequent abort
+does not hide the failure. If cancellation stops the edits, `agent_settled`
+reports an abort. If Psi cannot save the interruption marker, RPC also
+reports the write failure before settlement.
 `syncboard` remains available while the connected Phi bridge accepts that capability.
 
 Shell tools and web tools return up to 49,983 bytes of text per result.
