@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/hypernewbie/psi/internal/fileutil"
+	"github.com/hypernewbie/psi/internal/secretmem"
 	"github.com/hypernewbie/psi/internal/tools"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -116,7 +118,8 @@ func TestMCPConfigEditRejectsReplacedTarget(t *testing.T) {
 	if err != nil || before.info == nil {
 		t.Fatalf("read target = exists %v, err %v", before.info != nil, err)
 	}
-	parentInfo, err := os.Lstat(dir)
+	defer secretmem.Wipe(before.data)
+	parentInfo, err := fileutil.SnapshotDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,8 +131,8 @@ func TestMCPConfigEditRejectsReplacedTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = writeEditedConfig(path, dir, parentInfo, before, []byte(`{"mcpServers":{"new":{"command":"fixture"}}}`), func() bool { return true })
-	if err == nil {
-		t.Fatal("replacement with identical bytes was accepted")
+	if ErrorClass(err) != "changed" {
+		t.Fatalf("replacement with identical bytes returned %v, want changed", err)
 	}
 	assertFileBytes(t, path, before.data)
 }

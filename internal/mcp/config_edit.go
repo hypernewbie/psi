@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/hypernewbie/psi/internal/fileutil"
 	"github.com/hypernewbie/psi/internal/lockfile"
 	"github.com/hypernewbie/psi/internal/secretmem"
 )
@@ -88,11 +89,11 @@ func editServerConfigWithOptions(ctx context.Context, path, name string, entry *
 		return configErr("io", "cannot resolve MCP config path")
 	}
 	parent := filepath.Dir(absolute)
-	parentInfo, err := os.Lstat(parent)
+	parentInfo, err := fileutil.SnapshotDir(parent)
 	if errors.Is(err, os.ErrNotExist) && remove {
 		return configErr("missing", "MCP server entry does not exist")
 	}
-	if err != nil || !parentInfo.IsDir() || parentInfo.Mode()&os.ModeSymlink != 0 {
+	if err != nil {
 		return configErr("io", "MCP config directory is not a regular directory")
 	}
 	unlock, valid, err := lockfile.Acquire(ctx, absolute+".lock", lockOptions)
@@ -336,8 +337,8 @@ func (before configEditTarget) checkStage(file *os.File, info os.FileInfo) error
 }
 
 func checkEditParent(path string, expected os.FileInfo) error {
-	current, err := os.Lstat(path)
-	if err != nil || !current.IsDir() || !os.SameFile(expected, current) {
+	current, err := fileutil.SnapshotDir(path)
+	if err != nil || !os.SameFile(expected, current) {
 		return configErr("io", "MCP config directory changed; refusing to write")
 	}
 	return nil
@@ -368,9 +369,21 @@ func writeEditedConfigWithStage(path, parent string, parentInfo os.FileInfo, bef
 	if err != nil {
 		return configErr("io", "cannot stage MCP config")
 	}
+	originalInfo, err := temp.Stat()
+	if err != nil {
+		_ = temp.Close()
+		return configErr("io", "cannot inspect staged MCP config")
+	}
 	tempName := temp.Name()
-	defer os.Remove(tempName)
-	defer temp.Close()
+	open, owned := true, true
+	defer func() {
+		if open {
+			_ = temp.Close()
+		}
+		if owned {
+			fileutil.RemoveOwnedStage(tempName, parentInfo, originalInfo)
+		}
+	}()
 	if err := temp.Chmod(stageMode); err != nil {
 		return configErr("io", "cannot set MCP config permissions")
 	}
@@ -392,6 +405,7 @@ func writeEditedConfigWithStage(path, parent string, parentInfo os.FileInfo, bef
 	if err := temp.Sync(); err != nil {
 		return configErr("io", "cannot sync MCP config")
 	}
+	open = false
 	if err := temp.Close(); err != nil {
 		return configErr("io", "cannot close staged MCP config")
 	}
@@ -429,6 +443,7 @@ func writeEditedConfigWithStage(path, parent string, parentInfo os.FileInfo, bef
 		}
 		return configErr("io", "cannot replace MCP config")
 	}
+	owned = false
 	if directory, err := os.Open(parent); err == nil {
 		_ = directory.Sync()
 		_ = directory.Close()

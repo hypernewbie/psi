@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hypernewbie/psi/internal/fileutil"
 	"github.com/hypernewbie/psi/internal/providerregistry"
 	"github.com/hypernewbie/psi/internal/secretmem"
 )
@@ -290,8 +291,8 @@ func sameAuthLockLocation(a, b string) bool {
 	if errA != nil || errB != nil || !infoA.IsDir() || !infoB.IsDir() {
 		return false
 	}
-	statA, errA := statAuthIdentity(a)
-	statB, errB := statAuthIdentity(b)
+	statA, errA := fileutil.StatIdentity(a)
+	statB, errB := fileutil.StatIdentity(b)
 	if errA != nil || errB != nil {
 		return false
 	}
