@@ -1,9 +1,10 @@
 # Command line
 
 psi runs interactively in a terminal by default. `--mode rpc` selects the
-headless interface. It has no general subcommand interface; MCP server
-management is available as `psi mcp add/remove`. Run `psi --help` for the exact
-flags of the installed binary.
+headless interface. It has no general subcommand interface; `psi usage` is a
+fixed read-only usage command, and MCP server management is available as
+`psi mcp add/remove`. Run `psi --help` for the exact flags of the installed
+binary.
 
 ```sh
 psi [options] [messages...]
@@ -45,6 +46,54 @@ is available. Codex shows its primary window, GLM its token window, and Go
 shows `R` (rolling), `W` (weekly), and `M` (monthly) percentages. Readings use
 the active credential, back off after failures, and do not change inference.
 See [providers](providers.md) for endpoints, eligibility, and limits.
+
+## Provider usage
+
+```sh
+psi usage --provider zai
+psi usage --provider zai --json
+psi usage --help
+```
+
+`psi usage --provider <id> [--json] [--help]` runs
+before terminal and session setup. Select one provider: `zai`.
+The ID is case-insensitive. The report uses the canonical ID. The command
+does not discover accounts, query every provider, or accept a model argument.
+`psi -- usage` still sends `usage` as a prompt. Flags before `usage` keep their
+normal prompt-mode meaning.
+
+The command loads provider configuration from `<agentDir>/models.json` and
+uses the local credential. The API key has this
+precedence: stored `auth.json`, configured `models.json`, then the provider
+environment variable. A malformed stored credential does not fall back.
+
+The command makes at most one bounded GET to the provider's fixed endpoint. It
+uses a ten-second operation deadline, a 64 KiB response-body limit, no proxy,
+no redirects, and no retry. Rejected response bodies are not read. It never
+starts the TUI, creates a session, performs sign-in, or writes auth data. See
+[Usage](usage.md#query-provider-usage-from-the-cli) for endpoint and report
+details.
+
+Text success goes to stdout. Text failures use a fixed stderr diagnostic.
+`--json` writes one document to stdout on success or provider failure, with no
+duplicate stderr diagnostic. Its top level has `schemaVersion: 1`, one UTC
+`checkedAt`, and a `providers` object with exactly the requested canonical ID.
+Success entries contain `name`, `status: "ok"`, and validated readings;
+optional missing readings are omitted. Error entries contain only `name`,
+`status: "error"`, and a fixed `code`.
+
+| Outcome | Exit status |
+|---|---:|
+| Valid report | 0 |
+| Provider, report, or output failure | 1 |
+| Invalid command arguments | 2 |
+
+If a write to stdout fails, including when a pipe closes, the command reports
+`psi usage: output failed` on stderr if possible. It does not retry the write.
+Discard partial output.
+
+Run `psi usage --help` for the supported IDs and syntax. `--help` does not read
+configuration or credentials or contact a provider.
 
 ## Invocation
 
