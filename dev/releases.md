@@ -25,9 +25,9 @@ manage releases directly through GitHub.
 1. Merge the release commit into `main`. Make sure that `version` in `main.go`
    matches the tag without its `v` prefix.
 2. Before tagging, run the manual [local performance review](performance.md)
-   from a clean normal clone at the release commit. Complete a local
-   [release proof](release-proof.md), then run all runtime suites with
-   `go tool perf -assets ... -out ...` from that same clone and compare with an
+   from a clean normal clone or linked worktree at the release commit. Complete
+   a local [release proof](release-proof.md), then run all runtime suites with
+   `go tool perf -assets ... -out ...` from that same checkout and compare with an
    explicitly accepted report from the same host. Repeat suspicious changes
    and review manually. A first reference is not a regression pass. Never run
    performance benchmarks in CI or release workflows.
