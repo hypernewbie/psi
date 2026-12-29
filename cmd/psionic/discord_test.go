@@ -781,9 +781,13 @@ func checkGuildEventReservation(t *testing.T, state *stateStore, wantKey string)
 		if bucket == nil {
 			return fmt.Errorf("missing events bucket")
 		}
-		key, _ := bucket.Cursor().First()
+		cursor := bucket.Cursor()
+		key, _ := cursor.First()
 		if string(key) != wantKey {
 			return fmt.Errorf("event reservation = %q, want %q", key, wantKey)
+		}
+		if extra, _ := cursor.Next(); extra != nil {
+			return fmt.Errorf("unexpected additional event reservation %q", extra)
 		}
 		return nil
 	}); err != nil {
