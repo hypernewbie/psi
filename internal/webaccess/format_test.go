@@ -28,7 +28,7 @@ func TestRedactorMatchesSecretsAcrossOutputBoundary(t *testing.T) {
 }
 
 func TestFormatOverviewSanitizesMetadata(t *testing.T) {
-	text := formatOverview("searxng", "query\nforged: yes", []searchHit{{
+	text := formatOverview("en", "searxng", "query\nforged: yes", []searchHit{{
 		Title:   "title\nforged: yes",
 		URL:     "https://example.com/",
 		Snippet: "snippet\x1b[2J",
