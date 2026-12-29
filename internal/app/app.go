@@ -444,6 +444,7 @@ Interactive /context opens a local read-only snapshot of the context: headline a
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
 The optional powershell tool is off by default and available on Windows only; enable it with --tools or defaultTools (for example ["-bash", "+powershell"]).
+The optional read_many tool is off by default and needs read; enable it with --tools or defaultTools (for example ["+read_many"]). One call reads 1 to 26 files into one text block that shares read's 2000-line / 50 KiB limit; image payloads are omitted.
 Model shell previews and web results have a 49,983-byte limit. Direct shell limits and read are unchanged.
 For omitted output, use an advertised shell capture path or a retained web responseId while it is available.
 Inline search content requires selected and enabled fetch_content.
@@ -581,6 +582,7 @@ Psi 专用选项：
 消息以连字符开头时，请在它前面加 --。-- 之后的参数都是提示词，不按选项解析。若单独使用 --docs 或 --list-models，仅当下一个值不以 - 或 @ 开头时，才将其作为参数。单连字符形式不能单独使用，但支持 -docs=cli 等内联形式。
 工具选择选项只影响 --tools 中列出的工具。
 可选的 powershell 工具默认关闭，仅在 Windows 上可用。可使用 --tools 或 defaultTools 启用，例如 ["-bash", "+powershell"]。
+可选的 read_many 工具默认关闭，且需要 read。可使用 --tools 或 defaultTools 启用，例如 ["+read_many"]。一次调用读取 1 到 26 个文件，合并为一个文本块，共享 read 的 2000 行 / 50 KiB 限制；图片载荷会被省略。
 内联搜索内容要求选择并启用 fetch_content。
 可读模式的 fetch_content 在直接抓取失败后可使用配置的 Crawl4AI 作为备用（crawl4aiBaseUrl）；原始模式仅使用直接 HTTP。
 read_session 不受工具选择选项限制，读取当前分支的原始记录。用 list 或 search 查找 ID，用 read 读取范围，或用 page 和 entryId 读取单条记录。

@@ -76,13 +76,13 @@ const (
 const ModelResultMaxBytes = (12500-5+1)*4 - 1
 
 type Truncation struct {
-	Content     string
-	Truncated   bool
-	TruncatedBy string // lines|bytes|""
-	TotalLines  int
-	TotalBytes  int
-	OutputLines int
-	OutputBytes int
+	Content     string `json:"content"`
+	Truncated   bool   `json:"truncated"`
+	TruncatedBy string `json:"truncatedBy,omitempty"` // lines|bytes|""
+	TotalLines  int    `json:"totalLines"`
+	TotalBytes  int    `json:"totalBytes"`
+	OutputLines int    `json:"outputLines"`
+	OutputBytes int    `json:"outputBytes"`
 }
 
 func truncateHead(content string, maxLines, maxBytes int) Truncation {
@@ -150,5 +150,3 @@ func formatSize(n int) string {
 	}
 	return fmt.Sprintf("%.1fMB", float64(n)/(1024*1024))
 }
-
-var _ = formatSize

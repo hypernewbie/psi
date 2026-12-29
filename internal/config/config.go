@@ -136,8 +136,14 @@ type Settings struct {
 var defaultToolNames = []string{"read", "bash", "edit", "write", "web_search", "fetch_content", "get_search_content"}
 
 // selectableToolNames includes optional built-in tools (such as powershell on
-// Windows) in canonical order without enabling them in defaultSettings().
-var selectableToolNames = []string{"read", "bash", "powershell", "edit", "write", "web_search", "fetch_content", "get_search_content"}
+// Windows, and the multi-file read_many tool) in canonical order without
+// enabling them in defaultSettings().
+var selectableToolNames = []string{"read", "read_many", "bash", "powershell", "edit", "write", "web_search", "fetch_content", "get_search_content"}
+
+// multiFileToolBases maps each multi-file tool to the single-file tool it
+// needs. A multi-file tool never restores file access that tool selection
+// disabled.
+var multiFileToolBases = map[string]string{"read_many": "read"}
 
 // DefaultToolsCSV lists the selectable built-in tools in their canonical order.
 func DefaultToolsCSV() string {
@@ -751,9 +757,13 @@ func ResolveTools(list, inherited []string) ([]string, error) {
 	}
 	var out []string
 	for _, k := range selectableToolNames {
-		if set[k] {
-			out = append(out, k)
+		if !set[k] {
+			continue
 		}
+		if base, multiFile := multiFileToolBases[k]; multiFile && !set[base] {
+			continue
+		}
+		out = append(out, k)
 	}
 	// Preserve canonical order; empty means --no-tools.
 	if hasPlain && len(out) == 0 {

@@ -311,7 +311,14 @@ psi --no-tools
 
 These flags apply only to the tools listed under `--tools`. `powershell` is an
 optional Windows-only shell tool that is off by default; select it with `--tools`
-or `defaultTools` (for example `["-bash", "+powershell"]`). Web tools honor the
+or `defaultTools` (for example `["-bash", "+powershell"]`). `read_many` is an
+optional multi-file read tool that is off by default and needs `read`; a
+selection without `read` drops it. One `read_many` call reads 1 to 26 files in
+the listed order, with per-file `offset` and `limit`, and returns one text block
+that shares read's 2000-line / 50 KiB limit across the files. An image file is
+summarized in text without its payload, and a failed file is reported inside the
+block instead of failing the call unless `stopOnError` is set. Use `read` for a
+single file or for an image payload. Web tools honor the
 `web-search.json` switches described in [Web access](web.md). Excluding
 `fetch_content` also blocks `web_search` with `includeContent: true` before any
 network request; metadata-only search remains available. A readable
