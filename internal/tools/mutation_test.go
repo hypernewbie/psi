@@ -916,46 +916,56 @@ func TestMutationQueueRandomizedMixModelChecked(t *testing.T) {
 	}
 }
 
-// TestTailCaptureConcurrentWritesAndReads (T-TL-12): concurrent Write, idle,
-// and touch operations on tailCapture run race-free under -race.
+// TestTailCaptureConcurrentWritesAndReads (T-TL-12) checks that concurrent
+// progress checks neither expire an active capture nor lose accepted writes.
 func TestTailCaptureConcurrentWritesAndReads(t *testing.T) {
 	leakcheck.Verify(t)
-	f, err := os.CreateTemp("", "psi-capture-race-*")
-	if err != nil {
-		t.Fatal(err)
+	var spool strings.Builder
+	capture := &tailCapture{
+		write: spool.Write,
+		now:   func() time.Time { return time.Unix(1, 0) },
 	}
-	defer func() {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-	}()
-
-	cap := &tailCapture{file: f, cancel: func() {}}
-	const workers = 30
+	capture.touch() // An idle check can run before the first writer.
+	const workers, chunks = 30, 50
 	var wg sync.WaitGroup
 	wg.Add(workers * 3)
 
 	for i := 0; i < workers; i++ {
 		go func(id int) {
 			defer wg.Done()
-			for j := 0; j < 50; j++ {
-				_, _ = cap.Write([]byte(fmt.Sprintf("worker-%d-chunk-%d\n", id, j)))
+			for j := range chunks {
+				line := fmt.Sprintf("worker-%d-chunk-%d\n", id, j)
+				if n, err := capture.Write([]byte(line)); err != nil || n != len(line) {
+					t.Errorf("write %q: accepted %d bytes, err=%v", line, n, err)
+					return
+				}
 			}
 		}(i)
 
 		go func() {
 			defer wg.Done()
-			for j := 0; j < 50; j++ {
-				cap.touch()
+			for range chunks {
+				capture.touch()
 			}
 		}()
 
 		go func() {
 			defer wg.Done()
-			for j := 0; j < 50; j++ {
-				_ = cap.idle()
+			for range chunks {
+				if idle, err := capture.idle(); err != nil || idle {
+					t.Errorf("with no elapsed time: idle=%t err=%v; want active", idle, err)
+					return
+				}
 			}
 		}()
 	}
 
 	wg.Wait()
+	// The spool records the actual write order. This fixture fits in the tail.
+	if got := strings.Count(spool.String(), "\n"); got != workers*chunks {
+		t.Fatalf("captured %d chunks, want %d", got, workers*chunks)
+	}
+	if capture.tailString() != spool.String() || capture.total != int64(spool.Len()) {
+		t.Fatalf("tail and spool disagree: tail=%d total=%d spool=%d", len(capture.tail), capture.total, spool.Len())
+	}
 }

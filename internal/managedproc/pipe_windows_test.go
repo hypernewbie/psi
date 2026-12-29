@@ -154,6 +154,61 @@ func TestWinManagedPipe(t *testing.T) {
 		}
 	})
 
+	t.Run("failed completion check is not a busy reader", func(t *testing.T) {
+		// A null event forces a wait error without invalidating a live handle.
+		read := &Pipe{readPending: true}
+		if waiting, err := read.WaitingForInput(); waiting || !errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+			t.Fatalf("waiting=%t err=%v; want false and invalid handle", waiting, err)
+		}
+	})
+
+	t.Run("completed read is not waiting for input", func(t *testing.T) {
+		read, child, err := NewReadPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = child.Close() })
+		t.Cleanup(func() { _ = read.Close() })
+		pending, resume := make(chan struct{}), make(chan struct{})
+		read.pendingHook = sync.OnceFunc(func() {
+			close(pending)
+			<-resume
+		})
+		release := sync.OnceFunc(func() { close(resume) })
+		defer release()
+		var dst bytes.Buffer
+		if err := read.StartRead(&dst); err != nil {
+			t.Fatal(err)
+		}
+		waitPipePending(t, pending, "read")
+		if waiting, err := read.WaitingForInput(); err != nil || !waiting {
+			t.Fatalf("quiet pipe: waiting=%t err=%v; want waiting", waiting, err)
+		}
+		// Let Windows complete the read without letting the pump collect it.
+		if _, err := child.WriteString("ready"); err != nil {
+			t.Fatal(err)
+		}
+		event, err := windows.WaitForSingleObject(read.completeEvent, uint32(pipeTestWatchdog/time.Millisecond))
+		if err != nil || event != windows.WAIT_OBJECT_0 {
+			t.Fatalf("wait for read completion = %#x, %v", event, err)
+		}
+		if waiting, err := read.WaitingForInput(); err != nil || waiting {
+			t.Fatalf("completed read: waiting=%t err=%v; want not waiting", waiting, err)
+		}
+		// The probe must leave the completion signal for the worker. Let it
+		// reach EOF without a Stop that could mask a lost wakeup.
+		if err := child.Close(); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if err := waitPipeWorkerDone(t, read); err != nil {
+			t.Fatal(err)
+		}
+		if got := dst.String(); got != "ready" {
+			t.Fatalf("completed read delivered %q; want ready", got)
+		}
+	})
+
 	t.Run("read stop before submission", func(t *testing.T) {
 		read, child, err := NewReadPipe()
 		if err != nil {

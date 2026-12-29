@@ -105,6 +105,31 @@ func TestBashModelPreview(t *testing.T) {
 	}
 }
 
+func TestBashRunStreamsFullSpill(t *testing.T) {
+	// The editor and RPC consume the live stream, not the model preview.
+	// Use a Bash builtin to exceed the tail buffer without a large command.
+	tool := &BashTool{Cwd: t.TempDir()}
+	cmd := fmt.Sprintf(`printf 'head%%*stail' %d ''`, DefaultMaxBytes)
+	want := "head" + strings.Repeat(" ", DefaultMaxBytes) + "tail"
+	var stream strings.Builder
+	run := tool.Run(t.Context(), cmd, 0, func(p []byte) { stream.Write(p) })
+	if run.FullOutputPath != "" {
+		defer os.Remove(run.FullOutputPath)
+	}
+	if run.InfraErr != nil || run.ExitCode == nil || *run.ExitCode != 0 || !run.Truncated {
+		t.Fatalf("expected successful truncated run: exit=%s truncated=%t err=%v", run.ExitText, run.Truncated, run.InfraErr)
+	}
+	if stream.String() != want || run.TotalBytes != int64(len(want)) {
+		t.Fatalf("streamed %d bytes, counted %d, want %d", stream.Len(), run.TotalBytes, len(want))
+	}
+	if run.Output != want[len(want)-DefaultMaxBytes:] {
+		t.Fatal("direct shell did not retain the exact output tail")
+	}
+	if data, err := os.ReadFile(run.FullOutputPath); err != nil || string(data) != want {
+		t.Fatalf("spill bytes=%d want=%d: %v", len(data), len(want), err)
+	}
+}
+
 func TestModelShellPreviewStatus(t *testing.T) {
 	body := strings.Repeat("x", 50080)
 	for _, tc := range []struct {

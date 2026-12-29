@@ -55,6 +55,7 @@ type Pipe struct {
 
 	mu           sync.Mutex
 	started      bool
+	readPending  bool
 	closed       bool
 	doneClosed   bool
 	eventsClosed bool
@@ -288,6 +289,22 @@ func (p *Pipe) Stop() {
 	_ = windows.SetEvent(p.stopEvent)
 }
 
+// WaitingForInput reports whether a read is still waiting for the peer.
+// The worker may not have run since Windows completed the read, so check
+// the manual-reset event as well as the worker's submission state.
+func (p *Pipe) WaitingForInput() (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.readPending {
+		return false, nil
+	}
+	event, err := windows.WaitForSingleObject(p.completeEvent, 0)
+	if err != nil {
+		return false, fmt.Errorf("check managed pipe read completion: %w", err)
+	}
+	return event == uint32(windows.WAIT_TIMEOUT), nil
+}
+
 // Done reports worker completion.
 func (p *Pipe) Done() <-chan struct{} { return p.done }
 
@@ -445,6 +462,16 @@ func (p *Pipe) runOverlapped(buf []byte, call func([]byte, *uint32, *windows.Ove
 	}
 	if !errors.Is(err, windows.ERROR_IO_PENDING) {
 		return n, err, false
+	}
+	if p.direction == pipeParentReads {
+		p.mu.Lock()
+		p.readPending = true
+		p.mu.Unlock()
+		defer func() {
+			p.mu.Lock()
+			p.readPending = false
+			p.mu.Unlock()
+		}()
 	}
 	if hook != nil {
 		hook()
