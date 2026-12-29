@@ -179,6 +179,18 @@ case "$*" in
     printf '\tbuild\tCGO_ENABLED=0\n\tbuild\t-trimpath=true\n'
     printf '\tbuild\tvcs.revision=%s\n' "$(git rev-parse HEAD)"
     printf '\tbuild\tvcs.time=2026-01-01T00:00:00Z\n\tbuild\tvcs.modified=false\n'
+    # Change the registration after the last archive's metadata is read.
+    if [ "$os-$arch-$variant" = windows-arm64-debug ] && [ -f "$fixtures/change-backlink" ]; then
+      case "$3" in
+        */extract/psi.exe)
+          {
+            IFS= read -r backlink
+            IFS= read -r other_gitdir
+          } < "$fixtures/change-backlink"
+          printf '%s\n' "$other_gitdir" > "$backlink"
+          ;;
+      esac
+    fi
     ;;
   *) exit 1 ;;
 esac
@@ -253,9 +265,11 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 		{"dirty tracked file", "checkout must be clean"},
 		{"untracked source hidden by status config", "checkout must be clean"},
 		{"untracked source hidden by ignore rules", "checkout must be clean"},
+		{"untracked linked source hidden by ignore rules", "checkout must be clean"},
 		{"assume-unchanged source", "cannot verify checkout with assume-unchanged or skip-worktree paths"},
 		{"skip-worktree source", "cannot verify checkout with assume-unchanged or skip-worktree paths"},
-		{"linked worktree", "must be a normal clone"},
+		{"wrong linked admin", "invalid linked worktree layout"},
+		{"NUL in linked backlink", "invalid or unreadable linked worktree gitdir backlink"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReleaseProofFixture(t)
@@ -283,19 +297,34 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 			case "untracked source hidden by status config":
 				f.git(t, "config", "status.showUntrackedFiles", "no")
 				writeReleaseProofFile(t, filepath.Join(f.repo, "extra.go"), "package main\n", 0o644)
-			case "untracked source hidden by ignore rules":
+			case "untracked source hidden by ignore rules", "untracked linked source hidden by ignore rules":
 				excludes := filepath.Join(filepath.Dir(f.repo), "git-excludes")
 				writeReleaseProofFile(t, excludes, "/extra.go\n", 0o644)
 				f.git(t, "config", "core.excludesFile", excludes)
+				if tc.name == "untracked linked source hidden by ignore rules" {
+					f = f.linkedWorktree(t, "linked")
+				}
 				writeReleaseProofFile(t, filepath.Join(f.repo, "extra.go"), "package main\n", 0o644)
 			case "assume-unchanged source":
 				f.git(t, "update-index", "--assume-unchanged", "main.go")
 			case "skip-worktree source":
 				f.git(t, "update-index", "--skip-worktree", "main.go")
-			case "linked worktree":
-				linked := filepath.Join(filepath.Dir(f.repo), "linked")
-				f.git(t, "worktree", "add", "--detach", "-q", linked, "HEAD")
-				f.repo = linked
+			case "wrong linked admin":
+				other := f.linkedWorktree(t, "other")
+				f = f.linkedWorktree(t, "linked")
+				gitfile, err := os.ReadFile(filepath.Join(other.repo, ".git"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeReleaseProofFile(t, filepath.Join(f.repo, ".git"), string(gitfile), 0o644)
+			case "NUL in linked backlink":
+				f = f.linkedWorktree(t, "linked")
+				backlink := filepath.Join(f.git(t, "rev-parse", "--absolute-git-dir"), "gitdir")
+				data, err := os.ReadFile(backlink)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeReleaseProofFile(t, backlink, string(data)+"\x00", 0o644)
 			}
 			run := filepath.Join(f.parent, "run")
 			f.assertFailure(t, tag, run, tc.wantErr)
@@ -337,6 +366,21 @@ func TestReleaseProofRejectsNewlineInResolvedRunPath(t *testing.T) {
 	assertDirectoryEntries(t, f.parent, "link")
 	assertDirectoryEntries(t, parent)
 	assertDirectoryEntries(t, f.logDir)
+}
+
+func (f releaseProofFixture) linkedWorktree(t *testing.T, name string) releaseProofFixture {
+	t.Helper()
+	linked := filepath.Join(filepath.Dir(f.repo), name)
+	f.git(t, "worktree", "add", "--detach", "-q", linked, "HEAD")
+	f.repo = linked
+	return f
+}
+
+func TestReleaseProofAdmitsLinkedWorktree(t *testing.T) {
+	f := newReleaseProofFixture(t).linkedWorktree(t, "linked with spaces")
+	writeReleaseProofFile(t, filepath.Join(f.fakeBin, "toolchain-unavailable"), "", 0o600)
+	f.assertFailure(t, releaseProofTag, filepath.Join(f.parent, "run"), "cannot select Go toolchain")
+	assertDirectoryEntries(t, f.logDir, "toolchain")
 }
 
 func TestReleaseProofStopsWhenToolchainUnavailable(t *testing.T) {
@@ -408,6 +452,20 @@ func TestReleaseProofPackagesProductionAndDebug(t *testing.T) {
 			t.Fatalf("%s contains %q, want %q (error: %v)", tc.asset, out, want, err)
 		}
 	}
+
+	t.Run("linked registration changes before publication", func(t *testing.T) {
+		linked := f.linkedWorktree(t, "linked with spaces")
+		backlink := filepath.Join(linked.git(t, "rev-parse", "--absolute-git-dir"), "gitdir")
+		writeReleaseProofFile(t, filepath.Join(f.fakeBin, "change-backlink"), backlink+"\n"+filepath.Join(f.repo, ".git")+"\n", 0o600)
+		run := filepath.Join(f.parent, "linked build")
+		linked.assertFailure(t, releaseProofTag, run, "invalid linked worktree layout")
+		if info, err := os.Lstat(filepath.Join(run, "stage", "SHA256SUMS")); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("expected staged SHA256SUMS before rejection: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(run, "assets")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected assets state after rejection: %v", err)
+		}
+	})
 }
 
 func TestReleaseProofIsolatesGoEnvAndStopsAfterEitherWorkerFails(t *testing.T) {

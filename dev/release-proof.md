@@ -11,9 +11,11 @@ see [Draft GitHub Releases](releases.md).
 Run the script from the root of a clean Git checkout at the candidate commit.
 Do not leave untracked or ignored files in the checkout. Go can include them
 as source or embed inputs even though they are not part of the commit. Use a
-normal clone with a complete working tree and no `assume-unchanged` or
-`skip-worktree` paths. The script rejects linked Git worktrees and submodule
-checkouts because Go omits `vcs.*` metadata when `.git` is a file.
+normal clone or a linked worktree with a complete working tree and no
+`assume-unchanged` or `skip-worktree` paths. A linked checkout must have a
+regular, non-symlink `.git` file that selects a worktree registration in the
+common Git directory. The registration must point back to this checkout.
+Submodule checkouts and separate Git directories do not qualify.
 
 The host needs Bash 3.2 or newer, Git, Go with automatic toolchain selection
 (Go 1.21 or later), env, awk, tar, zip, unzip, cmp, sort, diff, and sha256sum.
@@ -52,8 +54,10 @@ bash scripts/release-proof.sh v0.5.4 /path/to/run-parent/run
 ```
 
 The script checks the tag, checkout state, and version before any build. It
-reserves the run directory with `mkdir` and never reuses or deletes existing
-output. On success, the verified files are under `<run>/assets`.
+checks the linked layout again, if applicable, and checks cleanliness and
+HEAD before publishing. It reserves the run directory with `mkdir` and never
+reuses or deletes existing output. On success, the verified files are under
+`<run>/assets`.
 
 ## Targets and asset names
 
@@ -110,9 +114,10 @@ error and the named target or member, then fix the cause. Use a new run
 directory for the next attempt; the script refuses an occupied path.
 
 If Go cannot obtain the selected toolchain or a required dependency, the
-proof fails without creating `<run>/assets`. Fix network access or warm the
-cache before trying again. The script also stops on any tag, version,
-checkout, archive inventory, build metadata, or checksum mismatch.
+proof fails without creating `<run>/assets`. For an offline run, supply the
+missing toolchain or dependency in the local cache before trying again. The
+script also stops on any tag, version, checkout, archive inventory, build
+metadata, or checksum mismatch.
 
 ## Distribution limits
 
