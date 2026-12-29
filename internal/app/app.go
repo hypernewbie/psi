@@ -393,7 +393,7 @@ Pi-compatible options:
   --help, -h                 Show this help
   --version, -v              Show version, commit, and build
 
-Non-interactive usage: psi usage --provider <id> [--json] [--help]
+Non-interactive usage: psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]
 Usage IDs: zai, deepseek, opencode-go
 
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
@@ -404,7 +404,8 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input is delivered, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
-Interactive /usage [provider] shows the active or named direct Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
+Interactive /usage [provider] shows the active or named eligible account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
+For custom inference endpoints, Send once or --allow-custom-endpoint sends the credential directly to the official provider, not the gateway. Consent applies to one lookup.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
@@ -3521,10 +3522,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			return
 		}
 		view := r.usagePanel
-		if !fromPicker {
+		if view == nil {
 			view = &usageView{}
 			r.usagePanel = view
 		}
+		pending := view.confirmation
 		if usage != nil {
 			if !fromPicker {
 				view.setDetail("", []usageRow{{text: "Usage request already in progress.", token: terminal.TokenWarning}})
@@ -3536,6 +3538,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 			view.oneRowDetail = true
 		}
 		capture, refusal := r.usageCapture(arg)
+		if pending != nil {
+			view.confirmation = nil
+			if refusal != "" || !pending.approves(capture) {
+				view.setDetail("", []usageRow{{text: "Usage canceled. Account configuration changed.", token: terminal.TokenWarning}})
+				r.draw(console)
+				return
+			}
+			capture.consent = true
+		} else if refusal == "" && capture.routes.custom {
+			view.confirmation = newUsageConfirmation(capture, fromPicker)
+			r.draw(console)
+			return
+		}
 		if refusal != "" {
 			view.setDetail("", []usageRow{{text: refusal, token: terminal.TokenError}})
 			if fromPicker {
@@ -4548,16 +4563,34 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 					continue
 				case "\r", "\n":
-					if id := r.usagePanel.confirmedAccount(console); id != "" {
+					if pending := r.usagePanel.confirmation; pending != nil {
+						// Recheck terminal dimensions before consuming an affirmative choice.
+						r.draw(console)
+						if pending.visible && pending.picker.Selected == 1 {
+							startUsage(pending.id, pending.fromPicker)
+						} else {
+							retireUsage()
+							console.RefreshCompletion()
+							r.draw(console)
+						}
+					} else if id := r.usagePanel.confirmedAccount(console); id != "" {
 						startUsage(id, true)
 					}
 					continue
 				case "\x1b[A", "\x1bOA":
-					r.usagePanel.moveAccount(-1)
+					if pending := r.usagePanel.confirmation; pending != nil {
+						pending.picker.Move(-1)
+					} else {
+						r.usagePanel.moveAccount(-1)
+					}
 					r.draw(console)
 					continue
 				case "\x1b[B", "\x1bOB":
-					r.usagePanel.moveAccount(1)
+					if pending := r.usagePanel.confirmation; pending != nil {
+						pending.picker.Move(1)
+					} else {
+						r.usagePanel.moveAccount(1)
+					}
 					r.draw(console)
 					continue
 				case "\x1b[5~":

@@ -35,7 +35,7 @@ reset time, and is not retried.
 
 ## Provider usage
 
-`/usage [provider]` and `psi usage --provider <id> [--json]`
+`/usage [provider]` and `psi usage --provider <id> [--json] [--allow-custom-endpoint]`
 use the same three providers. Each manual lookup sends at most one GET:
 
 | ID | Usage endpoint | Local credential |
@@ -44,7 +44,9 @@ use the same three providers. Each manual lookup sends at most one GET:
 | `deepseek` | `https://api.deepseek.com/user/balance` | API key from the normal stored/configured/environment precedence |
 | `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | API key from the normal stored/configured/environment precedence |
 
-An authentication header override or an incompatible API blocks the lookup.
+A custom inference URL requires a separate confirmation for each lookup.
+The credential goes to the official endpoint, not the gateway.
+An authentication header override or an incompatible API still blocks the lookup.
 OpenCode Go accepts a recognized official base without a provider-level API.
 This rule does not select an inference API.
 
