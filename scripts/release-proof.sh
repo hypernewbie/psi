@@ -41,7 +41,8 @@ git_path_reply() {
 }
 
 require_linked_layout() {
-  local top admin common worktrees backlink size target parent
+  local top admin common worktrees backlink size parent
+  local target=''
   local layout_error='invalid linked worktree layout'
   local backlink_error='invalid or unreadable linked worktree gitdir backlink'
   [[ -f "$ROOT_PHYS/.git" && ! -L "$ROOT_PHYS/.git" ]] || fail "$layout_error"
@@ -70,6 +71,7 @@ require_linked_layout() {
   fi
   [[ "$size" =~ ^[0-9]+$ && ${#size} -le 5 ]] || fail "$backlink_error"
   # Limit the complete file to 64 KiB. A successful read found a NUL or overflow.
+  # If opening fails, target stays empty and cannot match the checked size.
   (( 10#$size >= 1 && 10#$size <= 65536 )) || fail "$backlink_error"
   if IFS= read -r -d '' -n 65537 target 2>/dev/null < "$backlink"; then
     fail "$backlink_error"
@@ -137,14 +139,15 @@ if [[ -f "$ROOT_PHYS/.git" && ! -L "$ROOT_PHYS/.git" ]]; then
   while IFS= read -r name; do
     unset -- "$name" || fail "cannot unset Git repository environment"
   done <<< "$git_vars"
-fi
-ROOT_PREFIX=$(git rev-parse --show-prefix) || fail "not inside a Git work tree"
-[ -z "$ROOT_PREFIX" ] || fail "run from the Git root"
-if [ "$LINKED" = true ]; then
+  # Git emits an empty line at the root. A sentinel preserves its LF.
+  ROOT_PREFIX=$(git rev-parse --show-prefix 2>/dev/null && printf '.') || fail "not inside a Git work tree"
+  [ "$ROOT_PREFIX" = $'\n.' ] || fail "run from the Git root"
   # A gitfile can select another worktree's index even when its HEAD matches.
   require_linked_layout
-elif [ ! -d "$ROOT_PHYS/.git" ]; then
-  fail "checkout must have a Git directory or a valid linked worktree gitfile"
+else
+  ROOT_PREFIX=$(git rev-parse --show-prefix) || fail "not inside a Git work tree"
+  [ -z "$ROOT_PREFIX" ] || fail "run from the Git root"
+  [ -d "$ROOT_PHYS/.git" ] || fail "checkout must have a Git directory or a valid linked worktree gitfile"
 fi
 
 # The parent must stay outside the checkout, even through symlinks.

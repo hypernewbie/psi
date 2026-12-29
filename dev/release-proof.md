@@ -55,9 +55,10 @@ bash scripts/release-proof.sh v0.5.4 /path/to/run-parent/run
 
 The script checks the tag, checkout state, and version before any build. It
 checks the linked layout again, if applicable, and checks cleanliness and
-HEAD before publishing. It reserves the run directory with `mkdir` and never
-reuses or deletes existing output. On success, the verified files are under
-`<run>/assets`.
+HEAD before publishing. These checks do not lock the checkout or detect changes
+made and reverted between checks. Do not edit or switch the checkout during the
+proof. The script reserves the run directory with `mkdir` and never reuses or
+deletes existing output. On success, the verified files are under `<run>/assets`.
 
 ## Targets and asset names
 

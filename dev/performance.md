@@ -106,8 +106,9 @@ The linked registration must be under the common Git directory's `worktrees`
 directory and point back to this checkout. Git must return an empty prefix
 line and a nonempty list of tracked files without `assume-unchanged` or
 `skip-worktree` flags. A changed HEAD or any strict check failure prevents
-publication of `report.json`. Standalone `perf size` does not take these
-strict snapshots.
+publication of `report.json`. These snapshots do not lock the checkout or
+detect changes made and reverted between checks. Do not edit or switch the
+checkout during the run. Standalone `perf size` does not take these snapshots.
 
 The report records both strict check outcomes and candidate version, revision,
 target, toolchain, digest, and byte count separately from samples. Release
