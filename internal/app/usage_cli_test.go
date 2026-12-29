@@ -63,16 +63,8 @@ func TestCLIUsageArgumentsDoNotLoadConfiguration(t *testing.T) {
 	}
 }
 
-func TestCLIUsagePreservesPromptPaths(t *testing.T) {
-	for _, args := range [][]string{{"--", "usage"}, {"--provider", "zai", "usage"}} {
-		err := Run(args, "test")
-		if err == nil || !strings.Contains(err.Error(), "noninteractive input") {
-			t.Fatalf("Run(%q) = %v, want ordinary prompt/TUI path", args, err)
-		}
-	}
-}
-
 func TestCLIUsageZAIWeeklyOnlyAndCredentialRechecks(t *testing.T) {
+	clearProviderAPIKeys(t)
 	t.Run("weekly only succeeds and preserves auth and session state", func(t *testing.T) {
 		agentDir := t.TempDir()
 		authPath := filepath.Join(agentDir, "auth.json")

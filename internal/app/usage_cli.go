@@ -22,10 +22,11 @@ var usageCLIHelp = usageCLISyntax + `
 Read one configured provider's usage without starting the interactive terminal.
 One GET at most, with a ten-second deadline and a 64 KiB response limit.
 No retries, redirects, proxy, credential refresh or session. --json writes one
-report to stdout, including lookup errors. Exit: 0 report/help, 1 failure,
-2 invalid arguments.
+report to stdout, including lookup errors. Exit: 0 report/help, 1 lookup or
+output failure, 2 invalid arguments.
 
-Providers: ` + "zai" + "\n"
+Providers: zai
+`
 
 type usageCLIOptions struct {
 	providerID string

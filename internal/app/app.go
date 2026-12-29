@@ -448,6 +448,11 @@ Not supported: --print/-p, Pi JSON event mode, fullscreen mode, @file, --api-key
 
 func Run(args []string, version string) error {
 	if len(args) > 0 && args[0] == "usage" {
+		// Let a closed stdout or stderr return a write error instead of
+		// terminating the process before the command can report exit 1.
+		brokenPipe := make(chan os.Signal, 1)
+		signal.Notify(brokenPipe, syscall.SIGPIPE)
+		defer signal.Stop(brokenPipe)
 		return runUsageCLI(args[1:], os.Stdout, os.Stderr, session.AgentDir(), config.LoadModels, nil)
 	}
 	if handled, err := runMCPCLI(args, version, os.Stdout, os.Stderr); handled {

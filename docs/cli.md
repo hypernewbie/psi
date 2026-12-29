@@ -80,8 +80,12 @@ optional missing readings are omitted. Error entries contain only `name`,
 | Outcome | Exit status |
 |---|---:|
 | Valid report | 0 |
-| Provider or report failure | 1 |
+| Provider, report, or output failure | 1 |
 | Invalid command arguments | 2 |
+
+If a write to stdout fails, including when a pipe closes, the command reports
+`psi usage: output failed` on stderr if possible. It does not retry the write.
+Discard partial output.
 
 Run `psi usage --help` for the supported IDs and syntax. `--help` does not read
 configuration or credentials or contact a provider.

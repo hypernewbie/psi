@@ -74,11 +74,6 @@ func TestParseZaiPlanWindows(t *testing.T) {
 			fiveHourSample: true,
 		},
 		{
-			name:   "weekly only stays panel data",
-			body:   `{"data":{"limits":[{"type":"CREDIT_LIMIT","unit":6,"number":1,"percentage":40}]}}`,
-			weekly: percent(40),
-		},
-		{
 			name:           "duplicate weekly does not hide five hours",
 			body:           `{"data":{"limits":[{"type":"CREDIT_LIMIT","unit":6,"number":1,"percentage":40},{"type":"CREDIT_LIMIT","unit":6,"number":1},{"type":"CREDIT_LIMIT","unit":3,"number":5,"percentage":27.5}]}}`,
 			fiveHour:       percent(27.5),

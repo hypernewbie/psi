@@ -56,6 +56,40 @@ func (body unreadUsageBody) Read([]byte) (int, error) {
 
 func (unreadUsageBody) Close() error { return nil }
 
+func TestZaiUsageWeeklyOnly(t *testing.T) {
+	const weekly = `{"data":{"limits":[{"type":"CREDIT_LIMIT","unit":6,"number":1,"percentage":40}]}}`
+	for _, tc := range []struct {
+		name    string
+		readErr error
+	}{
+		{"complete response", nil},
+		{"valid JSON followed by a read failure", io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := codexUsageTestResponse(http.StatusOK, weekly)
+			if tc.readErr != nil {
+				body.Reader = io.MultiReader(body.Reader, iotest.ErrReader(tc.readErr))
+			}
+			calls := 0
+			client := newUsageHTTPClient(codexUsageTransportFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return resp, nil
+			}))
+			got := fetchZaiUsage(t.Context(), "test-key", time.Time{}, client)
+			if calls != 1 || !body.closed || got.Sample {
+				t.Fatalf("calls=%d closed=%t footer sample=%t", calls, body.closed, got.Sample)
+			}
+			if tc.readErr != nil {
+				if got.Plan != nil || got.Outcome != QuotaUsageTemporarilyUnavailable {
+					t.Fatalf("interrupted response: %+v", got)
+				}
+			} else if got.Plan == nil || got.Plan.FiveHour != nil || got.Plan.Weekly == nil || *got.Plan.Weekly != 40 {
+				t.Fatalf("expected only the weekly reading, got %+v", got.Plan)
+			}
+		})
+	}
+}
+
 func TestZaiUsageRateLimitDoesNotReadBody(t *testing.T) {
 	client := newUsageHTTPClient(codexUsageTransportFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{

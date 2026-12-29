@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"debug/buildinfo"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func TestBinarySmoke(t *testing.T) {
@@ -68,6 +72,59 @@ func TestBinarySmoke(t *testing.T) {
 	if !strings.Contains(string(out), "Usage:") {
 		t.Errorf("expected help output containing 'Usage:', got: %s", string(out))
 	}
+
+	// Leave stdin disconnected even when the test binary runs in a terminal.
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		code   int
+		stdout string
+		stderr string
+	}{
+		{"usage after separator", []string{"--", "usage"}, 1, "", "noninteractive input"},
+		{"usage after flags", []string{"--provider", "zai", "usage"}, 1, "", "noninteractive input"},
+		{"usage without arguments", []string{"usage"}, 2, "", "Usage: psi usage"},
+		{"usage with empty profile", []string{"usage", "--provider", "zai", "--json"}, 1, `"code":"no_credential"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), binPath, tc.args...)
+			cmd.Env = testutil.ChildEnv(t.TempDir(), nil)
+			stdout, err := cmd.Output()
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != tc.code {
+				t.Fatalf("exit %v, want status %d", err, tc.code)
+			}
+			checkStream := func(name string, got []byte, want string) {
+				if want == "" && len(got) != 0 {
+					t.Errorf("expected empty %s, got %q", name, got)
+				} else if !strings.Contains(string(got), want) {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
+			}
+			checkStream("stdout", stdout, tc.stdout)
+			checkStream("stderr", exit.Stderr, tc.stderr)
+		})
+	}
+
+	t.Run("usage with closed stdout", func(t *testing.T) {
+		// Close the reader before launch so the write always fails, regardless of scheduling.
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(t.Context(), binPath, "usage", "--help")
+		cmd.Env = testutil.ChildEnv(t.TempDir(), nil)
+		cmd.Stdout, cmd.Stderr = writer, &stderr
+		err = cmd.Run()
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || stderr.String() != "psi usage: output failed\n" {
+			t.Fatalf("closed stdout: exit %v, stderr %q", err, stderr.String())
+		}
+	})
 
 	// 3. Bad flag should exit with code 1
 	cmd = exec.Command(binPath, "--definitely-invalid-flag-12345")
