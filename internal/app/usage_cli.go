@@ -13,6 +13,7 @@ import (
 	"github.com/hypernewbie/psi/internal/argv"
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
+	"github.com/hypernewbie/psi/internal/terminal"
 )
 
 const usageCLISyntax = "Usage: psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]"
@@ -207,6 +208,152 @@ func writeUsageCLIText(w io.Writer, report usageReport) error {
 	return nil
 }
 
+func codexUsageRows(detail *provider.CodexUsageDetail) []usageRow {
+	var rows []usageRow
+	add := func(text string) { rows = append(rows, usageRow{text: text, token: terminal.TokenText}) }
+	if detail.Plan != "" {
+		add("Plan: " + detail.Plan)
+	}
+	rows = append(rows, codexRateRows("Rate limit", detail.RateLimit)...)
+	if credits := detail.Credits; credits != nil {
+		if credits.HasCredits != nil {
+			if *credits.HasCredits {
+				add("Credits: available")
+			} else {
+				add("Credits: none")
+			}
+		}
+		if credits.Unlimited != nil {
+			if *credits.Unlimited {
+				add("Credits: unlimited")
+			} else {
+				add("Credits unlimited: no")
+			}
+		}
+		if credits.Balance != nil {
+			add("Credits: " + *credits.Balance)
+		}
+	}
+	if control := detail.SpendControl; control != nil {
+		if control.Reached != nil {
+			add("Spend control: " + usageReachedLabel(*control.Reached))
+		}
+		if limit := control.IndividualLimit; limit != nil {
+			if limit.Limit != nil {
+				add("Individual limit: " + *limit.Limit)
+			}
+			if limit.Used != nil {
+				add("Individual limit used: " + *limit.Used)
+			}
+			if limit.UsedPercent != nil {
+				add(fmt.Sprintf("Individual limit used: %d%%", *limit.UsedPercent))
+			}
+			if limit.Remaining != nil {
+				add("Individual limit remaining: " + *limit.Remaining)
+			}
+			if limit.RemainingPercent != nil {
+				add(fmt.Sprintf("Individual limit remaining: %d%%", *limit.RemainingPercent))
+			}
+			if reset := codexResetLabel("Individual limit", limit.ResetAt, limit.ResetAfterSeconds); reset != "" {
+				add(reset)
+			}
+		}
+	}
+	for i, extra := range detail.AdditionalRateLimits {
+		rows = append(rows, codexRateRows(fmt.Sprintf("Additional limit %d", i+1), extra.RateLimit)...)
+	}
+	if detail.RateLimitReachedType != "" {
+		add(codexReachedTypePhrase(detail.RateLimitReachedType))
+	}
+	return rows
+}
+
+func usageReachedLabel(reached bool) string {
+	if reached {
+		return "reached"
+	}
+	return "not reached"
+}
+
+func codexRateRows(label string, rate *provider.CodexUsageRateLimit) []usageRow {
+	if rate == nil {
+		return nil
+	}
+	var rows []usageRow
+	if rate.Allowed != nil {
+		state := "allowed"
+		if !*rate.Allowed {
+			state = "blocked"
+		}
+		rows = append(rows, usageRow{text: label + ": " + state, token: terminal.TokenText})
+	} else if label != "Rate limit" {
+		rows = append(rows, usageRow{text: label, token: terminal.TokenText})
+	}
+	if rate.LimitReached != nil {
+		rows = append(rows, usageRow{text: "Limit " + usageReachedLabel(*rate.LimitReached), token: terminal.TokenText})
+	}
+	for _, slot := range rate.Unavailable {
+		rows = append(rows, usageWindowRow(codexUsageWindowLabel(provider.CodexUsageWindow{Name: slot}), nil))
+	}
+	sameLabel := len(rate.Windows) == 2 && codexUsageWindowLabel(rate.Windows[0]) == codexUsageWindowLabel(rate.Windows[1])
+	for _, window := range rate.Windows {
+		name := codexUsageWindowLabel(window)
+		if sameLabel {
+			name += " (" + window.Name + ")"
+		}
+		rows = append(rows, usageWindowRow(name, &window.UsedPercent))
+		if reset := codexResetLabel(name, window.ResetAt, window.ResetAfterSeconds); reset != "" {
+			rows = append(rows, usageRow{text: reset, token: terminal.TokenMuted})
+		}
+	}
+	return rows
+}
+
+const (
+	codexFiveHourWindowSeconds int64 = 5 * 60 * 60
+	codexWeeklyWindowSeconds   int64 = 7 * 24 * 60 * 60
+)
+
+func codexUsageWindowLabel(window provider.CodexUsageWindow) string {
+	switch {
+	case window.WindowSeconds != nil && *window.WindowSeconds == codexFiveHourWindowSeconds:
+		return "5 hour"
+	case window.WindowSeconds != nil && *window.WindowSeconds == codexWeeklyWindowSeconds:
+		return "Weekly"
+	case window.Name == "primary":
+		return "Primary"
+	default:
+		return "Secondary"
+	}
+}
+
+func codexResetLabel(label string, resetAt *time.Time, resetAfter *int64) string {
+	if resetAt != nil {
+		return label + " reset " + resetAt.UTC().Format(time.RFC3339)
+	}
+	if resetAfter != nil {
+		return fmt.Sprintf("%s reset in %d seconds", label, *resetAfter)
+	}
+	return ""
+}
+
+func codexReachedTypePhrase(kind string) string {
+	switch kind {
+	case "rate_limit_reached":
+		return "Rate limit reached"
+	case "workspace_owner_credits_depleted":
+		return "Workspace owner credits depleted"
+	case "workspace_member_credits_depleted":
+		return "Workspace member credits depleted"
+	case "workspace_owner_usage_limit_reached":
+		return "Workspace owner usage limit reached"
+	case "workspace_member_usage_limit_reached":
+		return "Workspace member usage limit reached"
+	default:
+		return "Rate limit reason unknown"
+	}
+}
+
 type usageCLIJSONEnvelope struct {
 	SchemaVersion int                           `json:"schemaVersion"`
 	CheckedAt     string                        `json:"checkedAt"`
@@ -214,13 +361,19 @@ type usageCLIJSONEnvelope struct {
 }
 
 type usageCLIJSONResult struct {
-	Name         string                `json:"name"`
-	Status       string                `json:"status"`
-	Code         string                `json:"code,omitempty"`
-	LimitReached bool                  `json:"limitReached,omitempty"`
-	Windows      []usageCLIJSONWindow  `json:"windows,omitempty"`
-	Available    *bool                 `json:"available,omitempty"`
-	Balances     []usageCLIJSONBalance `json:"balances,omitempty"`
+	Name                 string                             `json:"name"`
+	Status               string                             `json:"status"`
+	Code                 string                             `json:"code,omitempty"`
+	LimitReached         bool                               `json:"limitReached,omitempty"`
+	Windows              []usageCLIJSONWindow               `json:"windows,omitempty"`
+	Available            *bool                              `json:"available,omitempty"`
+	Balances             []usageCLIJSONBalance              `json:"balances,omitempty"`
+	Plan                 string                             `json:"plan,omitempty"`
+	RateLimit            *usageCLICodexRateLimit            `json:"rateLimit,omitempty"`
+	Credits              *usageCLICodexCredits              `json:"credits,omitempty"`
+	SpendControl         *usageCLICodexSpendControl         `json:"spendControl,omitempty"`
+	AdditionalRateLimits []usageCLICodexAdditionalRateLimit `json:"additionalRateLimits,omitempty"`
+	RateLimitReachedType string                             `json:"rateLimitReachedType,omitempty"`
 }
 
 type usageCLIJSONWindow struct {
@@ -233,6 +386,45 @@ type usageCLIJSONBalance struct {
 	Total    string `json:"total"`
 	Granted  string `json:"granted,omitempty"`
 	ToppedUp string `json:"toppedUp,omitempty"`
+}
+
+type usageCLICodexRateLimit struct {
+	Allowed      *bool                 `json:"allowed,omitempty"`
+	LimitReached *bool                 `json:"limitReached,omitempty"`
+	Windows      []usageCLICodexWindow `json:"windows,omitempty"`
+}
+
+type usageCLICodexWindow struct {
+	Name              string  `json:"name"`
+	RemainingPercent  float64 `json:"remainingPercent"`
+	WindowSeconds     *int64  `json:"windowSeconds,omitempty"`
+	ResetAfterSeconds *int64  `json:"resetAfterSeconds,omitempty"`
+	ResetAt           string  `json:"resetAt,omitempty"`
+}
+
+type usageCLICodexCredits struct {
+	HasCredits *bool   `json:"hasCredits,omitempty"`
+	Unlimited  *bool   `json:"unlimited,omitempty"`
+	Balance    *string `json:"balance,omitempty"`
+}
+
+type usageCLICodexSpendControl struct {
+	Reached         *bool                         `json:"reached,omitempty"`
+	IndividualLimit *usageCLICodexIndividualLimit `json:"individualLimit,omitempty"`
+}
+
+type usageCLICodexIndividualLimit struct {
+	Limit             *string `json:"limit,omitempty"`
+	Used              *string `json:"used,omitempty"`
+	Remaining         *string `json:"remaining,omitempty"`
+	UsedPercent       *int    `json:"usedPercent,omitempty"`
+	RemainingPercent  *int    `json:"remainingPercent,omitempty"`
+	ResetAfterSeconds *int64  `json:"resetAfterSeconds,omitempty"`
+	ResetAt           string  `json:"resetAt,omitempty"`
+}
+
+type usageCLICodexAdditionalRateLimit struct {
+	RateLimit *usageCLICodexRateLimit `json:"rateLimit,omitempty"`
 }
 
 func usageRemainingPercent(used float64) *float64 {
@@ -275,6 +467,17 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 				}
 				providerResult.Windows = append(providerResult.Windows, w)
 			}
+		case "openai-codex":
+			providerResult.Plan = report.codex.Plan
+			providerResult.RateLimit = usageCLIJSONCodexRateLimit(report.codex.RateLimit)
+			providerResult.Credits = usageCLIJSONCodexCredits(report.codex.Credits)
+			providerResult.SpendControl = usageCLIJSONCodexSpendControl(report.codex.SpendControl)
+			for _, additional := range report.codex.AdditionalRateLimits {
+				providerResult.AdditionalRateLimits = append(providerResult.AdditionalRateLimits, usageCLICodexAdditionalRateLimit{
+					RateLimit: usageCLIJSONCodexRateLimit(additional.RateLimit),
+				})
+			}
+			providerResult.RateLimitReachedType = report.codex.RateLimitReachedType
 		case "deepseek":
 			providerResult.Available = report.balance.Available
 			for _, amount := range report.balance.Balances {
@@ -289,6 +492,50 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 		CheckedAt:     checkedAt,
 		Providers:     map[string]usageCLIJSONResult{providerID: providerResult},
 	}
+}
+
+func usageCLIJSONCodexRateLimit(rateLimit *provider.CodexUsageRateLimit) *usageCLICodexRateLimit {
+	if !rateLimit.Usable() {
+		return nil
+	}
+	converted := &usageCLICodexRateLimit{Allowed: rateLimit.Allowed, LimitReached: rateLimit.LimitReached}
+	for _, window := range rateLimit.Windows {
+		item := usageCLICodexWindow{
+			Name: window.Name, RemainingPercent: 100 - window.UsedPercent,
+			WindowSeconds: window.WindowSeconds, ResetAfterSeconds: window.ResetAfterSeconds,
+		}
+		if window.ResetAt != nil {
+			item.ResetAt = window.ResetAt.UTC().Format(time.RFC3339)
+		}
+		converted.Windows = append(converted.Windows, item)
+	}
+	return converted
+}
+
+func usageCLIJSONCodexCredits(credits *provider.CodexUsageCredits) *usageCLICodexCredits {
+	if credits == nil {
+		return nil
+	}
+	return &usageCLICodexCredits{HasCredits: credits.HasCredits, Unlimited: credits.Unlimited, Balance: credits.Balance}
+}
+
+func usageCLIJSONCodexSpendControl(control *provider.CodexUsageSpendControl) *usageCLICodexSpendControl {
+	if control == nil {
+		return nil
+	}
+	converted := &usageCLICodexSpendControl{Reached: control.Reached}
+	if limit := control.IndividualLimit; limit != nil {
+		item := &usageCLICodexIndividualLimit{
+			Limit: limit.Limit, Used: limit.Used, Remaining: limit.Remaining,
+			UsedPercent: limit.UsedPercent, RemainingPercent: limit.RemainingPercent,
+			ResetAfterSeconds: limit.ResetAfterSeconds,
+		}
+		if limit.ResetAt != nil {
+			item.ResetAt = limit.ResetAt.UTC().Format(time.RFC3339)
+		}
+		converted.IndividualLimit = item
+	}
+	return converted
 }
 
 func usageCLIErrorCode(result provider.QuotaUsageResult, reason usageReason, ctx context.Context) string {

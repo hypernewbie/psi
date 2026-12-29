@@ -36,13 +36,14 @@ reset time, and is not retried.
 ## Provider usage
 
 `/usage [provider]` and `psi usage --provider <id> [--json] [--allow-custom-endpoint]`
-use the same three providers. Each manual lookup sends at most one GET:
+use the same four providers. Each manual lookup sends at most one GET:
 
 | ID | Usage endpoint | Local credential |
 |---|---|---|
 | `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | API key from the normal stored/configured/environment precedence |
 | `deepseek` | `https://api.deepseek.com/user/balance` | API key from the normal stored/configured/environment precedence |
 | `opencode-go` | `https://opencode.ai/zen/go/v1/usage` | API key from the normal stored/configured/environment precedence |
+| `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Current, unexpired local Codex OAuth entry only; no API-key fallback |
 
 A custom inference URL requires a separate confirmation for each lookup.
 The credential goes to the official endpoint, not the gateway.
