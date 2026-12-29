@@ -116,7 +116,11 @@ waits for idle and sends no instructions.
 
 In the terminal, `/reload` can interrupt a summary that has started. It cannot interrupt a compaction that is still waiting for the previous run to settle. If an explicit summary stops before its checkpoint, psi reloads resources and tries the summary once more. It keeps the focus, the mini retention rule, and any `/ac compact` continuation intent. After a checkpoint is saved, reload does not repeat the summary or start another continuation.
 
-If reload cancels an automatic summary inside a prompt, psi retries the original prompt as a new turn. If psi already delivered queued input, it resumes from the saved messages instead. If it cancels a standalone end-of-turn summary, it only reloads resources. Undelivered input returns to the editor or stays available through `/dequeue`; it is not sent with the retry. A Bridge compact keeps its original result, but a Bridge reload still requires an idle pane.
+If reload cancels an automatic summary inside an ordinary prompt, psi can retry the original prompt as a new turn. If psi already delivered queued input, it resumes from saved history instead.
+
+For a saved list task, psi retries the current item from saved history. It keeps saved progress and the reply budget. It does not repeat the original task, a saved clarification, or the prior tool batch. Reload does not resume a paused list. `/ac compact` does not request another response for a paused list or a list completion notice.
+
+If reload cancels a standalone end-of-turn summary, psi only reloads resources. Undelivered input returns to the editor or stays available through `/dequeue`. Psi does not send that input with the retry. A Bridge compact keeps its original result. A Bridge reload still requires an idle pane.
 
 ## Settings
 

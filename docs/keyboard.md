@@ -53,7 +53,9 @@ Commands (bounded inline completion and searchable editor pickers; no fullscreen
 - `/mcp [status|add|remove|enable|disable|reconnect]` — open the server list and project toggle panel, print text status with `/mcp status`, or manage servers with the named forms
 - `/mcp login <name>` and `/mcp logout <name>` — manage OAuth grants for user HTTP servers
 - `/quit` — release the terminal first, then settle and exit
-- `/ac`, `/autocompact`, `/loop`, and `/loop-stop` — embedded adaptive-compaction and loop extensions
+- `/ac`, `/autocompact` — control adaptive compaction
+- `/loop [items] <prompt with {}>` — work through one task at a time. See [List loops](quickstart.md#list-loops) for the other modes and examples.
+- `/loop-stop` — stop the active loop. `Ctrl+X` also aborts its active turn.
 - `/fast [on|off|status]` — toggle OpenAI Fast mode for the session (psi's own command): OpenAI Responses and Codex requests ask for the fast tier, about twice the token price; it applies at the next request, also during a run, and the model name reads `gpt-6.3-astra fast` while the active GPT model takes it
 - `/skill:name [args]` — invoke a skill with reproducible input (`psi.input`). The transcript shows `[skill] name (ctrl+o to expand)` with the arguments in a separate user row; `Ctrl+O` expands or collapses the body. An unknown, unreadable, or oversized skill is refused instead of sent as text
 
@@ -61,7 +63,19 @@ Commands (bounded inline completion and searchable editor pickers; no fullscreen
 
 Busy: the editor stays active during a run, like Pi. `Enter` queues steering for the next turn boundary; `Alt+Enter` queues a follow-up until the current run ends. This includes `/skill:<name> [args]`, which queues the expanded block and keeps its invocation provenance. Dim `Steering: …` and `Follow-up: …` rows show pending text, and a dim `↳ /dequeue to edit all queued messages` row names the action that takes them back. During compaction, text and skills keep their order within each queue. The summary uses saved history only. Queued messages wait until compaction finishes. `/dequeue` restores it with the other queued messages. Queues deliver one at a time in their respective modes. `Esc`/`Ctrl+C` cancel and restore undelivered queued text to the draft; queued skills restore as `/skill:name args`, not as expanded bodies. `/ac`, `/autocompact`, `/compact`, `/minicompact`, `/dequeue`, `/reload`, `/loop-stop`, and `/skill:` have busy-run handling. `/model`, `/thinking`, and `/settings` work during a run. `/session`, `/hotkeys`, `/name`, `/usage`, and `/context` work without cancelling the run. While the usage or context panel is open, `Esc` closes the panel instead of cancelling the run. Request settings apply to the next request. `/quit` releases the terminal first, then the run settles behind it and the process exits. Unknown slash text follows the same `Enter` and `Alt+Enter` queue rules as ordinary prompt text. Recognized commands without busy-run handling and a bare `/` return to the draft. `/b` and `/bump` are discarded during a run, never queued, steered, or restored to the draft; use them after the run settles.
 
-**Reload during a run:** `/reload` cancels the worker and waits for it to save the interrupted output. Then psi reloads local resources without changing the selected model. MCP settings refresh in the background. If the prompt was interrupted, psi submits its original input once as a new turn. If psi already delivered steering or a follow-up, it resumes from saved history instead of repeating the first prompt. It does not retry a completed answer. A retry can repeat tool effects; it does not undo them. The Phi bridge still requires an idle pane for reload. See [Compaction](compaction.md#reload-during-compaction) for summary behavior.
+**Paused list:** Psi shows the clarification reason. To resume, submit a nonempty ordinary reply from the idle editor. Empty `Enter`, `/bump`, skills, bridge input, and queued input do not resume the list. If a shell command is active, psi keeps the answer in the editor. After the command finishes, submit the answer again.
+
+If psi rejects your reply before it tries to save it, the reply returns to the editor. If the write fails, check the session before you submit the reply again. Psi cannot tell whether the write succeeded.
+
+When a list pauses, stops, or finishes, psi returns undelivered steering and follow-ups to the editor. If you stop the list during an `/ac compact` summary, psi can save the summary but does not resume the list. Attachments stay available for recovery in Phi. After the last item completes, empty `Enter` does not request another response. An explicit `/bump` still can.
+
+### Reload during a run
+
+`/reload` cancels the worker and waits for it to save the interrupted output. Then psi reloads local resources without changing the selected model. MCP settings refresh in the background.
+
+For an ordinary interrupted prompt, psi can submit the original input once as a new turn. After psi delivers steering or a follow-up, it resumes from saved history instead. For an active list with a saved task, psi retries the current item once from saved history. It does not submit the original task or a saved clarification again. An unsaved clarification returns to the editor for deliberate resubmission.
+
+Psi does not retry a list that paused, stopped, or completed during settlement. A retry can repeat tool effects. It does not undo them. The Phi bridge still requires an idle pane for reload. See [Compaction](compaction.md#reload-during-compaction) for summary behavior.
 
 **Recover queued text:** The editor holds up to 256 KiB of UTF-8 text per draft. If a batch does not fit, psi keeps the remaining whole messages in order. Make room in the draft, then use `/dequeue` again. Psi never sends that retained text automatically. It keeps the text only until you switch sessions or exit.
 

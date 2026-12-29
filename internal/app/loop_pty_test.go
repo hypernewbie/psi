@@ -155,6 +155,270 @@ func TestActualAppGoalLoopConfirmsClaimBeforeClosing(t *testing.T) {
 	}
 }
 
+func listToolStream(turn int, name, args string) string {
+	return fmt.Sprintf(`event: message_start
+data: {"message":{"id":"list-%d","model":"m","usage":{"input_tokens":1}}}
+
+event: content_block_start
+data: {"index":0,"content_block":{"type":"tool_use","id":"control-%d","name":%q,"input":%s}}
+
+event: content_block_stop
+data: {"index":0}
+
+event: message_delta
+data: {"delta":{"stop_reason":"tool_use"}}
+
+event: message_stop
+data: {}
+
+`, turn, turn, name, args)
+}
+
+// Join the terminal and provider before inspecting requests or reopening the session.
+func startListPTY(t *testing.T, work string, want int, reply func(int, http.ResponseWriter, *http.Request)) (*reviewPTY, func() ([]map[string]any, *session.Store)) {
+	t.Helper()
+	home := t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	var mu sync.Mutex
+	var requests []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, request)
+		turn := len(requests)
+		mu.Unlock()
+		if turn > want {
+			t.Errorf("unexpected request %d", turn)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		reply(turn, w, r)
+	}))
+	t.Cleanup(server.Close)
+	bumpReviewSettings(t, agentDir, server.URL)
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
+	q.prompt()
+	return q, func() ([]map[string]any, *session.Store) {
+		t.Helper()
+		q.write("/quit\r")
+		q.finish()
+		server.Close()
+		if len(requests) != want {
+			t.Fatalf("provider requests = %d, want %d", len(requests), want)
+		}
+		sessions, err := session.Discover(session.DefaultSessionDir(work, agentDir))
+		if err != nil || len(sessions) != 1 {
+			t.Fatalf("sessions = %v, %v", sessions, err)
+		}
+		store, err := session.OpenFile(sessions[0].Path, work, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return requests, store
+	}
+}
+
+func TestActualAppListLoopQuotedItems(t *testing.T) {
+	const command = `/loop [correctness, "timeouts, retries", tests] Review {} in the current diff.`
+	tasks := []string{
+		"Review correctness in the current diff.", "Review timeouts, retries in the current diff.", "Review tests in the current diff.",
+	}
+	// Reading history must leave the first task active for the next request.
+	requestTasks := append([]string{tasks[0]}, tasks...)
+	q, finish := startListPTY(t, t.TempDir(), len(requestTasks), func(turn int, w http.ResponseWriter, _ *http.Request) {
+		if turn == 1 {
+			fmt.Fprint(w, listToolStream(turn, "read_session", `{"action":"list"}`))
+			return
+		}
+		fmt.Fprint(w, listToolStream(turn, "loop_next", `{}`))
+	})
+	q.write(command + "\r")
+	q.waitScreen(fmt.Sprintf("Loop complete — all %d items done.", len(tasks)))
+	requests, reopened := finish()
+	for index, task := range requestTasks {
+		request := requests[index]
+		definitions := request["tools"].([]any)
+		if len(definitions) != 3 || definitions[0].(map[string]any)["name"] != "loop_next" || definitions[1].(map[string]any)["name"] != "loop_pause" || definitions[2].(map[string]any)["name"] != "read_session" {
+			t.Fatalf("request %d tools = %#v", index+1, definitions)
+		}
+		system, _ := json.Marshal(request["system"])
+		users, _ := json.Marshal(bumpRequestUsers(request))
+		if !strings.Contains(string(system), task) || !strings.Contains(string(users), task) {
+			t.Fatalf("request %d lacks %q in system or task messages", index+1, task)
+		}
+		for _, futureTask := range requestTasks[index+1:] {
+			if futureTask != task && (strings.Contains(string(system), futureTask) || strings.Contains(string(users), futureTask)) {
+				t.Fatalf("request %d exposed the future task %q", index+1, futureTask)
+			}
+		}
+		if index == 1 {
+			last := request["messages"].([]any)
+			encoded, _ := json.Marshal(last[len(last)-1])
+			if !strings.Contains(string(encoded), "tool_result") || strings.Contains(string(encoded), "is_error\":true") {
+				t.Fatalf("history tool did not succeed: %s", encoded)
+			}
+			if strings.Contains(string(encoded), "timeouts, retries") || strings.Contains(string(encoded), "list-definition") {
+				t.Fatal("history tool exposed the saved list definition")
+			}
+		}
+	}
+
+	controller := loop.NewController(reopened)
+	if err := controller.Reconstruct(); err != nil {
+		t.Fatal(err)
+	}
+	if state := controller.Snapshot(); state.Active || !state.Done || state.MaxSteps != len(tasks) || state.CurrentStep != len(tasks) {
+		t.Fatalf("reconstructed state = %+v", state)
+	}
+	var definitions, iterations, completions int
+	for _, entry := range mustActivePath(t, reopened) {
+		if entry.Custom != nil && entry.Custom.CustomType == loop.StateEntryType {
+			var tag struct{ Kind string }
+			if err := json.Unmarshal(entry.Custom.Data, &tag); err != nil {
+				t.Fatal(err)
+			}
+			if tag.Kind == "list-definition" {
+				definitions++
+			}
+		}
+		if msg := entry.CustomMessage; msg != nil {
+			switch msg.CustomType {
+			case loop.IterationMessageType:
+				iterations++
+				content, _ := msg.Content.(string)
+				if iterations >= len(tasks) || msg.Display || !strings.Contains(content, tasks[iterations]) {
+					t.Fatalf("next iteration = %+v", msg)
+				}
+			case loop.CompleteMessageType:
+				completions++
+				if !msg.Display {
+					t.Fatal("completion is hidden")
+				}
+			}
+		}
+	}
+	if definitions != 1 || iterations != len(tasks)-1 || completions != 1 {
+		t.Fatalf("definitions=%d iterations=%d completions=%d", definitions, iterations, completions)
+	}
+}
+
+func TestActualAppListLoopReload(t *testing.T) {
+	const partial = "LIST_RELOAD_PARTIAL"
+	const initial = "LIST_INITIAL_INSTRUCTIONS"
+	const updated = "LIST_UPDATED_INSTRUCTIONS"
+	work := t.TempDir()
+	instructions := filepath.Join(work, "AGENTS.md")
+	writeAppFile(t, instructions, initial+"\n")
+	stop := make(chan struct{})
+	release := sync.OnceFunc(func() { close(stop) })
+	defer release()
+	q, finish := startListPTY(t, work, 3, func(turn int, w http.ResponseWriter, req *http.Request) {
+		if turn == 2 {
+			compactHoldPartial(w, req, partial, stop)
+			return
+		}
+		fmt.Fprint(w, listToolStream(turn, "loop_next", `{}`))
+	})
+	q.write("/loop [alpha,beta] Review {}\r")
+	q.wait(partial)
+	writeAppFile(t, instructions, updated+"\n")
+	q.write("/reload\r")
+	q.waitScreen("Loop complete — all 2 items done.")
+	release()
+	requests, reopened := finish()
+	for i, want := range []struct{ task, instructions string }{{"Review alpha", initial}, {"Review beta", initial}, {"Review beta", updated}} {
+		system, _ := json.Marshal(requests[i]["system"])
+		if !strings.Contains(string(system), want.task) || !strings.Contains(string(system), want.instructions) {
+			t.Fatalf("request %d lacks current task or instructions", i+1)
+		}
+		if i == 2 && strings.Contains(string(system), initial) {
+			t.Fatal("retried request kept old instructions")
+		}
+	}
+	var users, iterations, interruptions, completions int
+	for _, e := range mustActivePath(t, reopened) {
+		if e.Message != nil {
+			if e.Message.Message.User != nil {
+				users++
+			}
+			if a := e.Message.Message.Assistant; a != nil && a.StopReason == "aborted" {
+				interruptions++
+			}
+		}
+		if e.CustomMessage != nil {
+			switch e.CustomMessage.CustomType {
+			case loop.IterationMessageType:
+				iterations++
+			case loop.CompleteMessageType:
+				completions++
+			}
+		}
+	}
+	if users != 1 || iterations != 1 || interruptions != 1 || completions != 1 {
+		t.Fatalf("saved users=%d iterations=%d interruptions=%d completions=%d", users, iterations, interruptions, completions)
+	}
+}
+
+func TestActualAppListLoopInterruptedStream(t *testing.T) {
+	q, finish := startListPTY(t, t.TempDir(), 1, func(turn int, w http.ResponseWriter, _ *http.Request) {
+		// The tool and stop reason arrive, but the stream never completes.
+		partial, _, _ := strings.Cut(listToolStream(turn, "loop_next", `{}`), "event: message_stop")
+		fmt.Fprint(w, partial)
+	})
+	q.write("/loop [alpha,beta] Review {}\r")
+	q.waitScreen("incomplete provider response")
+	_, store := finish()
+	c := loop.NewController(store)
+	if err := c.Reconstruct(); err != nil {
+		t.Fatal(err)
+	}
+	if state := c.Snapshot(); state.CurrentStep != 0 || !state.Active || state.Done {
+		t.Fatalf("incomplete stream advanced the list: %+v", state)
+	}
+	entries, err := store.ActiveCustomEntries(loop.StateEntryType)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("list writes=%d, err=%v", len(entries), err)
+	}
+	for _, e := range mustActivePath(t, store) {
+		if e.Message != nil && e.Message.Message.Role == "toolResult" {
+			t.Fatal("incomplete stream executed a tool")
+		}
+	}
+}
+
+func TestActualAppListLoopPause(t *testing.T) {
+	q, finish := startListPTY(t, t.TempDir(), 11, func(turn int, w http.ResponseWriter, _ *http.Request) {
+		switch {
+		case turn <= 9:
+			fmt.Fprint(w, anthropicPTYText(fmt.Sprintf("PLAIN_REPLY_%02d", turn)))
+		case turn == 10:
+			fmt.Fprint(w, listToolStream(turn, "loop_pause", `{"reason":"NEED_DETAIL_42"}`))
+		case turn == 11:
+			fmt.Fprint(w, anthropicPTYText("AFTER_CLARIFICATION"))
+		}
+	})
+	q.write("/loop [alpha,beta] Review {}\r")
+	q.waitScreen("List loop paused: NEED_DETAIL_42")
+	q.waitScreen("/loop-stop")
+	q.write("\r/bump\rCLARIFICATION_42\r")
+	q.waitScreen("List loop stopped after 10 replies")
+	requests, _ := finish()
+	system, _ := json.Marshal(requests[10]["system"])
+	messages := requests[10]["messages"].([]any)
+	last, _ := json.Marshal(messages[len(messages)-1])
+	users, _ := json.Marshal(bumpRequestUsers(requests[10]))
+	if !strings.Contains(string(system), "Review alpha") || strings.Contains(string(system), "Review beta") ||
+		!strings.Contains(string(last), "CLARIFICATION_42") || strings.Count(string(users), "CLARIFICATION_42") != 1 {
+		t.Fatalf("resumed wrong item or answer: %s, %s", system, last)
+	}
+}
+
 // A count loop advances on loop_next, does not count that iteration again at
 // the turn end, and closes itself after the last pass.
 func TestActualAppCountLoopCompletesAfterLoopNext(t *testing.T) {

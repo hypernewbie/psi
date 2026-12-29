@@ -1,11 +1,15 @@
 // Package loop ports the MIT-licensed pi-loop-minimal behavior into psi's
 // agent and session lifecycle. See LICENSE for the upstream notice.
 //
-// Three loop forms:
+// Four loop forms:
 //
 //	/loop goal <description>  — iterate until the goal is confirmed
 //	/loop <N> <task>          — run exactly N iterations
 //	/loop forever <task>      — iterate until the user stops it
+//	/loop [items] <prompt>    — substitute the current item for {} in the prompt
+//
+// A list keeps its cursor and reply budget in the session. Only a successful
+// solitary loop_next advances it. A solitary loop_pause requests clarification.
 //
 // A goal or count loop runs in two phases. In the working phase every loop gets
 // loop_done (claim the goal is met); a count loop also gets loop_next (end this
@@ -18,12 +22,16 @@
 package loop
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
@@ -31,6 +39,7 @@ import (
 
 const (
 	NextToolName          = "loop_next"
+	PauseToolName         = "loop_pause"
 	DoneToolName          = "loop_done"
 	ApproveToolName       = "loop_approve"
 	StateEntryType        = "psi.loop.state"
@@ -43,11 +52,11 @@ const (
 
 // State is durable loop control state. A goal loop runs until a completion
 // claim is confirmed; a count loop runs exactly MaxSteps iterations; a forever
-// loop runs until the user stops it.
+// loop runs until the user stops it. A list loop tracks one item at a time.
 type State struct {
 	Active      bool `json:"active"`
 	CurrentStep int  `json:"currentStep"`
-	// MaxSteps is the exact pass count for a count loop. Zero means unbounded
+	// MaxSteps is the number of passes or list items. Zero means unbounded
 	// (goal and forever loops).
 	MaxSteps   int    `json:"maxSteps,omitempty"`
 	Goal       string `json:"goal"`
@@ -56,45 +65,235 @@ type State struct {
 	Forever    bool   `json:"forever"`
 	// Evaluating is set while a completion claim is being checked. The claim
 	// only closes the loop once loop_approve confirms it.
-	Evaluating  bool   `json:"evaluating"`
-	ClaimReason string `json:"claimReason"`
+	Evaluating  bool      `json:"evaluating"`
+	ClaimReason string    `json:"claimReason"`
+	list        *listData // Immutable after publication; snapshots stay comparable.
+	listReplies int
+	pauseReason string
+}
+
+const (
+	listDefinitionKind = "list-definition"
+	listProgressKind   = "list-progress"
+	maxTurnsPerItem    = 10
+	maxListTaskBytes   = 256 * 1024 // Match the editor's input byte budget.
+)
+
+type listData struct {
+	id    string
+	items []string
+}
+
+type listDefinition struct {
+	Kind     string   `json:"kind"`
+	Template string   `json:"template"`
+	Items    []string `json:"items"`
+}
+
+type listOutcome string
+
+const (
+	listRunning  listOutcome = "running"
+	listPaused   listOutcome = "paused"
+	listComplete listOutcome = "complete"
+	listStopped  listOutcome = "stopped"
+	listSafety   listOutcome = "safety-stop"
+)
+
+type listProgress struct {
+	Kind    string      `json:"kind"`
+	ID      string      `json:"definitionId"`
+	Step    int         `json:"step"`
+	Replies int         `json:"replies"`
+	Outcome listOutcome `json:"outcome"`
+	Reason  string      `json:"pauseReason,omitempty"`
+}
+
+// ListTurn identifies the item that owned a model request.
+type ListTurn struct {
+	ID   string
+	Step int
+}
+
+// ListComplete excludes manual and safety stops, which also set Done.
+func (state State) ListComplete() bool {
+	return state.list != nil && state.Done && state.CurrentStep == state.MaxSteps
+}
+
+// ListSafetyStopped distinguishes an exhausted reply budget from a user stop.
+func (state State) ListSafetyStopped() bool {
+	return state.list != nil && state.Done && state.listReplies == maxTurnsPerItem
+}
+
+func (state State) ListTurn() ListTurn {
+	if state.pauseReason != "" {
+		return ListTurn{}
+	}
+	return state.activeListTurn()
+}
+
+// ListPause returns the saved item and clarification reason, if paused.
+func (state State) ListPause() (ListTurn, string) {
+	if state.pauseReason == "" {
+		return ListTurn{}, ""
+	}
+	return state.activeListTurn(), state.pauseReason
+}
+
+func (state State) activeListTurn() ListTurn {
+	if !state.Active || state.list == nil {
+		return ListTurn{}
+	}
+	return ListTurn{ID: state.list.id, Step: state.CurrentStep}
+}
+
+func (state State) listTask() string {
+	return strings.ReplaceAll(state.Goal, "{}", state.list.items[state.CurrentStep])
+}
+
+func validateList(template string, items []string) error {
+	if len(items) == 0 {
+		return errors.New("provide at least one list item")
+	}
+	placeholders := strings.Count(template, "{}")
+	if placeholders == 0 {
+		return errors.New("list prompt needs a {} placeholder")
+	}
+	literalBytes := len(template) - len("{}")*placeholders
+	if literalBytes > maxListTaskBytes {
+		return errors.New("expanded list task exceeds the editor byte budget")
+	}
+	maxItemBytes := (maxListTaskBytes - literalBytes) / placeholders
+	for _, item := range items {
+		if strings.TrimSpace(item) == "" {
+			return errors.New("list items must not be blank")
+		}
+		if len(item) > maxItemBytes {
+			return errors.New("expanded list task exceeds the editor byte budget")
+		}
+	}
+	return nil
 }
 
 func EmptyState() State { return State{} }
 
 func Parse(args string) (State, error) {
-	parts := strings.Fields(strings.TrimSpace(args))
-	if len(parts) == 0 {
-		return State{}, errors.New("usage: /loop goal <description> | /loop <N> <task> | /loop forever <task>")
+	args = strings.TrimSpace(args)
+	if args == "" {
+		return State{}, errors.New("usage: /loop goal <description> | /loop <N> <task> | /loop forever <task> | /loop [items] <prompt with {}>")
 	}
 	state := State{Active: true}
-	switch parts[0] {
+	var cursor int
+	if args[0] == '[' {
+		cursor = 1
+		var items []string
+		for {
+			cursor = skipListSpace(args, cursor)
+			if cursor == len(args) {
+				return State{}, listSyntaxError(cursor, "expected an item and closing bracket")
+			}
+			start := cursor
+			var item string
+			if args[cursor] == '"' {
+				var err error
+				item, cursor, err = quotedListItem(args, cursor+1)
+				if err != nil {
+					return State{}, err
+				}
+				cursor = skipListSpace(args, cursor)
+			} else {
+				for cursor < len(args) && !strings.ContainsRune(",][\"", rune(args[cursor])) {
+					cursor++
+				}
+				item = strings.TrimSpace(args[start:cursor])
+			}
+			if cursor == len(args) || (args[cursor] != ',' && args[cursor] != ']') {
+				return State{}, listSyntaxError(cursor, "expected a comma or closing bracket after the item")
+			}
+			if strings.TrimSpace(item) == "" {
+				return State{}, listSyntaxError(start, "blank item")
+			}
+			items = append(items, item)
+			cursor++
+			if args[cursor-1] == ']' {
+				break
+			}
+		}
+		promptStart := skipListSpace(args, cursor)
+		if promptStart == cursor || promptStart == len(args) {
+			return State{}, listSyntaxError(cursor, "expected whitespace and a prompt after the list")
+		}
+		state.Goal = args[promptStart:]
+		if err := validateList(state.Goal, items); err != nil {
+			return State{}, listSyntaxError(promptStart, err.Error())
+		}
+		state.MaxSteps = len(items)
+		state.list = &listData{items: items}
+		return state, nil
+	}
+	cursor = strings.IndexFunc(args, unicode.IsSpace)
+	if cursor < 0 {
+		cursor = len(args)
+	}
+	mode := args[:cursor]
+	state.Goal = strings.TrimSpace(args[cursor:])
+	switch mode {
 	case "goal":
-		state.Goal = strings.Join(parts[1:], " ")
 		if state.Goal == "" {
 			return State{}, errors.New("provide a goal description")
 		}
 	case "forever":
-		state.Goal = strings.Join(parts[1:], " ")
-		if state.Goal == "" {
-			return State{}, errors.New("provide a task description")
-		}
 		state.Forever = true
 	default:
-		if !decimal(parts[0]) {
-			return State{}, fmt.Errorf("unknown loop mode %q; use goal, forever, or <N> for a count loop", parts[0])
+		if !decimal(mode) {
+			return State{}, fmt.Errorf("unknown loop mode %q; use goal, forever, <N> for a count loop, or [items] for a list", mode)
 		}
-		count, err := strconv.Atoi(parts[0])
+		count, err := strconv.Atoi(mode)
 		if err != nil || count < 1 {
 			return State{}, errors.New("provide a valid number of passes (N >= 1)")
 		}
 		state.MaxSteps = count
-		state.Goal = strings.Join(parts[1:], " ")
-		if state.Goal == "" {
-			return State{}, errors.New("provide a task description")
-		}
+	}
+	if state.Goal == "" {
+		return State{}, errors.New("provide a task description")
 	}
 	return state, nil
+}
+
+func skipListSpace(args string, cursor int) int {
+	for cursor < len(args) {
+		r, size := utf8.DecodeRuneInString(args[cursor:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		cursor += size
+	}
+	return cursor
+}
+
+func quotedListItem(args string, cursor int) (string, int, error) {
+	var item strings.Builder
+	for cursor < len(args) {
+		switch args[cursor] {
+		case '"':
+			return item.String(), cursor + 1, nil
+		case '\\':
+			cursor++
+			if cursor == len(args) {
+				return "", cursor, listSyntaxError(cursor-1, "dangling escape in quoted item")
+			}
+		}
+		// A backslash quotes one character literally, including a quote or
+		// another backslash. There are no special escape sequences.
+		_, size := utf8.DecodeRuneInString(args[cursor:])
+		item.WriteString(args[cursor : cursor+size])
+		cursor += size
+	}
+	return "", cursor, listSyntaxError(cursor, "missing closing quote")
+}
+
+func listSyntaxError(cursor int, cause string) error {
+	return fmt.Errorf("loop list at byte %d: %s", cursor+1, cause)
 }
 
 func decimal(value string) bool {
@@ -109,28 +308,35 @@ func decimal(value string) bool {
 	return true
 }
 
-// advanceState counts one finished iteration. A count loop closes itself when
-// it reaches its cap; every other loop keeps going.
+// Count and list loops close on their last pass or item.
 func advanceState(state State) State {
-	completed := state.CurrentStep + 1
-	if state.MaxSteps > 0 && completed >= state.MaxSteps {
-		state.CurrentStep = completed
+	state.CurrentStep++
+	state.listReplies = 0
+	if state.MaxSteps > 0 && state.CurrentStep >= state.MaxSteps {
 		state.Active, state.Done = false, true
-		state.ReasonDone = "Completed all passes"
-		return state
+		if state.list == nil {
+			state.ReasonDone = "Completed all passes"
+		}
 	}
-	state.CurrentStep = completed
 	return state
 }
 
-// CompletionText is the visible notice for a count loop that finished all of
-// its passes.
+// CompletionText is the visible notice after the last pass or list item.
 func CompletionText(state State) string {
+	if state.list != nil {
+		return fmt.Sprintf("Loop complete — all %d items done.", state.MaxSteps)
+	}
 	return fmt.Sprintf("✓ Loop complete — all %d passes done.", state.MaxSteps)
 }
 
 // BuildPrompt is the iteration prompt for the working phase.
 func BuildPrompt(state State) string {
+	if state.list != nil {
+		if !state.Active || state.pauseReason != "" {
+			return ""
+		}
+		return fmt.Sprintf("## Loop — Item %d of %d\nTask: %s\nWhen this item is complete, call loop_next by itself. If you need clarification, call loop_pause by itself and state what you need. An ordinary reply does not advance the list.", state.CurrentStep+1, state.MaxSteps, state.listTask())
+	}
 	if state.MaxSteps > 0 {
 		step := state.CurrentStep
 		instruction := "This is a refinement pass. Review and improve on the previous pass."
@@ -215,8 +421,11 @@ func NudgePrompt(state State) string {
 }
 
 func SystemPromptAddition(state State) string {
-	if !state.Active {
+	if !state.Active || state.pauseReason != "" {
 		return ""
+	}
+	if state.list != nil {
+		return "\n\n" + BuildPrompt(state)
 	}
 	if state.Forever {
 		return strings.Join([]string{"", "", "## Active Forever Loop", "Task: " + state.Goal, "Continue working until the user stops this work session."}, "\n")
@@ -246,13 +455,18 @@ func SystemPromptAddition(state State) string {
 	}, "\n")
 }
 
-// ToolDefinitions returns the tools the current phase and mode expose. The
-// working phase gets loop_done, plus loop_next in a count loop; the checking
-// phase gets loop_approve alone; a forever loop and an inactive loop expose
-// none.
+// ToolDefinitions returns controls for the current phase and mode. Runnable
+// list items get loop_next and loop_pause. Goal and count loops get loop_done
+// while working, with loop_next also available for counts. A confirmation
+// check gets only loop_approve. Inactive, forever, and paused loops get none.
 func ToolDefinitions(state State) []provider.ToolDef {
-	if !state.Active || state.Forever {
+	if !state.Active || state.Forever || state.pauseReason != "" {
 		return nil
+	}
+	if state.list != nil {
+		next := nextToolDefinition()
+		next.Description = "Finish the current list item. Call this tool alone, only after completing the item. An ordinary reply does not advance the list."
+		return []provider.ToolDef{next, pauseToolDefinition()}
 	}
 	if state.Evaluating {
 		return []provider.ToolDef{approveToolDefinition()}
@@ -265,7 +479,19 @@ func ToolDefinitions(state State) []provider.ToolDef {
 
 // IsTool reports whether name is one of the loop tools.
 func IsTool(name string) bool {
-	return name == NextToolName || name == DoneToolName || name == ApproveToolName
+	return name == NextToolName || name == PauseToolName || name == DoneToolName || name == ApproveToolName
+}
+
+func pauseToolDefinition() provider.ToolDef {
+	return provider.ToolDef{
+		Name:        PauseToolName,
+		Description: "Pause the current list item for clarification. Call this tool alone with the question the user needs to answer.",
+		Schema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"reason": map[string]any{"type": "string", "description": "What you need the user to clarify"}},
+			"required":   []string{"reason"},
+		},
+	}
 }
 
 func nextToolDefinition() provider.ToolDef {
@@ -323,9 +549,10 @@ type ControlResult struct {
 }
 
 type Controller struct {
-	mu    sync.Mutex
-	store *session.Store
-	state State
+	mu            sync.Mutex
+	store         *session.Store
+	state         State
+	invalidReplay bool
 	// advanced is runtime-only: the model called loop_next during the current
 	// run. A turn end must not count that iteration a second time.
 	advanced bool
@@ -351,6 +578,7 @@ func (c *Controller) Reconstruct() error {
 func (c *Controller) reconstructLocked() error {
 	c.state = EmptyState()
 	c.advanced = false
+	c.invalidReplay = false
 	if c.store == nil {
 		return nil
 	}
@@ -359,11 +587,43 @@ func (c *Controller) reconstructLocked() error {
 		return err
 	}
 	for _, entry := range path {
-		if entry.Kind != "custom" || entry.Custom == nil || entry.Custom.CustomType != StateEntryType {
+		var tag struct{ Kind string }
+		if err := json.Unmarshal(entry.Custom.Data, &tag); err != nil {
+			if c.state.list != nil {
+				c.disableInvalidListLocked()
+			}
+			continue
+		}
+		switch tag.Kind {
+		case listDefinitionKind:
+			var definition listDefinition
+			if err := decodeListEntry(entry.Custom.Data, &definition); err != nil || entry.Custom.ID == "" || validateList(definition.Template, definition.Items) != nil {
+				c.state = EmptyState()
+				c.disableInvalidListLocked()
+			} else {
+				c.state = State{Active: true, Goal: definition.Template, MaxSteps: len(definition.Items), list: &listData{id: entry.Custom.ID, items: definition.Items}}
+			}
+			continue
+		case listProgressKind:
+			// Zero is a valid cursor and budget. Missing or null counters
+			// must not look like a valid resume on the first item.
+			progress := listProgress{Step: -1, Replies: -1}
+			if err := decodeListEntry(entry.Custom.Data, &progress); err != nil || !c.replayListProgress(progress) {
+				c.disableInvalidListLocked()
+			}
+			continue
+		case "": // Untagged legacy state.
+		default:
+			if c.state.list != nil || strings.HasPrefix(tag.Kind, "list-") {
+				c.disableInvalidListLocked()
+			}
 			continue
 		}
 		var state State
 		if err := json.Unmarshal(entry.Custom.Data, &state); err != nil || !validState(state) {
+			if c.state.list != nil {
+				c.disableInvalidListLocked()
+			}
 			continue
 		}
 		c.state = state
@@ -373,6 +633,56 @@ func (c *Controller) reconstructLocked() error {
 	c.state.Evaluating = false
 	c.state.ClaimReason = ""
 	return nil
+}
+
+// The outer tag decode already validated that the payload is one JSON value.
+// The tagged formats do not accept legacy flags or other extra fields.
+func decodeListEntry(raw json.RawMessage, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(target)
+}
+
+func (c *Controller) disableInvalidListLocked() {
+	if c.state.list != nil {
+		c.state = EmptyState()
+	}
+	c.invalidReplay = true
+}
+
+func (c *Controller) InvalidListReplay() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.invalidReplay
+}
+
+func (c *Controller) replayListProgress(progress listProgress) bool {
+	state := c.state
+	if state.list == nil || !state.Active {
+		return false
+	}
+	// Reproduce one legal transition, then compare the entire saved record.
+	// Never take the cursor or reply budget from an untrusted entry.
+	switch {
+	case progress.Outcome == listStopped:
+		state.Active, state.Done, state.pauseReason = false, true, ""
+	case state.pauseReason != "":
+		state.pauseReason = "" // Only resume or stop is legal while paused.
+	case progress.Outcome == listPaused:
+		if strings.TrimSpace(progress.Reason) == "" {
+			return false
+		}
+		state.pauseReason = progress.Reason
+	case progress.Step == state.CurrentStep:
+		state.recordListReply()
+	default:
+		state = advanceState(state)
+	}
+	if state.listProgress() != progress {
+		return false
+	}
+	c.state = state
+	return true
 }
 
 func validState(state State) bool {
@@ -409,7 +719,13 @@ func (c *Controller) Start(args string) (State, error) {
 	if c.state.Active {
 		return State{}, errors.New("a loop is already active; use /loop-stop first")
 	}
-	if err := c.persistLocked(state); err != nil {
+	if state.list != nil {
+		id, err := c.appendStateLocked(listDefinition{Kind: listDefinitionKind, Template: state.Goal, Items: state.list.items})
+		if err != nil {
+			return State{}, err
+		}
+		state.list.id = id // The definition has not been published yet.
+	} else if err := c.persistLocked(state); err != nil {
 		return State{}, err
 	}
 	c.state, c.advanced = state, false
@@ -426,11 +742,87 @@ func (c *Controller) Stop(reason string) (State, bool, error) {
 	state.Active, state.Done, state.ReasonDone = false, true, reason
 	// A stop during a check abandons the claim rather than resurrecting it.
 	state.Evaluating, state.ClaimReason = false, ""
+	state.pauseReason = ""
 	if err := c.persistLocked(state); err != nil {
 		return c.state, false, err
 	}
 	c.state, c.advanced = state, false
 	return state, true, nil
+}
+
+// ResumeList is called only once the clarification reply has been saved.
+func (c *Controller) ResumeList(turn ListTurn) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state := c.state
+	paused, _ := state.ListPause()
+	if turn.ID == "" || paused != turn {
+		return errors.New("list is no longer waiting for this reply")
+	}
+	state.pauseReason = ""
+	if err := c.persistLocked(state); err != nil {
+		return err
+	}
+	c.state = state
+	return nil
+}
+
+// ListResponse counts all calls, including ordinary tools. Only a solitary
+// control can succeed, so a mixed batch needs no per-call history.
+type ListResponse struct {
+	Calls   int
+	Control string
+	Failed  bool
+	Reason  string
+}
+
+// SettleList runs after the assistant and tool results are durable. It stops
+// the worker on pause, completion, stale ownership, or a failed write.
+func (c *Controller) SettleList(ctx context.Context, turn ListTurn, response ListResponse) (stop bool, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	state := c.state
+	if turn.ID == "" || state.ListTurn() != turn {
+		return true, nil
+	}
+	single := response.Calls == 1 && !response.Failed
+	reason := strings.TrimSpace(response.Reason)
+	switch {
+	case response.Calls == 0:
+		state.recordListReply()
+	case response.Control == "":
+		return false, nil
+	case single && response.Control == NextToolName:
+		state = advanceState(state)
+	case single && response.Control == PauseToolName && reason != "":
+		state.pauseReason = reason
+	default:
+		state.pauseReason = "Invalid list control. Clarify how to proceed with the current item"
+	}
+	if err := c.persistLocked(state); err != nil {
+		return true, err
+	}
+	c.state = state
+	if state.CurrentStep == turn.Step {
+		return state.Done || state.pauseReason != "", nil
+	}
+	if state.Done {
+		_, err = c.store.AppendCustomMessage(CompleteMessageType, CompletionText(state), true, nil)
+		return true, err
+	}
+	_, err = c.store.AppendCustomMessage(IterationMessageType, BuildPrompt(state), false, nil)
+	return err != nil, err
+}
+
+func (state *State) recordListReply() {
+	state.listReplies++
+	if state.listReplies == maxTurnsPerItem {
+		state.Active, state.Done = false, true
+		state.ReasonDone = fmt.Sprintf("List loop stopped after %d replies. Item %d of %d is unfinished; %d unstarted. Start a new /loop to run a list again.", maxTurnsPerItem, state.CurrentStep+1, state.MaxSteps, state.MaxSteps-state.CurrentStep-1)
+	}
 }
 
 // HandleDone records a completion claim. It never closes the loop itself: the
@@ -450,6 +842,9 @@ func (c *Controller) HandleDone(args map[string]any) ControlResult {
 	defer c.mu.Unlock()
 	if !c.state.Active {
 		return ControlResult{Text: "No active loop. Start one with /loop.", State: c.state, Error: true}
+	}
+	if c.state.list != nil {
+		return ControlResult{Text: "loop_done is unavailable during a list loop.", Error: true}
 	}
 	if c.state.Forever {
 		return ControlResult{Text: "loop_done is unavailable during a forever loop.", State: c.state, Error: true}
@@ -479,6 +874,9 @@ func (c *Controller) HandleApprove(args map[string]any) ControlResult {
 	defer c.mu.Unlock()
 	if !c.state.Active {
 		return ControlResult{Text: "No active loop. Start one with /loop.", State: c.state, Error: true}
+	}
+	if c.state.list != nil {
+		return ControlResult{Text: "loop_approve is unavailable during a list loop.", Error: true}
 	}
 	if c.state.Forever {
 		return ControlResult{Text: "loop_approve is unavailable during a forever loop.", State: c.state, Error: true}
@@ -521,6 +919,9 @@ func (c *Controller) HandleNext(args map[string]any) ControlResult {
 	if !c.state.Active {
 		return ControlResult{Text: "No active loop. Start one with /loop.", State: c.state, Error: true}
 	}
+	if c.state.list != nil {
+		return ControlResult{Text: "List controls must settle as a batch.", Error: true}
+	}
 	if c.state.Forever {
 		return ControlResult{Text: "loop_next is unavailable during a forever loop.", State: c.state, Error: true}
 	}
@@ -551,7 +952,7 @@ func (c *Controller) HandleNext(args map[string]any) ControlResult {
 // on the iteration it moved to.
 func (c *Controller) IterationPrompt() (string, bool) {
 	state := c.Snapshot()
-	if !state.Active || state.Forever || state.Evaluating {
+	if !state.Active || state.list != nil || state.Forever || state.Evaluating {
 		return "", false
 	}
 	return BuildPrompt(state), true
@@ -565,8 +966,11 @@ func (c *Controller) IterationPrompt() (string, bool) {
 func (c *Controller) ContinuePrompt() (messageType, content string, ok bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.state.Active {
+	if !c.state.Active || c.state.pauseReason != "" {
 		return "", "", false, nil
+	}
+	if c.state.list != nil {
+		return NudgeMessageType, "The current list item is still active.\nTask: " + c.state.listTask(), true, nil
 	}
 	if c.state.Forever {
 		return NudgeMessageType, NudgePrompt(c.state), true, nil
@@ -606,7 +1010,7 @@ func (c *Controller) ContinuePrompt() (messageType, content string, ok bool, err
 // it before the loop can close.
 func (c *Controller) EvaluationPrompt() (string, bool) {
 	state := c.Snapshot()
-	if !state.Active || state.Forever || !state.Evaluating {
+	if !state.Active || state.list != nil || state.Forever || !state.Evaluating {
 		return "", false
 	}
 	return BuildEvaluationPrompt(state), true
@@ -616,7 +1020,7 @@ func (c *Controller) EvaluationPrompt() (string, bool) {
 // the same run.
 func (c *Controller) ResumePrompt(reason string) (string, bool) {
 	state := c.Snapshot()
-	if !state.Active || state.Forever || state.Evaluating {
+	if !state.Active || state.list != nil || state.Forever || state.Evaluating {
 		return "", false
 	}
 	if strings.TrimSpace(reason) == "" {
@@ -629,6 +1033,12 @@ func (c *Controller) StatusLine() string {
 	state := c.Snapshot()
 	if !state.Active {
 		return ""
+	}
+	if state.list != nil {
+		if state.pauseReason != "" {
+			return fmt.Sprintf("loop · item %d/%d paused", state.CurrentStep+1, state.MaxSteps)
+		}
+		return fmt.Sprintf("loop · item %d/%d · %s · Ctrl+X to stop", state.CurrentStep+1, state.MaxSteps, state.listTask())
 	}
 	label := fmt.Sprintf("iter %d", state.CurrentStep+1)
 	if state.MaxSteps > 0 {
@@ -643,12 +1053,40 @@ func (c *Controller) StatusLine() string {
 }
 
 func (c *Controller) persistLocked(state State) error {
+	var payload any
+	if state.list != nil {
+		payload = state.listProgress()
+	} else {
+		payload = state
+	}
+	_, err := c.appendStateLocked(payload)
+	return err
+}
+
+func (state State) listProgress() listProgress {
+	outcome := listRunning
+	switch {
+	case state.ListComplete():
+		outcome = listComplete
+	case state.ListSafetyStopped():
+		outcome = listSafety
+	case state.Done:
+		outcome = listStopped
+	case state.pauseReason != "":
+		outcome = listPaused
+	}
+	return listProgress{
+		Kind: listProgressKind, ID: state.list.id, Step: state.CurrentStep,
+		Replies: state.listReplies, Outcome: outcome, Reason: state.pauseReason,
+	}
+}
+
+func (c *Controller) appendStateLocked(payload any) (string, error) {
 	if c.store == nil {
-		return errors.New("loop session is unavailable")
+		return "", errors.New("loop session is unavailable")
 	}
 	if err := c.store.WriteError(); err != nil {
-		return err
+		return "", err
 	}
-	_, err := c.store.AppendCustomEntry(StateEntryType, state)
-	return err
+	return c.store.AppendCustomEntry(StateEntryType, payload)
 }
