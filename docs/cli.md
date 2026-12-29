@@ -445,9 +445,10 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
   project and user settings, survives `/reload`, and applies to a resumed
   session instead of its stored prompt. It localizes prompt text, supported
   Psi tool and parameter descriptions (see [Configuration](config.md)), the
-  `/settings` labels, descriptions, prose value labels, key hints, and command
-  completion descriptions, CLI help, login, logout, OAuth sign-in text, and
-  selected startup messages and terminal notices. It does not change
+  `/settings` labels, descriptions, prose value labels, and key hint,
+  command-completion descriptions, app-authored terminal notices, command usage
+  errors, the `error:` prefix, login, logout, OAuth sign-in text, CLI help, and
+  model-list labels. It also localizes selected terminal labels. It does not change
   user files, skill metadata or bodies, protocol fields, or lower-layer error details.
   If option parsing fails before a valid `--language` takes effect, errors use
   the saved user language or English. Project settings do not select this language.
@@ -479,6 +480,8 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
   nonregular, unreadable, or invalid user settings fall back to English.
   If psi cannot write the help text to stdout, it exits unsuccessfully.
   Discard partial output.
+  `--list-models` uses the same language order for its labels and leaves model
+  identifiers unchanged.
   `-v`, `--version` prints three lines: the release,
   the commit stamp Go embeds at build time, and the build toolchain with platform.
   A build with no stamp, for example one made in a Git worktree where `.git` is a
