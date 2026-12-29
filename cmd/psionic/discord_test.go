@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -361,44 +362,26 @@ func TestNewDiscordTransportClampsLimits(t *testing.T) {
 }
 
 func TestUnauthorizedCommandDoesNotAdmitAnEvent(t *testing.T) {
-	state, err := openState(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.close()
-	settings := mustSettings(t, `{
-  channels: { discord: { dmPolicy: "allowlist", allowFrom: ["123456789012345678"], groupPolicy: "open", historyLimit: 0 } },
-  commands: { ownerAllowFrom: ["123456789012345678"] },
-  session: { reset: { mode: "none" } },
-}`)
-	rt := &runtime{
-		settings: settings, policy: newAccessPolicy(settings), state: state,
-		logger: log.New(io.Discard, "", 0),
-	}
-	session, err := discordgo.New("Bot test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	botID := "999999999999999999"
-	if err := session.State.GuildAdd(&discordgo.Guild{ID: "323456789012345678"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.State.ChannelAdd(&discordgo.Channel{
-		ID: "423456789012345678", GuildID: "323456789012345678", Type: discordgo.ChannelTypeGuildText,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	d := &discordTransport{session: session, logger: log.New(io.Discard, "", 0)}
-	d.setBotID(botID)
+	// An open policy with no guild list admits the destination, not the command.
+	const botID = "999999999999999999"
+	settings := mustSettings(t, `{channels:{discord:{groupPolicy:"open"}},
+		commands:{ownerAllowFrom:["123456789012345678"]}}`)
+	rt := newGuildTestRuntime(t, settings, botID, "")
+	channel := &discordgo.Channel{ID: "423456789012345678", GuildID: "323456789012345678", Type: discordgo.ChannelTypeGuildText}
+	d, responses := newInteractionTransport(t, botID, channel)
 	event := &discordgo.MessageCreate{Message: &discordgo.Message{
-		ID: "523456789012345678", GuildID: "323456789012345678", ChannelID: "423456789012345678",
+		ID: "523456789012345678", GuildID: channel.GuildID, ChannelID: channel.ID,
 		Content:  "<@" + botID + "> /status",
 		Author:   &discordgo.User{ID: "223456789012345678"},
 		Mentions: []*discordgo.User{{ID: botID}},
 	}}
-	rt.handleDiscord(context.Background(), d, event)
-	if admitted, err := state.admitEvent(botID+"\x00"+event.ID, time.Now()); err != nil || !admitted {
-		t.Fatalf("unauthorized command was admitted: admitted=%v err=%v", admitted, err)
+	rt.handleDiscord(t.Context(), d, event)
+	checkGuildEventReservation(t, rt.state, "")
+	checkGuildNativeResponse(t, *responses, "")
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.chats) != 0 {
+		t.Errorf("unauthorized command created %d chats", len(rt.chats))
 	}
 }
 
@@ -735,12 +718,132 @@ func TestAdmittedNonOwnerInteractionGetsFixedDenial(t *testing.T) {
 		ID: "323456789012345678", Type: discordgo.ChannelTypeDM,
 	})
 	rt.handleInteraction(context.Background(), d, interactionEvent("623456789012345678", "323456789012345678", "", "223456789012345678"))
-	if len(*responses) != 1 {
-		t.Fatalf("responses = %+v", *responses)
+	checkGuildNativeResponse(t, *responses, "Not authorized.")
+}
+
+func newGuildTestRuntime(t *testing.T, settings *fileSettings, botID, wantReply string) *runtime {
+	t.Helper()
+	state, err := openState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	response := (*responses)[0]
-	if response.Data == nil || response.Data.Content != "Not authorized." || response.Data.Flags != discordgo.MessageFlagsEphemeral {
-		t.Fatalf("non-owner response = %+v", response.Data)
+	t.Cleanup(func() {
+		if err := state.close(); err != nil {
+			t.Error(err)
+		}
+	})
+	agentDir := t.TempDir()
+	tr := &recordingTransport{}
+	factory := &fakeFactory{}
+	rt := newRuntime(settings, selectedAgent{Workspace: t.TempDir(), Model: "demo/large-model"}, nil,
+		agentDir, filepath.Join(agentDir, "auth.json"), state, configDefaults(), tr, log.New(io.Discard, "", 0))
+	rt.clients = factory.build
+	rt.setBotID(botID)
+	t.Cleanup(func() {
+		rt.close()
+		var want []string
+		if wantReply != "" {
+			want = []string{wantReply}
+		}
+		if got := tr.messages(); !slices.Equal(got, want) {
+			t.Errorf("ordinary replies = %q, want %q", got, want)
+		}
+		if len(tr.typing) != 0 || len(factory.fakes) != 0 {
+			t.Errorf("unexpected work: %d typing indicators, %d provider builds", len(tr.typing), len(factory.fakes))
+		}
+	})
+	return rt
+}
+
+func checkGuildEventReservation(t *testing.T, state *stateStore, wantKey string) {
+	t.Helper()
+	if err := state.db.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(eventsBucket)
+		if bucket == nil {
+			return fmt.Errorf("missing events bucket")
+		}
+		cursor := bucket.Cursor()
+		key, _ := cursor.First()
+		if string(key) != wantKey {
+			return fmt.Errorf("event reservation = %q, want %q", key, wantKey)
+		}
+		if extra, _ := cursor.Next(); extra != nil {
+			return fmt.Errorf("unexpected additional event reservation %q", extra)
+		}
+		return nil
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
+func seedGuildTestChat(ctx context.Context, rt *runtime, route inboundMessage) *conversation {
+	key := rt.routeKey(route)
+	// Keep production capacity so a duplicate dispatch fits. No worker drains it.
+	chat := &conversation{key: key, rt: rt, turns: make(chan sourceTurn, conversationQueue)}
+	chat.ctx, chat.cancel = context.WithCancel(ctx)
+	rt.chats[key] = chat
+	return chat
+}
+
+func checkGuildTestChat(t *testing.T, chat *conversation) {
+	t.Helper()
+	chat.rt.mu.Lock()
+	unchanged := len(chat.rt.chats) == 1 && chat.rt.chats[chat.key] == chat
+	chat.rt.mu.Unlock()
+	if !unchanged {
+		t.Error("handler changed the seeded chat map")
+	}
+	// Even /stop must leave the conversation alive for later turns.
+	if err := chat.ctx.Err(); err != nil {
+		t.Errorf("handler cancelled the conversation: %v", err)
+	}
+}
+
+// An empty event ID means no turn should be queued.
+func checkGuildTestTurn(t *testing.T, chat *conversation, wantID, wantText string) sourceTurn {
+	t.Helper()
+	select {
+	case turn := <-chat.turns:
+		if wantID == "" || turn.message.MessageID != wantID || turn.text != wantText {
+			t.Errorf("queued turn: id=%q text=%q, want id=%q text=%q", turn.message.MessageID, turn.text, wantID, wantText)
+		}
+		if extra := len(chat.turns); extra != 0 {
+			t.Errorf("extra turns queued after event %q: %d", turn.message.MessageID, extra)
+		}
+		return turn
+	default:
+		if wantID != "" {
+			t.Errorf("no turn queued, want event %s", wantID)
+		}
+		return sourceTurn{}
+	}
+}
+
+const guildTestStatus = "Model: demo/large-model\nStatus: no session"
+
+func checkGuildNativeResponse(t *testing.T, responses []discordgo.InteractionResponse, want string) {
+	t.Helper()
+	if want == "" {
+		if len(responses) != 0 {
+			t.Errorf("unexpected native responses: %+v", responses)
+		}
+		return
+	}
+	if len(responses) != 1 {
+		t.Errorf("native responses = %+v, want one ephemeral reply %q", responses, want)
+		return
+	}
+	if responses[0].Type != discordgo.InteractionResponseChannelMessageWithSource {
+		t.Errorf("native response type = %v, want a channel message with source", responses[0].Type)
+	}
+	data := responses[0].Data
+	if data == nil || data.Flags != discordgo.MessageFlagsEphemeral || data.Content != want {
+		t.Errorf("expected an ephemeral native reply with content %q", want)
+		return
+	}
+	// A fixed denial must not carry extra information outside the text.
+	if len(data.Embeds) != 0 || len(data.Components) != 0 || data.Attachments != nil || data.Poll != nil || data.TTS {
+		t.Errorf("expected a text-only native reply %q", want)
 	}
 }
 
@@ -767,49 +870,11 @@ func TestGuildBoundary(t *testing.T) {
 	}
 	newFixture := func(t *testing.T, settings *fileSettings) (*runtime, *discordTransport, *[]discordgo.InteractionResponse) {
 		t.Helper()
-		state, err := openState(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := state.close(); err != nil {
-				t.Error(err)
-			}
-		})
-		agentDir := t.TempDir()
-		tr := &recordingTransport{}
-		factory := &fakeFactory{}
-		rt := newRuntime(settings, selectedAgent{Workspace: t.TempDir(), Model: "demo/large-model"}, nil,
-			agentDir, filepath.Join(agentDir, "auth.json"), state, configDefaults(), tr, log.New(io.Discard, "", 0))
-		rt.clients = factory.build
-		rt.setBotID(botID)
-		t.Cleanup(func() {
-			rt.close()
-			if len(tr.sent) != 0 || len(tr.typing) != 0 || len(factory.fakes) != 0 {
-				t.Errorf("unexpected work: %d ordinary replies, %d typing indicators, %d provider builds",
-					len(tr.sent), len(tr.typing), len(factory.fakes))
-			}
-		})
+		rt := newGuildTestRuntime(t, settings, botID, "")
 		d, responses := newInteractionTransport(t, botID, &discordgo.Channel{
 			ID: channelID, GuildID: guildB, Type: discordgo.ChannelTypeGuildText,
 		})
 		return rt, d, responses
-	}
-	checkReservation := func(t *testing.T, state *stateStore, wantKey string) {
-		t.Helper()
-		if err := state.db.View(func(tx *bolt.Tx) error {
-			bucket := tx.Bucket(eventsBucket)
-			if bucket == nil {
-				return fmt.Errorf("missing events bucket")
-			}
-			key, _ := bucket.Cursor().First()
-			if string(key) != wantKey {
-				return fmt.Errorf("event reservation = %q, want %q", key, wantKey)
-			}
-			return nil
-		}); err != nil {
-			t.Error(err)
-		}
 	}
 	cases := []struct {
 		name        string
@@ -829,33 +894,17 @@ func TestGuildBoundary(t *testing.T) {
 				channels:{discord:{groupPolicy:"open",guilds:`+tc.guilds+`}}}`)
 			t.Run("message", func(t *testing.T) {
 				rt, d, responses := newFixture(t, settings)
-				key := rt.routeKey(route)
-				// Keep the queue workerless so the handler's dispatch is observable.
-				chat := &conversation{key: key, rt: rt, turns: make(chan sourceTurn, 1)}
-				chat.ctx, chat.cancel = context.WithCancel(ctx)
-				rt.chats[key] = chat
+				chat := seedGuildTestChat(ctx, rt, route)
 				rt.handleDiscord(ctx, d, messageEvent())
-				select {
-				case turn := <-chat.turns:
-					if !tc.allowed || turn.message.MessageID != messageID || turn.text != text {
-						t.Errorf("unexpected queued turn: id=%q text=%q (allowed=%v)", turn.message.MessageID, turn.text, tc.allowed)
-					}
-				default:
-					if tc.allowed {
-						t.Error("admitted message did not queue a turn")
-					}
-				}
-				rt.mu.Lock()
-				unchanged := len(rt.chats) == 1 && rt.chats[key] == chat
-				rt.mu.Unlock()
-				if !unchanged || len(*responses) != 0 {
-					t.Errorf("message changed the chat map or sent a native response: unchanged=%v responses=%+v", unchanged, *responses)
-				}
-				wantKey := ""
+				checkGuildTestChat(t, chat)
+				checkGuildNativeResponse(t, *responses, "")
 				if tc.allowed {
-					wantKey = botID + "\x00" + messageID
+					checkGuildTestTurn(t, chat, messageID, text)
+					checkGuildEventReservation(t, rt.state, botID+"\x00"+messageID)
+				} else {
+					checkGuildTestTurn(t, chat, "", "")
+					checkGuildEventReservation(t, rt.state, "")
 				}
-				checkReservation(t, rt.state, wantKey)
 			})
 			if tc.name == "unlisted" {
 				t.Run("message without chat", func(t *testing.T) {
@@ -867,7 +916,7 @@ func TestGuildBoundary(t *testing.T) {
 					if chatCount != 0 || len(*responses) != 0 {
 						t.Errorf("denied message created %d chats or responded: %+v", chatCount, *responses)
 					}
-					checkReservation(t, rt.state, "")
+					checkGuildEventReservation(t, rt.state, "")
 				})
 			}
 			t.Run("native interaction", func(t *testing.T) {
@@ -877,18 +926,19 @@ func TestGuildBoundary(t *testing.T) {
 				rt.mu.Lock()
 				chatCount, routeCreated := len(rt.chats), rt.chats[key] != nil
 				rt.mu.Unlock()
-				wantKey := ""
 				if tc.allowed {
-					wantKey = botID + "\x00interaction:" + interactionID
-					if chatCount != 1 || !routeCreated || len(*responses) != 1 {
-						t.Errorf("status admission: chats=%d route created=%v responses=%+v", chatCount, routeCreated, *responses)
-					} else if data := (*responses)[0].Data; data == nil || data.Flags != discordgo.MessageFlagsEphemeral || data.Content != "Model: demo/large-model\nStatus: no session" {
-						t.Errorf("unexpected status response: %+v", data)
+					if chatCount != 1 || !routeCreated {
+						t.Errorf("status admission: chats=%d route created=%v", chatCount, routeCreated)
 					}
-				} else if chatCount != 0 || len(*responses) != 0 {
-					t.Errorf("denied interaction created %d chats or responded: %+v", chatCount, *responses)
+					checkGuildNativeResponse(t, *responses, guildTestStatus)
+					checkGuildEventReservation(t, rt.state, botID+"\x00interaction:"+interactionID)
+				} else {
+					if chatCount != 0 {
+						t.Errorf("denied interaction created %d chats", chatCount)
+					}
+					checkGuildNativeResponse(t, *responses, "")
+					checkGuildEventReservation(t, rt.state, "")
 				}
-				checkReservation(t, rt.state, wantKey)
 			})
 			// The filter checks authors, not whether a matched guild is enabled.
 			if !tc.skipHistory {
@@ -902,6 +952,262 @@ func TestGuildBoundary(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAccessInvariantControls(t *testing.T) {
+	const (
+		botID         = "999999999999999999"
+		senderID      = "123456789012345678"
+		otherUserID   = "223456789012345678"
+		guildA        = "323456789012345678"
+		guildB        = "423456789012345678"
+		channelID     = "523456789012345678"
+		messageID     = "623456789012345678"
+		interactionID = "723456789012345678"
+	)
+	ctx := context.Background()
+	route := inboundMessage{GuildID: guildB, ChannelID: channelID, AuthorID: senderID}
+	type accessCase struct {
+		name, guild, owners, nativeDenial string
+		admitted, nativeDisabled          bool
+	}
+	fixture := func(t *testing.T, tc accessCase, wantReply string) (*conversation, *discordTransport, *[]discordgo.InteractionResponse) {
+		t.Helper()
+		settings := mustSettings(t, fmt.Sprintf(`{commands:{ownerAllowFrom:%s,native:%t},
+			channels:{discord:{groupPolicy:"open",guilds:{%q:{}}}}}`, tc.owners, !tc.nativeDisabled, tc.guild))
+		rt := newGuildTestRuntime(t, settings, botID, wantReply)
+		d, responses := newInteractionTransport(t, botID, &discordgo.Channel{
+			ID: channelID, GuildID: guildB, Type: discordgo.ChannelTypeGuildText,
+		})
+		return seedGuildTestChat(ctx, rt, route), d, responses
+	}
+	// The worker rechecks ownership and uses the queued destination for replies.
+	checkQueuedRoute := func(t *testing.T, msg inboundMessage) {
+		t.Helper()
+		if msg.AuthorID != route.AuthorID || msg.GuildID != route.GuildID || msg.ChannelID != route.ChannelID {
+			t.Errorf("queued author/guild/channel = %q/%q/%q, want %q/%q/%q",
+				msg.AuthorID, msg.GuildID, msg.ChannelID, route.AuthorID, route.GuildID, route.ChannelID)
+		}
+	}
+	seedActiveRun := func(t *testing.T, chat *conversation, wantStop bool) {
+		t.Helper()
+		cancelled := 0
+		chat.running = true
+		chat.runStop = func() { cancelled++ }
+		// Registered after the runtime cleanup, so this runs before shutdown.
+		t.Cleanup(func() {
+			if wantStop {
+				if cancelled != 1 {
+					t.Errorf("cancellations = %d, want 1", cancelled)
+				}
+				return
+			}
+			if cancelled != 0 || !chat.running || chat.runStop == nil {
+				t.Errorf("denied event disrupted the active run (cancellations = %d)", cancelled)
+			}
+		})
+	}
+	runMessage := func(t *testing.T, tc accessCase, text string, attachment *discordgo.MessageAttachment, stop bool) {
+		t.Helper()
+		wantReply := ""
+		if tc.admitted && stop {
+			wantReply = "✅ Stopped."
+		}
+		chat, d, responses := fixture(t, tc, wantReply)
+		if !tc.admitted || stop {
+			seedActiveRun(t, chat, tc.admitted && stop)
+		}
+		event := &discordgo.MessageCreate{Message: &discordgo.Message{
+			ID: messageID, GuildID: guildB, ChannelID: channelID, Author: &discordgo.User{ID: senderID},
+			Content: "  <@" + botID + ">  " + text + "  ", Mentions: []*discordgo.User{{ID: botID}},
+		}}
+		if attachment != nil {
+			event.Content, event.Mentions = "", nil
+			event.Attachments = []*discordgo.MessageAttachment{attachment}
+			event.ReferencedMessage = &discordgo.Message{Author: &discordgo.User{ID: botID}}
+		}
+		chat.rt.handleDiscord(ctx, d, event)
+		checkGuildTestChat(t, chat)
+		checkGuildNativeResponse(t, *responses, "")
+		if !tc.admitted {
+			checkGuildEventReservation(t, chat.rt.state, "")
+			checkGuildTestTurn(t, chat, "", "")
+			return
+		}
+		checkGuildEventReservation(t, chat.rt.state, botID+"\x00"+messageID)
+		if stop {
+			checkGuildTestTurn(t, chat, "", "")
+			return
+		}
+		turn := checkGuildTestTurn(t, chat, messageID, text)
+		checkQueuedRoute(t, turn.message)
+		if attachment != nil && (len(turn.attachments) != 1 || turn.attachments[0].Name != attachment.Filename) {
+			t.Errorf("queued attachments = %+v, want %q", turn.attachments, attachment.Filename)
+		}
+	}
+	type controlCase struct{ command, modelRef string }
+	runNative := func(t *testing.T, tc accessCase, control controlCase, active bool) {
+		t.Helper()
+		command, modelRef := control.command, control.modelRef
+		chat, d, responses := fixture(t, tc, "")
+		if active {
+			seedActiveRun(t, chat, tc.admitted && command == "stop")
+		}
+		event := interactionEvent(interactionID, channelID, guildB, senderID)
+		data := discordgo.ApplicationCommandInteractionData{Name: command}
+		commandText := "/" + command
+		if modelRef != "" {
+			data.Options = []*discordgo.ApplicationCommandInteractionDataOption{{
+				Name: "model", Type: discordgo.ApplicationCommandOptionString, Value: modelRef,
+			}}
+			commandText += " " + modelRef
+		}
+		event.Data = data
+		chat.rt.handleInteraction(ctx, d, event)
+		checkGuildTestChat(t, chat)
+		if !tc.admitted {
+			checkGuildEventReservation(t, chat.rt.state, "")
+			checkGuildTestTurn(t, chat, "", "")
+			checkGuildNativeResponse(t, *responses, tc.nativeDenial)
+			return
+		}
+		checkGuildEventReservation(t, chat.rt.state, botID+"\x00interaction:"+interactionID)
+		switch command {
+		case "stop":
+			checkGuildTestTurn(t, chat, "", "")
+			checkGuildNativeResponse(t, *responses, "Stopped.")
+		case "status":
+			checkGuildTestTurn(t, chat, "", "")
+			checkGuildNativeResponse(t, *responses, guildTestStatus)
+		default:
+			turn := checkGuildTestTurn(t, chat, interactionID, commandText)
+			checkQueuedRoute(t, turn.message)
+			checkGuildNativeResponse(t, *responses, "Queued.")
+		}
+	}
+	owner, nonOwner := fmt.Sprintf(`[%q]`, senderID), fmt.Sprintf(`[%q]`, otherUserID)
+	unlistedOwner := accessCase{name: "owner outside guild list", guild: guildA, owners: owner}
+	listedOwner := accessCase{name: "owner in listed guild", guild: guildB, owners: owner, admitted: true}
+	listedNonOwner := accessCase{name: "non-owner in listed guild", guild: guildB, owners: nonOwner, nativeDenial: "Not authorized."}
+	status := controlCase{command: "status"}
+	for _, control := range []controlCase{
+		{command: "new"}, {command: "reset"}, {command: "stop"}, status,
+		{command: "model", modelRef: "demo/small-model"}, {command: "model"}, {command: "compact"},
+	} {
+		command := control.command
+		name := command
+		if command == "model" && control.modelRef == "" {
+			name = "model without argument"
+		}
+		t.Run(name, func(t *testing.T) {
+			text := "/" + strings.ToUpper(command[:1]) + command[1:]
+			if control.modelRef != "" {
+				text += "   " + control.modelRef
+			}
+			for _, tc := range []accessCase{unlistedOwner, listedOwner, listedNonOwner} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Run("text", func(t *testing.T) {
+						runMessage(t, tc, text, nil, command == "stop")
+					})
+					t.Run("native", func(t *testing.T) {
+						active := !tc.admitted || command == "stop"
+						runNative(t, tc, control, active)
+					})
+					// A busy chat independently blocks native new and reset. Check
+					// denial on an idle chat too, just as for the allowed owner.
+					if !tc.admitted && (command == "new" || command == "reset") {
+						t.Run("native idle", func(t *testing.T) {
+							runNative(t, tc, control, false)
+						})
+					}
+				})
+			}
+		})
+	}
+	t.Run("denied native stop preserves pending text command", func(t *testing.T) {
+		chat, d, responses := fixture(t, listedOwner, "")
+		seedActiveRun(t, chat, false)
+		chat.rt.handleDiscord(ctx, d, &discordgo.MessageCreate{Message: &discordgo.Message{
+			ID: messageID, GuildID: guildB, ChannelID: channelID, Author: &discordgo.User{ID: senderID},
+			Content: "<@" + botID + "> /status", Mentions: []*discordgo.User{{ID: botID}},
+		}})
+		if len(chat.turns) != 1 {
+			t.Fatal("expected one pending owner command before the stop")
+		}
+
+		// The two senders share a guild channel and therefore a conversation.
+		stop := interactionEvent(interactionID, channelID, guildB, otherUserID)
+		stop.Data = discordgo.ApplicationCommandInteractionData{Name: "stop"}
+		chat.rt.handleInteraction(ctx, d, stop)
+		checkGuildNativeResponse(t, *responses, "Not authorized.")
+		checkGuildTestChat(t, chat)
+		checkGuildEventReservation(t, chat.rt.state, botID+"\x00"+messageID)
+		turn := checkGuildTestTurn(t, chat, messageID, "/status")
+		checkQueuedRoute(t, turn.message)
+	})
+	t.Run("stop with native commands disabled", func(t *testing.T) {
+		t.Run("native owner", func(t *testing.T) {
+			tc := accessCase{guild: guildB, owners: owner, nativeDisabled: true}
+			runNative(t, tc, controlCase{command: "stop"}, true)
+		})
+		t.Run("text owner", func(t *testing.T) {
+			tc := accessCase{guild: guildB, owners: owner, nativeDisabled: true, admitted: true}
+			runMessage(t, tc, "/stop", nil, true)
+		})
+		t.Run("text non-owner", func(t *testing.T) {
+			tc := accessCase{guild: guildB, owners: nonOwner, nativeDisabled: true}
+			runMessage(t, tc, "/stop", nil, true)
+		})
+	})
+	t.Run("redelivered stop after lost callback response", func(t *testing.T) {
+		chat, d, responses := fixture(t, listedOwner, "")
+		event := interactionEvent(interactionID, channelID, guildB, senderID)
+		event.Data = discordgo.ApplicationCommandInteractionData{Name: "stop"}
+		// Discord receives the callback, but the client never gets its response.
+		recorder := d.session.Client.Transport
+		d.session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			resp, err := recorder.RoundTrip(req)
+			if err != nil {
+				return nil, err
+			}
+			resp.Body.Close()
+			return nil, io.ErrUnexpectedEOF
+		})
+		seedActiveRun(t, chat, true)
+		chat.rt.handleInteraction(ctx, d, event)
+		checkGuildNativeResponse(t, *responses, "Stopped.")
+		checkGuildEventReservation(t, chat.rt.state, botID+"\x00interaction:"+interactionID)
+
+		// A later run on the same route must survive redelivery of the old stop.
+		d.session.Client.Transport = recorder
+		beforeReplay := len(*responses)
+		seedActiveRun(t, chat, false)
+		chat.rt.handleInteraction(ctx, d, event)
+		checkGuildNativeResponse(t, (*responses)[beforeReplay:], "Already handled.")
+		checkGuildTestChat(t, chat)
+		checkGuildTestTurn(t, chat, "", "")
+	})
+	t.Run("status without owners", func(t *testing.T) {
+		tc := accessCase{guild: guildB, owners: `[]`, nativeDenial: "Not authorized."}
+		runMessage(t, tc, "/status", nil, false)
+		runNative(t, tc, status, true)
+	})
+	t.Run("non-owner status outside guild list", func(t *testing.T) {
+		tc := accessCase{guild: guildA, owners: nonOwner}
+		runMessage(t, tc, "/status", nil, false)
+		runNative(t, tc, status, true)
+	})
+	t.Run("reset with extra argument is chat", func(t *testing.T) {
+		tc := accessCase{guild: guildB, owners: nonOwner, admitted: true}
+		runMessage(t, tc, "/reset now", nil, false)
+	})
+	attachment := &discordgo.MessageAttachment{Filename: "note.txt", ContentType: "text/plain", Size: 4}
+	t.Run("attachment reply in listed guild", func(t *testing.T) {
+		runMessage(t, listedOwner, "", attachment, false)
+	})
+	t.Run("attachment reply outside guild list", func(t *testing.T) {
+		runMessage(t, unlistedOwner, "", attachment, false)
+	})
 }
 
 func TestAccessInvariantContext(t *testing.T) {
@@ -990,8 +1296,19 @@ func newInteractionTransport(t *testing.T, botID string, channels ...*discordgo.
 	}
 	responses := &[]discordgo.InteractionResponse{}
 	session.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		// The handler only logs send errors. Fail here so a broken callback
+		// cannot pass a test that expects silence.
+		if req.Body != nil {
+			defer req.Body.Close()
+		}
+		if req.Method != http.MethodPost || req.Body == nil {
+			err := fmt.Errorf("expected a Discord interaction POST with a body")
+			t.Error(err)
+			return nil, err
+		}
 		var response discordgo.InteractionResponse
 		if err := json.NewDecoder(req.Body).Decode(&response); err != nil {
+			t.Errorf("cannot decode Discord interaction response (%T)", err)
 			return nil, err
 		}
 		*responses = append(*responses, response)
