@@ -3252,12 +3252,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		})
 		activeLoop = loop
 		launch = &runLaunch{input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store, generation: r.generation}
-		if !compact {
-			launch.listID = r.loops.Snapshot().ListTurn().ID
-			if clarification.ID != "" {
-				launch.clarification = true
-				launch.listID = clarification.ID
-			}
+		// A compaction worker can also resume a list or deliver queued input.
+		// Its final item must stop dispatch just like an ordinary list turn.
+		launch.listID = r.loops.Snapshot().ListTurn().ID
+		if clarification.ID != "" {
+			launch.clarification = true
+			launch.listID = clarification.ID
 		}
 		bridge.runStarting = !compact
 		// RunStart proves the initial append completed. Until then the input is

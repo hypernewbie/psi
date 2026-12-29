@@ -551,6 +551,39 @@ func TestReloadInputRecovery(t *testing.T) {
 	}
 }
 
+func TestListLoopCompletionAfterCompactRestoresQueuedInput(t *testing.T) {
+	gate := listReplyGate{make(chan struct{}), make(chan struct{})}
+	p := &listReplyProvider{
+		Fake: &provider.Fake{Responses: []*provider.Response{
+			{Text: "SUMMARY", StopReason: "stop"},
+			{StopReason: "toolUse", ToolCalls: []provider.Block{{Type: "toolCall", Name: "loop_next", ID: "finish"}}},
+		}},
+		gates: map[int]listReplyGate{2: gate},
+	}
+	r, store := compactCleanFinishRuntime(t, p, t.TempDir())
+	r.loops = loop.NewController(store)
+	state, err := r.loops.Start("[alpha] Review {}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendBumpUser(t, store, loop.BuildPrompt(state))
+	_, out, send, finish := startBumpREPL(t, r)
+	send("/ac compact\r")
+	waitBumpSettlement(t, gate.started)
+	send("KEEP_DRAFT\r")
+	waitBumpOutput(t, out, "Steering: KEEP_DRAFT")
+	close(gate.release)
+	waitBumpOutput(t, out, "Loop complete — all 1 items done.")
+	// Prefix the draft to distinguish it from the earlier steering row.
+	send("\x1b[1;5H#")
+	waitBumpOutput(t, out, "#KEEP_DRAFT")
+	send("\x03/quit\r")
+	finish()
+	if got := p.CallCount(); got != 2 {
+		t.Fatalf("requests = %d, want only summary and resumed list", got)
+	}
+}
+
 func TestListLoopReloadDuringAutomaticSummary(t *testing.T) {
 	for _, reload := range []bool{false, true} {
 		name := "committed_summary"

@@ -65,7 +65,7 @@ Busy: the editor stays active during a run, like Pi. `Enter` queues steering for
 
 **Paused list:** Psi shows the clarification reason. To resume, submit a nonempty ordinary reply from the idle editor. Empty `Enter`, `/bump`, skills, bridge input, and queued input do not resume the list. If a shell command is active, psi keeps the answer in the editor. After the command finishes, submit the answer again.
 
-Psi restores undelivered text after a pause or safety stop. Attachments stay available for recovery in Phi. After the last item completes, empty `Enter` does not request another response. An explicit `/bump` still can.
+When a list pauses, stops, or finishes, psi returns undelivered text to the editor. This also applies when `/ac compact` resumes the list. Attachments stay available for recovery in Phi. After the last item completes, empty `Enter` does not request another response. An explicit `/bump` still can.
 
 ### Reload during a run
 
