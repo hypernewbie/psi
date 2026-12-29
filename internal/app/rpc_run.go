@@ -92,6 +92,8 @@ func runRPC(o Options, version string) error {
 	if err != nil {
 		return err
 	}
+	profile := startProfile(cwd, true)
+	defer profile.stop()
 	agentDir := session.AgentDir()
 	userPath := filepath.Join(agentDir, "settings.json")
 	userSettings, err := config.LoadSettings(userPath, "", false)

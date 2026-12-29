@@ -220,6 +220,12 @@ On Unix, new session directories and missing parents use mode `0700`. This
 includes the agent directory when startup creates it. Existing directory
 modes stay unchanged.
 
+## Profiling files
+
+A `profile` build writes traces under `psi-profile-*` in the launch directory. Captures can reveal source paths, stacks and timing. This includes incomplete `.partial` files. The editor can retain commands and paths in history or scrollback. Psi does not add capture diagnostics to model requests or session messages. Tools with file access can still read the files.
+
+Use a private launch directory outside shared or version-controlled folders. Do not publish captures. Psi requests directory mode `0700` and file mode `0600`. These modes do not guarantee Windows ACLs. Check access permissions on Windows. Psi checks the directory identity before creating files. Before publishing a capture, Psi checks the directory again and verifies the file identity and size. It leaves the `.partial` file in place if the destination already exists or the filesystem does not support a no-overwrite rename. Keep other writers out of the directory. The checks cannot prevent later changes to the source path or detect every change to file contents.
+
 ## What leaves the process
 
 Model requests contain the system prompt, the active branch, and the tool
