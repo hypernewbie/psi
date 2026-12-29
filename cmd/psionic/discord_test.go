@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	bolt "go.etcd.io/bbolt"
 )
 
 func TestNormalizeDiscord(t *testing.T) {
@@ -740,6 +741,166 @@ func TestAdmittedNonOwnerInteractionGetsFixedDenial(t *testing.T) {
 	response := (*responses)[0]
 	if response.Data == nil || response.Data.Content != "Not authorized." || response.Data.Flags != discordgo.MessageFlagsEphemeral {
 		t.Fatalf("non-owner response = %+v", response.Data)
+	}
+}
+
+func TestGuildBoundary(t *testing.T) {
+	const (
+		botID         = "999999999999999999"
+		ownerID       = "123456789012345678"
+		guildA        = "223456789012345678"
+		guildB        = "323456789012345678"
+		channelID     = "423456789012345678"
+		messageID     = "523456789012345678"
+		interactionID = "623456789012345678"
+		historyID     = "723456789012345678"
+		text          = "hello"
+	)
+	route := inboundMessage{GuildID: guildB, ChannelID: channelID, AuthorID: ownerID}
+	ctx := context.Background()
+	messageEvent := func() *discordgo.MessageCreate {
+		return &discordgo.MessageCreate{Message: &discordgo.Message{
+			ID: messageID, GuildID: guildB, ChannelID: channelID,
+			Author: &discordgo.User{ID: ownerID}, Mentions: []*discordgo.User{{ID: botID}},
+			Content: "<@" + botID + "> " + text,
+		}}
+	}
+	newFixture := func(t *testing.T, settings *fileSettings) (*runtime, *discordTransport, *[]discordgo.InteractionResponse) {
+		t.Helper()
+		state, err := openState(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := state.close(); err != nil {
+				t.Error(err)
+			}
+		})
+		agentDir := t.TempDir()
+		tr := &recordingTransport{}
+		factory := &fakeFactory{}
+		rt := newRuntime(settings, selectedAgent{Workspace: t.TempDir(), Model: "demo/large-model"}, nil,
+			agentDir, filepath.Join(agentDir, "auth.json"), state, configDefaults(), tr, log.New(io.Discard, "", 0))
+		rt.clients = factory.build
+		rt.setBotID(botID)
+		t.Cleanup(func() {
+			rt.close()
+			if len(tr.sent) != 0 || len(tr.typing) != 0 || len(factory.fakes) != 0 {
+				t.Errorf("unexpected work: %d ordinary replies, %d typing indicators, %d provider builds",
+					len(tr.sent), len(tr.typing), len(factory.fakes))
+			}
+		})
+		d, responses := newInteractionTransport(t, botID, &discordgo.Channel{
+			ID: channelID, GuildID: guildB, Type: discordgo.ChannelTypeGuildText,
+		})
+		return rt, d, responses
+	}
+	checkReservation := func(t *testing.T, state *stateStore, wantKey string) {
+		t.Helper()
+		if err := state.db.View(func(tx *bolt.Tx) error {
+			bucket := tx.Bucket(eventsBucket)
+			if bucket == nil {
+				return fmt.Errorf("missing events bucket")
+			}
+			key, _ := bucket.Cursor().First()
+			if string(key) != wantKey {
+				return fmt.Errorf("event reservation = %q, want %q", key, wantKey)
+			}
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	cases := []struct {
+		name        string
+		guilds      string
+		allowed     bool
+		skipHistory bool
+	}{
+		{name: "unlisted", guilds: `{"` + guildA + `":{}}`},
+		{name: "empty", guilds: `{}`, allowed: true},
+		{name: "exact", guilds: `{"` + guildB + `":{}}`, allowed: true},
+		{name: "wildcard", guilds: `{"*":{}}`, allowed: true},
+		{name: "exact disabled", guilds: `{"` + guildB + `":{enabled:false},"*":{}}`, skipHistory: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := mustSettings(t, `{commands:{ownerAllowFrom:["`+ownerID+`"],native:true},
+				channels:{discord:{groupPolicy:"open",guilds:`+tc.guilds+`}}}`)
+			t.Run("message", func(t *testing.T) {
+				rt, d, responses := newFixture(t, settings)
+				key := rt.routeKey(route)
+				// Keep the queue workerless so the handler's dispatch is observable.
+				chat := &conversation{key: key, rt: rt, turns: make(chan sourceTurn, 1)}
+				chat.ctx, chat.cancel = context.WithCancel(ctx)
+				rt.chats[key] = chat
+				rt.handleDiscord(ctx, d, messageEvent())
+				select {
+				case turn := <-chat.turns:
+					if !tc.allowed || turn.message.MessageID != messageID || turn.text != text {
+						t.Errorf("unexpected queued turn: id=%q text=%q (allowed=%v)", turn.message.MessageID, turn.text, tc.allowed)
+					}
+				default:
+					if tc.allowed {
+						t.Error("admitted message did not queue a turn")
+					}
+				}
+				rt.mu.Lock()
+				unchanged := len(rt.chats) == 1 && rt.chats[key] == chat
+				rt.mu.Unlock()
+				if !unchanged || len(*responses) != 0 {
+					t.Errorf("message changed the chat map or sent a native response: unchanged=%v responses=%+v", unchanged, *responses)
+				}
+				wantKey := ""
+				if tc.allowed {
+					wantKey = botID + "\x00" + messageID
+				}
+				checkReservation(t, rt.state, wantKey)
+			})
+			if tc.name == "unlisted" {
+				t.Run("message without chat", func(t *testing.T) {
+					rt, d, responses := newFixture(t, settings)
+					rt.handleDiscord(ctx, d, messageEvent())
+					rt.mu.Lock()
+					chatCount := len(rt.chats)
+					rt.mu.Unlock()
+					if chatCount != 0 || len(*responses) != 0 {
+						t.Errorf("denied message created %d chats or responded: %+v", chatCount, *responses)
+					}
+					checkReservation(t, rt.state, "")
+				})
+			}
+			t.Run("native interaction", func(t *testing.T) {
+				rt, d, responses := newFixture(t, settings)
+				rt.handleInteraction(ctx, d, interactionEvent(interactionID, channelID, guildB, ownerID))
+				key := rt.routeKey(route)
+				rt.mu.Lock()
+				chatCount, routeCreated := len(rt.chats), rt.chats[key] != nil
+				rt.mu.Unlock()
+				wantKey := ""
+				if tc.allowed {
+					wantKey = botID + "\x00interaction:" + interactionID
+					if chatCount != 1 || !routeCreated || len(*responses) != 1 {
+						t.Errorf("status admission: chats=%d route created=%v responses=%+v", chatCount, routeCreated, *responses)
+					} else if data := (*responses)[0].Data; data == nil || data.Flags != discordgo.MessageFlagsEphemeral || data.Content != "Model: demo/large-model\nStatus: no session" {
+						t.Errorf("unexpected status response: %+v", data)
+					}
+				} else if chatCount != 0 || len(*responses) != 0 {
+					t.Errorf("denied interaction created %d chats or responded: %+v", chatCount, *responses)
+				}
+				checkReservation(t, rt.state, wantKey)
+			})
+			// The filter checks authors, not whether a matched guild is enabled.
+			if !tc.skipHistory {
+				t.Run("filtered history", func(t *testing.T) {
+					rt, _, _ := newFixture(t, settings)
+					got := rt.filterTurnHistory(ctx, route, []historyMessage{{ID: historyID, AuthorID: ownerID, Text: text}})
+					if tc.allowed && (len(got) != 1 || got[0].ID != historyID) || !tc.allowed && len(got) != 0 {
+						t.Errorf("filtered history = %+v (want retained=%v)", got, tc.allowed)
+					}
+				})
+			}
+		})
 	}
 }
 

@@ -178,7 +178,7 @@ func (p *accessPolicy) contextAuthorAllowed(msg inboundMessage, authorID string,
 	}
 	guild, ok := p.guild(msg.GuildID)
 	if !ok {
-		if p.groupPolicy != "open" {
+		if !p.allowsUnlistedGuilds() {
 			return false
 		}
 		guild = &guildSettings{}
@@ -262,7 +262,7 @@ func (p *accessPolicy) admit(msg inboundMessage, mentioned bool) admission {
 	}
 	guild, ok := p.guild(msg.GuildID)
 	if !ok {
-		if p.groupPolicy != "open" {
+		if !p.allowsUnlistedGuilds() {
 			return admission{Reason: "guild is not allowed"}
 		}
 		guild = &guildSettings{}
@@ -316,6 +316,10 @@ func (g *guildSettings) Channel(id string) (*guildChannelSettings, bool) {
 		channel = &guildChannelSettings{}
 	}
 	return channel, ok
+}
+
+func (p *accessPolicy) allowsUnlistedGuilds() bool {
+	return p.groupPolicy == "open" && len(p.guilds) == 0
 }
 
 func (p *accessPolicy) guild(id string) (*guildSettings, bool) {
