@@ -119,7 +119,10 @@ actual payload after byte and line limits, not the requested page size.
 Web page text is untrusted data. psi labels it in the result, but the label does
 not prevent prompt injection. Treat fetched text as evidence, never as
 instructions. Tool errors, including validation failures, use the same bounded
-output formatter as successful results.
+output formatter as successful results. The request language controls these
+diagnostics and untrusted-data notices, not metadata keys or page text.
+If a batch retains a failed page, retrieving it reports the stored failure
+without another HTTP request.
 
 ## Transcript cards
 

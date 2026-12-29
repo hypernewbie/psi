@@ -199,6 +199,31 @@ func TestBatchFetchOrderedPartialResults(t *testing.T) {
 	}
 }
 
+func TestChinesePartialBatchRetainsFailedPageWithoutRefetch(t *testing.T) {
+	client := testClient(testConfig())
+	var requests atomic.Int32
+	client.page = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		if r.URL.Path == "/timeout" {
+			return nil, context.DeadlineExceeded
+		}
+		return &http.Response{StatusCode: http.StatusOK, Request: r, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("original content"))}, nil
+	})}
+	fetch := toolsInvocation(ToolFetch, map[string]any{"urls": []string{"https://example.org/ok", "https://example.org/timeout"}})
+	fetch.Language = "zh"
+	result := client.Dispatch(t.Context(), fetch)
+	const cause = classTimeout + ": 操作超时"
+	if result.IsError || !strings.Contains(result.Content[0].Text, cause) || !strings.Contains(result.Content[0].Text, "original content") {
+		t.Fatalf("partial batch: %+v", result)
+	}
+	read := toolsInvocation(ToolContent, map[string]any{"responseId": batchDetails(t, result)["responseId"], "urlIndex": 1})
+	read.Language = "zh"
+	page := client.Dispatch(t.Context(), read)
+	if !page.IsError || !strings.Contains(page.Content[0].Text, cause) || requests.Load() != 2 {
+		t.Fatalf("retained failure: %+v, requests=%d", page, requests.Load())
+	}
+}
+
 func TestBatchFetchCancellationStopsAdmission(t *testing.T) {
 	var requests int64
 	started := make(chan struct{}, 3)
