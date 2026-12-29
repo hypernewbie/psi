@@ -15,6 +15,22 @@ import (
 	"github.com/hypernewbie/psi/internal/testutil"
 )
 
+// Do not glob the parent path: temp directories can contain pattern characters.
+func profilePaths(t *testing.T, dir, prefix string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return paths
+}
+
 func checkTrace(t *testing.T, path string) {
 	t.Helper()
 	data := profileTool(t, "trace", "-pprof=sched", path)

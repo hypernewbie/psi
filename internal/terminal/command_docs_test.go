@@ -20,7 +20,40 @@ func TestCommandDocsParity(t *testing.T) {
 	if !ok {
 		t.Fatal(`docs.Get("keyboard") did not resolve`)
 	}
-	missing, stale, err := commandDocDrift(body, CommandNames())
+	const heading = "Commands (profile builds only):"
+	common, extra, found := strings.Cut(body, heading)
+	if !found {
+		t.Fatal("missing profile commands section")
+	}
+	checkCommandSection(t, heading+extra, []string{"heap"})
+	names := CommandNames()
+	if slices.Contains(names, "heap") != expectHeap {
+		t.Fatal("/heap registration does not match build")
+	}
+	if expectHeap {
+		names = slices.DeleteFunc(names, func(name string) bool { return name == "heap" })
+	}
+	checkCommandSection(t, common, names)
+}
+
+func TestProfileCommand(t *testing.T) {
+	cmd, ok := ParseCommand("/heap")
+	if ok != expectHeap || ok && cmd.Name != "heap" {
+		t.Fatalf("/heap parsed as %v, %v", cmd, ok)
+	}
+	if _, ok := ParseCommand("/heap argument"); ok {
+		t.Fatal("/heap with arguments must remain ordinary input")
+	}
+	c, _ := completionConsole()
+	c.Handle(Input{Key: []byte("/hea")}, false)
+	if slices.Contains(c.completionItems, "/heap") != expectHeap {
+		t.Fatalf("completions: %v", c.completionItems)
+	}
+}
+
+func checkCommandSection(t *testing.T, body string, names []string) {
+	t.Helper()
+	missing, stale, err := commandDocDrift(body, names)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ type CommandSpec struct {
 // implements, in Pi's order, plus the requested embedded extensions
 // (adaptive compaction and the loop). Pi's commands that psi does not
 // implement yet stay absent.
-var commandSpecs = []CommandSpec{
+var commandSpecs = append([]CommandSpec{
 	{Name: "settings", Description: "Open settings menu"},
 	{Name: "model", Description: "Select model (opens selector UI)", ArgumentHint: "<provider/model>"},
 	{Name: "thinking", Description: "Set thinking level", ArgumentHint: "<level>"},
@@ -57,7 +57,7 @@ var commandSpecs = []CommandSpec{
 	{Name: "loop-stop", Description: "stop the active loop"},
 	// psi's own: OpenAI Fast mode has no Pi command.
 	{Name: "fast", Description: "toggle OpenAI Fast mode (faster replies, about twice the token price)", ArgumentHint: "[on|off|status]"},
-}
+}, profileCommands...)
 
 // CommandMetadata returns a copy of the command table.
 func CommandMetadata() []CommandSpec { return append([]CommandSpec(nil), commandSpecs...) }
