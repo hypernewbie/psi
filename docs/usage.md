@@ -200,6 +200,55 @@ running reply.
 The panel and footer use separate requests. The footer also supports
 OpenCode Go with all three windows and Codex with a primary window.
 
+## Query provider usage from the CLI
+
+Use `psi usage --provider <id> [--json]` for one account.
+The CLI does not discover other accounts or start a session. The CLI never prompts.
+
+The CLI uses this fixed endpoint:
+
+| Provider | Endpoint | Report |
+|---|---|---|
+| `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | Five-hour and weekly model-plan windows. |
+
+`psi usage --provider zai` shows the percentage left in each window.
+For example, if Z.AI returns only the weekly reading:
+
+```text
+Z.AI
+  5 hour   unavailable
+  Weekly   60% left
+```
+
+`unavailable` means the reading is missing, not that the quota is exhausted.
+Text shows a positive remainder below 1% as `<1%`. JSON preserves fractional
+values and omits missing windows.
+
+JSON has one document with `schemaVersion`, a UTC `checkedAt`, and `providers`
+keyed by the one canonical provider ID. A successful value contains `name`,
+`status: "ok"`, and available readings. Optional missing or malformed fields
+are omitted. A failure contains only `name`, `status: "error"`, and a fixed
+`code`. The same weekly reading with `--json`:
+
+```json
+{"schemaVersion":1,"checkedAt":"2026-01-02T03:04:05Z","providers":{"zai":{"name":"Z.AI","status":"ok","windows":[{"name":"weekly","remainingPercent":60}]}}}
+```
+
+Fixed error codes are `no_credential`, `ineligible`, `auth_busy`, `rejected`,
+`rate_limited`, `timeout`, `transient`, and `unreadable`. Exit status is 0 for
+a usable report, 1 for a provider/report failure, and 2 for invalid arguments.
+In JSON mode provider failures still produce one report on stdout and no
+failure message on stderr. Text failures use stderr. For example, if the
+lookup reaches its deadline or the server returns HTTP 408, the command
+prints `psi usage: Z.AI: request timed out` in text mode or reports the code
+`timeout` in JSON mode.
+
+The CLI reads local configuration and credentials, makes at most one GET, and
+uses a ten-second operation deadline. It does not use a proxy, follow redirects,
+retry, refresh or write credentials, start a session, or require a TTY.
+The CLI uses the normal API-key precedence. Ineligible routes
+or authentication-header overrides are refused before credentials are read.
+
 ## Enter a prompt
 
 Type a request and press `Enter`. An empty `Enter` retries an unfinished turn (failed, interrupted, or recovered from a crash) and is ignored otherwise. `/b` and `/bump` request another response from the current context, including after a completed or output-limited answer, without adding a prompt.

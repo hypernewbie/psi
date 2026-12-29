@@ -50,6 +50,15 @@ func zaiPlanSample(fiveHour, weekly float64) provider.QuotaUsageResult {
 	}
 }
 
+// A weekly-only response has no supported five-hour footer sample, but
+// the manual report must still use its weekly reading.
+func zaiWeeklyOnlySample(weekly float64) provider.QuotaUsageResult {
+	return provider.QuotaUsageResult{
+		Outcome: provider.QuotaUsageUnsupported, Status: http.StatusOK,
+		Plan: &provider.PlanWindows{Weekly: &weekly},
+	}
+}
+
 func waitAppOutputCount(t *testing.T, out *notifyingBuffer, want string, count int) {
 	t.Helper()
 	deadline := time.After(60 * time.Second)
@@ -66,6 +75,18 @@ func waitAppOutputCount(t *testing.T, out *notifyingBuffer, want string, count i
 // installed client's account, while the panel also shows the weekly window.
 // Nothing about the command or its result reaches the transcript.
 func TestUsageZAIThroughREPL(t *testing.T) {
+	t.Run("weekly only", func(t *testing.T) {
+		r := newUsageZAIRuntime(t)
+		t.Setenv("NO_COLOR", "1")
+		r.usagePlanCheck = func(context.Context, string, string, time.Time) provider.QuotaUsageResult {
+			return zaiWeeklyOnlySample(40)
+		}
+		_, out, input, result := startLoginTestREPLWidth(t, r, 160)
+		writeUsageKeys(t, input, "/usage\r")
+		waitAppOutput(t, out, "5 hour   unavailable")
+		waitAppOutput(t, out, "Weekly   60% left")
+		stopDetailTestREPL(t, input, result)
+	})
 	r := newUsageZAIRuntime(t)
 	r.planQuotaCheck = func(_ context.Context, kind, key string, _ time.Time) provider.QuotaUsageResult {
 		if kind != "zai" || key != zaiUsageKey {
