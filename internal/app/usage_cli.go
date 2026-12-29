@@ -208,7 +208,8 @@ func writeUsageCLIText(w io.Writer, report usageReport) error {
 	if _, err := fmt.Fprintln(w, report.title()); err != nil {
 		return err
 	}
-	for _, row := range report.readingRows() {
+	// The standalone command does not load the interactive language setting.
+	for _, row := range report.readingRows(false) {
 		if _, err := fmt.Fprintln(w, "  "+row.text); err != nil {
 			return err
 		}
@@ -301,7 +302,7 @@ func codexRateRows(label string, rate *provider.CodexUsageRateLimit) []usageRow 
 		rows = append(rows, usageRow{text: "Limit " + usageReachedLabel(*rate.LimitReached), token: terminal.TokenText})
 	}
 	for _, slot := range rate.Unavailable {
-		rows = append(rows, usageWindowRow(codexUsageWindowLabel(provider.CodexUsageWindow{Name: slot}), nil))
+		rows = append(rows, usageWindowRow(false, codexUsageWindowLabel(provider.CodexUsageWindow{Name: slot}), nil))
 	}
 	sameLabel := len(rate.Windows) == 2 && codexUsageWindowLabel(rate.Windows[0]) == codexUsageWindowLabel(rate.Windows[1])
 	for _, window := range rate.Windows {
@@ -309,7 +310,7 @@ func codexRateRows(label string, rate *provider.CodexUsageRateLimit) []usageRow 
 		if sameLabel {
 			name += " (" + window.Name + ")"
 		}
-		rows = append(rows, usageWindowRow(name, usageDetailDisplayUsed(&window.UsedPercent)))
+		rows = append(rows, usageWindowRow(false, name, usageDetailDisplayUsed(&window.UsedPercent)))
 		if reset := codexResetLabel(name, window.ResetAt, window.ResetAfterSeconds); reset != "" {
 			rows = append(rows, usageRow{text: reset, token: terminal.TokenMuted})
 		}

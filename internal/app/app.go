@@ -4007,12 +4007,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		snapshot, err := r.store.ContextSnapshot()
 		if err != nil {
 			retireContext()
-			notice(terminal.NoticeError, "Context unavailable: cannot read the active session path.")
+			notice(terminal.NoticeError, contextText(r.chineseUI(), "unavailable"))
 			r.draw(console)
 			return
 		}
 		breakdown := agent.ContextBreakdown(snapshot, cfg)
-		r.contextPanel = newContextView(breakdown)
+		r.contextPanel = newLocalizedContextView(breakdown, r.chineseUI())
 		r.draw(console)
 	}
 	startUsage := func(arg string, fromPicker bool) {
@@ -4023,12 +4023,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		view := r.usagePanel
 		if view == nil {
-			view = &usageView{}
+			view = &usageView{chinese: r.chineseUI()}
 			r.usagePanel = view
 		}
 		if usage != nil {
 			if !fromPicker {
-				view.setDetail("", []usageRow{{text: "Usage request already in progress.", token: terminal.TokenWarning}})
+				view.setDetail("", []usageRow{{text: usageText(view.chinese, "busy"), token: terminal.TokenWarning}})
 				r.draw(console)
 			}
 			return
@@ -4056,7 +4056,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				view.removeAccount(arg)
 			}
 		} else {
-			view.setDetail(capture.providerID, usageLoadingRows(capture.providerID))
+			view.setDetail(capture.providerID, usageLoadingRows(view.chinese, capture.providerID))
 		}
 		var accounts chan usageAccountsResult
 		var candidates []usageCapture
@@ -4067,7 +4067,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if discover == nil {
 				discover = discoverUsageAccounts
 			}
-			view.showAccountStatus("checking local credentials…", terminal.TokenMuted)
+			view.showAccountStatus(usageText(view.chinese, "accounts.checking"), terminal.TokenMuted)
 		}
 		r.draw(console)
 		if accounts == nil && refusal != "" {
@@ -4092,18 +4092,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 		view := r.usagePanel
 		switch {
 		case result.completedAt.After(usage.cutoff):
-			view.showAccountStatus("request timed out.", terminal.TokenError)
+			view.showAccountStatus(usageReasonSentence(view.chinese, usageReasonTimeout), terminal.TokenError)
 		case r.models != usage.models:
-			view.showAccountStatus("model configuration changed.", terminal.TokenError)
+			view.showAccountStatus(usageReasonSentence(view.chinese, usageReasonChangedConfig), terminal.TokenError)
 		case result.reason != "":
-			view.showAccountStatus(string(result.reason)+".", terminal.TokenError)
+			view.showAccountStatus(usageReasonSentence(view.chinese, result.reason), terminal.TokenError)
 		default:
 			view.showAccounts(result.ids)
 		}
 	}
 	showUsageTimeout := func(request *usageRequest) {
 		if request.accounts != nil {
-			r.usagePanel.showAccountStatus("request timed out.", terminal.TokenError)
+			view := r.usagePanel
+			view.showAccountStatus(usageReasonSentence(view.chinese, usageReasonTimeout), terminal.TokenError)
 		}
 		if id := request.capture.providerID; id != "" {
 			r.usagePanel.showReport(usageReport{providerID: id, reason: usageReasonTimeout})
