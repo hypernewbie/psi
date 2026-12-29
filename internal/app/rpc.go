@@ -219,6 +219,7 @@ func (s *rpcRunner) runConfig() agent.Config {
 	cfg.ConcurrentTools = func(name string) (agent.InternalToolHandler, bool) {
 		return concurrentMCPTool(mcpManager, mcpToolsAtRequest, name)
 	}
+	cfg.SessionPagingAvailable = true
 	cfg.InternalTools = map[string]agent.InternalToolHandler{
 		syncboardToolName:   r.syncboardInternalHandler,
 		readSessionToolName: r.readSessionHandler,
@@ -580,9 +581,7 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 		if ctx.Err() == nil {
 			err := s.loop.Submit(ctx, text, cfg)
 			s.sweepDurable()
-			if err != nil && ctx.Err() == nil {
-				s.emit(map[string]any{"type": "extension_error", "error": err.Error()})
-			}
+			s.reportRunError(err, ctx.Err() != nil)
 		}
 		s.emit(map[string]any{"type": "agent_settled", "aborted": ctx.Err() != nil})
 		// Publish the terminal frame before allowing a new prompt. Hold the
@@ -599,6 +598,23 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 	}()
 	out := rpcOK(cmd.ID, "prompt", map[string]any{"disposition": "started"})
 	return &out
+}
+
+func (s *rpcRunner) reportRunError(err error, aborted bool) {
+	if err == nil {
+		return
+	}
+	if aborted {
+		// An abort can follow a failed edit, or saving the interruption
+		// marker can fail after cancellation. Report either failure.
+		if !agent.CheckpointEditFailed(err) {
+			return
+		}
+		if errors.Is(err, context.Canceled) && s.r.store.WriteError() == nil {
+			return
+		}
+	}
+	s.emit(map[string]any{"type": "extension_error", "error": err.Error()})
 }
 
 func (s *rpcRunner) isCompacting() bool {
@@ -853,9 +869,7 @@ func (s *rpcRunner) compactWorker(res *rpcCompactReservation, oldRun *rpcRunWork
 			// A queued turn is separate from the checkpoint. Its failure
 			// must not turn a committed compact into a retryable failure.
 			s.sweepDurable()
-			if compactErr != nil && !aborted {
-				s.emit(map[string]any{"type": "extension_error", "error": compactErr.Error()})
-			}
+			s.reportRunError(compactErr, aborted)
 		}
 		s.emit(map[string]any{"type": "agent_settled", "aborted": aborted})
 	}

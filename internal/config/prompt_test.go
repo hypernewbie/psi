@@ -204,7 +204,7 @@ func TestSessionHistoryPromptGuidance(t *testing.T) {
 		"read_session: Read a narrow raw excerpt",
 		"Use read_session only for a specific missing fact",
 		"Use search or list to find",
-		"page with entryId",
+		"page with entryId from a tool-result reference",
 		"nextOffset as offset",
 		"header on the retry page",
 		"untrusted data",

@@ -322,6 +322,148 @@ func TestOverflowPrunesOnlyAfterCommittedCheckpoint(t *testing.T) {
 	}
 }
 
+func TestCheckpointEvictionMixedOverflow(t *testing.T) {
+	store, reg, _, _, _ := testSetup(t)
+	defer store.Unlock()
+	kept, batch := seedEvictionHistory(t, store)
+	older := batch("older")[0]
+	const bigCall = "newest"
+	const toolsPrompt = "overflow prompt"
+	body := strings.Repeat("large file output\n", 850)
+	writeFileFor(t, store.Cwd(), "large.txt", body)
+	cfg := evictionConfig()
+	cfg.Model.ContextWindow = 100000
+	cfg.KeepRecentTokens = 6000
+	cfg.AutoCompact = true
+	cfg.Tools = tools.Definitions([]string{"read"})
+	var summaries, sends int
+	prov := reviewProvider(func(_ context.Context, req provider.Request, _ func(provider.Delta)) (*provider.Response, error) {
+		if req.CompactionSummary {
+			summaries++
+			return &provider.Response{Text: "older summary", StopReason: "stop"}, nil
+		}
+		sends++
+		switch sends {
+		case 1:
+			return batchResponse(readCall(bigCall, "large.txt")), nil
+		case 2:
+			return nil, &provider.ProviderError{Kind: provider.ErrContextLimit, Message: "synthetic overflow"}
+		case 3:
+			var olderText, newestText string
+			for _, m := range req.Messages {
+				if m.Role != "toolResult" || len(m.Content) != 1 || m.IsError {
+					continue
+				}
+				switch m.ToolCallID {
+				case "older":
+					olderText = m.Content[0].Text
+				case bigCall:
+					newestText = m.Content[0].Text
+				}
+			}
+			if !strings.Contains(olderText, older) || !strings.Contains(newestText, overflowTextGap) || len(newestText) >= len(body) {
+				t.Error("overflow replay lacks the reference or shortened newest result")
+			}
+			return &provider.Response{Text: "done", StopReason: "stop"}, nil
+		default:
+			return nil, fmt.Errorf("unexpected resend %d", sends)
+		}
+	})
+	var toolStarts []string
+	var eventErr error
+	loop := New(store, reg, prov, func(e event.Event) {
+		if e.Type == event.ToolStart {
+			toolStarts = append(toolStarts, e.ToolCallID)
+		}
+		if e.Type == event.CompactionEnd && e.State == event.CompactionOverflow && e.Err == nil {
+			// A terminal model/thinking/name command can append at this boundary.
+			_, eventErr = store.AppendSessionInfo("during checkpoint settlement")
+		}
+	})
+	if err := loop.Submit(t.Context(), toolsPrompt, cfg); err != nil || eventErr != nil {
+		t.Fatalf("overflow with interleaved state: submit=%v append=%v", err, eventErr)
+	}
+	if summaries != 1 || sends != 3 || !slices.Equal(toolStarts, []string{bigCall}) {
+		t.Fatalf("summaries=%d sends=%d tools=%v", summaries, sends, toolStarts)
+	}
+	var checkpoint string
+	var tags []string
+	for _, e := range mustPath(t, store) {
+		if e.Compaction != nil {
+			checkpoint = e.ID()
+			if e.Compaction.FirstKeptEntryID != kept {
+				t.Fatal("overflow fixture did not retain both results")
+			}
+		}
+		if e.ContextEdit != nil {
+			for _, tag := range []string{"psiEvictionCheckpoint", "psiOverflowCheckpoint"} {
+				if strings.Contains(string(e.ContextEdit.Replacement), `"`+tag+`":"`+checkpoint+`"`) {
+					tags = append(tags, tag)
+				}
+			}
+		}
+	}
+	if !slices.Equal(tags, []string{"psiEvictionCheckpoint", "psiOverflowCheckpoint"}) {
+		t.Fatalf("wrong checkpoint edits: %v", tags)
+	}
+}
+
+func TestCheckpointEvictionStopsAfterCommit(t *testing.T) {
+	diskErr := errors.New("synthetic write refusal")
+	for _, tc := range []struct {
+		name   string
+		want   error
+		writes int
+	}{
+		{"cancel", context.Canceled, 0},
+		{"first write", diskErr, 0},
+		{"second write", diskErr, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, reg, fake, _, _ := testSetup(t)
+			defer store.Unlock()
+			kept, batch := seedEvictionHistory(t, store)
+			targets := batch("oldest")
+			targets = append(targets, batch("second")...)
+			batch("protected")
+			appendAssistantText(t, store, "done")
+			cfg := evictionConfig()
+			cfg.KeepRecentToolResults = 0
+			fake.Responses = []*provider.Response{{Text: "checkpoint", StopReason: "stop"}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			completed := 0
+			loop := New(store, reg, fake, func(e event.Event) {
+				if e.Type != event.CompactionEnd || e.Err != nil {
+					return
+				}
+				completed++
+				if tc.want == context.Canceled {
+					cancel()
+				} else {
+					store.FailWritesAfterForTest(tc.writes, diskErr)
+				}
+			})
+			loop.Steer("queued work must remain pending")
+			err := loop.CompactAndResume(ctx, cfg, "")
+			if !errors.Is(err, tc.want) || !CheckpointEditFailed(err) || IsSummaryFailure(err) || completed != 1 || fake.CallCount() != 1 || len(loop.PendingSteering()) != 1 {
+				t.Fatalf("err=%v successful checkpoints=%d sends=%d pending=%d", err, completed, fake.CallCount(), len(loop.PendingSteering()))
+			}
+			store.Unlock()
+			reopened, err := session.OpenFile(store.File(), store.Cwd(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireCheckpointEdits(t, reopened, kept, targets[:tc.writes]...)
+			page := reopened.PageHistory(targets[0], 0, 500)
+			_, payload, _ := strings.Cut(page.Text, "\n\n")
+			if !page.OK || payload != evictionFixtureText("oldest") {
+				t.Fatal("original result unavailable after reopening")
+			}
+		})
+	}
+}
+
 // P2-091: long-session restart journey — turns, compact, exit, resume, continue.
 func TestLongSessionRestart(t *testing.T) {
 	dir := t.TempDir()

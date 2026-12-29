@@ -4,6 +4,7 @@
 // defaultThinkingLevel, modelThinkingLevels, sessionDir, defaultTools, skills,
 // enableSkillCommands, language,
 // compaction{enabled,reserveTokens,keepRecentTokens,modelOverrides}, shellPath,
+// compaction.evictToolResults, compaction.keepRecentToolResults,
 // shellCommandPrefix, network timeouts/retries, instructions, models.json
 // endpoint metadata, auth env refs, quietStartup. Everything else is
 // ignored (harmless UI prefs) or rejected (active providers/credentials).
@@ -58,10 +59,12 @@ func validCompactionModelKey(key string) bool {
 
 // Compaction settings subset.
 type CompactionConfig struct {
-	Enabled          bool
-	ReserveTokens    int
-	KeepRecentTokens int
-	ModelOverrides   map[string]CompactionModelOverride
+	Enabled               bool
+	ReserveTokens         int
+	KeepRecentTokens      int
+	EvictToolResults      bool
+	KeepRecentToolResults int
+	ModelOverrides        map[string]CompactionModelOverride
 }
 
 type CompactionModelOverride struct {
@@ -157,7 +160,7 @@ func defaultSettings() Settings {
 		DefaultTools:            slices.Clone(defaultToolNames),
 		EnableSkills:            true,
 		SoftWrap:                true,
-		Compaction:              CompactionConfig{Enabled: true, ReserveTokens: 16384, KeepRecentTokens: 20000},
+		Compaction:              CompactionConfig{Enabled: true, ReserveTokens: 16384, KeepRecentTokens: 20000, EvictToolResults: true, KeepRecentToolResults: 4},
 		MaxRetries:              3,
 		RetryBaseDelayMs:        2000,
 		RetryMaxAgentDelayMs:    60000,
@@ -195,10 +198,12 @@ type rawSettings struct {
 	EnableSkillCommands *bool             `json:"enableSkillCommands"`
 	HideThinkingBlock   *bool             `json:"hideThinkingBlock"`
 	Compaction          *struct {
-		Enabled          *bool `json:"enabled"`
-		ReserveTokens    *int  `json:"reserveTokens"`
-		KeepRecentTokens *int  `json:"keepRecentTokens"`
-		ModelOverrides   map[string]struct {
+		Enabled               *bool `json:"enabled"`
+		ReserveTokens         *int  `json:"reserveTokens"`
+		KeepRecentTokens      *int  `json:"keepRecentTokens"`
+		EvictToolResults      *bool `json:"evictToolResults"`
+		KeepRecentToolResults *int  `json:"keepRecentToolResults"`
+		ModelOverrides        map[string]struct {
 			ReserveTokens *int `json:"reserveTokens"`
 		} `json:"modelOverrides"`
 	} `json:"compaction"`
@@ -570,6 +575,24 @@ func applyRaw(data map[string]any, out *Settings, sources map[string]string, src
 			}
 			out.Compaction.KeepRecentTokens = *raw.Compaction.KeepRecentTokens
 			set("compaction.keepRecentTokens", "set")
+		}
+		compactionSettings, _ := data["compaction"].(map[string]any)
+		if _, present := compactionSettings["evictToolResults"]; present && raw.Compaction.EvictToolResults == nil {
+			return fmt.Errorf("compaction.evictToolResults must be a boolean")
+		}
+		if raw.Compaction.EvictToolResults != nil {
+			out.Compaction.EvictToolResults = *raw.Compaction.EvictToolResults
+			set("compaction.evictToolResults", "set")
+		}
+		if _, present := compactionSettings["keepRecentToolResults"]; present && raw.Compaction.KeepRecentToolResults == nil {
+			return fmt.Errorf("compaction.keepRecentToolResults must be an integer")
+		}
+		if raw.Compaction.KeepRecentToolResults != nil {
+			if *raw.Compaction.KeepRecentToolResults < 0 {
+				return fmt.Errorf("compaction.keepRecentToolResults must be >= 0")
+			}
+			out.Compaction.KeepRecentToolResults = *raw.Compaction.KeepRecentToolResults
+			set("compaction.keepRecentToolResults", "set")
 		}
 		if raw.Compaction.ModelOverrides != nil {
 			if out.Compaction.ModelOverrides == nil {

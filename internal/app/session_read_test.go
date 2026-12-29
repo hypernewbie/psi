@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/tools"
@@ -16,18 +17,23 @@ import (
 
 func seedHistoryPair(t *testing.T, store *session.Store, body string) (string, string) {
 	t.Helper()
+	return seedHistoryPairWithID(t, store, "original", body)
+}
+
+func seedHistoryPairWithID(t *testing.T, store *session.Store, callID, body string) (string, string) {
+	t.Helper()
 	call, err := store.AppendMessage(session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
 		Role: "assistant", API: "anthropic-messages", Provider: "anthropic", Model: "m", StopReason: "toolUse",
 		Content: []session.ContentBlock{
 			{Type: "text", Text: &session.TextContent{Type: "text", Text: "visible 🐈"}},
-			{Type: "toolCall", Call: &session.ToolCall{Type: "toolCall", ID: "original", Name: "read", Arguments: map[string]any{"path": "unused"}}},
+			{Type: "toolCall", Call: &session.ToolCall{Type: "toolCall", ID: callID, Name: "read", Arguments: map[string]any{"path": "unused"}}},
 		},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	result, err := store.AppendMessage(session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
-		Role: "toolResult", ToolCallID: "original", ToolName: "read", Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: body}}},
+		Role: "toolResult", ToolCallID: callID, ToolName: "read", Content: []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: body}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +178,58 @@ func TestHistoryTokenArgumentClampsBeforeConversion(t *testing.T) {
 		if got := historyTokenArgument(tc.value); got != tc.want {
 			t.Errorf("historyTokenArgument(%v) = %d, want %d", tc.value, got, tc.want)
 		}
+	}
+}
+
+func TestCheckpointEvictionCloneRecall(t *testing.T) {
+	r := testRuntime(t)
+	root, err := r.store.AppendMessage(agentMessageUser("common ancestor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling, err := r.store.AppendMessage(agentMessageUser("sibling only"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.Branch(root); err != nil {
+		t.Fatal(err)
+	}
+	const fact = "CLONE_SOURCE_FACT"
+	source := strings.Repeat("data ", 100) + fact
+	id := seedCheckpointEviction(t, r.store, source)
+	cfg := r.cfg
+	cfg.EvictToolResults, cfg.SessionPagingAvailable = true, true
+	cfg.KeepRecentTokens = 2000
+	cfg.InternalTools = map[string]agent.InternalToolHandler{"read_session": r.readSessionHandler}
+	fake := &provider.Fake{Responses: []*provider.Response{{Text: "summary", StopReason: "stop"}}}
+	if err := agent.New(r.store, r.reg, fake, nil).Compact(t.Context(), cfg, ""); err != nil {
+		t.Fatal(err)
+	}
+	oldFile := r.store.File()
+	if err := r.cloneSession(func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if r.store.File() == oldFile {
+		t.Fatal("clone did not open a new file")
+	}
+	proj, err := r.store.Projection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proj.EditOutcome(id) != session.ContextEditReplaced {
+		t.Fatal("clone lost active replacement")
+	}
+	for _, target := range []string{id, sibling} {
+		page := r.readSessionHandler(t.Context(), tools.Invocation{Arguments: map[string]any{"action": "page", "entryId": target, "maxTokens": 500}})
+		_, payload, _ := strings.Cut(page.Content[0].Text, "\n\n")
+		if target == id && (page.IsError || payload != source) || target == sibling && !page.IsError {
+			t.Fatal("clone lost source or exposed sibling history")
+		}
+	}
+	found := r.readSessionHandler(t.Context(), tools.Invocation{Arguments: map[string]any{"action": "search", "query": fact}})
+	ids := found.Details.(session.HistoryResult).ReturnedIDs
+	if found.IsError || !slices.Equal(ids, []string{id}) {
+		t.Fatalf("search matched %v instead of the source", ids)
 	}
 }
 
