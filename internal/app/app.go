@@ -401,7 +401,7 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input is delivered, it resumes from history instead. Bridge reload requires an idle pane. See --docs keyboard.
-Interactive /usage [provider] shows the active or named account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
+Interactive /usage [provider] shows the active or named direct Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
 Use -- before a message that starts with a hyphen; tokens after -- are prompts and are not parsed as options. Bare --docs and --list-models take a separate value only when it starts with neither - nor @; their bare single-dash forms are rejected, while inline values such as -docs=cli work.
 Tool-selection flags affect only the tools listed under --tools.
@@ -4489,7 +4489,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 					continue
 				case "\r", "\n":
-					if id := r.usagePanel.selectedAccount(); id != "" {
+					if id := r.usagePanel.confirmedAccount(console); id != "" {
 						startUsage(id, true)
 					}
 					continue

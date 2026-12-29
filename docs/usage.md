@@ -153,9 +153,10 @@ it as soon as local credential checks finish. Use Up/Down to highlight an
 account and Enter to load it in the same panel. You can also open an account
 by ID with `/usage <id>`, for example `/usage deepseek`.
 
-Accounts lists eligible providers with a usable local credential. Local discovery
-and the highlight do not send requests. Enter requires a fully visible choice.
-The active model and footer do not change.
+Accounts lists direct Z.AI and DeepSeek accounts with a usable local credential.
+Local discovery and moving the highlight do not send requests. After resizing,
+wait until the full account name appears before pressing Enter. The active
+model and footer do not change.
 
 Z.AI shows the five-hour and weekly plan quota separately. DeepSeek shows
 account availability when reported, plus the total and any reported granted
