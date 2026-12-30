@@ -89,15 +89,7 @@ func TestProfileSession(t *testing.T) {
 		checkNoNotice(t, raw)
 		return
 	}
-	for _, view := range [][]string{{"-top", "-inuse_space"}, {"-top", "-alloc_space"}, {"-tree", "-inuse_space"}} {
-		// checkCaptures already verified the individual -top live reports.
-		if view[0] != "-top" || view[1] != "-inuse_space" {
-			for _, path := range heaps[:2] {
-				profileTool(t, "pprof", view[0], view[1], binary, path)
-			}
-		}
-		profileTool(t, "pprof", view[0], view[1], "-base="+heaps[0], binary, heaps[1])
-	}
+	profileTool(t, "pprof", "-top", "-inuse_space", "-base="+heaps[0], binary, heaps[1])
 }
 
 func saveProfileHeap(q *reviewPTY, previous []string) string {

@@ -26,38 +26,6 @@ func TestProfileBrokenStderr(t *testing.T) {
 	checkProfileRPC(t, write)
 }
 
-func TestProfileReplacedDirectory(t *testing.T) {
-	dir, child := profileChild(t, "")
-	if !child {
-		return
-	}
-	p := startProfile(dir, false)
-	if p == nil || p.done == nil {
-		t.Fatal("trace did not start")
-	}
-	defer p.stop()
-	// Keep the original trace open while a different directory takes its name.
-	if err := os.Rename(p.dir, p.dir+"-moved"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(p.dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	partial := filepath.Join(p.dir, "trace.out.partial")
-	if err := os.WriteFile(partial, []byte("unrelated"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	heapCommand(t, p, 0)
-	p.stop()
-	if p.traceErr == nil {
-		t.Error("published a replacement trace")
-	}
-	files, err := os.ReadDir(p.dir)
-	if err != nil || len(files) != 1 || files[0].Name() != "trace.out.partial" {
-		t.Fatalf("modified replacement directory: %v %v", files, err)
-	}
-}
-
 func waitProfileCancellation(t *testing.T, f *quitFixture) {
 	t.Helper()
 	select {
@@ -86,8 +54,12 @@ func TestProfileStalled(t *testing.T) {
 		t.Fatal("busy heap queued")
 	}
 	dirs := profilePaths(t, f.work, "psi-profile-")
-	if len(dirs) != 1 || len(profilePaths(t, dirs[0], "heap-")) != 0 {
-		t.Fatal("expected a trace directory with no busy heap")
+	if len(dirs) != 1 {
+		t.Fatalf("expected one capture directory, got %v", dirs)
+	}
+	entries, err := os.ReadDir(dirs[0])
+	if err != nil || len(entries) != 1 || entries[0].Name() != "trace.out.partial" {
+		t.Fatalf("expected only an active trace while busy, got %v: %v", entries, err)
 	}
 	q.write("\x05\x15\x1b") // Ctrl+E, Ctrl+U, Escape: clear the draft and interrupt.
 	waitProfileCancellation(t, f)

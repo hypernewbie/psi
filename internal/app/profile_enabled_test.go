@@ -249,6 +249,11 @@ func TestProfileDirectoryChangedBeforeStart(t *testing.T) {
 		p.stop()
 		t.Fatal("started a trace in a replacement directory")
 	}
+	var out bytes.Buffer
+	p.heap(&out)
+	if !strings.Contains(out.String(), "profiling directory changed") {
+		t.Fatalf("heap did not report the replaced directory: %q", out.String())
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("expected an empty replacement directory, got %v, %v", entries, err)

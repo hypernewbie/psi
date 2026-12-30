@@ -149,6 +149,28 @@ shows retained heap; neither exit profile proves peak memory. If a capture
 fails, inspect the named error and use a fresh output directory; partial files
 are preserved.
 
+## Check Psi's profiling build
+
+Psi's `profile` build tag is separate from `go tool perf`. Run these checks
+locally when changing capture handling or the startup and shutdown paths.
+They are not part of CI. From the checkout root:
+
+```sh
+mkdir -p temp
+go build -o temp/psi-default .
+go build -tags profile -o temp/psi-profile .
+go test -v -count=1 -run '^TestProfile' ./internal/app -psi-test-binary="$PWD/temp/psi-default"
+go test -v -count=1 -tags profile -run '^(TestProfile|TestActualAppQuitReleasesTTYAndPersistsPartial$)' ./internal/app -psi-test-binary="$PWD/temp/psi-profile"
+go test -run '^Test(CommandDocsParity|Profile)' ./internal/terminal
+go test -tags profile -run '^Test(CommandDocsParity|Profile)' ./internal/terminal
+```
+
+On Windows, build with `.exe` suffixes and pass absolute Windows paths to
+`-psi-test-binary`. Run Windows-sensitive checks on a native Windows host.
+The RPC tests run on Linux, macOS, and Windows. The PTY and signal cases run
+only on Linux and macOS. Without `-psi-test-binary`, the delivered-binary
+cases skip; check the named results when validating a binary.
+
 ## Offline and failure recovery
 
 Measurements work offline when the selected Go toolchain and module
