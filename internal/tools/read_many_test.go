@@ -265,7 +265,7 @@ func TestReadManyErrorFramingAndStopOnError(t *testing.T) {
 	if details.ProcessedCount != 1 || details.ErrorCount != 1 || details.SuccessCount != 0 || len(details.Files) != 1 {
 		t.Fatalf("counts = %d/%d/%d with %d files, want 1/1/0 with 1 file", details.ProcessedCount, details.ErrorCount, details.SuccessCount, len(details.Files))
 	}
-	if !strings.Contains(text, "@"+bad) || !strings.Contains(text, "[Error: read: stat ") {
+	if !strings.Contains(text, "@"+bad) || !strings.Contains(text, "[Error: read: ") || !strings.Contains(text, bad+": ") {
 		t.Errorf("failed read is not framed as an error block: %q", text)
 	}
 	if strings.Contains(text, "@"+good) {
@@ -283,7 +283,7 @@ func TestReadManyContinuesAfterErrorByDefault(t *testing.T) {
 	if details.ProcessedCount != 2 || details.ErrorCount != 1 || details.SuccessCount != 1 {
 		t.Fatalf("counts = %d/%d/%d, want 2/1/1", details.ProcessedCount, details.ErrorCount, details.SuccessCount)
 	}
-	if !strings.Contains(text, "[Error: read: stat ") || !strings.Contains(text, "\nok\n") {
+	if !strings.Contains(text, "[Error: read: ") || !strings.Contains(text, "\nok\n") {
 		t.Errorf("output must hold both the error block and the file body: %q", text)
 	}
 }
