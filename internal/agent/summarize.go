@@ -261,14 +261,14 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 		if _, projectionErr := l.store.Projection(); projectionErr != nil {
 			err = errors.Join(err, projectionErr)
 		}
-		// Cancellation or short results can skip all replacement writes.
-		// Keep a concurrent session write failure unless an edit reported it.
-		if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(err, writeErr) {
-			err = errors.Join(err, fmt.Errorf("storage failure, stopping: %w", writeErr))
-		}
 	}
 	if err == nil {
 		err = ctx.Err()
+	}
+	// A session command can fail after CompactionEnd even if no edit runs.
+	// Preserve the storage failure alongside cancellation or an edit error.
+	if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(err, writeErr) {
+		err = errors.Join(err, fmt.Errorf("storage failure, stopping: %w", writeErr))
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrCheckpointEdit, err)

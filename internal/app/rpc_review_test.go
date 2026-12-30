@@ -245,23 +245,33 @@ func TestCheckpointEvictionRPCSettlement(t *testing.T) {
 }
 
 func TestCheckpointEvictionRPCAbortPreservesWriteFailure(t *testing.T) {
-	t.Run("edit fails before abort", func(t *testing.T) { testRPCCheckpointWriteFailure(t, event.RunEnd) })
-	t.Run("interruption marker fails after abort", func(t *testing.T) { testRPCCheckpointWriteFailure(t, event.CompactionEnd) })
+	t.Run("edit fails before abort", func(t *testing.T) { testRPCCheckpointWriteFailure(t, event.RunEnd, true) })
+	t.Run("interruption marker fails after abort", func(t *testing.T) { testRPCCheckpointWriteFailure(t, event.CompactionEnd, true) })
+	t.Run("rename fails before abort with eviction off", func(t *testing.T) {
+		testRPCCheckpointWriteFailure(t, event.CompactionEnd, false)
+	})
 }
 
-func testRPCCheckpointWriteFailure(t *testing.T, abortAt event.Type) {
+func testRPCCheckpointWriteFailure(t *testing.T, abortAt event.Type, evict bool) {
 	t.Helper()
 	fake := &provider.Fake{Responses: []*provider.Response{{Text: "summary", StopReason: "stop"}}}
 	s, store, log := newRPCTestRunner(t, fake, nil, 2000)
 	s.r.cfg.AutoCompact = true
 	s.r.cfg.ReserveTokens = s.r.cfg.Model.ContextWindow - 1000
-	s.r.cfg.EvictToolResults = true
+	s.r.cfg.EvictToolResults = evict
 	seedCheckpointEviction(t, store, strings.Repeat("recorded ", 200))
 	failure := errors.New("synthetic post-checkpoint write failure")
 	s.loop = s.r.newLoop(func(e event.Event) {
 		s.sink(e)
 		if e.Type == event.CompactionEnd && e.Err == nil {
 			store.FailWritesForTest(failure)
+			if !evict {
+				// Without an edit to attempt, only a separate session write
+				// can block the store before the abort reaches the agent.
+				if _, err := store.AppendSessionInfo("renamed during compaction"); !errors.Is(err, failure) {
+					t.Errorf("rename at checkpoint: %v, want %v", err, failure)
+				}
+			}
 		}
 		if e.Type == abortAt {
 			s.cancelActive()
@@ -272,7 +282,7 @@ func testRPCCheckpointWriteFailure(t *testing.T, abortAt event.Type) {
 	}
 	s.waitWorkers()
 	objects := log.objects(t)
-	if !errors.Is(store.WriteError(), failure) || fake.CallCount() != 1 || !hasEvent(objects, "agent_settled", map[string]any{"aborted": true}) {
+	if store.CompactionCount() != 1 || !errors.Is(store.WriteError(), failure) || fake.CallCount() != 1 || !hasEvent(objects, "agent_settled", map[string]any{"aborted": true}) {
 		t.Fatal("expected a blocked store and an aborted run after the summary")
 	}
 	for _, obj := range objects {

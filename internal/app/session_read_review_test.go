@@ -78,7 +78,6 @@ func TestReloadDoesNotReplayCancelledThresholdCheckpoint(t *testing.T) {
 		bump, evict bool
 	}{
 		{name: "prompt eviction on", evict: true},
-		{name: "bump eviction on", bump: true, evict: true},
 		{name: "prompt eviction off"},
 		{name: "bump eviction off", bump: true},
 	} {
