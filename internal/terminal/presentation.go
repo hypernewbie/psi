@@ -511,25 +511,6 @@ func footerBarSpans(percent float64, width int) []StyledSpan {
 	return append(spans, StyledSpan{Text: "]", Token: TokenMuted})
 }
 
-// footerGroupSeparators returns the minimum cells between shown footer groups
-// in display order: stats, throughput, quota, model. A pair of stats and model
-// alone needs two cells; otherwise each adjacent pair needs one.
-func footerGroupSeparators(stats, throughput, quota, model bool) int {
-	shown := 0
-	for _, present := range [...]bool{stats, throughput, quota, model} {
-		if present {
-			shown++
-		}
-	}
-	if shown < 2 {
-		return 0
-	}
-	if shown == 2 && stats && model {
-		return 2
-	}
-	return shown - 1
-}
-
 func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor bool) ([]string, []int) {
 	if height <= 0 || width <= 0 {
 		return nil, nil
@@ -543,170 +524,148 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 		path += " • " + SanitizeStatusRow(snapshot.SessionName)
 	}
 	path = truncateFooterText(path, width, "...")
-	usage := SanitizeStatusRow(snapshot.Usage)
-	usageLabel := SanitizeStatusRow(snapshot.ContextUsageLabel)
-	windowLabel := SanitizeStatusRow(snapshot.ContextWindowLabel)
+
+	// Measure the same trimmed labels that we draw beside the meters.
+	usage := strings.TrimSpace(SanitizeStatusRow(snapshot.Usage))
+	usageLabel := strings.TrimSpace(SanitizeStatusRow(snapshot.ContextUsageLabel))
+	windowLabel := strings.TrimSpace(SanitizeStatusRow(snapshot.ContextWindowLabel))
 	splitCaption := usageLabel != "" && windowLabel != ""
-	caption := SanitizeStatusRow(snapshot.ContextEstimate)
+	var caption string
 	if splitCaption {
 		caption = usageLabel + "/" + windowLabel
+	} else {
+		caption = strings.TrimSpace(SanitizeStatusRow(snapshot.ContextEstimate))
 	}
 	auto := ""
 	if snapshot.AutoCompact && caption != "" {
 		auto = " (auto)"
 	}
-	fullLeft := strings.TrimSpace(usage + " " + caption + auto)
-	leftClipped := CellWidth(fullLeft) > width
-	leftText := truncateFooterText(fullLeft, width, "...")
+	leftText := strings.TrimSpace(usage + " " + caption + auto)
 	leftWidth := CellWidth(leftText)
-	modelSide := SanitizeStatusRow(snapshot.Model)
+	clipped := leftWidth > width
+	if clipped {
+		leftText = truncateFooterText(leftText, width, "...")
+		leftWidth = CellWidth(leftText)
+	}
+
+	// Keep two spaces between the stats and model when they stand alone.
+	available := width - leftWidth
+	if leftWidth > 0 {
+		available = max(0, available-2)
+	}
+	model := SanitizeStatusRow(snapshot.Model)
 	if snapshot.Thinking != "" {
-		modelSide += " • " + SanitizeStatusRow(snapshot.Thinking)
+		model += " • " + SanitizeStatusRow(snapshot.Thinking)
 	}
-	modelSideWidth := CellWidth(modelSide)
-	right := modelSide
-	rightClipped := false
-	providerSelected := false
-	if snapshot.ProviderCount > 1 && snapshot.Provider != "" && snapshot.Model != "" {
-		withProvider := "(" + SanitizeStatusRow(snapshot.Provider) + ") " + modelSide
-		separator := 0
+	rightWidth := CellWidth(model)
+	if rightWidth > available {
+		clipped = true
+		model = TruncateToWidth(model, available)
+		rightWidth = CellWidth(model)
+	} else if snapshot.ProviderCount > 1 && snapshot.Provider != "" && snapshot.Model != "" {
+		withProvider := "(" + SanitizeStatusRow(snapshot.Provider) + ") " + model
+		if cells := CellWidth(withProvider); cells <= available {
+			model, rightWidth = withProvider, cells
+		}
+	}
+
+	if rightWidth == 0 {
+		model = ""
+	}
+
+	// Fit quota before speed. The first optional label splits the two-space
+	// gap; each further label needs one more separator on the right.
+	gap := width - leftWidth - rightWidth
+	minGap := 0
+	if leftWidth > 0 && rightWidth > 0 {
+		minGap = 2
+	}
+	fitLabel := func(label string) string {
+		label = SanitizeStatusRow(label)
+		cells := CellWidth(label)
+		if cells == 0 {
+			return ""
+		}
+		if rightWidth > 0 {
+			cells++
+		}
+		if cells > gap || (leftWidth > 0 && cells == gap) {
+			return ""
+		}
+		gap -= cells
+		rightWidth += cells
 		if leftWidth > 0 {
-			separator = 2
+			minGap = 1
 		}
-		if leftWidth+separator+CellWidth(withProvider) <= width {
-			right = withProvider
-			providerSelected = true
-		}
-	}
-	if !providerSelected {
-		// Pi keeps the stats left and truncates the model side when the
-		// minimum gap cannot fit.
-		separator := 0
-		if leftWidth > 0 && modelSideWidth > 0 {
-			separator = 2
-		}
-		available := width - leftWidth - separator
-		if modelSideWidth > available {
-			rightClipped = true
-			right = ""
-			if available > 0 {
-				right = TruncateToWidth(modelSide, available)
-			}
-		}
+		return label
 	}
 	quotaInfo := snapshot.Quota
-	quota := SanitizeStatusRow(quotaInfo.Label)
-	if quota != "" && !quotaInfo.Deadline.IsZero() && !time.Now().Before(quotaInfo.Deadline) {
-		quota = ""
+	quota := ""
+	if quotaInfo.Deadline.IsZero() || time.Now().Before(quotaInfo.Deadline) {
+		quota = fitLabel(quotaInfo.Label)
 	}
-	quotaWidth := CellWidth(quota)
-	rate := SanitizeStatusRow(snapshot.Throughput)
-	rateWidth := CellWidth(rate)
-	modelWidth := CellWidth(right)
-	showStats, showModel := leftWidth > 0, modelWidth > 0
-	showQuota, showRate := false, false
-	totalWidth := leftWidth + modelWidth + footerGroupSeparators(showStats, false, false, showModel)
-	if quota != "" {
-		candidate := leftWidth + modelWidth + quotaWidth + footerGroupSeparators(showStats, false, true, showModel)
-		if candidate <= width {
-			showQuota = true
-			totalWidth = candidate
+	rate := fitLabel(snapshot.Throughput)
+
+	quotaMeter := quota != "" && quotaInfo.HasMeter
+	meterCount := 0
+	if splitCaption {
+		meterCount++
+	}
+	if quotaMeter {
+		meterCount++
+	}
+	barWidth := 0
+	if !clipped && meterCount > 0 {
+		// Each bracketed bar needs one space before its caption. Leave any
+		// odd cell in the gap and show either all eligible bars or none.
+		share := (gap - minGap) / meterCount
+		if share-1 >= footerBarMinWidth {
+			barWidth = share - 1
+			gap -= share * meterCount
 		}
+	}
+
+	space := StyledSpan{Text: " ", Token: TokenText}
+	var spans []StyledSpan
+	if barWidth > 0 && splitCaption {
+		if usage != "" {
+			spans = append(spans, StyledSpan{Text: usage, Token: TokenMuted}, space)
+		}
+		spans = append(spans, footerBarSpans(snapshot.ContextPercent, barWidth)...)
+		bandToken := footerBarToken(footerBarPercent(snapshot.ContextPercent))
+		spans = append(spans, StyledSpan{Text: " " + caption, Token: bandToken})
+		if auto != "" {
+			spans = append(spans, StyledSpan{Text: auto, Token: TokenMuted})
+		}
+	} else if leftWidth > 0 {
+		spans = append(spans, StyledSpan{Text: leftText, Token: TokenMuted})
+	}
+	if rightWidth > 0 && gap > 0 {
+		spans = append(spans, StyledSpan{Text: strings.Repeat(" ", gap), Token: TokenText})
 	}
 	if rate != "" {
-		shownQuotaWidth := 0
-		if showQuota {
-			shownQuotaWidth = quotaWidth
-		}
-		candidate := leftWidth + modelWidth + shownQuotaWidth + rateWidth + footerGroupSeparators(showStats, true, showQuota, showModel)
-		if candidate <= width {
-			showRate = true
-			totalWidth = candidate
+		spans = append(spans, StyledSpan{Text: rate, Token: TokenMuted})
+		if quota != "" || model != "" {
+			spans = append(spans, space)
 		}
 	}
-	slack := width - totalWidth
-	var contextMeter, quotaMeter bool
-	meterCount := 0
-	if !leftClipped && !rightClipped {
-		contextMeter = splitCaption
-		quotaMeter = showQuota && quotaInfo.HasMeter
-		if contextMeter {
-			meterCount++
-		}
-		if quotaMeter {
-			meterCount++
-		}
-	}
-	trackCells := 0
-	drawMeters := false
-	if meterCount > 0 {
-		trackCells = slack/meterCount - 3
-		drawMeters = trackCells+2 >= footerBarMinWidth
-	}
-	renderStatsWidth := leftWidth
-	if drawMeters && contextMeter {
-		renderStatsWidth += trackCells + 3
-	}
-	var spans []StyledSpan
-	if showStats {
-		if drawMeters && contextMeter {
-			if usage != "" {
-				spans = append(spans, StyledSpan{Text: usage, Token: TokenMuted}, StyledSpan{Text: " ", Token: TokenText})
-			}
-			spans = append(spans, footerBarSpans(snapshot.ContextPercent, trackCells+2)...)
-			bandToken := footerBarToken(footerBarPercent(snapshot.ContextPercent))
-			spans = append(spans, StyledSpan{Text: " " + caption, Token: bandToken})
-			if auto != "" {
-				spans = append(spans, StyledSpan{Text: auto, Token: TokenMuted})
-			}
-		} else {
-			spans = append(spans, StyledSpan{Text: leftText, Token: TokenMuted})
-		}
-	}
-	type rightGroup struct {
-		spans []StyledSpan
-		width int
-	}
-	var groups []rightGroup
-	if showRate {
-		groups = append(groups, rightGroup{spans: []StyledSpan{{Text: rate, Token: TokenMuted}}, width: rateWidth})
-	}
-	if showQuota {
+	if quota != "" {
 		token := quotaInfo.Token
 		if token == "" {
 			token = TokenMuted
 		}
-		if drawMeters && quotaMeter {
+		if barWidth > 0 && quotaMeter {
+			trackCells := barWidth - 2 // exclude the brackets
 			filled, empty := footerBarCells(footerBarEighths(quotaInfo.RemainingPercent, trackCells), trackCells)
-			quotaSpans := []StyledSpan{{Text: "[", Token: token}}
-			if filled != "" {
-				quotaSpans = append(quotaSpans, StyledSpan{Text: filled, Token: token})
-			}
-			if empty != "" {
-				quotaSpans = append(quotaSpans, StyledSpan{Text: empty, Token: token})
-			}
-			quotaSpans = append(quotaSpans, StyledSpan{Text: "] " + quota, Token: token})
-			groups = append(groups, rightGroup{spans: quotaSpans, width: quotaWidth + trackCells + 3})
-		} else {
-			groups = append(groups, rightGroup{spans: []StyledSpan{{Text: quota, Token: token}}, width: quotaWidth})
+			quota = "[" + filled + empty + "] " + quota
+		}
+		spans = append(spans, StyledSpan{Text: quota, Token: token})
+		if model != "" {
+			spans = append(spans, space)
 		}
 	}
-	if showModel {
-		groups = append(groups, rightGroup{spans: []StyledSpan{{Text: right, Token: TokenText}}, width: modelWidth})
-	}
-	if len(groups) > 0 {
-		rightWidth := 0
-		for _, group := range groups {
-			rightWidth += group.width
-		}
-		padding := width - renderStatsWidth - rightWidth - (len(groups) - 1)
-		spans = append(spans, StyledSpan{Text: strings.Repeat(" ", max(0, padding)), Token: TokenText})
-		for i, group := range groups {
-			if i > 0 {
-				spans = append(spans, StyledSpan{Text: " ", Token: TokenText})
-			}
-			spans = append(spans, group.spans...)
-		}
+	if model != "" {
+		spans = append(spans, StyledSpan{Text: model, Token: TokenText})
 	}
 	pathRow := ClipStyledRow(StyledRow{Spans: []StyledSpan{{Text: path, Token: TokenMuted}}}, width)
 	second := ClipStyledRow(StyledRow{Spans: spans}, width)

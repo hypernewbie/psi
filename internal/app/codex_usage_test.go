@@ -130,15 +130,12 @@ func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 func TestCodexQuotaOwnerKeepsZeroRemainingMeter(t *testing.T) {
 	r := newCodexQuotaTestRuntime(t)
 	start := time.Unix(1_800_000_000, 0)
-	checked := make(chan struct{}, 1)
 	q, _ := newScheduledCodexQuotaOwner(func(context.Context, string, time.Time) provider.QuotaUsageResult {
-		checked <- struct{}{}
 		return codexQuotaSampleResult(100, start, start.Add(time.Hour))
 	}, start)
 	defer q.close()
 	q.observe(r)
 	q.pump(r)
-	<-checked
 	if !q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("zero remaining reading did not request a redraw")
 	}
@@ -776,6 +773,9 @@ func TestCodexQuotaIndicatorThroughREPL(t *testing.T) {
 			}
 		}
 		if stats != "" && !screen.Modes["?2026"] {
+			if strings.Contains(text, "Using ChatGPT plan") || strings.Contains(text, "Manage usage") {
+				t.Fatalf("old fallback text remained: %q", text)
+			}
 			tracks := codexFooterTracks(stats)
 			if len(tracks) != 2 || tracks[0] != tracks[1] || tracks[0] < 4 {
 				t.Fatalf("footer tracks = %v, want two equal tracks of at least 4 cells: %q", tracks, stats)

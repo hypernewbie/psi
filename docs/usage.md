@@ -44,10 +44,10 @@ the full wrap-safe row width, leaving only the last column unused for
 automatic wrapping. Stored usage counters come first, then a compact estimate
 such as `5.7%/1.0M`. A width-adaptive bar can sit between them.
 
-- The footer fits its complete text groups first: usage counters, the context
-  caption, a complete quota label, output speed, and the model side. Any
-  remaining cells become meter tracks and gap padding. Text is never clipped
-  to make room for a track.
+- The footer fits the counters and context caption first, then the model and
+  thinking level. If the provider name also fits, psi shows it before the model.
+  Next, psi reserves space for the quota label, then for output speed.
+  The footer never clips text to make room for a track.
 - The context bar and a remaining-quota meter (Codex and Z.AI) share the
   remaining cells equally. Each track uses its share after its two brackets
   and one separator. A meter draws only when its track has at least 4 cells
@@ -66,10 +66,9 @@ such as `5.7%/1.0M`. A width-adaptive bar can sit between them.
   `settings.json` followed by `/reload`. A trusted project `.pi/settings.json`
   can override it. If the window is unknown or the estimate is unavailable,
   psi omits the caption.
-- When even the minimum track cannot fit, the text-only footer keeps the
-  complete labels across the wrap-safe row. With no quota meter, the 80-column
-  example above gets a 33-cell track; with one, both tracks share that space.
-  At narrow widths the complete caption stays visible without a track.
+- For example, at 80 columns, `↑57k 5.7%/1.0M (auto)` and `(anthropic) m • high`
+  leave space for a 33-cell track without quota or speed. At 38 columns,
+  psi omits the provider and the track but keeps the caption and `m • high`.
 - Counters stay first. At the full wrap-safe row width, they can use the room
   that the context label needs, so the context label can disappear.
 - Sizing uses only the terminal width. psi does not request provider data to

@@ -910,6 +910,27 @@ func TestFooterMetersShareRemainingWidth(t *testing.T) {
 		})
 	}
 
+	t.Run("speed_and_both_meters_fit_exactly", func(t *testing.T) {
+		snapshot := shared
+		snapshot.Throughput = "~87 tok/s"
+		// The labels and three gaps use 42 cells. Two minimum meters add 14.
+		rows, _ := formatFooter(snapshot, 57, 3, true)
+		const want = "↑8k [█▋░░] 40%/100k ~87 tok/s [░░░░] Codex: 0% Left 模型"
+		if rows[1] != want {
+			t.Fatalf("paired footer = %q, want %q", rows[1], want)
+		}
+	})
+
+	t.Run("trimmed_counters_do_not_clip_model", func(t *testing.T) {
+		snapshot := shared
+		snapshot.Usage = "\t" + shared.Usage
+		rows, _ := formatFooter(snapshot, 47, 3, true)
+		baseline, _ := formatFooter(shared, 47, 3, true)
+		if rows[1] != baseline[1] {
+			t.Fatalf("counter whitespace changed the fitted row: %q, want %q", rows[1], baseline[1])
+		}
+	})
+
 	t.Run("text_only_quota_leaves_context_meter", func(t *testing.T) {
 		snapshot := PresentationSnapshot{
 			Usage: "↑8k", ContextEstimate: "40%/100k", ContextPercent: 40,
