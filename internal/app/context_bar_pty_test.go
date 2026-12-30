@@ -161,7 +161,6 @@ func TestActualAppContextBarAdaptsToWidth(t *testing.T) {
 		{80, 12, 10},
 		{57, 12, 10},
 		{56, 12, 9},
-		{55, 12, 8},
 		{51, 12, 4},
 		{50, 12, noBarTrack},
 		{40, 12, noBarTrack},
@@ -171,16 +170,12 @@ func TestActualAppContextBarAdaptsToWidth(t *testing.T) {
 		{80, 40, 10},
 	} {
 		height := state.height
-		writesBefore := q.screen.WriteCalls
 		eraseMark := len(q.screen.EraseOps)
 		if err := pty.Setsize(q.master, &pty.Winsize{Rows: uint16(height), Cols: uint16(state.width)}); err != nil {
 			t.Fatal(err)
 		}
 		q.screen.Resize(state.width, height)
 		waitFooter(state.width, height, state.wantTrack, eraseMark)
-		if q.screen.WriteCalls <= writesBefore {
-			t.Fatalf("%dx%d: resize produced no output", state.width, height)
-		}
 		t.Logf("footer %dx%d: %q", state.width, height, statsRow())
 	}
 

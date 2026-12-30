@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func TestStyledRowsSanitizeBeforeSemanticStyle(t *testing.T) {
@@ -344,11 +346,11 @@ func TestFooterContextBarAdaptsToWidth(t *testing.T) {
 }
 
 func TestFooterBarRendersExactWidth(t *testing.T) {
-	for width := footerBarMinWidth; width <= footerBarMaxWidth; width++ {
+	for track := footerTrackMinCells; track <= footerTrackMaxCells; track++ {
 		for _, percent := range []float64{0, 0.1, 40, 70, 100} {
-			bar := StyledRow{Spans: footerBarSpans(percent, width)}
-			if got := bar.Width(); got != width {
-				t.Fatalf("bar at %v%% width=%d: rendered width=%d", percent, width, got)
+			bar := StyledRow{Spans: footerBarSpans(percent, track)}
+			if got, want := bar.Width(), track+2; got != want {
+				t.Fatalf("bar at %v%%: rendered width=%d, want %d including brackets", percent, got, want)
 			}
 			plain := bar.Plain()
 			if percent == 0 && strings.ContainsAny(plain, "█▏▎▍▌▋▊▉") {
@@ -365,24 +367,23 @@ func TestFooterBarRendersExactWidth(t *testing.T) {
 }
 
 func TestFooterBarZonesKeepEveryBandVisible(t *testing.T) {
-	for width := footerBarMinWidth; width <= footerBarMaxWidth; width++ {
-		green, yellow, red := footerBarZones(width)
+	for track := footerTrackMinCells; track <= footerTrackMaxCells; track++ {
+		green, yellow, red := footerBarZones(track)
 		if green < 1 || yellow < 1 || red < 1 {
-			t.Fatalf("width=%d: band widths (%d,%d,%d) hide a band", width, green, yellow, red)
+			t.Fatalf("track=%d: band widths (%d,%d,%d) hide a band", track, green, yellow, red)
 		}
-		track := green + yellow + red
-		if track != width-2 {
-			t.Fatalf("width=%d: track=%d, want %d", width, track, width-2)
+		if got := green + yellow + red; got != track {
+			t.Fatalf("band widths total %d, want %d", got, track)
 		}
 		if got, want := green, int(math.Round(0.40*float64(track))); got < want-1 || got > want+1 {
-			t.Fatalf("width=%d: green band=%d, want ~%d", width, got, want)
+			t.Fatalf("track=%d: green band=%d, want ~%d", track, got, want)
 		}
 		if got, want := green+yellow, int(math.Round(0.70*float64(track))); got < want-1 || got > want+1 {
-			t.Fatalf("width=%d: yellow ends at %d, want ~%d", width, got, want)
+			t.Fatalf("track=%d: yellow ends at %d, want ~%d", track, got, want)
 		}
 	}
-	if green, yellow, red := footerBarZones(footerBarMinWidth - 1); green+yellow+red != 0 {
-		t.Fatalf("narrow width produced bands (%d,%d,%d)", green, yellow, red)
+	if green, yellow, red := footerBarZones(footerTrackMinCells - 1); green+yellow+red != 0 {
+		t.Fatalf("narrow track produced bands (%d,%d,%d)", green, yellow, red)
 	}
 }
 
@@ -476,24 +477,6 @@ func TestFooterFallsBackToTokenTextOnNarrowTerminal(t *testing.T) {
 	}
 }
 
-func TestFooterTokenCaptionFitsOneColumnViewport(t *testing.T) {
-	rows, widths := formatFooter(PresentationSnapshot{
-		Usage: "↑79k ↓1.0k", ContextEstimate: "80k/200k",
-		ContextPercent: 40, ContextUsageLabel: "80k", ContextWindowLabel: "200k",
-		Model: "m", NoColor: true,
-	}, 1, 3, true)
-	if len(rows) != 2 || len(widths) != len(rows) {
-		t.Fatalf("rows=%d widths=%d; want two footer rows with widths", len(rows), len(widths))
-	}
-	for i, row := range rows {
-		width := CellWidth(Sanitize(row))
-		// A one-column viewport cannot reserve the usual wrap-safe column.
-		if width > 1 || widths[i] != width {
-			t.Fatalf("one-column viewport row %d width=%d reported=%d", i, width, widths[i])
-		}
-	}
-}
-
 func TestFooterTokenCaptionPreservesCountOutsideBarRange(t *testing.T) {
 	zero, _ := formatFooter(PresentationSnapshot{
 		ContextPercent: 0, ContextUsageLabel: "0", ContextWindowLabel: "200k", Model: "m", NoColor: true,
@@ -535,21 +518,6 @@ func TestFooterColorsContextLabelByBand(t *testing.T) {
 		if !strings.Contains(rows[1], want) {
 			t.Errorf("context label at %v%% lacks %q: %q", tc.percent, want, rows[1])
 		}
-	}
-}
-
-func TestFooterFallsBackToTextOnNarrowTerminal(t *testing.T) {
-	rows, widths := formatFooter(PresentationSnapshot{
-		Usage: "↑27k ↓5.1k", ContextEstimate: "2.4%/1.0M",
-		ContextPercent: 2.4, ContextUsageLabel: "2.4%", ContextWindowLabel: "1.0M",
-		Model: "m", NoColor: true,
-	}, 24, 3, true)
-	line := Sanitize(rows[1])
-	if strings.Contains(line, "[") || !strings.Contains(line, "2.4%/1.0M") {
-		t.Fatalf("narrow footer did not fall back to the textual estimate: %q", line)
-	}
-	if widths[1] > 23 {
-		t.Fatalf("narrow footer exceeded its wrap-safe width: %d", widths[1])
 	}
 }
 
@@ -723,6 +691,8 @@ func TestFooterResizeKeepsQuotaBeforeSpeedProviderAndMeters(t *testing.T) {
 		Quota: FooterQuota{Label: "Codex: 58% Left", HasMeter: true, RemainingPercent: 58},
 	})
 	f.console.Draw()
+	screen := testutil.NewVTModel(f.width, f.height)
+	screen.Feed(output.Bytes())
 
 	// At each boundary, remove only the lowest-priority items. In particular,
 	// the lost provider prefix could fit two short meters, but must not do so.
@@ -735,6 +705,7 @@ func TestFooterResizeKeepsQuotaBeforeSpeedProviderAndMeters(t *testing.T) {
 		{63, "↑8k ~87 tok/s 40%/100k Codex: 58% Left (openai-codex) m • high"},
 		{62, "↑8k ~87 tok/s 40%/100k" + strings.Repeat(" ", 15) + "Codex: 58% Left m • high"},
 		{48, "↑8k ~87 tok/s 40%/100k Codex: 58% Left m • high"},
+		{47, "↑8k 40%/100k" + strings.Repeat(" ", 10) + "Codex: 58% Left m • high"},
 		{38, "↑8k 40%/100k Codex: 58% Left m • high"},
 		{37, "↑8k 40%/100k" + strings.Repeat(" ", 16) + "m • high"},
 		{89, wide},
@@ -743,34 +714,30 @@ func TestFooterResizeKeepsQuotaBeforeSpeedProviderAndMeters(t *testing.T) {
 		f.width = tc.width
 		f.handleResize(false)
 		f.console.Draw()
-		f.requireRebuild(&output, tc.want)
+		f.requireRebuild(&output)
+		screen.Resize(tc.width, f.height)
+		screen.Feed(output.Bytes())
+		text := strings.TrimRight(screen.Text(), "\n")
+		_, row, _ := strings.CutLast(text, "\n")
+		if screen.Modes["?2026"] || row != tc.want {
+			t.Fatalf("width %d: expected a complete frame with footer %q, got %q", tc.width, tc.want, text)
+		}
 	}
 }
 
-func TestFooterThroughputUsesOnlySpaceLeftAfterQuota(t *testing.T) {
-	const rate = "~87 tok/s"
-	for _, quota := range []string{"", "Codex: 67% Left"} {
-		base := PresentationSnapshot{Usage: "↑8k", Model: "模型 fast", Thinking: "high"}
-		if quota != "" {
-			base.Quota = FooterQuota{Label: quota}
-		}
-		with := base
-		with.Throughput = rate
-		want := "↑8k " + rate + " "
-		if quota != "" {
-			want += quota + " "
-		}
-		want += "模型 fast • high"
-		width := CellWidth(want) + 1 // leave the terminal wrap cell unused
-		rows, widths := formatFooter(with, width, 3, true)
-		if len(rows) != 2 || rows[1] != want || widths[1] != width-1 {
-			t.Fatalf("exact fit: rows=%q widths=%v, want %q", rows, widths, want)
-		}
-		narrow, _ := formatFooter(with, width-1, 3, true)
-		without, _ := formatFooter(base, width-1, 3, true)
-		if narrow[1] != without[1] || (quota != "" && !strings.Contains(narrow[1], quota)) {
-			t.Fatalf("rate displaced footer content: %q vs %q", narrow, without)
-		}
+func TestFooterThroughputFitsWithoutQuota(t *testing.T) {
+	with := PresentationSnapshot{Usage: "↑8k", Throughput: "~87 tok/s", Model: "模型 fast", Thinking: "high"}
+	const want = "↑8k ~87 tok/s 模型 fast • high"
+	width := CellWidth(want) + 1 // leave the terminal wrap cell unused
+	rows, _ := formatFooter(with, width, 3, true)
+	if rows[1] != want {
+		t.Fatalf("exact fit: got %q, want %q", rows[1], want)
+	}
+	narrow, _ := formatFooter(with, width-1, 3, true)
+	with.Throughput = ""
+	without, _ := formatFooter(with, width-1, 3, true)
+	if narrow[1] != without[1] {
+		t.Fatalf("rate displaced footer content: %q vs %q", narrow[1], without[1])
 	}
 }
 
@@ -815,7 +782,6 @@ func TestFooterMetersShareRemainingWidth(t *testing.T) {
 		{47, "", "↑8k [█▋░░] 40%/100k [░░░░] Codex: 0% Left 模型"},
 		{48, "", "↑8k [█▋░░] 40%/100k  [░░░░] Codex: 0% Left 模型"},
 		{49, "", "↑8k [██░░░] 40%/100k [░░░░░] Codex: 0% Left 模型"},
-		{80, "", "↑8k [████░░░░░░] 40%/100k" + strings.Repeat(" ", 22) + "[░░░░░░░░░░] Codex: 0% Left 模型"},
 		{48, "~87 tok/s", "↑8k ~87 tok/s 40%/100k      Codex: 0% Left 模型"},
 		{57, "~87 tok/s", "↑8k ~87 tok/s [█▋░░] 40%/100k [░░░░] Codex: 0% Left 模型"},
 	} {

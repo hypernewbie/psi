@@ -25,7 +25,8 @@ func TestREPLShowsSettledOutputRateAndClearsItOnNewSession(t *testing.T) {
 	})
 	send("/new\r")
 	waitMCPPanelScreen(t, screen, "new session without previous speed", func(text string) bool {
-		return strings.Contains(text, "New session started") && !strings.Contains(text, "tok/s")
+		return !screen.model.Modes["?2026"] && semanticEditorReady(screen.model) &&
+			strings.Contains(text, "New session started") && !strings.Contains(text, "tok/s")
 	})
 	send("/quit\r")
 	finish()

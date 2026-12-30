@@ -408,12 +408,10 @@ func truncateFooterText(text string, width int, ellipsis string) string {
 }
 
 const (
-	// Both meters have 4–10 track cells plus two brackets. Wider rows
-	// keep the spare space between the left and right footer groups.
-	footerBarMinWidth  = 4 + 2
-	footerBarMaxWidth  = 10 + 2
-	footerBarGreenEnd  = 40
-	footerBarYellowEnd = 70
+	footerTrackMinCells = 4
+	footerTrackMaxCells = 10
+	footerBarGreenEnd   = 40
+	footerBarYellowEnd  = 70
 )
 
 var footerBarPartials = []rune{'▏', '▎', '▍', '▌', '▋', '▊', '▉'}
@@ -431,18 +429,16 @@ func footerBarPercent(percent float64) float64 {
 }
 
 // footerBarZones splits the track into the green, yellow, and red bands,
-// keeping every band wide enough to show its fill. The width covers the two
-// brackets, so the track is two cells narrower. A width below
-// footerBarMinWidth yields empty bands.
-func footerBarZones(width int) (green, yellow, red int) {
-	if width < footerBarMinWidth {
+// keeping every band wide enough to show its fill. A track below the
+// minimum yields empty bands.
+func footerBarZones(trackCells int) (green, yellow, red int) {
+	if trackCells < footerTrackMinCells {
 		return 0, 0, 0
 	}
-	usable := width - 2
-	green = max(1, min(usable-2, int(math.Round(float64(usable)*footerBarGreenEnd/100))))
-	yellow = int(math.Round(float64(usable)*footerBarYellowEnd/100)) - green
-	yellow = max(1, min(usable-green-1, yellow))
-	return green, yellow, usable - green - yellow
+	green = max(1, min(trackCells-2, int(math.Round(float64(trackCells)*footerBarGreenEnd/100))))
+	yellow = int(math.Round(float64(trackCells)*footerBarYellowEnd/100)) - green
+	yellow = max(1, min(trackCells-green-1, yellow))
+	return green, yellow, trackCells - green - yellow
 }
 
 // footerBarToken colors the usage text with the band its percentage falls in,
@@ -489,12 +485,12 @@ func footerBarCells(eighths, cells int) (filled, empty string) {
 // footerBarSpans draws the context bar as three adjacent bands: consumed cells
 // fill with blocks colored by their own band, so the bar turns from green
 // through yellow to red as usage grows.
-func footerBarSpans(percent float64, width int) []StyledSpan {
-	if width < footerBarMinWidth {
+func footerBarSpans(percent float64, trackCells int) []StyledSpan {
+	if trackCells < footerTrackMinCells {
 		return nil
 	}
-	green, yellow, red := footerBarZones(width)
-	eighths := footerBarEighths(percent, green+yellow+red)
+	green, yellow, red := footerBarZones(trackCells)
+	eighths := footerBarEighths(percent, trackCells)
 	// Two brackets and three bands. Only the band at the fill boundary
 	// can need separate filled and empty spans.
 	spans := make([]StyledSpan, 0, 6)
@@ -637,24 +633,24 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 	if quotaMeter {
 		meterCount++
 	}
-	barWidth := 0
+	trackCells := 0
 	if !textOmitted && meterCount > 0 {
-		// Each bracketed bar needs one space before its caption. Leave any
-		// odd cell in the gap and show either all eligible bars or none.
-		share := min(footerBarMaxWidth+1, (gap-minGap)/meterCount)
-		if share-1 >= footerBarMinWidth {
-			barWidth = share - 1
-			gap -= share * meterCount
+		const meterOverhead = 2 + 1 // two brackets and one space before the caption
+		// Divide the space equally. Leave unused cells in the gap and
+		// show either all eligible meters or none.
+		if cells := min(footerTrackMaxCells, (gap-minGap)/meterCount-meterOverhead); cells >= footerTrackMinCells {
+			trackCells = cells
+			gap -= (trackCells + meterOverhead) * meterCount
 		}
 	}
 
 	space := StyledSpan{Text: " ", Token: TokenText}
 	var spans []StyledSpan
-	if barWidth > 0 && splitCaption {
+	if trackCells > 0 && splitCaption {
 		if usage != "" {
 			spans = append(spans, StyledSpan{Text: usage, Token: TokenMuted}, space)
 		}
-		spans = append(spans, footerBarSpans(snapshot.ContextPercent, barWidth)...)
+		spans = append(spans, footerBarSpans(snapshot.ContextPercent, trackCells)...)
 		bandToken := footerBarToken(footerBarPercent(snapshot.ContextPercent))
 		spans = append(spans, StyledSpan{Text: " " + caption, Token: bandToken})
 		if auto != "" {
@@ -676,8 +672,7 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 		if token == "" {
 			token = TokenMuted
 		}
-		if barWidth > 0 && quotaMeter {
-			trackCells := barWidth - 2 // exclude the brackets
+		if trackCells > 0 && quotaMeter {
 			filled, empty := footerBarCells(footerBarEighths(quotaInfo.RemainingPercent, trackCells), trackCells)
 			quota = "[" + filled + empty + "] " + quota
 		}
