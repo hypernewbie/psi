@@ -1,10 +1,6 @@
 package terminal
 
-import (
-	"fmt"
-
-	"github.com/hypernewbie/psi/internal/i18n"
-)
+import "github.com/hypernewbie/psi/internal/i18n"
 
 var chromeCatalog = i18n.Catalog{
 	"notice.success": {English: "Success: ", Chinese: "成功："},
@@ -12,10 +8,6 @@ var chromeCatalog = i18n.Catalog{
 	"notice.error":   {English: "Error: ", Chinese: "错误："},
 }
 
-func chromeText(language string, key i18n.Key, args ...any) string {
-	text := chromeCatalog.Text(language == "zh", key)
-	if len(args) == 0 {
-		return text
-	}
-	return fmt.Sprintf(text, args...)
+func chromeText(language string, key i18n.Key) string {
+	return chromeCatalog.Text(language == "zh", key)
 }

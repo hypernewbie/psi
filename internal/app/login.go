@@ -99,10 +99,7 @@ func (r *runtime) logoutSelector(credentials []provider.StoredCredential, active
 		if !ok {
 			continue
 		}
-		detail := r.localized("login.kind.api-key")
-		if credential.Kind == provider.CredentialOAuth {
-			detail = r.localized("login.kind.oauth")
-		}
+		detail := r.logoutKindName(credential.Kind)
 		items = append(items, session.SessionInfo{ID: credential.ProviderID, FirstMessage: spec.Name + " · " + detail})
 		kinds[credential.ProviderID] = credential.Kind
 	}

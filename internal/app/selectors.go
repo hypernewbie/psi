@@ -195,22 +195,11 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 		label = startupCatalog.Text(s.Chinese, "selector.thinking")
 		noMatch = startupCatalog.Text(s.Chinese, "selector.no-commands")
 	} else if s.AuthMode == AuthLogin {
-		if s.Chinese {
-			label, noMatch = loginText(true, "login.providers-label"), "  "+loginText(true, "login.no-providers")
-		} else {
-			label, noMatch = "Providers", "  No matching providers"
-		}
+		label, noMatch = noticeText(s.Chinese, "login.providers-label"), noticeText(s.Chinese, "login.no-providers")
 	} else if s.AuthMode == AuthLogout {
-		if s.Chinese {
-			label, noMatch = loginText(true, "login.credentials-label"), "  "+loginText(true, "login.no-credentials")
-		} else {
-			label, noMatch = "Stored credentials", "  No matching credentials"
-		}
+		label, noMatch = noticeText(s.Chinese, "login.credentials-label"), noticeText(s.Chinese, "login.no-credentials")
 	} else if s.AuthMode == AuthCodexMethods {
-		label = "Select OpenAI Codex login method:"
-		if s.Chinese {
-			label = loginText(true, "login.codex-method-label")
-		}
+		label = noticeText(s.Chinese, "login.codex-method-label")
 	}
 	var rows []string
 	appendRow := func(text string, token terminal.ThemeToken) {
@@ -222,21 +211,13 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 		if s.AuthMode == AuthCodexMethods {
 			rows = append(rows, terminal.FormatStyledRow(terminal.StyledRow{Spans: []terminal.StyledSpan{{Text: label, Token: terminal.TokenAccent, Bold: true}}}, width, noColor, selectedTheme))
 		} else {
-			if s.AuthMode != AuthNone && s.Chinese {
-				appendRow(fmt.Sprintf(loginText(true, "login.picker-matches"), label, len(s.Filtered)), terminal.TokenMuted)
-			} else {
-				appendRow(fmt.Sprintf(startupCatalog.Text(s.Chinese, "selector.matches"), label, len(s.Filtered)), terminal.TokenMuted)
-			}
+			appendRow(fmt.Sprintf(startupCatalog.Text(s.Chinese, "selector.matches"), label, len(s.Filtered)), terminal.TokenMuted)
 		}
 	}
 	if len(s.Filtered) == 0 {
 		appendRow(noMatch, terminal.TokenMuted)
 		if rowBudget-len(rows) > 0 {
-			searchHint := startupCatalog.Text(s.Chinese, "selector.search")
-			if s.AuthMode != AuthNone && s.Chinese {
-				searchHint = loginText(true, "login.type-to-search")
-			}
-			appendRow(searchHint, terminal.TokenMuted)
+			appendRow(startupCatalog.Text(s.Chinese, "selector.search"), terminal.TokenMuted)
 		}
 		return rows
 	}
@@ -343,13 +324,7 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 		if s.Thinking && !s.ModelThinkingLevel {
 			hint = thinkingPickerHelpText(width, s.Chinese)
 		} else if s.AuthMode == AuthCodexMethods {
-			if s.Chinese {
-				hint = terminal.FitHint(width, loginText(true, "login.codex-method-hint"), "↑↓ · Enter · Esc", "Enter Esc")
-			} else {
-				hint = terminal.FitHint(width, "↑↓ navigate · Enter select · Esc cancel", "↑↓ · Enter · Esc", "Enter Esc")
-			}
-		} else if s.AuthMode != AuthNone && s.Chinese {
-			hint = terminal.FitHint(width, loginText(true, "login.picker-hint"), loginText(true, "login.picker-hint-short"), "Enter Esc")
+			hint = terminal.FitHint(width, noticeText(s.Chinese, "login.codex-method-hint"), "↑↓ · Enter · Esc", "Enter Esc")
 		}
 		appendRow(hint, terminal.TokenMuted)
 	}

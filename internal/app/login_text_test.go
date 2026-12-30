@@ -32,6 +32,9 @@ func TestLoginSelectorFollowsLanguage(t *testing.T) {
 	}
 
 	methods := r.codexLoginMethodSelector()
+	if !methods.Chinese {
+		t.Fatal("codex method selector is not marked Chinese")
+	}
 	if got := methods.Items[0].Name; got != "浏览器登录（默认）" {
 		t.Fatalf("browser method = %q, want Chinese", got)
 	}

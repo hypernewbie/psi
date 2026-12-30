@@ -1,8 +1,6 @@
 package app
 
 import (
-	"fmt"
-
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/i18n"
 )
@@ -26,49 +24,25 @@ var loginCatalog = i18n.Catalog{
 		English: "Device code login (headless)",
 		Chinese: "设备代码登录（无头）",
 	},
-	"login.kind.api-key": {
-		English: "API key",
-		Chinese: "API 密钥",
-	},
-	"login.kind.oauth": {
-		English: "OAuth credential",
-		Chinese: "OAuth 凭据",
-	},
 	"login.providers-label": {
 		English: "Providers",
 		Chinese: "提供方",
 	},
 	"login.no-providers": {
-		English: "No matching providers",
-		Chinese: "没有匹配的提供方",
+		English: "  No matching providers",
+		Chinese: "  没有匹配的提供方",
 	},
 	"login.credentials-label": {
 		English: "Stored credentials",
 		Chinese: "已存凭据",
 	},
 	"login.no-credentials": {
-		English: "No matching credentials",
-		Chinese: "没有匹配的凭据",
+		English: "  No matching credentials",
+		Chinese: "  没有匹配的凭据",
 	},
 	"login.codex-method-label": {
 		English: "Select OpenAI Codex login method:",
 		Chinese: "选择 OpenAI Codex 登录方式：",
-	},
-	"login.picker-matches": {
-		English: "%s · %d matches",
-		Chinese: "%s · %d 个匹配",
-	},
-	"login.type-to-search": {
-		English: "Type to search · Esc/Ctrl+C cancel",
-		Chinese: "输入以搜索 · Esc/Ctrl+C 取消",
-	},
-	"login.picker-hint": {
-		English: "↑/↓ select · PageUp/PageDown move · Enter apply · Esc cancel",
-		Chinese: "↑/↓ 选择 · PageUp/PageDown 移动 · Enter 应用 · Esc 取消",
-	},
-	"login.picker-hint-short": {
-		English: "↑↓ select · Enter apply · Esc cancel",
-		Chinese: "↑↓ 选择 · Enter 应用 · Esc 取消",
 	},
 	"login.codex-method-hint": {
 		English: "↑↓ navigate · Enter select · Esc cancel",
@@ -307,14 +281,4 @@ var loginCatalog = i18n.Catalog{
 // chineseUI reports whether app-authored UI text uses Simplified Chinese.
 func (r *runtime) chineseUI() bool {
 	return effectivePromptLanguage(r.options, r.settings) == config.LanguageChinese
-}
-
-// loginText resolves one key from the login catalog. Panel and selector code
-// use it directly because they do not own a runtime.
-func loginText(chinese bool, key i18n.Key, args ...any) string {
-	text := loginCatalog.Text(chinese, key)
-	if len(args) == 0 {
-		return text
-	}
-	return fmt.Sprintf(text, args...)
 }
