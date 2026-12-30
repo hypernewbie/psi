@@ -13,6 +13,7 @@ import (
 
 	"github.com/hypernewbie/psi/internal/managedproc"
 	"github.com/hypernewbie/psi/internal/shellutil"
+	"golang.org/x/sys/unix"
 )
 
 // pipeShellOutput owns the read end of the Unix shell output pipe. The
@@ -62,8 +63,40 @@ func (o *pipeShellOutput) StartPump(dst io.Writer) error {
 	return nil
 }
 
-// Unix retains the capture clock as its only idle criterion.
-func (o *pipeShellOutput) CanStopForIdle() (bool, error) { return true, nil }
+// An expired grace period does not mean the pipe is empty: the pump may
+// not have read the queued bytes yet. Stop would discard those bytes; Wait
+// only joins delivery of a chunk the pump already read. Readiness is a
+// snapshot, not a guarantee against a later write.
+func (o *pipeShellOutput) CanStopForIdle() (bool, error) {
+	conn, err := o.file.SyscallConn()
+	if err != nil {
+		return false, err
+	}
+	var ready int
+	var events int16
+	var pollErr error
+	if err := conn.Control(func(fd uintptr) {
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		ready, pollErr = unix.Poll(fds, 0)
+		events = fds[0].Revents
+	}); err != nil {
+		return false, err
+	}
+	if pollErr == unix.EINTR {
+		return false, nil // Recheck on the next drain tick.
+	}
+	if pollErr != nil {
+		return false, pollErr
+	}
+	if events&unix.POLLNVAL != 0 {
+		return false, errors.New("checking shell output readiness: invalid pipe descriptor")
+	}
+	if events&unix.POLLERR != 0 {
+		return false, errors.New("checking shell output readiness: pipe error")
+	}
+	// Input and hangup both let the pump make progress toward EOF.
+	return ready == 0, nil
+}
 
 func (o *pipeShellOutput) Stop() {
 	o.stopped = true
