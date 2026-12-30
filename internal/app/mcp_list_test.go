@@ -107,7 +107,7 @@ func mcpCommandOutput(t *testing.T, r *runtime) string {
 
 func TestMCPListCLIReportsHealthWithoutValues(t *testing.T) {
 	r := testRuntime(t)
-	r.projectTrust = projectTrusted
+	r.projectTrust = approvedProject(t, r.store.Cwd())
 	httpServer, requests := mcpListHTTPServer(t)
 	fixture, err := os.Executable()
 	if err != nil {
@@ -177,7 +177,7 @@ func TestMCPListCLIHonorsProjectDisable(t *testing.T) {
 func trustMCPProject(t *testing.T, cwd, agentDir string) {
 	t.Helper()
 	trusted := true
-	if err := newProjectTrustStore(agentDir).setMany([]projectTrustUpdate{{path: canonicalTrustPath(cwd), decision: &trusted}}); err != nil {
+	if err := newProjectTrustStore(agentDir).snapshotForTest(t).setMany([]projectTrustUpdate{{path: canonicalTrustPath(cwd), decision: &trusted}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -332,7 +332,7 @@ func TestMCPCommandLoadErrorIsNotEmptySuccess(t *testing.T) {
 
 func TestMCPCommandListsLoadedEmptySnapshotWithoutRereading(t *testing.T) {
 	r := testRuntime(t)
-	r.projectTrust = projectTrusted
+	r.projectTrust = approvedProject(t, r.store.Cwd())
 	startSettledMCP(t, r)
 	writeAppFile(t, r.mcpInput().UserPath, `{"mcpServers":{"appeared-later":{"command":"fixture"}}}`)
 	out := mcpCommandOutput(t, r)
@@ -344,7 +344,7 @@ func TestMCPCommandListsLoadedEmptySnapshotWithoutRereading(t *testing.T) {
 func TestReadMCPConfigRowsPreservesUserOnProjectError(t *testing.T) {
 	for _, kind := range []string{"malformed", "file symlink", "directory symlink", "oversized"} {
 		t.Run(kind, func(t *testing.T) {
-			input := newMCPInput(t.TempDir(), t.TempDir(), projectUntrusted, config.Settings{})
+			input := newMCPInput(t.TempDir(), t.TempDir(), projectTrustDecision{}, config.Settings{})
 			writeAppFile(t, input.UserPath, `{"mcpServers":{"user-demo":{"command":"fixture"}}}`)
 			class := "io"
 			switch kind {
@@ -378,7 +378,6 @@ func TestReadMCPConfigRowsPreservesUserOnProjectError(t *testing.T) {
 
 func TestMCPCommandDoesNotReadUntrustedReplacement(t *testing.T) {
 	r := testRuntime(t)
-	r.projectTrust = projectUntrusted
 	input := r.mcpInput()
 	writeAppFile(t, input.UserPath, `{"mcpServers":{"same":{"command":"fixture","enabled":false}}}`)
 	writeAppFile(t, input.ProjectPath, `{"mcpServers":{"same":{"url":"https://example.invalid/mcp"}}}`)

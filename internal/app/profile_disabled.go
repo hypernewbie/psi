@@ -7,6 +7,7 @@ import "io"
 func (*runProfile) heap(io.Writer) {}
 
 const profileHelp = ""
+const profileHelpChinese = ""
 
 type runProfile struct{}
 

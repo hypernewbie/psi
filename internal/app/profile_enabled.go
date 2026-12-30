@@ -24,6 +24,12 @@ Use /heap in the idle editor to save a heap profile. Each save pauses for garbag
 Keep captures private. See --docs cli for comparisons and limits.
 `
 
+const profileHelpChinese = `性能分析版本：交互模式和 RPC 模式会自动将执行跟踪文件写入启动目录下的 psi-profile-* 目录。
+--no-session 不会关闭跟踪。跟踪文件达到 64 MiB 或程序退出时，psi 会请求停止跟踪。
+编辑器空闲时，可用 /heap 保存堆分析文件。每次保存都会暂停程序以执行垃圾回收。
+请妥善保管这些文件，不要公开。比较方法和限制见 --docs cli。
+`
+
 type runProfile struct {
 	dir        string
 	dirInfo    os.FileInfo

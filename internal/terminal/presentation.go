@@ -330,6 +330,7 @@ func (s DisplaySettings) transcriptIndent() string {
 }
 
 type PresentationSnapshot struct {
+	Language           string // Empty uses English.
 	Display            DisplaySettings
 	WorkingDirectory   string
 	HomeDirectory      string

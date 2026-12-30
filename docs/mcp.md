@@ -17,6 +17,9 @@ psi reads two files:
   If startup skipped the trust prompt because there were no protected
   resources, `/reload` does not activate new project
   MCP entries. Approve the project and restart psi to use them.
+  A reload or manual reconnect checks that the approved project folder still
+  resolves to the same directory. A replacement does not inherit this run's
+  approval.
 
 Project edits can save entries while a project is untrusted, but they do not
 activate those entries or grant trust. The existing project trust policy
@@ -385,7 +388,9 @@ mcp:
 The command reads the user file and the project file. It connects only to
 servers permitted by the config, the current directory's disable preferences,
 and the same trust, command-interpolation, and transport policy as the
-interactive app. Each server has at most 30 seconds to initialize, or its
+interactive app. If `<agentDir>/trust.json` exists but is unreadable or invalid,
+the command exits nonzero before checking any server.
+Each server has at most 30 seconds to initialize, or its
 own shorter `timeout` when that is smaller. A disabled entry is listed and
 never started. A failed server reports a safe error class and does not fail
 the command; a configuration read error in a loaded scope exits nonzero. An
@@ -493,8 +498,12 @@ background MCP setup continues. Up/Down move the selection, Page Up/Page Down
 scroll, Enter opens the selected row, and Esc backs out one level or returns to
 the editor. Paste input is ignored. Resize, suspend, interruption, and shutdown
 use the normal picker handling. A pending shutdown cancels the picker before a
-buffered Enter can confirm a choice. Too little space shows an enlarge notice. The
-list refreshes from immutable snapshots while idle, preserves selection by raw
+buffered Enter can confirm a choice. Too little space shows an enlarge notice.
+If Enter arrives before the panel redraws after a resize, it only redraws the
+panel. Check the selection before pressing Enter again, especially for Retry
+connection or Reload configuration. Both can rerun `!command` values.
+
+The list refreshes from immutable snapshots while idle, preserves selection by raw
 server name, clamps when a row disappears, and keeps notices in the context
 line. Warnings and global notes are bounded in the list; `/mcp status` prints
 the complete text diagnostics. With zero rows after a removal, the list keeps

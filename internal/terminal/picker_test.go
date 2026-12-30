@@ -51,12 +51,19 @@ func TestChoicePickerIsBoundedAndHonorsNoColor(t *testing.T) {
 
 // The choice picker hint stays on one row at narrow widths.
 func TestChoicePickerHintFitsNarrowWidths(t *testing.T) {
-	picker := &ChoicePicker{Title: "Project trust", Options: []ChoiceOption{{Label: "Deny"}}}
-	for _, width := range []int{16, 20, 30, 40, 80} {
-		rows := picker.Rows(width, true)
-		hint := rows[len(rows)-1]
-		if CellWidth(hint) > width-1 {
-			t.Fatalf("choice hint does not fit width %d: %q", width, hint)
+	// A generic menu can open another picker without saving anything.
+	picker := &ChoicePicker{Title: "MCP transport", Options: []ChoiceOption{{Label: "stdio"}, {Label: "HTTP"}}}
+	for _, tc := range []struct{ language, action string }{{"en", "Enter select"}, {"zh", "Enter 选择"}} {
+		picker.Language = tc.language
+		for _, width := range []int{16, 20, 30, 40, 80} {
+			rows := picker.Rows(width, true)
+			hint := rows[len(rows)-1]
+			if CellWidth(hint) > width-1 || !strings.Contains(hint, "Enter") || !strings.Contains(hint, "Esc") {
+				t.Fatalf("%s choice hint at width %d must show both keys on one row: %q", tc.language, width, hint)
+			}
+			if width == 80 && !strings.Contains(hint, tc.action) {
+				t.Errorf("expected %q in %q", tc.action, hint)
+			}
 		}
 	}
 }

@@ -6,7 +6,8 @@ binary is not built yet, follow the [Quickstart](quickstart.md).
 
 psi may ask whether you trust the working folder before reading
 `.pi/settings.json`, project skills, project themes, or a project `SYSTEM.md`.
-The default answer is deny. See [Security](security.md).
+The prompt selects **Trust**. Pressing `Enter` saves trust for the folder.
+Press `Esc` to deny without saving. See [Security](security.md).
 
 The transcript shows your prompts, psi's responses, tool calls, tool results,
 and errors. You write prompts and slash commands in the editor below it. The

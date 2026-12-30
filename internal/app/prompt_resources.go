@@ -1,9 +1,34 @@
 package app
 
 import (
+	"fmt"
+	"io"
+
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/skills"
+	"github.com/hypernewbie/psi/internal/terminal"
 )
+
+func writeSkillDiagnostics(out io.Writer, language string, diagnostics []skills.Diagnostic) {
+	counts := make(map[string]int)
+	for _, diagnostic := range diagnostics {
+		counts[diagnostic.Message]++
+	}
+	for _, diagnostic := range diagnostics {
+		count := counts[diagnostic.Message]
+		if count == 0 {
+			continue
+		}
+		delete(counts, diagnostic.Message)
+		var text string
+		if count == 1 {
+			text = startupText(language, "skill.note", diagnostic.Path, diagnostic.Message)
+		} else {
+			text = startupText(language, "skill.repeated-note", diagnostic.Message, count)
+		}
+		fmt.Fprintln(out, terminal.Sanitize(text))
+	}
+}
 
 func effectivePromptLanguage(o Options, st config.Settings) string {
 	if o.Language != "" {
