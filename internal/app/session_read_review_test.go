@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,19 +29,22 @@ func seedCheckpointEviction(t *testing.T, store *session.Store, source string) s
 	return target
 }
 
-func cancelCheckpointEdits(t *testing.T, bump bool) error {
+func cancelAtThresholdCheckpoint(t *testing.T, bump, evict bool) error {
 	t.Helper()
 	fake := &provider.Fake{Responses: []*provider.Response{{Text: "summary", StopReason: "stop"}}}
 	s, store, _ := newRPCTestRunner(t, fake, nil, 2000)
 	seedCheckpointEviction(t, store, strings.Repeat("recorded ", 200))
-	s.r.cfg.EvictToolResults = true
+	s.r.cfg.EvictToolResults = evict
 	s.r.cfg.AutoCompact = true
 	s.r.cfg.ReserveTokens = s.r.cfg.Model.ContextWindow - 1000
 	cfg := s.runConfig()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	agentLoop := agent.New(store, s.r.reg, fake, func(e event.Event) {
-		if e.Type == event.CompactionEnd && e.Err == nil {
+	const queued = "steering queued during compaction"
+	var agentLoop *agent.Loop
+	agentLoop = agent.New(store, s.r.reg, fake, func(e event.Event) {
+		if e.Type == event.CompactionEnd && e.State == event.CompactionThreshold && e.Err == nil {
+			agentLoop.Steer(queued)
 			cancel()
 		}
 	})
@@ -51,16 +55,38 @@ func cancelCheckpointEdits(t *testing.T, bump bool) error {
 		err = agentLoop.Submit(ctx, "saved work", cfg)
 	}
 	if store.CompactionCount() != 1 || !errors.Is(err, context.Canceled) || fake.CallCount() != 1 {
-		t.Fatalf("checkpoints=%d sends=%d err=%v", store.CompactionCount(), fake.CallCount(), err)
+		t.Errorf("want one saved checkpoint, one provider call and cancellation; checkpoints=%d calls=%d err=%v", store.CompactionCount(), fake.CallCount(), err)
+	}
+	if got := agentLoop.PendingSteering(); !slices.Equal(got, []string{queued}) {
+		t.Errorf("pending steering = %q, want %q", got, queued)
+	}
+	if slices.Contains(rpcStoredUserTexts(store), queued) {
+		t.Error("saved steering after cancellation")
+	}
+	for _, entry := range store.Entries() {
+		if entry.ContextEdit != nil {
+			t.Error("saved a context edit after cancellation")
+			break
+		}
 	}
 	return err
 }
 
-func TestCheckpointEvictionReloadDoesNotReplaySavedCheckpoint(t *testing.T) {
-	for _, bump := range []bool{false, true} {
-		if err := cancelCheckpointEdits(t, bump); reloadCanReplayCancellation(err) {
-			t.Fatalf("reload would replay after commit (bump=%t): %v", bump, err)
-		}
+func TestReloadDoesNotReplayCancelledThresholdCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		bump, evict bool
+	}{
+		{name: "prompt eviction on", evict: true},
+		{name: "bump eviction on", bump: true, evict: true},
+		{name: "prompt eviction off"},
+		{name: "bump eviction off", bump: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := cancelAtThresholdCheckpoint(t, tc.bump, tc.evict); reloadCanReplayCancellation(err) {
+				t.Errorf("reload would replay after a saved checkpoint: %v", err)
+			}
+		})
 	}
 }
 

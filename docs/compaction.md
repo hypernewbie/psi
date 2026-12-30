@@ -123,7 +123,7 @@ In the terminal, `/reload` can interrupt a summary that has started. It cannot i
 
 If reload cancels an automatic summary before Psi saves the checkpoint, Psi can retry the original prompt as a new turn. If Psi already delivered queued input, it resumes from saved history instead.
 
-If `/reload` interrupts tool result edits after a checkpoint, Psi does not replay the prompt, `/bump`, or a list item. It keeps the checkpoint and all saved edits. A pending startup prompt stays queued even if a shell command finishes later. A session write error blocks reload and retry.
+If `/reload` stops the run after Psi saves a checkpoint but before it continues, Psi does not replay the prompt, `/bump`, or the list item. This also applies when tool result eviction is off. Psi keeps the checkpoint and all saved edits. A pending startup prompt stays queued even if a shell command finishes later. A session write error blocks reload and retry.
 
 For a saved list task, psi retries the current item from saved history. It keeps saved progress and the reply budget. It does not repeat the original task, a saved clarification, or the prior tool batch. Reload does not resume a paused list. `/ac compact` does not request another response for a paused list or a list completion notice.
 
