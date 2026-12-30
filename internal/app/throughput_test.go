@@ -20,7 +20,8 @@ func TestREPLShowsSettledOutputRateAndClearsItOnNewSession(t *testing.T) {
 	screen := newMCPPanelScreen(out)
 	send("measure\r")
 	waitMCPPanelScreen(t, screen, "settled output rate after token counts", func(text string) bool {
-		return semanticEditorReady(screen.model) && strings.Contains(text, "↑110 ↓184 92 tok/s R90") && strings.Contains(text, "(anthropic) m")
+		return !screen.model.Modes["?2026"] && semanticEditorReady(screen.model) &&
+			mcpPanelTextLineHas(text, "↑110 ↓184 92 tok/s R90", "(anthropic) m")
 	})
 	send("/new\r")
 	waitMCPPanelScreen(t, screen, "new session without previous speed", func(text string) bool {

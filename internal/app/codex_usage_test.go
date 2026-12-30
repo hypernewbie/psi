@@ -82,12 +82,10 @@ func waitCodexQuotaResult(t *testing.T, q *quotaOwner) quotaResult {
 func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 	r := newCodexQuotaTestRuntime(t)
 	start := time.Unix(1_800_000_000, 0)
-	checked := make(chan struct{}, 1)
 	var authPath string
 	var notBefore time.Time
 	q, clock := newScheduledCodexQuotaOwner(func(_ context.Context, path string, before time.Time) provider.QuotaUsageResult {
 		authPath, notBefore = path, before
-		checked <- struct{}{}
 		return codexQuotaSampleResult(42, start, start.Add(time.Hour))
 	}, start)
 	defer q.close()
@@ -99,7 +97,6 @@ func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 		t.Fatalf("first due = %v/%t, want %v", due, ok, clock.at)
 	}
 	q.pump(r)
-	<-checked
 	if !q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("first usable reading did not request a redraw")
 	}
@@ -119,11 +116,10 @@ func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 	if q.failures != 0 {
 		t.Fatalf("successful reading kept %d failures", q.failures)
 	}
-	q.pump(r) // Not due yet: no early check.
-	select {
-	case <-checked:
+	q.pump(r)
+	// pump marks the worker running before it launches the goroutine.
+	if q.running {
 		t.Fatal("pump made an early check")
-	default:
 	}
 }
 
@@ -332,7 +328,7 @@ func TestCodexQuotaOwnerNon200StopsActivation(t *testing.T) {
 	if want := clock.at.Add(60 * time.Second); !q.nextStart.Equal(want) {
 		t.Fatalf("non-200 next start = %v, want %v", q.nextStart, want)
 	}
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("non-200 kept the old reading")
 	}
 
@@ -360,7 +356,7 @@ func TestCodexQuotaOwnerSchedulesFromCompletion(t *testing.T) {
 	if want := completed.Add(60 * time.Second); !q.nextStart.Equal(want) || !q.nextPoll.Equal(want) {
 		t.Fatalf("late-handled result start/poll = %v/%v, want %v", q.nextStart, q.nextPoll, want)
 	}
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("expired late sample was displayed")
 	}
 }
@@ -384,7 +380,7 @@ func TestCodexQuotaOwnerStaleFailureExtendsNewActivation(t *testing.T) {
 	if q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("stale 429 requested a redraw")
 	}
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("stale 429 published a reading")
 	}
 	if q.failures != 1 || !q.nextStart.Equal(clock.at.Add(5*time.Minute)) {
@@ -409,7 +405,7 @@ func TestCodexQuotaOwnerStaleFailureExtendsNewActivation(t *testing.T) {
 	if !q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("new activation did not publish after the delay")
 	}
-	if got := q.presentationText(r); !strings.HasSuffix(got, "93% Left") {
+	if got := q.presentation(r).Label; got != "Codex: 93% Left" {
 		t.Fatalf("new activation reading = %q", got)
 	}
 }
@@ -436,7 +432,7 @@ func TestCodexQuotaOwnerStaleSuccessKeepsFailureCount(t *testing.T) {
 	if q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("stale success requested a redraw")
 	}
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("stale success published a reading")
 	}
 	if q.failures != 2 {
@@ -660,7 +656,7 @@ func TestCodexQuotaActivationGates(t *testing.T) {
 	r.cfg.Model.API = "openai-responses"
 	r.prov = provider.NewResponsesClient("https://api.openai.com/v1", "synthetic-key", 0, 0)
 	check("direct openai", 1)
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("direct OpenAI inherited a Codex reading")
 	}
 
@@ -719,22 +715,6 @@ func TestConfigureCapturesCodexQuotaAuthorizationOverride(t *testing.T) {
 	}
 }
 
-func codexFooterTracks(line string) []int {
-	var tracks []int
-	for {
-		open := strings.IndexByte(line, '[')
-		if open < 0 {
-			return tracks
-		}
-		closeAt := strings.IndexByte(line[open:], ']')
-		if closeAt < 0 {
-			return tracks
-		}
-		tracks = append(tracks, terminal.CellWidth(line[open+1:open+closeAt]))
-		line = line[open+closeAt+1:]
-	}
-}
-
 func TestCodexQuotaIndicatorThroughREPL(t *testing.T) {
 	r := newCodexQuotaTestRuntime(t)
 	started := time.Now()
@@ -755,43 +735,35 @@ func TestCodexQuotaIndicatorThroughREPL(t *testing.T) {
 		t.Fatalf("append assistant: %v", err)
 	}
 	_, out, _, _ := startLoginTestREPLWidth(t, r, 160)
-	screen := testutil.NewVTModel(160, 24)
-	fed := 0
-	deadline := time.NewTimer(8 * time.Second)
-	defer deadline.Stop()
-	for {
-		text := out.String()
-		if len(text) > fed {
-			screen.Feed([]byte(text[fed:]))
-			fed = len(text)
+	screen := &mcpPanelScreen{out: out, model: testutil.NewVTModel(160, 24)}
+	var stats string
+	waitMCPPanelScreen(t, screen, "paired footer", func(text string) bool {
+		if screen.model.Modes["?2026"] {
+			return false // wait for the synchronized redraw to finish
 		}
-		stats := ""
-		for _, row := range strings.Split(screen.Text(), "\n") {
+		for row := range strings.SplitSeq(text, "\n") {
 			if strings.Contains(row, "40.0%/200k") && strings.Contains(row, "Codex: 58% Left") && strings.Contains(row, "gpt-5.6-luna") {
 				stats = row
-				break
+				return true
 			}
 		}
-		if stats != "" && !screen.Modes["?2026"] {
-			if strings.Contains(text, "Using ChatGPT plan") || strings.Contains(text, "Manage usage") {
-				t.Fatalf("old fallback text remained: %q", text)
-			}
-			tracks := codexFooterTracks(stats)
-			if len(tracks) != 2 || tracks[0] != tracks[1] || tracks[0] < 4 {
-				t.Fatalf("footer tracks = %v, want two equal tracks of at least 4 cells: %q", tracks, stats)
-			}
-			if terminal.CellWidth(stats) != 159 {
-				t.Fatalf("footer width = %d, want 159: %q", terminal.CellWidth(stats), stats)
-			}
-			t.Logf("footer tracks: %d cells each: %q", tracks[0], stats)
-			return
-		}
-		select {
-		case <-out.notify:
-		case <-deadline.C:
-			t.Fatalf("timeout waiting for paired footer: %q", out.String())
-		}
+		return false
+	})
+	if text := out.String(); strings.Contains(text, "Using ChatGPT plan") || strings.Contains(text, "Manage usage") {
+		t.Fatalf("old fallback text remained: %q", text)
 	}
+	// The fixture leaves 39 cells per track. 40% context and 58% remaining
+	// quota round to 15 and 22 full cells, each followed by five eighths.
+	contextTrack := strings.Repeat("█", 15) + "▋" + strings.Repeat("░", 23)
+	quotaTrack := strings.Repeat("█", 22) + "▋" + strings.Repeat("░", 16)
+	want := "↑80k [" + contextTrack + "] 40.0%/200k  [" + quotaTrack + "] Codex: 58% Left "
+	if !strings.HasPrefix(stats, want) {
+		t.Fatalf("paired footer = %q, want prefix %q", stats, want)
+	}
+	if width := terminal.CellWidth(stats); width != 159 {
+		t.Fatalf("footer width = %d, want 159: %q", width, stats)
+	}
+	t.Logf("footer tracks: 39 cells each: %q", stats)
 }
 
 func codexQuotaReplyStream(text string) string {
@@ -911,8 +883,4 @@ func TestCodexQuotaREPLExitDoesNotWaitForCheck(t *testing.T) {
 	}
 	close(release)
 	<-done
-}
-
-func (q *quotaOwner) presentationText(r *runtime) string {
-	return q.presentation(r).Label
 }
