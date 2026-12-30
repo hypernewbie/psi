@@ -1908,7 +1908,7 @@ func TestCheckpointEditShellDoesNotReleaseDeferredStartup(t *testing.T) {
 	r.options.Messages = []string{"first prompt", "PENDING_STARTUP"}
 	// Deliver the real post-commit error to REPL settlement without racing
 	// cancellation against the local edit writes.
-	p := &provider.Fake{Errors: []error{cancelCheckpointEdits(t, false)}}
+	p := &provider.Fake{Errors: []error{cancelAtThresholdCheckpoint(t, false, true)}}
 	assertStartupStaysQueuedAfterShell(t, r, p, "checkpoint saved")
 }
 
