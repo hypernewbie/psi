@@ -27,6 +27,12 @@ contributor guidance is not a `psi --docs` topic.
 - **Keep routine tests deterministic.** Use explicit events or fakes instead of
   sleeps. Keep host-sensitive checks in the [stress workflow](../.github/workflows/stress.yml),
   not in per-push CI.
+- **Look for hidden timers.** Can a scheduler pause change the result even if
+  the test never calls `time.Sleep`? For shell tests with finite output, hold
+  the idle clock fixed and wait for EOF. For tests of idle behavior, use events
+  to establish the pipe state before you advance the fake clock. Keep
+  byte-for-byte assertions. If output is missing, investigate the loss. Do not
+  retry the test or increase the timeout to make it pass.
 - **Keep feedback fast.** Add focused regression tests. Before adding a CI step,
   look for an existing step that covers it. Remove duplicate work without
   dropping Linux, Windows, or macOS coverage.
