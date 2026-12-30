@@ -344,7 +344,7 @@ func (q *quotaOwner) pump(r *runtime) {
 		ctx, cancel = context.WithCancel(context.Background())
 	}
 	q.cancel = cancel
-	go func() {
+	go func(identity quotaIdentity) {
 		defer cancel()
 		var usage provider.QuotaUsageResult
 		switch identity.kind {
@@ -366,7 +366,7 @@ func (q *quotaOwner) pump(r *runtime) {
 			canceled:    canceled,
 			completedAt: q.now(),
 		}
-	}()
+	}(identity)
 }
 
 // handleResult records GET timing and schedules from completion. Stale results

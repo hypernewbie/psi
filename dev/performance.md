@@ -76,6 +76,46 @@ differences, and percentages. It does not apply a timing threshold. When an
 old value is zero, it shows the change in units and `n/a` for the percentage.
 Diagnostic reports are not release references.
 
+## Hot-path allocation checks
+
+Before changing streaming, terminal rendering, provider parsing, or capped
+reads, record allocation and output evidence from the same host with the same
+Go toolchain and fixtures on both sides. Use a fresh output path for each
+side and keep earlier evidence.
+
+Terminal allocation guards and fixture tests:
+
+```sh
+go test -tags localperf -v -run '^Test(Allocation|PerfTerminal)' -count=1 ./internal/terminal ./internal/app
+```
+
+Terminal runtime report, using a fresh directory per side:
+
+```sh
+mkdir -p temp
+go tool perf terminal -out temp/terminal-before
+# Apply the code change before collecting the second report.
+go tool perf terminal -out temp/terminal-after
+go tool perf compare temp/terminal-before/report.json temp/terminal-after/report.json
+```
+
+Provider allocation benchmarks, five samples per side:
+
+```sh
+go test -tags localperf -run '^$' -bench '^BenchmarkAllocation' -benchmem -cpu=1 -count=5 ./internal/provider
+```
+
+Capped-read benchmark:
+
+```sh
+go test -run '^$' -bench '^BenchmarkReadFileTool$/^DefaultByteCap$' -benchmem -benchtime=10x -count=3 -cpu=1 ./internal/tools
+```
+
+Compare allocation medians and ranges and the related output counters or
+exact results. Investigate a repeatable increase before accepting the change.
+For a new benchmark, add the benchmark before editing production code. A
+first measurement is a reference, not a comparison.
+
 ## Complete release candidate flow
 
 Complete the local [release proof](release-proof.md) first from a clean normal

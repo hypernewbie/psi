@@ -15,6 +15,26 @@ import (
 // then erase native scrollback before retyping the source.
 const fullClear = "\x1b[2J\x1b[H\x1b[3J"
 
+func TestRowsAppendMatchesLiteralBytes(t *testing.T) {
+	cases := []struct {
+		name string
+		rows []string
+		want string
+	}{
+		{name: "empty", rows: nil, want: ""},
+		{name: "one row", rows: []string{"alpha"}, want: "alpha\r\n"},
+		{name: "one blank row", rows: []string{""}, want: "\r\n"},
+		{name: "multiple rows with blanks", rows: []string{"", "alpha", "", "beta"}, want: "\r\nalpha\r\n\r\nbeta\r\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rowsAppend(tc.rows); got != tc.want {
+				t.Fatalf("rowsAppend(%q) = %q, want %q", tc.rows, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConsoleResizeRebuildsCommittedConversationFromSource(t *testing.T) {
 	width, height := 24, 12
 	var output bytes.Buffer

@@ -373,6 +373,50 @@ func TestPerfTerminalResizeKeepsActiveAnswerOnce(t *testing.T) {
 	}
 }
 
+func TestAllocationFeed(t *testing.T) {
+	const input = "plain 世界"
+	var sanitizer Sanitizer
+	var output string
+	allocs := testing.AllocsPerRun(100, func() {
+		output = sanitizer.Feed(input)
+	})
+	if output != input {
+		t.Fatalf("clean Feed output = %q, want %q", output, input)
+	}
+	if allocs != 0 {
+		t.Fatalf("clean Feed allocations = %v, want 0", allocs)
+	}
+}
+
+func TestAllocationStatusRow(t *testing.T) {
+	const input = "plain 世界"
+	var output string
+	allocs := testing.AllocsPerRun(100, func() {
+		output = SanitizeStatusRow(input)
+	})
+	if output != input {
+		t.Fatalf("clean SanitizeStatusRow output = %q, want %q", output, input)
+	}
+	if allocs != 0 {
+		t.Fatalf("clean SanitizeStatusRow allocations = %v, want 0", allocs)
+	}
+}
+
+func TestAllocationNormalizeNewlines(t *testing.T) {
+	const input = "plain 世界"
+	stream := NewMarkdownStream(80, true)
+	var output string
+	allocs := testing.AllocsPerRun(100, func() {
+		output = stream.normalizeNewlines(input)
+	})
+	if output != input {
+		t.Fatalf("clean normalizeNewlines output = %q, want %q", output, input)
+	}
+	if allocs != 0 {
+		t.Fatalf("clean normalizeNewlines allocations = %v, want 0", allocs)
+	}
+}
+
 func BenchmarkPerfMarkdownShort(b *testing.B) {
 	var rows []string
 	b.ReportAllocs()
