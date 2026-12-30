@@ -15,9 +15,11 @@ footer shows the folder, session, model, and context usage.
 
 ## Read output speed
 
-When space permits, the bottom row shows output tokens per second (`tok/s`)
-before the quota and model. The speed never replaces those labels or adds a
-row. Each model request starts a new measurement.
+When space permits, the footer shows output tokens per second (`tok/s`) after
+the input and output token counts, for example `↑110 ↓184 92 tok/s`. Cache counters and context
+details follow on the left. Quota, model, and reasoning effort stay on the
+right. The speed never replaces those labels or adds a row. Each model
+request starts a new measurement.
 
 - `~87 tok/s` is a live estimate. psi counts streamed text and reasoning
   bytes over the last three seconds, assuming four bytes per token. It updates
@@ -39,17 +41,21 @@ and does not tell you which service tier the provider used.
 
 ## Read context usage
 
-When a context estimate and window are available, the second footer row shows
-stored usage counters first, then a compact estimate such as `5.7%/1.0M`. A
-width-adaptive bar can sit between them.
+When a context estimate and window are available, the second footer row uses
+the full wrap-safe row width, leaving only the last column unused for
+automatic wrapping. Stored usage counters come first, then a compact estimate
+such as `5.7%/1.0M`. A width-adaptive bar can sit between them.
 
-- The bar has 4 to 16 track cells between two brackets. With the brackets it
-  uses 6 to 18 cells. It grows continuously and does not snap to preset
-  lengths.
+- The footer fits the counters and context caption first, then the model and
+  thinking level. It adds the quota label, output speed, and optional provider
+  name in that order. If a label does not fit, psi omits it and all lower
+  priority items. The meters appear only after all available labels fit.
+- Each track has 4 to 10 cells between its brackets. The context and quota
+  tracks shrink together and stay equal in width. If fewer than 4 cells fit
+  per track, psi shows the labels without the tracks. Extra space stays
+  between the left and right groups.
 - Green marks less than 40%, yellow marks 40% to less than 70%, and red marks
   70% or more. Empty track cells stay dim.
-- Usage, brackets, track, caption, and the ` (auto)` marker must fit in the
-  left half of the terminal. If they do not, psi omits the bar.
 - `contextUsageDisplay: "percent"` (default) shows `40.0%/200k`. Set it to
   `"tokens"` to show a compact estimate such as `80k/200k`. Both modes omit
   the `~` and use no spaces around `/`. The token count is an estimate, not an
@@ -60,10 +66,10 @@ width-adaptive bar can sit between them.
   `settings.json` followed by `/reload`. A trusted project `.pi/settings.json`
   can override it. If the window is unknown or the estimate is unavailable,
   psi omits the caption.
-- The text-only footer keeps the complete estimate even when it extends past
-  the midpoint. At 80 columns the bar uses a 16-cell track, for example
-  `↑57k [▉░░░░░░░░░░░░░░░] 5.7%/1.0M (auto)`. At 40 columns the bar is omitted
-  and the 21-cell text `↑57k 5.7%/1.0M (auto)` ends one cell past the midpoint.
+- For example, at 80 columns, `↑57k 5.7%/1.0M (auto)` and `(anthropic) m • high`
+  leave space for a 10-cell track and a 25-cell gap without quota or speed.
+  At 40 columns, psi omits the provider and the track but keeps the caption
+  and `m • high`.
 - Counters stay first. At the full wrap-safe row width, they can use the room
   that the context label needs, so the context label can disappear.
 - Sizing uses only the terminal width. psi does not request provider data to
@@ -209,6 +215,14 @@ running reply.
 
 The panel and footer use separate requests. The footer also supports
 OpenCode Go with all three windows and Codex with a primary window.
+
+Codex and Z.AI use a remaining-percent track in the footer. The track starts
+full and drains as quota is used. It has the same 4 to 10 cells as the context
+track. If the minimum track does not fit, psi shows only the label.
+OpenCode Go and DeepSeek show text labels without a track.
+Zero remaining is a valid reading and draws an empty track. If the current
+quota label does not fit, psi hides both tracks. A missing or expired reading
+does not affect the context track.
 
 ## Query provider usage from the CLI
 

@@ -455,14 +455,14 @@ After overflow, use the header on the retry page. See psi --docs sessions for li
 syncboard has separate availability checks.
 Goal and count loops use loop_done and loop_approve. Count loops also allow loop_next. A runnable list item offers loop_next and loop_pause. Only a solitary successful loop_next advances a list. A paused list resumes on the next nonempty ordinary editor reply while idle.
 After a saved compaction checkpoint, psi can replace older retained tool results with read_session references. Set compaction.evictToolResults=false to prevent new references. Overflow shortening is separate. See --docs compaction.
-Footer context caption: contextUsageDisplay is "percent" (default) or "tokens".
+Footer context caption: contextUsageDisplay is "percent" (default) or "tokens". The context and quota tracks each use 4 to 10 cells between brackets. They shrink together and leave extra space between the footer groups. As the footer narrows, psi hides the tracks first, then the provider name, output speed, and finally the quota label.
 Change it in /settings, or edit settings.json and run /reload. It is a settings key, not a CLI flag.
 OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API key, or OPENAI_API_KEY. OpenAI Codex uses /login openai-codex and never falls back to an API key.
 A custom provider using openai-completions, openai-responses, or anthropic-messages may omit the API key; built-in openai and anthropic may omit it only on an explicit non-default baseUrl override. An omitted key sends no generated auth header. authHeader: true still requires a key; explicit headers still apply.
 For anthropic-messages, compaction summaries omit explicit cache markers.
 For ordinary chat on this route, set providers.<provider>.compat.supportsCacheControlOnTools to false in models.json to omit only the tool cache marker. See --docs providers.
-When space permits, the interactive footer shows output speed: ~87 tok/s is a live estimate; 92 tok/s uses the provider's final token count. See --docs usage.
-Eligible built-in openai-codex, zai and opencode-go models show remaining quota in unused footer space. Codex shows primary ChatGPT quota; Go shows rolling (R), weekly (W), and monthly (M) percentages. Reads are best effort and back off after failures.
+When space permits, the footer shows output speed after the input and output token counts, before cache and context details. ~87 tok/s is a live estimate. 92 tok/s uses the provider's final output token count. See --docs usage.
+Eligible built-in openai-codex and zai models show remaining quota with a track the same width as the context bar; opencode-go shows rolling (R), weekly (W), and monthly (M) percentages as text. Codex shows primary ChatGPT quota; Z.AI shows the five-hour plan quota. If the minimum track does not fit, complete text labels remain without tracks. Reads are best effort and back off after failures.
 MCP tools appear from <agentDir>/mcp.json (normally ~/.pi/agent/mcp.json) and trusted .pi/mcp.json; this layer supports stdio and streamable HTTP. --no-mcp disables MCP.
 MCP list: psi mcp or psi mcp list starts permitted servers to check health and shows scope and transport.
 Untrusted project servers are listed without starting them. Servers disabled for this project are not checked.
@@ -593,13 +593,13 @@ syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done
 模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
 如需查看省略的输出，请在有效期内使用提示中的 shell 输出文件路径或网页 responseId。
 
-页脚上下文说明：contextUsageDisplay 可设为 "percent"（默认）或 "tokens"。
+页脚上下文说明：contextUsageDisplay 可设为 "percent"（默认）或 "tokens"。上下文条和配额条的方括号内各占 4 到 10 格。两条轨道等宽，同步缩短，多余的空间留在左右两组信息之间。页脚变窄时，psi 依次隐藏轨道、提供商名称、输出速度，最后才隐藏配额文字。
 在 /settings 中更改，或者编辑 settings.json 后运行 /reload。这是设置键，不是命令行选项。
-空间足够时，交互式页脚显示输出速度：~87 tok/s 是实时估算；92 tok/s 使用提供商报告的最终词元数。见 --docs usage。
+空间足够时，页脚在输入和输出词元数之后、缓存和上下文信息之前显示输出速度。~87 tok/s 是实时估算。92 tok/s 使用提供商报告的最终输出词元数。见 --docs usage。
 OpenAI 可使用 /login openai（在 psi 中登录 ChatGPT 订阅）、已保存的 API 密钥或 OPENAI_API_KEY。OpenAI Codex 使用 /login openai-codex，不会改用 API 密钥。
 使用 openai-completions、openai-responses 或 anthropic-messages 的自定义提供商可以省略 API 密钥。内置的 openai 和 anthropic 只有在明确指定非默认 baseUrl 时才可省略。省略密钥时不生成身份验证请求头。authHeader: true 仍要求密钥；显式设置的请求头仍然生效。
 使用 anthropic-messages 时，压缩总结请求不带显式缓存标记。普通对话中，若只想省略工具缓存标记，请在 models.json 中将 providers.<provider>.compat.supportsCacheControlOnTools 设为 false。见 --docs providers。
-符合条件的内置 openai-codex、zai 和 opencode-go 模型在页脚空余处显示剩余配额。Codex 显示 ChatGPT 主配额；Go 显示滚动（R）、每周（W）和每月（M）百分比。读取不保证成功，失败后会延长重试间隔。
+符合条件的内置 openai-codex 和 zai 模型用轨道显示剩余配额，轨道与上下文条等宽；opencode-go 以文本显示滚动（R）、每周（W）和每月（M）百分比。Codex 显示 ChatGPT 主配额；Z.AI 显示五小时计划配额。最小轨道放不下时，保留完整文本标签，不画轨道。读取不保证成功，失败后会延长重试间隔。
 MCP 工具来自 <agentDir>/mcp.json（通常为 ~/.pi/agent/mcp.json）以及受信任的 .pi/mcp.json。MCP 支持 stdio 和可流式传输的 HTTP。--no-mcp 禁用 MCP。
 MCP 列表：psi mcp 或 psi mcp list 启动获准的服务器以检查状态，并显示作用域和传输方式。
 不启动不受信任的项目服务器，但会列出它们。不检查已在本项目中禁用的服务器。
@@ -1954,6 +1954,9 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 			if accounting.Usage.Output > 0 {
 				parts = append(parts, "↓"+formatFooterTokens(accounting.Usage.Output))
 			}
+			// The live rate goes between token counts and cache statistics.
+			snapshot.Usage = strings.Join(parts, " ")
+			parts = parts[:0]
 			if accounting.Usage.CacheRead > 0 {
 				parts = append(parts, "R"+formatFooterTokens(accounting.Usage.CacheRead))
 			}
@@ -1963,7 +1966,7 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 			if (accounting.Usage.CacheRead > 0 || accounting.Usage.CacheWrite > 0) && accounting.CacheHitRate != nil {
 				parts = append(parts, "CH"+formatFooterFixedOneDecimal(*accounting.CacheHitRate, "%"))
 			}
-			snapshot.Usage = strings.Join(parts, " ")
+			snapshot.CacheUsage = strings.Join(parts, " ")
 		}
 		// Bridge telemetry is sampled here, next to the footer estimate, so
 		// both report the same point in time. Neither forces a projection.
@@ -2011,10 +2014,10 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 	presentation := r.footerSnapshot
 	presentation.Throughput = r.footerRate(time.Now())
 	if r.quota != nil {
-		presentation.Quota, presentation.QuotaToken, presentation.QuotaDeadline = r.quota.presentation(r)
+		presentation.Quota = r.quota.presentation(r)
 	}
 	if r.codexQuotaRendered != nil {
-		r.codexQuotaRendered(presentation.Quota)
+		r.codexQuotaRendered(presentation.Quota.Label)
 	}
 	console.SetPresentation(presentation)
 	r.syncBridge()

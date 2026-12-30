@@ -10,6 +10,7 @@ import (
 
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/providerregistry"
+	"github.com/hypernewbie/psi/internal/terminal"
 )
 
 func usePlanQuotaClient(r *runtime, kind, api string) *provider.Client {
@@ -94,8 +95,12 @@ func TestPlanQuotaShowsAllGoWindowsAndSwitches(t *testing.T) {
 	if !q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("sample did not redraw")
 	}
-	if got, _, _ := q.presentation(r); got != "Go R90% W44% M<1%" {
-		t.Fatalf("footer = %q", got)
+	got := q.presentation(r)
+	if got.Label != "Go R90% W44% M<1%" || got.HasMeter || got.Token != terminal.TokenMuted {
+		t.Fatalf("footer = %+v", got)
+	}
+	if !got.Deadline.Equal(start.Add(quotaSampleTTL)) {
+		t.Fatalf("deadline = %v, want %v", got.Deadline, start.Add(quotaSampleTTL))
 	}
 	if want := clock.at.Add(5 * time.Second); !q.nextStart.Equal(want) {
 		t.Fatalf("most used window should set cadence: %v", q.nextStart)
@@ -104,17 +109,17 @@ func TestPlanQuotaShowsAllGoWindowsAndSwitches(t *testing.T) {
 	if !q.handleResult(quotaResult{kind: "opencode-go", generation: q.generation, usage: updated}) {
 		t.Fatal("weekly change did not redraw")
 	}
-	if got, _, _ := q.presentation(r); got != "Go R90% W30% M<1%" {
-		t.Fatalf("updated footer = %q", got)
+	if got := q.presentation(r); got.Label != "Go R90% W30% M<1%" {
+		t.Fatalf("updated footer = %q", got.Label)
 	}
 	usePlanQuotaClient(r, "zai", "openai-completions")
 	q.observe(r)
-	if got, _, _ := q.presentation(r); got != "" {
-		t.Fatalf("old provider remained visible: %q", got)
+	if got := q.presentation(r); got != (terminal.FooterQuota{}) {
+		t.Fatalf("old provider remained visible: %+v", got)
 	}
 	q.handleResult(quotaResult{kind: "zai", generation: q.generation, usage: provider.QuotaUsageResult{Outcome: provider.QuotaUsageSupported, Status: 200, Sample: true, UsedPercent: 25, StartedAt: start}})
-	if got, _, _ := q.presentation(r); got != "[███████▌░░] GLM 5h 75% Left" {
-		t.Fatalf("GLM footer = %q", got)
+	if got := q.presentation(r); got.Label != "GLM 5h 75% Left" || !got.HasMeter || got.RemainingPercent != 75 || got.Token != terminal.TokenMuted || !got.Deadline.Equal(start.Add(quotaSampleTTL)) {
+		t.Fatalf("GLM footer = %+v", got)
 	}
 }
 
@@ -148,8 +153,8 @@ func TestPlanQuotaSwitchCancelsAndDiscardsInFlightSample(t *testing.T) {
 	if q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("stale sample requested a redraw")
 	}
-	if text, _, _ := q.presentation(r); text != "" {
-		t.Fatalf("stale sample displayed: %q", text)
+	if got := q.presentation(r); got != (terminal.FooterQuota{}) {
+		t.Fatalf("stale sample displayed: %+v", got)
 	}
 	if due, ok := q.due(); !ok || !due.Equal(start) {
 		t.Fatalf("new provider delayed by stale request: %v/%t", due, ok)

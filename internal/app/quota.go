@@ -23,8 +23,6 @@ const (
 	accountQuotaTTL         = 6 * time.Minute
 	quotaSampleTTL          = 5 * time.Minute
 	quotaBackoffMaxFailures = 4
-	// Each full cell represents ten percentage points of quota left.
-	codexQuotaTrackCells = 10
 )
 
 type quotaCheck func(context.Context, string, time.Time) provider.QuotaUsageResult
@@ -668,24 +666,29 @@ func quotaBackoff(failures int) time.Duration {
 	}
 }
 
-func (q *quotaOwner) presentation(r *runtime) (string, terminal.ThemeToken, time.Time) {
+func (q *quotaOwner) presentation(r *runtime) terminal.FooterQuota {
 	if q == nil || !q.displayValid {
-		return "", "", time.Time{}
+		return terminal.FooterQuota{}
 	}
 	identity, eligible := quotaIdentityFor(r)
 	if !eligible || identity != q.active || !q.now().Before(q.deadline) {
-		return "", "", time.Time{}
+		return terminal.FooterQuota{}
 	}
+	var quota terminal.FooterQuota
+	quota.Deadline = q.deadline
 	switch identity.kind {
 	case "deepseek":
-		return q.accountText, q.accountToken, q.deadline
+		quota.Label, quota.Token = q.accountText, q.accountToken
 	case "zai":
-		return zaiQuotaSuffix(q.used), terminal.TokenMuted, q.deadline
+		quota.Label, quota.Token = zaiQuotaCaption(q.used), terminal.TokenMuted
+		quota.HasMeter, quota.RemainingPercent = true, 100-q.used
 	case "opencode-go":
-		return "Go R" + quotaRemaining(q.windows.Rolling) + " W" + quotaRemaining(q.windows.Weekly) + " M" + quotaRemaining(q.windows.Monthly), terminal.TokenMuted, q.deadline
+		quota.Label, quota.Token = "Go R"+quotaRemaining(q.windows.Rolling)+" W"+quotaRemaining(q.windows.Weekly)+" M"+quotaRemaining(q.windows.Monthly), terminal.TokenMuted
 	default:
-		return codexQuotaSuffix(q.used), terminal.TokenMuted, q.deadline
+		quota.Label, quota.Token = codexQuotaCaption(q.used), terminal.TokenMuted
+		quota.HasMeter, quota.RemainingPercent = true, 100-q.used
 	}
+	return quota
 }
 
 func deepSeekQuotaSuffix(balance *provider.DeepSeekBalance) (string, terminal.ThemeToken) {
@@ -716,7 +719,7 @@ func quotaRemaining(used float64) string {
 	return fmt.Sprintf("%d%%", int(math.Floor(remaining)))
 }
 
-func codexQuotaSuffix(used float64) string {
+func codexQuotaCaption(used float64) string {
 	remaining := 100 - used
 	label := "100% Left"
 	if used > 0 {
@@ -732,15 +735,11 @@ func codexQuotaSuffix(used float64) string {
 			label = "0% Left"
 		}
 	}
-	filled, empty := terminal.FooterBarCells(terminal.FooterBarEighths(remaining, codexQuotaTrackCells), codexQuotaTrackCells)
-	return "[" + filled + empty + "] Codex: " + label
+	return "Codex: " + label
 }
 
-// zaiQuotaSuffix matches the Codex track direction: the bar starts full and
-// drains as the five-hour plan quota is used, while the caption states what is
-// left. Z.AI reports used percentage, so the track receives the remainder.
-func zaiQuotaSuffix(used float64) string {
-	remaining := 100 - used
-	filled, empty := terminal.FooterBarCells(terminal.FooterBarEighths(remaining, codexQuotaTrackCells), codexQuotaTrackCells)
-	return "[" + filled + empty + "] GLM 5h " + quotaRemaining(used) + " Left"
+// zaiQuotaCaption states what is left in the five-hour plan quota. Z.AI
+// reports used percentage, so the meter receives the remainder.
+func zaiQuotaCaption(used float64) string {
+	return "GLM 5h " + quotaRemaining(used) + " Left"
 }

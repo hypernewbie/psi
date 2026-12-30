@@ -14,17 +14,19 @@ func TestREPLShowsSettledOutputRateAndClearsItOnNewSession(t *testing.T) {
 	r.authErr = nil
 	r.prov = &provider.Fake{Responses: []*provider.Response{{
 		Text: "finished", StopReason: "stop", AttemptDuration: 2 * time.Second,
-		Usage: provider.Usage{Input: 110, Output: 184, TotalTokens: 294},
+		Usage: provider.Usage{Input: 110, Output: 184, CacheRead: 90, TotalTokens: 384},
 	}}}
 	_, out, send, finish := startBumpREPL(t, r)
 	screen := newMCPPanelScreen(out)
 	send("measure\r")
-	waitMCPPanelScreen(t, screen, "settled output rate in the model row", func(text string) bool {
-		return semanticEditorReady(screen.model) && strings.Contains(text, "92 tok/s (anthropic) m")
+	waitMCPPanelScreen(t, screen, "settled output rate after token counts", func(text string) bool {
+		return !screen.model.Modes["?2026"] && semanticEditorReady(screen.model) &&
+			mcpPanelTextLineHas(text, "↑110 ↓184 92 tok/s R90", "(anthropic) m")
 	})
 	send("/new\r")
 	waitMCPPanelScreen(t, screen, "new session without previous speed", func(text string) bool {
-		return strings.Contains(text, "New session started") && !strings.Contains(text, "tok/s")
+		return !screen.model.Modes["?2026"] && semanticEditorReady(screen.model) &&
+			strings.Contains(text, "New session started") && !strings.Contains(text, "tok/s")
 	})
 	send("/quit\r")
 	finish()

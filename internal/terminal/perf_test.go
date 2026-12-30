@@ -428,6 +428,32 @@ func BenchmarkPerfMarkdownShort(b *testing.B) {
 	}
 }
 
+// The streaming fixture has no context or quota readings. Measure both
+// meter layouts separately, including serialization of their colored spans.
+func BenchmarkFooterMeters(b *testing.B) {
+	for _, tc := range []struct {
+		name  string
+		quota FooterQuota
+	}{
+		{"context", FooterQuota{}},
+		{"paired", FooterQuota{Label: "Codex: 58% Left", HasMeter: true, RemainingPercent: 58}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			snapshot := PresentationSnapshot{
+				Usage: "↑80k", ContextEstimate: "40.0%/200k", ContextPercent: 40,
+				ContextUsageLabel: "40.0%", ContextWindowLabel: "200k",
+				Model: "example-model", Thinking: "high", Throughput: "~87 tok/s", Quota: tc.quota,
+			}
+			b.ReportAllocs()
+			var rows []string
+			for b.Loop() {
+				rows, _ = formatFooter(snapshot, 160, 24, false)
+			}
+			b.ReportMetric(float64(len(rows[1])), "output-bytes/op")
+		})
+	}
+}
+
 func BenchmarkPerfTerminal(b *testing.B) {
 	for _, tc := range perfTerminalCases {
 		b.Run(tc.name, func(b *testing.B) {
