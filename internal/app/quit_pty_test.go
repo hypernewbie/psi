@@ -46,6 +46,7 @@ func (q *reviewPTY) drainOutputAfterExit() string {
 type quitFixture struct {
 	home, work, agentDir string
 	requests             atomic.Int32
+	cancelled            chan struct{}
 }
 
 // quitFixtureGate opts a fixture into holding the request body and the SSE
@@ -74,7 +75,7 @@ func newGatedQuitFixture(t *testing.T) (*quitFixture, *quitFixtureGate) {
 
 func newQuitFixtureGated(t *testing.T, gate *quitFixtureGate) *quitFixture {
 	t.Helper()
-	f := &quitFixture{home: t.TempDir(), work: t.TempDir()}
+	f := &quitFixture{home: t.TempDir(), work: t.TempDir(), cancelled: make(chan struct{}, 1)}
 	f.agentDir = filepath.Join(f.home, "agent")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if gate == nil {
@@ -114,6 +115,10 @@ data: {"index":0,"delta":{"type":"text_delta","text":%q}}
 		}
 		// Hold the stream until /quit cancels: the turn never completes.
 		<-r.Context().Done()
+		select {
+		case f.cancelled <- struct{}{}:
+		default:
+		}
 	}))
 	// Close the server after the child dies: httptest Close waits for the
 	// held stream, and the child's kill-cleanup registers next (LIFO runs
