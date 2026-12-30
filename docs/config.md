@@ -22,10 +22,13 @@ psi --help
 psi --version
 ```
 
-Project consent: `--allow-project` / `--deny-project`. Otherwise an inline
-choice appears before psi reads `.pi/settings.json`, project skills/themes/packages,
-or project `SYSTEM.md`/`APPEND_SYSTEM.md`. The default is deny; Escape and Ctrl+C also deny.
-The choice applies to this run only. Context files such as `AGENTS.md` load
+`--allow-project` and `--deny-project` override project trust for this run.
+Otherwise psi checks saved folder decisions before `defaultProjectTrust`
+(`ask`, `always`, or `never`). The prompt selects **Trust**. Press `Enter`
+to save it or `Esc` to deny without saving. `/reload` keeps the startup trust
+decision. If psi skipped the prompt because the folder had no protected
+resources, it does not load new protected resources on reload. See [Security](security.md).
+Context files such as `AGENTS.md` load
 separately, as in Pi. User instructions come from the agent directory and
 ancestor folders.
 

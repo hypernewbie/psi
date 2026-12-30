@@ -707,11 +707,13 @@ func TestRPCExtensionUIResponseIsSilent(t *testing.T) {
 }
 
 func TestRPCRunRPCGuards(t *testing.T) {
-	if err := runRPC(Options{Mode: "rpc", Messages: []string{"hi"}}, "test"); err == nil || !strings.Contains(err.Error(), "positional messages") {
-		t.Fatalf("positional messages accepted: %v", err)
+	_, agentDir := languageTestEnv(t)
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"language":"zh"}`)
+	if err := runRPC(Options{Mode: "rpc", Messages: []string{"hi"}}, "test"); err == nil || !strings.Contains(err.Error(), "RPC 模式不支持位置参数中的消息") {
+		t.Fatalf("expected positional message rejection in the saved language, got %v", err)
 	}
-	if err := runRPC(Options{Mode: "rpc", Resume: true}, "test"); err == nil || !strings.Contains(err.Error(), "needs a terminal") {
-		t.Fatalf("resume accepted: %v", err)
+	if err := runRPC(Options{Mode: "rpc", Language: config.LanguageEnglish, Resume: true}, "test"); err == nil || !strings.Contains(err.Error(), "needs a terminal") {
+		t.Fatalf("expected resume rejection in the CLI language, got %v", err)
 	}
 }
 

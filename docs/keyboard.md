@@ -32,7 +32,7 @@ Fixed map (no Kitty, no Shift+Enter detection; portable newline is Ctrl+J):
 Commands (bounded inline completion and searchable editor pickers; no fullscreen):
 
 - `/settings` — change supported live settings, including during a run. Display changes apply immediately. Request settings apply to the next request. Persisted values merge into the user `settings.json`.
-- `/trust` — save a project trust decision for future sessions; restart psi for the decision to take effect
+- `/trust` — save a [project trust decision](security.md#project-trust) for future sessions. If the folder inherits a denial, `Enter` on the initial selection saves a local denial. `Esc` cancels. Restart psi to apply changes.
 - `/login [provider]` — pick a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device-code sign-in, and other supported providers open a masked key prompt. Anthropic API-key login is unavailable in psi
 - `/logout` — remove a selected stored built-in API key or OAuth credential; OAuth removal attempts one best-effort revocation request and local deletion continues if it fails; environment variables and `models.json` stay unchanged
 - `/model [provider/model]` — open the model picker or set a model directly

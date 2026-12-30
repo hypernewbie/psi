@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/agent"
@@ -20,20 +19,20 @@ func loadWebAccess() (*webaccess.Client, []string) {
 
 // webDiagnosticsLines keeps the startup summary bounded. Messages are already
 // value-free; this only caps count and line length.
-func webDiagnosticsLines(diagnostics []string) []string {
+func webDiagnosticsLines(language string, diagnostics []string) []string {
 	const maxLines = 5
 	const maxWidth = 200
 	var out []string
 	for i, message := range diagnostics {
 		if i == maxLines {
-			out = append(out, fmt.Sprintf("note: web access: %d more configuration problem(s)", len(diagnostics)-maxLines))
+			out = append(out, startupText(language, "web.more", len(diagnostics)-maxLines))
 			break
 		}
 		message = strings.TrimSpace(strings.ReplaceAll(message, "\n", " "))
 		if len(message) > maxWidth {
 			message = message[:maxWidth]
 		}
-		out = append(out, "note: "+message)
+		out = append(out, startupText(language, "web.note", message))
 	}
 	return out
 }

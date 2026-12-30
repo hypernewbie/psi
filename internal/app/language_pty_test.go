@@ -3,16 +3,100 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 )
+
+func TestChineseHelpDocsBinary(t *testing.T) {
+	if *reviewBinary == "" {
+		t.Skip("requires -psi-test-binary")
+	}
+	binary, err := filepath.Abs(*reviewBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	settings := filepath.Join(agentDir, "settings.json")
+	writeAppFile(t, settings, `{"language":"zh"}`)
+	writeAppFile(t, filepath.Join(work, ".pi", "settings.json"), `{"language":"en"}`)
+
+	run := func(wantCode int, args ...string) (string, string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), binary, args...)
+		cmd.Dir = work
+		cmd.Env = append(appTestEnv(home, agentDir), "USERPROFILE="+home)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != wantCode {
+			t.Fatalf("%v: want exit %d, got %v; stderr: %q", args, wantCode, err, stderr.String())
+		}
+		if (wantCode == 0 && stderr.Len() != 0) || (wantCode != 0 && stdout.Len() != 0) {
+			t.Fatalf("%v: unexpected output stream: stdout=%q stderr=%q", args, stdout.String(), stderr.String())
+		}
+		return stdout.String(), stderr.String()
+	}
+
+	out, _ := run(0, "--approve", "--help")
+	if !strings.Contains(out, "49,983 字节") || !strings.Contains(out, "/reload 会中断") {
+		t.Fatal("Chinese help lacks preview limits or active reload guidance")
+	}
+	if !strings.Contains(out, "用法：psi [options] [messages...]") || !strings.Contains(out, "--docs [topic]             输出 psi 文档") {
+		t.Fatalf("help omitted Chinese usage or changed flag syntax: %q", out)
+	}
+	if out, _ := run(0, "--language", "en", "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
+		t.Fatal("explicit English did not override saved Chinese help")
+	}
+	if _, stderr := run(1, "--no-mcp=invalid-fixture"); stderr != "psi: 选项的值无效。请查看 --help。\n" {
+		t.Fatalf("unexpected option diagnostic: %q", stderr)
+	}
+	if _, stderr := run(1, "--mode", "rpc", "--resume"); stderr != "psi: psi --resume 需要终端；在 RPC 模式下请使用 --session、--session-id 或 --continue\n" {
+		t.Fatalf("unexpected RPC diagnostic: %q", stderr)
+	}
+	// Unlike --resume, --continue reaches session discovery in RPC mode.
+	// Diagnostic paths must not add lines to stderr or leak onto stdout.
+	dir := filepath.Join(home, "会话\n目录")
+	if _, stderr := run(1, "--mode", "rpc", "--deny-project", "--continue", "--session-dir", dir); stderr != fmt.Sprintf("psi: 在 %q 中找不到会话\n", dir) {
+		t.Fatalf("unexpected RPC continuation diagnostic: %q", stderr)
+	}
+	// A read-only descriptor makes stdout fail without a pipe or a signal race.
+	readOnly, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+	cmd := exec.CommandContext(t.Context(), binary, "--help")
+	cmd.Dir, cmd.Env, cmd.Stdout = work, appTestEnv(home, agentDir), readOnly
+	var diagnostic bytes.Buffer
+	cmd.Stderr = &diagnostic
+	if err := cmd.Run(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || diagnostic.Len() == 0 {
+		t.Fatalf("unwritable help output: want exit 1 and stderr, got %v, %q", err, diagnostic.String())
+	}
+	writeAppFile(t, settings, `{"language":`)
+	if _, stderr := run(1, "--language", "invalid-fixture"); !strings.Contains(stderr, `--language must be "en" or "zh"`) {
+		t.Fatalf("invalid language lost its English parser error: %q", stderr)
+	}
+	if out, _ := run(0, "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
+		t.Fatal("invalid user settings did not fall back to English help")
+	}
+}
+
+func waitLanguageScreenMatch(t *testing.T, q *reviewPTY, pattern *regexp.Regexp) {
+	t.Helper()
+	q.waitScreenMatch(pattern.String(), pattern.MatchString)
+}
 
 func waitLanguageEditorReady(t *testing.T, q *reviewPTY) {
 	t.Helper()
@@ -24,23 +108,7 @@ func waitLanguageEditorReady(t *testing.T, q *reviewPTY) {
 func TestActualAppLanguageMVP(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
-	var mu sync.Mutex
-	var bodies [][]byte
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read request body: %v", err)
-		}
-		mu.Lock()
-		bodies = append(bodies, body)
-		mu.Unlock()
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"lang-mvp\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
-		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"LANGUAGE_MVP_DONE\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {}\n\n")
-	}))
-	t.Cleanup(server.Close)
+	server, requests := newLanguageProvider(t)
 	reviewSettings(t, agentDir, server.URL)
 	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","defaultThinkingLevel":"off","defaultTools":["read","bash"],"language":"zh","compaction":{"enabled":false},"outputPad":0}`)
 	writeAppFile(t, filepath.Join(agentDir, "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Demo skill for prompt shape\n---\nSKILL_BODY\n")
@@ -49,22 +117,15 @@ func TestActualAppLanguageMVP(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project")
 	waitLanguageEditorReady(t, q)
 	q.write("hello\r")
-	q.wait("LANGUAGE_MVP_DONE")
+	q.wait("LANG_DONE_1")
 	waitLanguageEditorReady(t, q)
 	q.write("/quit\r")
 	q.finish()
 	server.Close()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(bodies) != 1 {
-		t.Fatalf("provider requests = %d, want exactly 1", len(bodies))
+	if got := requests.count(); got != 1 {
+		t.Fatalf("provider requests = %d, want exactly 1", got)
 	}
-	first := bodies[0]
-	var request map[string]any
-	if err := json.Unmarshal(first, &request); err != nil {
-		t.Fatal(err)
-	}
-	system := anthropicSystemText(t, request)
+	system := requests.system(t, 0)
 	var shellTool struct {
 		Tools []struct {
 			Name        string `json:"name"`
@@ -76,7 +137,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 			} `json:"input_schema"`
 		} `json:"tools"`
 	}
-	if err := json.Unmarshal(first, &shellTool); err != nil {
+	if err := json.Unmarshal(requests.body(t, 0), &shellTool); err != nil {
 		t.Fatal(err)
 	}
 	foundBash := false
@@ -155,4 +216,57 @@ func assertChinesePromptGuidance(t *testing.T, system string, bashEnabled bool) 
 	if !bashEnabled && strings.Contains(system, "shellCommandPrefix") {
 		t.Fatal("request contains selected-shell guidance with bash disabled")
 	}
+}
+
+type languageRequestLog struct {
+	mu     sync.Mutex
+	bodies [][]byte
+}
+
+func (l *languageRequestLog) add(body []byte) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.bodies = append(l.bodies, body)
+	return len(l.bodies)
+}
+
+func (l *languageRequestLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.bodies)
+}
+
+func (l *languageRequestLog) body(t *testing.T, index int) []byte {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if index >= len(l.bodies) {
+		t.Fatalf("provider request %d missing; got %d", index+1, len(l.bodies))
+	}
+	return l.bodies[index]
+}
+
+func (l *languageRequestLog) system(t *testing.T, index int) string {
+	t.Helper()
+	var request map[string]any
+	if err := json.Unmarshal(l.body(t, index), &request); err != nil {
+		t.Fatal(err)
+	}
+	return anthropicSystemText(t, request)
+}
+
+func newLanguageProvider(t *testing.T) (*httptest.Server, *languageRequestLog) {
+	t.Helper()
+	log := &languageRequestLog{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		turn := log.add(body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeAnthropicTestResponse(w, fmt.Sprintf("lang-%d", turn), fmt.Sprintf("LANG_DONE_%d", turn))
+	}))
+	t.Cleanup(server.Close)
+	return server, log
 }

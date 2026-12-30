@@ -27,7 +27,7 @@ func TestMCPManagementPanelDoesNotConsumeShutdown(t *testing.T) {
 			if tc.liveList {
 				t.Setenv("PI_CODING_AGENT_DIR", r.agentDir)
 				t.Setenv("PSI_CODING_AGENT_DIR", r.agentDir)
-				r.projectTrust = projectTrusted
+				r.projectTrust = approvedProject(t, r.store.Cwd())
 				fixture := newMCPPanelHTTPFixture(t)
 				endpoint := fixture.Endpoint("/signal-live")
 				configPath := filepath.Join(r.agentDir, "mcp.json")

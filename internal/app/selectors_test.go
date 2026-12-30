@@ -204,11 +204,11 @@ func TestSessionAgeUsesPiThresholds(t *testing.T) {
 		{29 * 24 * time.Hour, "4w"}, {30 * 24 * time.Hour, "1mo"}, {364 * 24 * time.Hour, "12mo"},
 		{365 * 24 * time.Hour, "1y"},
 	} {
-		if got := formatSessionAge(now.Add(-test.age), now); got != test.want {
+		if got := formatSessionAge(now.Add(-test.age), now, false); got != test.want {
 			t.Errorf("age %s: got %q, want %q", test.age, got, test.want)
 		}
 	}
-	if got := formatSessionAge(time.Time{}, now); got != "?" {
+	if got := formatSessionAge(time.Time{}, now, false); got != "?" {
 		t.Fatalf("unknown modification time became a fabricated age: %q", got)
 	}
 }
@@ -327,16 +327,42 @@ func TestPickerNoMatchTreatmentAndPointerFollowPiComponents(t *testing.T) {
 // The picker key hint stays on one row. A narrow terminal gets a shorter
 // hint instead of a clipped word.
 func TestPickerHelpTextFitsNarrowWidths(t *testing.T) {
-	for _, width := range []int{16, 20, 30, 40, 56, 80} {
-		text := pickerHelpText(width)
-		if terminal.CellWidth(text) > width-1 {
-			t.Fatalf("picker help does not fit width %d: %q", width, text)
+	for _, chinese := range []bool{false, true} {
+		for _, width := range []int{16, 20, 30, 40, 56, 80} {
+			text := pickerHelpText(width, chinese)
+			if terminal.CellWidth(text) > width-1 || !strings.Contains(text, "Enter") || !strings.Contains(text, "Esc") {
+				t.Fatalf("picker help must fit both keys at width %d: %q", width, text)
+			}
+			if chinese && width == 80 && !strings.Contains(text, "Esc 取消") {
+				t.Errorf("missing Chinese cancel hint: %q", text)
+			}
 		}
 	}
 	rows := NewSelector([]session.SessionInfo{{ID: "s1", FirstMessage: "first prompt"}}, "s1").RenderPickerRows(40, 12, true)
 	joined := strings.Join(rows, "\n")
 	if strings.Contains(joined, "PageUp/PageDown") {
 		t.Fatalf("narrow picker kept the wide key hint: %q", joined)
+	}
+}
+
+func TestChineseSessionPickerPreservesSelectionAndTitle(t *testing.T) {
+	const name = "继续现有工作"
+	selector := NewSelector([]session.SessionInfo{
+		{ID: "active", Name: "当前工作"},
+		{ID: "original-id", Name: name},
+	}, "active")
+	selector.Move(1)
+	selector.Chinese = true
+	for _, width := range []int{24, 80} {
+		rows := selector.RenderPickerRows(width, 8, true)
+		if !strings.HasPrefix(rows[0], "会话 · 2 项匹配") || !strings.HasPrefix(rows[2], "›   "+name) || selector.SelectedID != "original-id" {
+			t.Fatalf("localized picker lost title or selection at width %d: %q", width, rows)
+		}
+		for _, row := range rows {
+			if terminal.CellWidth(row) > width-1 {
+				t.Fatalf("localized row exceeds width %d: %q", width, row)
+			}
+		}
 	}
 }
 

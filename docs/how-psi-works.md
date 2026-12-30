@@ -115,9 +115,10 @@ socket that publishes lifecycle and state.
 
 ## Trust and permissions
 
-Before reading `.pi/settings.json`, project skills, project themes, or a project
-`SYSTEM.md`/`APPEND_SYSTEM.md`, psi asks whether you trust the workspace.
-`--approve` and `--deny-project` answer ahead of time; deny is the default.
+Before loading project settings, skills, themes, or prompts, psi checks
+[project trust](security.md). `--approve` and `--deny-project` override saved
+decisions for this run. If prompted, `Enter` on the initial **Trust** choice
+saves trust for the folder. `Esc` denies without saving.
 
 Trust controls which project resources load. It is not a sandbox. Tools run
 with the permissions of the psi process, and the `bash`, `powershell`, and

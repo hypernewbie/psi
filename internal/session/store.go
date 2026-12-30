@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -211,6 +212,9 @@ func OpenFile(path, cwd string, persist bool) (*Store, error) {
 	return s, nil
 }
 
+// ErrNoSessions distinguishes an empty search from a directory or file error.
+var ErrNoSessions = errors.New("no sessions found")
+
 // Continue opens the most recent session for cwd.
 func Continue(cwd, sessionDir, agentDir string, persist bool) (*Store, error) {
 	dir := sessionDir
@@ -222,7 +226,7 @@ func Continue(cwd, sessionDir, agentDir string, persist bool) (*Store, error) {
 		return nil, err
 	}
 	if latest == "" {
-		return nil, fmt.Errorf("no sessions found in %s", dir)
+		return nil, fmt.Errorf("%w in %s", ErrNoSessions, dir)
 	}
 	return OpenFile(latest, cwd, persist)
 }

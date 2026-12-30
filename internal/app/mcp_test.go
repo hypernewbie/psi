@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -175,16 +176,27 @@ func TestMCPReloadOfFirstProjectConfigRequiresTrust(t *testing.T) {
 		name         string
 		defaultTrust string
 		wantProject  bool
+		replace      bool
 	}{
 		{name: "undecided", defaultTrust: "ask"},
 		{name: "never trust", defaultTrust: "never"},
 		{name: "always trust", defaultTrust: "always", wantProject: true},
+		{name: "replaced after saved approval", defaultTrust: "ask", replace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			work := t.TempDir()
+			work := filepath.Join(t.TempDir(), "project")
+			if err := os.Mkdir(work, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			options := Options{NoSkills: true, NoContextFiles: true}
 			agentDir := t.TempDir()
-			trust, err := resolveProjectTrust(options, work, agentDir, tc.defaultTrust, nil, nil)
+			if tc.replace {
+				before := newProjectTrustStore(agentDir).snapshotForTest(t)
+				if err := before.saveChoice(projectTrustOption{savedPath: canonicalTrustPath(work), trusted: true}, "en"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			trust, err := resolveProjectTrust(options, work, agentDir, config.Settings{DefaultProjectTrust: tc.defaultTrust}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,11 +211,25 @@ func TestMCPReloadOfFirstProjectConfigRequiresTrust(t *testing.T) {
 				defer func() { r.stopMCP(); manager.Wait() }()
 				synctest.Wait()
 				before := manager.Snapshot().Revision
+				if tc.replace {
+					if !r.mcpInput().ProjectTrusted {
+						t.Fatal("original folder must be trusted before replacement")
+					}
+					// Keep the old folder alive so its identity cannot be reused.
+					if err := os.Rename(work, filepath.Join(filepath.Dir(work), "original")); err != nil {
+						t.Fatal(err)
+					}
+				}
 				// Disabled entries show which configs were accepted without starting a launcher.
 				writeAppFile(t, filepath.Join(work, ".pi", "mcp.json"),
 					`{"mcpServers":{"project":{"command":"fixture","enabled":false}}}`)
 				writeAppFile(t, filepath.Join(agentDir, "mcp.json"),
 					`{"mcpServers":{"user":{"command":"fixture","enabled":false}}}`)
+				writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"language":"en","theme":"dark"}`)
+				writeAppFile(t, filepath.Join(work, ".pi", "settings.json"), `{"language":"zh","theme":"light"}`)
+				if err := r.reloadTheme(); err != nil {
+					t.Fatal(err)
+				}
 				if err := r.reloadResources(); err != nil {
 					t.Fatal(err)
 				}
@@ -213,6 +239,14 @@ func TestMCPReloadOfFirstProjectConfigRequiresTrust(t *testing.T) {
 				for _, server := range after.Servers {
 					user = user || server.Name == "user"
 					project = project || server.Name == "project"
+				}
+				// All reload paths must use the same startup decision.
+				wantLanguage, wantTheme := "en", "dark"
+				if tc.wantProject {
+					wantLanguage, wantTheme = "zh", "light"
+				}
+				if r.cfg.Language != wantLanguage || r.themeName != wantTheme {
+					t.Errorf("reload applied language=%q theme=%q, want %q and %q", r.cfg.Language, r.themeName, wantLanguage, wantTheme)
 				}
 				if after.Revision <= before || !user || project != tc.wantProject {
 					t.Fatalf("reloaded MCP servers = %+v, want user=true, project=%t", after.Servers, tc.wantProject)

@@ -52,7 +52,7 @@ func setupMCPRemoveOverlap(t *testing.T) *mcpRemoveOverlapSetup {
 	fixture := newMCPPanelHTTPFixture(t)
 	userEP := fixture.Endpoint("/user-overlap")
 	projectEP := fixture.Endpoint("/project-overlap")
-	r.projectTrust = projectTrusted
+	r.projectTrust = approvedProject(t, r.store.Cwd())
 	userPath := filepath.Join(r.agentDir, "mcp.json")
 	projectPath := filepath.Join(r.store.Cwd(), ".pi", "mcp.json")
 	userBaseline := []byte(`{"mcpServers":{` + fixture.ServerEntry("overlap", "/user-overlap") + `}}`)
@@ -260,7 +260,7 @@ func TestMCPPanelRemoveEditFailure(t *testing.T) {
 	r := testRuntime(t)
 	t.Setenv("PI_CODING_AGENT_DIR", r.agentDir)
 	t.Setenv("PSI_CODING_AGENT_DIR", r.agentDir)
-	r.projectTrust = projectTrusted
+	r.projectTrust = approvedProject(t, r.store.Cwd())
 	fixture := newMCPPanelHTTPFixture(t)
 	target := fixture.Endpoint("/target")
 	configPath := filepath.Join(r.agentDir, "mcp.json")
@@ -336,7 +336,7 @@ func TestMCPPanelRemoveClippedTarget(t *testing.T) {
 	r := testRuntime(t)
 	t.Setenv("PI_CODING_AGENT_DIR", r.agentDir)
 	t.Setenv("PSI_CODING_AGENT_DIR", r.agentDir)
-	r.projectTrust = projectTrusted
+	r.projectTrust = approvedProject(t, r.store.Cwd())
 	fixture := newMCPPanelHTTPFixture(t)
 	endpoint := fixture.EmptyEndpoint("/long")
 	longName := "long-" + strings.Repeat("a", 70)
@@ -399,7 +399,7 @@ func TestMCPPanelRemoveExitLeavesResultForREPL(t *testing.T) {
 	r := testRuntime(t)
 	t.Setenv("PI_CODING_AGENT_DIR", r.agentDir)
 	t.Setenv("PSI_CODING_AGENT_DIR", r.agentDir)
-	r.projectTrust = projectTrusted
+	r.projectTrust = approvedProject(t, r.store.Cwd())
 	fixture := newMCPPanelHTTPFixture(t)
 	endpoint := fixture.Endpoint("/direct")
 	writeAppFile(t, filepath.Join(r.agentDir, "mcp.json"), `{"mcpServers":{`+fixture.ServerEntry("row", "/direct")+`}}`)
@@ -475,7 +475,7 @@ func TestMCPPanelRemoveStaleResult(t *testing.T) {
 	r := testRuntime(t)
 	t.Setenv("PI_CODING_AGENT_DIR", r.agentDir)
 	t.Setenv("PSI_CODING_AGENT_DIR", r.agentDir)
-	r.projectTrust = projectTrusted
+	r.projectTrust = approvedProject(t, r.store.Cwd())
 	fixture := newMCPPanelHTTPFixture(t)
 	keepEndpoint := fixture.Endpoint("/keep")
 	userPath := filepath.Join(r.agentDir, "mcp.json")

@@ -84,7 +84,7 @@ func runMCPListCLIContext(ctx context.Context, cwd, agentDir, version string, ou
 	if err != nil {
 		return fmt.Errorf("mcp: cannot load user settings")
 	}
-	trust, err := resolveProjectTrust(Options{}, cwd, agentDir, settings.Settings.DefaultProjectTrust, nil, nil)
+	trust, err := resolveProjectTrust(Options{}, cwd, agentDir, settings.Settings, nil, nil)
 	if err != nil {
 		return err
 	}

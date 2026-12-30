@@ -21,7 +21,7 @@ func (r *runtime) reloadResources() error {
 	// The active run keeps its tool loadout; reload only refreshes files and
 	// the settings that new loops read.
 	candidate.DefaultTools = r.settings.DefaultTools
-	prepared, err := preparePromptResources(r.options, cwd, r.agentDir, candidate, promptToolNames(candidate.DefaultTools, r.web), r.projectTrust.allowsResources())
+	prepared, err := preparePromptResources(r.options, cwd, r.agentDir, candidate, promptToolNames(candidate.DefaultTools, r.web), consent)
 	if err != nil {
 		return err
 	}

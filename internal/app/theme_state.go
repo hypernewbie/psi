@@ -291,22 +291,22 @@ func (r *runtime) handleTerminalReply(console *terminal.Console, data []byte) bo
 	return false
 }
 
-func writeThemeDiagnostics(out io.Writer, diagnostics []pitheme.Diagnostic, fallback string) {
+func writeThemeDiagnostics(out io.Writer, language string, diagnostics []pitheme.Diagnostic, fallback string) {
 	for _, diagnostic := range diagnostics {
 		if diagnostic.Level != "warning" {
 			continue
 		}
-		message := "theme warning: " + diagnostic.Message
+		message := diagnostic.Message
 		if diagnostic.Name != "" {
 			message += " (" + diagnostic.Name + ")"
 		}
 		if diagnostic.Path != "" {
 			message += " — " + diagnostic.Path
 		}
-		fmt.Fprintln(out, terminal.Sanitize(message))
+		fmt.Fprintln(out, terminal.Sanitize(startupText(language, "theme.warning", message)))
 	}
 	if fallback != "" {
-		fmt.Fprintln(out, terminal.Sanitize("theme fallback: "+fallback))
+		fmt.Fprintln(out, terminal.Sanitize(startupText(language, "theme.fallback", fallback)))
 	}
 }
 
