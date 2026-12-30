@@ -96,14 +96,19 @@ func TestStartupErrorLanguage(t *testing.T) {
 }
 
 func TestHelpLanguage(t *testing.T) {
-	for _, tc := range []struct{ language, usage string }{
-		{"en", "Usage: "},
-		{"zh", "用法："},
+	for _, tc := range []struct{ language, usage, traceWarning string }{
+		{"en", "Usage: ", "--no-session does not disable tracing"},
+		{"zh", "用法：", "--no-session 不会关闭跟踪"},
 	} {
 		t.Run(tc.language, func(t *testing.T) {
 			output := localizedHelpText("test", tc.language)
 			if !strings.Contains(output, tc.usage+"psi [options] [messages...]") {
 				t.Errorf("help lacks the %s usage line", tc.language)
+			}
+			for _, notice := range []string{tc.traceWarning, "psi-profile-*", "/heap"} {
+				if strings.Contains(output, notice) != (profileHelp != "") {
+					t.Errorf("help does not match the build for %q", notice)
+				}
 			}
 			// A saved checkpoint does not imply that editing tool results
 			// succeeded. Both languages must describe the recovery boundary.
@@ -115,7 +120,7 @@ func TestHelpLanguage(t *testing.T) {
 				"psi usage --provider <id> [--json] [--help]", "/loop [items]", "loop_next", "loop_pause",
 				"read_session", "entryId", "nextOffset", "--docs sessions", "--docs compaction",
 				"providers.<provider>.compat.supportsCacheControlOnTools",
-				"compaction_end", "extension_error", "agent_settled",
+				"compaction.evictToolResults=false", "compaction_end", "extension_error", "agent_settled",
 			} {
 				if !strings.Contains(output, syntax) {
 					t.Errorf("help omits syntax %q", syntax)

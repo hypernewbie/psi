@@ -583,7 +583,8 @@ Psi 专用选项：
 可读模式的 fetch_content 在直接抓取失败后可使用配置的 Crawl4AI 作为备用（crawl4aiBaseUrl）；原始模式仅使用直接 HTTP。
 read_session 不受工具选择选项限制，读取当前分支的原始记录。用 list 或 search 查找 ID，用 read 读取范围，或用 page 和 entryId 读取单条记录。
 将 nextOffset 作为下一页的 offset，直到 nextOffset 为 null。上下文超限后，以重试页的页头为准。限制见 psi --docs sessions。
-上下文超限时，psi 先保存检查点，再缩短保留的工具输出。见 --docs compaction。
+保存压缩检查点后，psi 可以用引用替换较早的工具输出。用 read_session 和引用中的 entryId 可读取原文。
+设置 compaction.evictToolResults=false 可阻止生成新引用。上下文超限时，psi 仍会先保存检查点，再缩短保留的工具输出。见 --docs compaction。
 syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done 声明完成，用 loop_approve 审核声明。定次循环还可使用 loop_next。
 /loop [items] <含 {} 的提示> 在当前会话中逐项执行任务。含逗号的项需加引号。单独成功调用 loop_next 才会推进列表。单独调用 loop_pause 可请求澄清；编辑器空闲时发送非空普通回复即可继续。单项累计十次未调用工具的回复后，列表会停止，该项仍未完成。/loop-stop 停止列表，不重试当前项，也不开始下一项。Ctrl+X 还会中止当前轮次。见 --docs quickstart。
 /reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。若 /reload 在保存检查点后中断了工具输出的更新，psi 不会重放本轮。桥接重新加载要求窗格空闲。详见 --docs keyboard。
@@ -619,7 +620,7 @@ MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭�
 RPC 模式下，compaction_end 成功只表示已保存检查点，不表示工具输出已全部更新。若更新工具输出或记录中断时写入失败，RPC 会在 agent_settled 之前发送 extension_error，即使已收到 abort 也会报告。
 RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
 不支持：--print/-p、Pi 的 JSON 事件模式、全屏模式、@file、--api-key、--models、--fork、--export、扩展和提示词模板。
-`, version, config.DefaultToolsCSV())
+`, version, config.DefaultToolsCSV()) + profileHelpChinese
 }
 
 func Run(args []string, version string) error {
