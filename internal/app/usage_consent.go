@@ -41,7 +41,8 @@ func (routes *usageRoutes) add(id, model, api, base string, explicit bool) bool 
 }
 
 func validUsageGateway(base string) bool {
-	if strings.ContainsAny(base, "?#\\") {
+	// url.Parse accepts literal spaces in paths. Require %20 instead.
+	if strings.ContainsAny(base, " ?#\\") {
 		return false
 	}
 	u, err := url.Parse(base)

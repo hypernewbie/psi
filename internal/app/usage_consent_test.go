@@ -12,6 +12,7 @@ import (
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/providerregistry"
+	"github.com/hypernewbie/psi/internal/terminal"
 )
 
 const usageGateway = "https://gateway.example/v1"
@@ -34,16 +35,17 @@ func TestUsageConsent(t *testing.T) {
 	}
 	_, out, input, result := startLoginTestREPLWidth(t, r, 160)
 	writeUsageKeys(t, input, "/usage zai\r")
-	waitAppOutput(t, out, "→   Cancel")
+	const cancelChoice = "→   Cancel"
+	waitAppOutput(t, out, cancelChoice)
 	waitAppOutput(t, out, "Send this credential directly to Z.AI, not the gateway?")
 	writeUsageKeys(t, input, "\r/usage\r")
 	waitAppOutput(t, out, "Balance: USD 1.23")
 	waitAppOutput(t, out, "→ ✓ DeepSeek")
 	writeUsageKeys(t, input, "\x1b[B")
 	waitAppOutput(t, out, "→   Z.AI")
-	count := strings.Count(out.String(), usageConsentTitle)
+	count := strings.Count(out.String(), cancelChoice)
 	writeUsageKeys(t, input, "\r")
-	waitAppOutputCount(t, out, usageConsentTitle, count+1)
+	waitAppOutputCount(t, out, cancelChoice, count+1)
 	writeUsageKeys(t, input, "\x1b[B")
 	waitAppOutput(t, out, "→   Send once")
 	if calls.Load() != 0 {
@@ -51,9 +53,9 @@ func TestUsageConsent(t *testing.T) {
 	}
 	writeUsageKeys(t, input, "\r")
 	waitAppOutput(t, out, "Weekly   87% left")
-	count = strings.Count(out.String(), usageConsentTitle)
+	count = strings.Count(out.String(), cancelChoice)
 	writeUsageKeys(t, input, "\r")
-	waitAppOutputCount(t, out, usageConsentTitle, count+1)
+	waitAppOutputCount(t, out, cancelChoice, count+1)
 	stopDetailTestREPL(t, input, result)
 	if calls.Load() != 1 || strings.Contains(out.String(), "gateway.example") || r.ov.Provider != "deepseek" {
 		t.Fatal("consent reused, custom endpoint exposed or active provider changed")
@@ -127,13 +129,21 @@ func TestUsageConsentActiveAndClipped(t *testing.T) {
 	if refusal != "" || v.confirmation.matches(changed) || r.usageStillCurrent(c) {
 		t.Fatal("approval survived a route change")
 	}
-	for _, size := range [][2]int{{20, 8}, {120, 3}} {
-		v.confirmation = newUsageConfirmation(c, false)
-		v.confirmation.picker.Move(1)
+	// The last column is reserved to prevent wrapping. Lose just that
+	// column or one required row while confirming a highlighted account.
+	width = terminal.CellWidth(usageConsentWarning("zai")) + 1
+	for _, size := range [][2]int{{width - 1, 5}, {width, 4}} {
+		v.showAccounts([]string{"zai"})
+		v.confirmation = newUsageConfirmation(c, true)
+		v.moveAccount(1)
+		v.view(width, 5, true, nil)
+		if v.confirmation == nil {
+			t.Fatal("canceled a fully visible confirmation")
+		}
 		v.view(size[0], size[1], true, nil)
-		v.view(120, 8, true, nil)
-		if v.confirmation != nil || v.selectedAccount() != "" {
-			t.Fatal("clipped warning remained actionable")
+		rows := v.view(width, 5, true, nil)
+		if v.confirmation != nil || v.selectedAccount() != "" || !strings.Contains(strings.Join(rows, "\n"), "Usage canceled") {
+			t.Fatalf("clipping to %v did not cancel the pending account choice", size)
 		}
 	}
 }
@@ -177,7 +187,7 @@ func TestCLIUsageConsent(t *testing.T) {
 		{name: "different gateway during load", replace: true, wantCalls: 1},
 		{name: "authorization override", meta: config.ProviderMeta{Headers: map[string]string{"x-api-key": ""}}},
 		{name: "incompatible API", meta: config.ProviderMeta{API: "anthropic-messages"}},
-		{name: "malformed gateway", meta: config.ProviderMeta{BaseURL: "https://gateway.example?"}},
+		{name: "unescaped space in gateway path", meta: config.ProviderMeta{BaseURL: "https://gateway.example/v1 extra"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -238,6 +248,7 @@ func TestUsageConsentRoutes(t *testing.T) {
 	}{
 		{official, false}, {official + "/", false},
 		{usageGateway, true}, {"http://localhost:8080/v1", true},
+		{"https://gateway.example/v1%20extra", true},
 	} {
 		c, ok := capture(config.ProviderMeta{BaseURL: route.base, Headers: map[string]string{"X-Trace": "local"}})
 		if !ok || c.routes.custom != route.custom {

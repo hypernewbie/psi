@@ -16,7 +16,8 @@ import (
 	"github.com/hypernewbie/psi/internal/provider"
 )
 
-const usageCLISyntax = "Usage: psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]"
+const usageCLICommand = "psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]"
+const usageCLISyntax = "Usage: " + usageCLICommand
 
 var usageCLIHelp = usageCLISyntax + `
 
@@ -134,11 +135,10 @@ func runUsageCLIWithContext(args []string, stdout, stderr io.Writer, agentDir st
 		reason = usageReasonUnreadable
 	default:
 		capture, eligible := usageCaptureForModels(models, agentDir, options.providerID)
-		if !eligible {
+		needsConsent := eligible && capture.routes.custom && !options.allowCustom
+		if !eligible || needsConsent {
 			reason = usageReasonIneligible
-		} else if capture.routes.custom && !options.allowCustom {
-			reason = usageReasonIneligible
-			if !options.json {
+			if needsConsent && !options.json {
 				message := reason + ". " + usageConsentTitle + ". " + usageReason(usageConsentWarning(options.providerID))
 				return writeUsageCLITextFailure(stderr, options.providerID, message+" Use --allow-custom-endpoint to confirm.")
 			}
