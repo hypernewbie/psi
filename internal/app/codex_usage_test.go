@@ -752,18 +752,16 @@ func TestCodexQuotaIndicatorThroughREPL(t *testing.T) {
 	if text := out.String(); strings.Contains(text, "Using ChatGPT plan") || strings.Contains(text, "Manage usage") {
 		t.Fatalf("old fallback text remained: %q", text)
 	}
-	// The fixture leaves 39 cells per track. 40% context and 58% remaining
-	// quota round to 15 and 22 full cells, each followed by five eighths.
-	contextTrack := strings.Repeat("█", 15) + "▋" + strings.Repeat("░", 23)
-	quotaTrack := strings.Repeat("█", 22) + "▋" + strings.Repeat("░", 16)
-	want := "↑80k [" + contextTrack + "] 40.0%/200k  [" + quotaTrack + "] Codex: 58% Left "
+	// At 160 columns both tracks stop at ten cells. The spare width stays
+	// between the 40% context reading and the 58% remaining quota.
+	want := "↑80k [████░░░░░░] 40.0%/200k" + strings.Repeat(" ", 60) + "[█████▊░░░░] Codex: 58% Left "
 	if !strings.HasPrefix(stats, want) {
 		t.Fatalf("paired footer = %q, want prefix %q", stats, want)
 	}
 	if width := terminal.CellWidth(stats); width != 159 {
 		t.Fatalf("footer width = %d, want 159: %q", width, stats)
 	}
-	t.Logf("footer tracks: 39 cells each: %q", stats)
+	t.Logf("footer tracks: 10 cells each: %q", stats)
 }
 
 func codexQuotaReplyStream(text string) string {

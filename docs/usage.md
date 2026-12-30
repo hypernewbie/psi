@@ -50,13 +50,11 @@ such as `5.7%/1.0M`. A width-adaptive bar can sit between them.
   thinking level. If the provider name also fits, psi shows it before the model.
   Next, psi reserves space for the quota label, then for output speed.
   The footer never clips text to make room for a track.
-- The context bar and a remaining-quota meter (Codex and Z.AI) share the
-  remaining cells equally. Each track uses its share after its two brackets
-  and one separator. A meter draws only when its track has at least 4 cells
-  (6 cells with brackets). If the track is too short, no meter draws and all
-  leftover cells stay as gap padding. An odd cell stays as padding.
-- The context bar grows continuously through every intermediate length.
-  Green marks less than 40%, yellow marks 40% to less than 70%, and red marks
+- Each track has 4 to 10 cells between its brackets. The context and quota
+  tracks shrink together and stay equal in width. If fewer than 4 cells fit
+  per track, psi shows the labels without the tracks. Extra space stays
+  between the left and right groups.
+- Green marks less than 40%, yellow marks 40% to less than 70%, and red marks
   70% or more. Empty track cells stay dim.
 - `contextUsageDisplay: "percent"` (default) shows `40.0%/200k`. Set it to
   `"tokens"` to show a compact estimate such as `80k/200k`. Both modes omit
@@ -69,7 +67,8 @@ such as `5.7%/1.0M`. A width-adaptive bar can sit between them.
   can override it. If the window is unknown or the estimate is unavailable,
   psi omits the caption.
 - For example, at 80 columns, `↑57k 5.7%/1.0M (auto)` and `(anthropic) m • high`
-  leave space for a 33-cell track without quota or speed. At 38 columns,
+  leave space for a 10-cell track and a 25-cell gap without quota or speed.
+  At 38 columns,
   psi omits the provider and the track but keeps the caption and `m • high`.
 - Counters stay first. At the full wrap-safe row width, they can use the room
   that the context label needs, so the context label can disappear.
@@ -209,9 +208,9 @@ The panel and footer use separate requests. The footer also supports
 OpenCode Go with all three windows and Codex with a primary window.
 
 Codex and Z.AI use a remaining-percent track in the footer. The track starts
-full and drains as quota is used, shares leftover wrap-safe width equally with
-the context bar, and falls back to its complete text label when the minimum
-track does not fit. OpenCode Go and DeepSeek show text labels without a track.
+full and drains as quota is used. It has the same 4 to 10 cells as the context
+track. If the minimum track does not fit, psi shows only the label.
+OpenCode Go and DeepSeek show text labels without a track.
 Zero remaining is a valid reading and draws an empty track. An omitted or
 expired quota label reserves no meter space.
 

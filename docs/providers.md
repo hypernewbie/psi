@@ -160,11 +160,10 @@ When the active built-in `openai-codex` model uses the
 `openai-codex-responses` API, psi periodically reads the account's used primary
 quota from the fixed `https://chatgpt.com/backend-api/wham/usage` endpoint and
 shows the remaining percentage next to a track that starts full and drains as
-quota is used. The footer fits its complete text labels first, then shares the
-leftover wrap-safe width equally between this track and the context bar. A
-meter draws only when at least 4 track cells fit between its brackets; a
-narrower row keeps the complete text labels without tracks. Zero remaining
-draws an empty track instead of hiding the meter.
+quota is used. The footer fits the labels first. Each track has at most 10
+cells between its brackets. The quota and context tracks shrink together.
+If fewer than 4 cells fit per track, psi shows the labels without the tracks.
+Zero remaining draws an empty track instead of hiding the meter.
 Polling is faster near a limit, backs off exponentially after failures,
 honors `Retry-After`, and stops for the rest of the session when the server
 asks for more than 24 hours. The reading is best effort and uses only a

@@ -264,7 +264,7 @@ func TestActualAppPTYResize(t *testing.T) {
 						continue
 					}
 					referenceText, referenceCaption = strings.TrimSpace(usage+" "+caption), caption
-					wantTrack := wrapSafe - terminal.CellWidth(referenceText) - terminal.CellWidth(fullModelLabel) - 2 - 3
+					const wantTrack = 10 // the initial 120-column frame fits a full track
 					if !strings.HasSuffix(stats, fullModelLabel) || track != wantTrack {
 						continue
 					}
@@ -279,7 +279,8 @@ func TestActualAppPTYResize(t *testing.T) {
 				fitsModel := terminal.CellWidth(referenceText)+2+terminal.CellWidth(modelLabel) <= wrapSafe
 				wantTrack := 0
 				if fitsModel {
-					wantTrack = wrapSafe - terminal.CellWidth(referenceText) - terminal.CellWidth(modelLabel) - 2 - 3
+					// Reserve the model gap, brackets and caption separator.
+					wantTrack = min(10, wrapSafe-terminal.CellWidth(referenceText)-terminal.CellWidth(modelLabel)-2-3)
 				}
 				if fitsModel && wantTrack >= 4 {
 					track, ok := contextBarTrackCells(stats)

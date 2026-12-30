@@ -408,9 +408,10 @@ func truncateFooterText(text string, width int, ellipsis string) string {
 }
 
 const (
-	// Brackets add two cells, so footerBarMinWidth leaves four track cells.
-	// The bar uses every intermediate length to absorb remaining width.
-	footerBarMinWidth  = 6
+	// Both meters have 4–10 track cells plus two brackets. Wider rows
+	// keep the spare space between the left and right footer groups.
+	footerBarMinWidth  = 4 + 2
+	footerBarMaxWidth  = 10 + 2
 	footerBarGreenEnd  = 40
 	footerBarYellowEnd = 70
 )
@@ -630,7 +631,7 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 	if !clipped && meterCount > 0 {
 		// Each bracketed bar needs one space before its caption. Leave any
 		// odd cell in the gap and show either all eligible bars or none.
-		share := (gap - minGap) / meterCount
+		share := min(footerBarMaxWidth+1, (gap-minGap)/meterCount)
 		if share-1 >= footerBarMinWidth {
 			barWidth = share - 1
 			gap -= share * meterCount
