@@ -12,14 +12,18 @@ import (
 
 var startupCatalog = i18n.Catalog{
 	"trust.title":                  {English: "Trust project folder?", Chinese: "是否信任项目文件夹？"},
-	"trust.context":                {English: "This allows psi to load .pi settings and resources, install missing project packages, execute project extensions, and start project MCP servers.", Chinese: "这允许 psi 加载 .pi 设置和资源、安装缺失的项目软件包、执行项目扩展并启动项目 MCP 服务器。"},
+	"trust.context":                {English: "Psi can start project MCP servers and load project settings and resources.", Chinese: "信任后，psi 可启动项目 MCP 服务器，加载项目设置和资源。"},
 	"trust.allow":                  {English: "Trust", Chinese: "信任"},
 	"trust.parent":                 {English: "Trust parent folder (%s)", Chinese: "信任父文件夹（%s）"},
 	"trust.allow-once":             {English: "Trust (this session only)", Chinese: "信任（仅本会话）"},
 	"trust.deny":                   {English: "Do not trust", Chinese: "不信任"},
 	"trust.deny-once":              {English: "Do not trust (this session only)", Chinese: "不信任（仅本会话）"},
 	"trust.panel":                  {English: "Project trust", Chinese: "项目信任"},
+	"trust.save-hint":              {English: "↑↓ navigate · Enter save · Esc cancel", Chinese: "↑↓ 移动 · Enter 保存 · Esc 取消"},
 	"trust.path-encoding":          {English: "Cannot save trust. The folder path is not valid UTF-8.", Chinese: "无法保存信任决定。文件夹路径不是有效的 UTF-8 文本。"},
+	"trust.folder-error":           {English: "Cannot verify the project folder. Check the path and permissions.", Chinese: "无法验证项目文件夹。请检查路径和权限。"},
+	"trust.folder-changed":         {English: "Project folder changed. Check the folder and try again.", Chinese: "项目文件夹已更改。请检查文件夹后重试。"},
+	"trust.changed":                {English: "Cannot save trust. Check trust.json for changes and try again.", Chinese: "无法保存信任决定。请检查 trust.json 的更改后重试。"},
 	"trust.read-error":             {English: "Cannot read trust.json. Check the file permissions and JSON format.", Chinese: "无法读取 trust.json。请检查文件权限和 JSON 格式。"},
 	"trust.none":                   {English: "none", Chinese: "无"},
 	"trust.trusted":                {English: "trusted", Chinese: "已信任"},
@@ -28,7 +32,7 @@ var startupCatalog = i18n.Catalog{
 	"trust.inherited":              {English: "%s (inherited from %s)", Chinese: "%s（继承自 %s）"},
 	"trust.panel-context":          {English: "%s\nSaved decision: %s\nCurrent session: %s", Chinese: "%s\n保存的决定：%s\n当前会话：%s"},
 	"trust.saved":                  {English: "Saved trust decision: %s. Restart psi for this to take effect.", Chinese: "已保存信任决定：%s。请重启 psi 使其生效。"},
-	"trust.warning":                {English: "This project is not trusted. Project .pi resources and packages are ignored. Use /trust to save a trust decision, then restart %s.", Chinese: "此项目不受信任。已忽略项目的 .pi 资源和软件包。使用 /trust 保存信任决定，然后重启 %s。"},
+	"trust.warning":                {English: "This project is not trusted. Project MCP servers and protected resources are disabled. Use /trust to save a trust decision, then restart %s.", Chinese: "此项目不受信任。已禁用项目 MCP 服务器和受保护的项目资源。使用 /trust 保存信任决定，然后重启 %s。"},
 	"theme.warning":                {English: "theme warning: %s", Chinese: "主题警告：%s"},
 	"theme.fallback":               {English: "theme fallback: %s", Chinese: "主题回退：%s"},
 	"skill.note":                   {English: "note: skill %s: %s", Chinese: "提示：技能 %s：%s"},
@@ -115,7 +119,7 @@ func startupText(language string, key i18n.Key, args ...any) string {
 	return text
 }
 
-// Consent prompts and RPC startup errors use newlines to separate rows.
+// Consent prompts and startup errors use newlines to separate rows.
 // Quote nonprinting characters so a path cannot supply its own rows.
 func consentPath(path string) string {
 	for _, r := range path {

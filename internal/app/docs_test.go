@@ -105,11 +105,17 @@ func TestHelpLanguage(t *testing.T) {
 			if !strings.Contains(output, tc.usage+"psi [options] [messages...]") {
 				t.Errorf("help lacks the %s usage line", tc.language)
 			}
+			// A saved checkpoint does not imply that editing tool results
+			// succeeded. Both languages must describe the recovery boundary.
+			if tc.language == "zh" && !strings.Contains(output, "不会重放本轮") {
+				t.Error("Chinese help omits the post-checkpoint replay policy")
+			}
 			for _, syntax := range []string{
 				"--language <en|zh>", "--docs [topic]", "--list-models [search]", "--name=--version",
 				"psi usage --provider <id> [--json] [--help]", "/loop [items]", "loop_next", "loop_pause",
 				"read_session", "entryId", "nextOffset", "--docs sessions", "--docs compaction",
 				"providers.<provider>.compat.supportsCacheControlOnTools",
+				"compaction_end", "extension_error", "agent_settled",
 			} {
 				if !strings.Contains(output, syntax) {
 					t.Errorf("help omits syntax %q", syntax)

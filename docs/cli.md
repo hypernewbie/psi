@@ -271,7 +271,9 @@ psi --resume
 psi --session ~/.pi/agent/sessions/--work-proj--/0193f2b1-7c4a-7d1e-9f0a-3b6c8d2e5a01.jsonl
 ```
 
-- `-c`, `--continue` resumes the most recent session for this folder.
+- `-c`, `--continue` resumes the most recent session for this folder. If no
+  session matches, interactive and RPC startup both stop and report the session
+  directory in the effective language. They do not create a new session.
 - `-r`, `--resume` opens the session picker for this folder. If you cannot
   see any text on the selected row, enlarge the terminal before pressing `Enter`.
   If the session ID or stored directory changes, reopen the picker and select again.
@@ -393,11 +395,18 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
   and docs, so it does not receive the Chinese reply rule; project-context and
   skills wrappers can still change language.
 - `--append-system-prompt <text|file>` appends a section, repeatable.
-- `-a`, `--approve` trusts project-local resources for this run.
+- `-a`, `--approve` trusts project-local resources for this run. Psi must
+  verify the folder at startup. If the folder is replaced, `/reload` does
+  not apply this run's approval to the replacement.
 - `-na`, `--no-approve` denies them. Escape and `Ctrl+C` at the startup prompt
   deny without saving. The initial **Trust** choice saves trust for the folder.
   Only startup offers session-only choices. `/trust` changes saved decisions
   for future sessions. Enlarge the terminal if the selected label does not fit.
+  If psi receives a shutdown signal or cannot redraw the terminal while closing
+  a trust or startup session picker, it stops without saving the choice or
+  opening the selected session.
+  Both trust prompts show the resolved folder. If psi cannot verify the
+  folder or detects that it changed before confirmation, it rejects the choice.
   Saving a decision requires a UTF-8 folder path.
   If `trust.json` is unreadable or invalid, startup stops unless you specify
   a trust override. Use `--deny-project` to start without project resources.
@@ -406,6 +415,8 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 - `-h`, `--help` prints help without loading project settings or resources. It
   uses an explicit `--language`, otherwise the saved user setting. Missing,
   nonregular, unreadable, or invalid user settings fall back to English.
+  If psi cannot write the help text to stdout, it exits unsuccessfully.
+  Discard partial output.
   `-v`, `--version` prints three lines: the release,
   the commit stamp Go embeds at build time, and the build toolchain with platform.
   A build with no stamp, for example one made in a Git worktree where `.git` is a

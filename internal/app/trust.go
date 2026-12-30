@@ -3,8 +3,11 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -75,9 +78,8 @@ func hasTrustRequiringProjectResources(cwd string) bool {
 	}
 }
 
-// canonicalTrustPath resolves a path to its canonical form, following
-// symlinks. It falls back to the absolute path when resolution fails, so
-// callers never fail on a missing entry.
+// Resource discovery and MCP preferences can use a best-effort path for a
+// missing entry. Never use this fallback to grant or save project trust.
 func canonicalTrustPath(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -87,6 +89,48 @@ func canonicalTrustPath(path string) string {
 		return real
 	}
 	return abs
+}
+
+// A trust decision belongs to the resolved folder, not to a symlink that
+// can be redirected while the picker is open. Track identity as well as the
+// path so a different directory at the same path cannot inherit the answer.
+type trustFolder struct {
+	cwd, path string
+	info      os.FileInfo
+}
+
+func snapshotTrustFolder(cwd, language string) (trustFolder, error) {
+	path, err := filepath.Abs(cwd)
+	if err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	var info os.FileInfo
+	if err == nil {
+		info, err = fileutil.SnapshotDir(path)
+	}
+	if err != nil {
+		return trustFolder{}, cliDisplayError{text: startupText(language, "trust.folder-error"), cause: err}
+	}
+	return trustFolder{cwd: cwd, path: path, info: info}, nil
+}
+
+func (folder trustFolder) matches(current trustFolder) bool {
+	return trustPathsEqual(folder.path, current.path) && os.SameFile(folder.info, current.info)
+}
+
+func (folder trustFolder) pick(console *terminal.Console, lifecycle *terminalLifecycle, picker *terminal.ChoicePicker) (int, bool, error) {
+	index, cancelled, err := runChoicePicker(console, lifecycle, picker)
+	if err != nil || cancelled {
+		return -1, true, err
+	}
+	current, err := snapshotTrustFolder(folder.cwd, picker.Language)
+	if err != nil {
+		return -1, true, err
+	}
+	if !folder.matches(current) {
+		return -1, true, startupError(picker.Language, "trust.folder-changed")
+	}
+	return index, false, nil
 }
 
 // trustPathsEqual reports whether both paths name the same location. Windows
@@ -116,10 +160,15 @@ func newProjectTrustStore(agentDir string) *projectTrustStore {
 	return &projectTrustStore{path: filepath.Join(agentDir, "trust.json")}
 }
 
-var errTrustPathEncoding = errors.New("cannot save trust for a folder path that is not valid UTF-8")
+var (
+	errTrustPathEncoding = errors.New("cannot save trust for a folder path that is not valid UTF-8")
+	errTrustStoreChanged = errors.New("trust store changed; refusing to save")
+)
 
-// setMany applies the updates and rewrites the trust store.
-func (s *projectTrustStore) setMany(updates []projectTrustUpdate) error {
+// Lock only for publication. Use the snapshot that supplied the prompt,
+// not a fresh set of decisions that the user never saw.
+func (before trustSnapshot) setMany(updates []projectTrustUpdate) error {
+	s := before.store
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
@@ -128,15 +177,76 @@ func (s *projectTrustStore) setMany(updates []projectTrustUpdate) error {
 		return err
 	}
 	defer lock.release()
-	data, err := s.read()
-	if err != nil {
-		return err
+	return before.write(updates, lock)
+}
+
+// An external editor need not honor the lock. Retain both the identity and
+// the bytes to detect replacements as well as edits to the same file.
+type trustSnapshot struct {
+	store     *projectTrustStore
+	info      os.FileInfo
+	raw       []byte
+	decisions map[string]*bool
+}
+
+func (s *projectTrustStore) snapshot() (trustSnapshot, error) {
+	info, err := os.Stat(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		// A dangling link also reports not-exist. Only an absent entry
+		// permits automatic trust or creation of a new store.
+		if _, statErr := os.Lstat(s.path); errors.Is(statErr, os.ErrNotExist) {
+			return trustSnapshot{store: s}, nil
+		}
 	}
+	if err != nil {
+		return trustSnapshot{}, err
+	}
+	// Do not block on a pipe. Unlike MCP management files, a trust store
+	// may be read through a symlink to a regular file.
+	if !info.Mode().IsRegular() {
+		return trustSnapshot{}, errors.New("trust.json is not a regular file")
+	}
+	file, err := os.Open(s.path)
+	if err != nil {
+		return trustSnapshot{}, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return trustSnapshot{}, errTrustStoreChanged
+	}
+	raw, err := io.ReadAll(file)
+	return trustSnapshot{store: s, info: opened, raw: raw}, err
+}
+
+func (s *projectTrustStore) read() (trustSnapshot, error) {
+	before, err := s.snapshot()
+	if err != nil {
+		return trustSnapshot{}, err
+	}
+	if before.info == nil {
+		before.decisions = make(map[string]*bool)
+		return before, nil
+	}
+	// The strict decoder rejects duplicate keys and invalid Unicode instead
+	// of silently replacing a denial or mapping a key to a different folder.
+	if err := jsonv2.Unmarshal(stripTrustBOM(before.raw), &before.decisions); err != nil {
+		return trustSnapshot{}, fmt.Errorf("failed to read trust.json: %w", err)
+	}
+	if before.decisions == nil {
+		return trustSnapshot{}, errors.New("invalid trust.json: expected an object")
+	}
+	return before, nil
+}
+
+func (before trustSnapshot) write(updates []projectTrustUpdate, lock *trustLock) (err error) {
+	s := before.store
+	data := maps.Clone(before.decisions)
 	for _, update := range updates {
-		key := canonicalTrustPath(update.path)
-		// A symlink can introduce invalid bytes. JSON would replace them
-		// and could apply this decision to a different folder.
-		if !utf8.ValidString(update.path) || !utf8.ValidString(key) {
+		// The picker supplied the canonical path. Resolving it again could
+		// redirect a save to a different folder after confirmation.
+		key := update.path
+		if !utf8.ValidString(key) {
 			return errTrustPathEncoding
 		}
 		for existing := range data {
@@ -145,49 +255,14 @@ func (s *projectTrustStore) setMany(updates []projectTrustUpdate) error {
 			}
 		}
 		if update.decision != nil {
-			decision := *update.decision
-			data[key] = &decision
+			data[key] = update.decision
 		}
 	}
-	return s.write(data, lock)
-}
-
-// read loads the trust store. A missing file is an empty store.
-func (s *projectTrustStore) read() (map[string]*bool, error) {
-	data := map[string]*bool{}
-	raw, err := os.ReadFile(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return data, nil
+	// Owned-stage cleanup deliberately leaves a replacement directory alone.
+	// Refuse to put a copy of the user's decisions there in the first place.
+	if !lock.valid(s.path + ".lock") {
+		return errTrustStoreChanged
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !utf8.Valid(raw) {
-		return nil, errors.New("invalid UTF-8 in trust.json")
-	}
-	var parsed map[string]any
-	// Validate the entire file before using or replacing any decisions.
-	if err := json.Unmarshal(stripTrustBOM(raw), &parsed); err != nil {
-		return nil, fmt.Errorf("failed to read trust store %s: %w", s.path, err)
-	}
-	if parsed == nil {
-		return nil, fmt.Errorf("invalid trust store %s: expected an object", s.path)
-	}
-	for key, value := range parsed {
-		switch typed := value.(type) {
-		case bool:
-			decision := typed
-			data[key] = &decision
-		case nil:
-			data[key] = nil
-		default:
-			return nil, fmt.Errorf("invalid trust store %s: value for %q must be true, false, or null", s.path, key)
-		}
-	}
-	return data, nil
-}
-
-func (s *projectTrustStore) write(data map[string]*bool, lock *trustLock) (err error) {
 	temp, err := os.CreateTemp(filepath.Dir(lock.path), ".psi-trust-*")
 	if err != nil {
 		return err
@@ -210,19 +285,44 @@ func (s *projectTrustStore) write(data map[string]*bool, lock *trustLock) (err e
 		temp.Close()
 		return err
 	}
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return err
+	}
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	// Detect a stale-lock handoff before publishing. These checks and the
-	// rename are separate filesystem operations, not an atomic guard.
+	// Recheck after staging. The checks and rename are separate operations,
+	// not an atomic guard against changes after the checks.
+	if before.info != nil {
+		after, err := s.snapshot()
+		if err != nil || after.info == nil || !os.SameFile(before.info, after.info) || !bytes.Equal(before.raw, after.raw) {
+			return errTrustStoreChanged
+		}
+	}
 	current, err := os.Lstat(temp.Name())
 	if err != nil || !current.Mode().IsRegular() || !os.SameFile(stage, current) {
 		return errors.New("trust store staging file changed")
 	}
 	if !lock.valid(s.path + ".lock") {
-		return errors.New("trust store lock changed; refusing to save")
+		return errTrustStoreChanged
 	}
-	return os.Rename(temp.Name(), s.path)
+	if before.info == nil {
+		err = fileutil.RenameNoReplace(temp.Name(), s.path)
+		if errors.Is(err, os.ErrExist) {
+			return errTrustStoreChanged
+		}
+	} else {
+		err = os.Rename(temp.Name(), s.path)
+	}
+	if err != nil {
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(lock.path)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 // Pi's trust lock is an exclusive regular file, not a lockfile directory lease.
@@ -232,6 +332,10 @@ type trustLock struct {
 }
 
 func (l *trustLock) valid(path string) bool {
+	parent, err := fileutil.SnapshotDir(filepath.Dir(l.path))
+	if err != nil || !os.SameFile(l.parent, parent) {
+		return false
+	}
 	// Stale recovery can free the old file ID for reuse by the next owner.
 	current, err := os.Lstat(path)
 	return err == nil && current.Mode().IsRegular() && os.SameFile(l.owner, current) && current.ModTime().Equal(l.owner.ModTime())
@@ -283,28 +387,32 @@ func acquireTrustLock(lockPath string) (*trustLock, error) {
 	return nil, fmt.Errorf("failed to acquire trust store lock")
 }
 
-// findNearestTrustEntry returns the decision of the nearest ancestor of cwd
-// that has one. Entries without a decision are skipped.
-func findNearestTrustEntry(data map[string]*bool, cwd string) (bool, bool) {
-	decision, _, ok := findNearestTrustEntryWithPath(data, cwd)
-	return decision, ok
-}
-
-func findNearestTrustEntryWithPath(data map[string]*bool, cwd string) (bool, string, bool) {
+// findNearestTrustEntry returns the nearest saved decision and its folder.
+// Start with the resolved project path. Skip entries without a decision.
+func findNearestTrustEntry(data map[string]*bool, current string) (bool, string, bool) {
 	keys := make([]string, 0, len(data))
 	for key := range data {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	current := canonicalTrustPath(cwd)
 	for {
+		// Equivalent spellings can disagree. A denial wins only at this
+		// depth; a more distant ancestor cannot override a nearer approval.
+		var approval string
 		for _, key := range keys {
-			if !trustPathsEqual(key, current) {
+			decision := data[key]
+			if decision == nil || !trustPathsEqual(key, current) {
 				continue
 			}
-			if decision := data[key]; decision != nil {
-				return *decision, key, true
+			if !*decision {
+				return false, key, true
 			}
+			if approval == "" {
+				approval = key
+			}
+		}
+		if approval != "" {
+			return true, approval, true
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
@@ -316,103 +424,110 @@ func findNearestTrustEntryWithPath(data map[string]*bool, cwd string) (bool, str
 
 // projectTrustOption is one choice of the trust prompt.
 type projectTrustOption struct {
-	label   string
-	trusted bool
-	updates []projectTrustUpdate
-	// savedPath names the trust-store entry the option writes.
-	savedPath string
+	label     string
+	trusted   bool
+	savedPath string // Empty for session-only choices.
+	clearPath string // Trusting the parent clears the local override.
 }
 
 // Only startup can change trust for the current session. /trust saves
 // decisions for future sessions. Both use the same canonical folder path.
 func projectTrustOptions(trustPath, language string, atStartup bool) []projectTrustOption {
-	trusted := true
-	untrusted := false
 	options := []projectTrustOption{
-		{label: startupText(language, "trust.allow"), trusted: true, savedPath: trustPath, updates: []projectTrustUpdate{{path: trustPath, decision: &trusted}}},
+		{label: startupText(language, "trust.allow"), trusted: true, savedPath: trustPath},
 	}
 	if parent := filepath.Dir(trustPath); parent != trustPath {
 		options = append(options, projectTrustOption{
 			label:     startupText(language, "trust.parent", consentPath(parent)),
 			trusted:   true,
 			savedPath: parent,
-			updates:   []projectTrustUpdate{{path: parent, decision: &trusted}, {path: trustPath, decision: nil}},
+			clearPath: trustPath,
 		})
 	}
 	if atStartup {
 		options = append(options, projectTrustOption{label: startupText(language, "trust.allow-once"), trusted: true})
 	}
-	options = append(options, projectTrustOption{
-		label:     startupText(language, "trust.deny"),
-		savedPath: trustPath,
-		updates:   []projectTrustUpdate{{path: trustPath, decision: &untrusted}},
-	})
+	options = append(options, projectTrustOption{label: startupText(language, "trust.deny"), savedPath: trustPath})
 	if atStartup {
 		options = append(options, projectTrustOption{label: startupText(language, "trust.deny-once")})
 	}
 	return options
 }
 
-func (s *projectTrustStore) saveChoice(option projectTrustOption, language string) error {
-	if len(option.updates) == 0 {
-		return nil // Session-only decision.
+func (before trustSnapshot) saveChoice(option projectTrustOption, language string) error {
+	if option.savedPath == "" {
+		return nil
 	}
-	err := s.setMany(option.updates)
+	updates := []projectTrustUpdate{{path: option.savedPath, decision: &option.trusted}}
+	if option.clearPath != "" {
+		updates = append(updates, projectTrustUpdate{path: option.clearPath})
+	}
+	err := before.setMany(updates)
+	if errors.Is(err, errTrustStoreChanged) {
+		return cliDisplayError{text: startupText(language, "trust.changed"), cause: err}
+	}
 	if errors.Is(err, errTrustPathEncoding) {
 		return cliDisplayError{text: startupText(language, "trust.path-encoding"), cause: err}
 	}
 	return err
 }
 
-type projectTrustDecision uint8
+// Approval applies to the folder seen at startup, not to its replacement.
+// The zero value denies access. A skipped prompt only changes the MCP notice.
+type projectTrustDecision struct {
+	approved *trustFolder
+	skipped  bool
+}
 
-const (
-	projectUntrusted projectTrustDecision = iota
-	// A project with no protected resources need not prompt at startup.
-	// Skipping the prompt does not approve resources discovered later.
-	projectPromptSkipped
-	projectTrusted
-)
-
-func (d projectTrustDecision) allowsResources() bool { return d == projectTrusted }
+func (d projectTrustDecision) allowsResources() bool {
+	if d.approved == nil {
+		return false
+	}
+	// Reload and MCP reconnect must not inherit approval after a directory
+	// replacement or symlink redirect. This check does not pin later reads.
+	current, err := snapshotTrustFolder(d.approved.cwd, "")
+	return err == nil && d.approved.matches(current)
+}
 
 // resolveProjectTrust checks the explicit override, stored decision, and
 // defaultProjectTrust setting before considering an interactive prompt.
 func resolveProjectTrust(o Options, cwd, agentDir string, user config.Settings, console *terminal.Console, lifecycle *terminalLifecycle) (projectTrustDecision, error) {
+	var denied projectTrustDecision
 	if o.DenyProj {
-		return projectUntrusted, nil
+		return denied, nil
 	}
+	language := effectivePromptLanguage(o, user)
+	folder, err := snapshotTrustFolder(cwd, language)
+	if err != nil {
+		return denied, err
+	}
+	approved := projectTrustDecision{approved: &folder}
 	if o.AllowProj {
-		return projectTrusted, nil
+		return approved, nil
 	}
-	store := newProjectTrustStore(agentDir)
-	data, err := store.read()
+	before, err := newProjectTrustStore(agentDir).read()
 	if err != nil {
 		// An unknown saved decision must not fall through to automatic trust.
-		return projectUntrusted, cliDisplayError{text: startupText(effectivePromptLanguage(o, user), "trust.read-error"), cause: err}
+		return denied, cliDisplayError{text: startupText(language, "trust.read-error"), cause: err}
 	}
-	if trusted, ok := findNearestTrustEntry(data, cwd); ok {
+	if trusted, _, ok := findNearestTrustEntry(before.decisions, folder.path); ok {
 		if trusted {
-			return projectTrusted, nil
+			return approved, nil
 		}
-		return projectUntrusted, nil
+		return denied, nil
 	}
 	if user.DefaultProjectTrust == "always" {
-		return projectTrusted, nil
+		return approved, nil
 	}
 	if !hasTrustRequiringProjectResources(cwd) {
-		return projectPromptSkipped, nil
+		return projectTrustDecision{skipped: true}, nil
 	}
-	if user.DefaultProjectTrust == "never" {
-		return projectUntrusted, nil
+	// Headless startup cannot ask for approval.
+	if user.DefaultProjectTrust == "never" || console == nil || lifecycle == nil {
+		return denied, nil
 	}
-	// Pi has no UI outside the interactive mode, so the resources stay
-	// untrusted instead of asking.
-	if console == nil || lifecycle == nil {
-		return projectUntrusted, nil
-	}
-	language := console.GetPresentation().Language
-	options := projectTrustOptions(canonicalTrustPath(cwd), language, true)
+	language = console.GetPresentation().Language
+	options := projectTrustOptions(folder.path, language, true)
 	choices := make([]terminal.ChoiceOption, 0, len(options))
 	for _, option := range options {
 		choices = append(choices, terminal.ChoiceOption{Label: option.label})
@@ -421,29 +536,26 @@ func resolveProjectTrust(o Options, cwd, agentDir string, user config.Settings, 
 		RequireFullLabel: true,
 		Language:         language,
 		Title:            startupText(language, "trust.title"),
-		Context:          consentPath(cwd) + "\n\n" + startupText(language, "trust.context"),
+		Context:          consentPath(folder.path) + "\n\n" + startupText(language, "trust.context"),
 		Hint:             startupText(language, "choice.confirm"),
 		Options:          choices,
 		Selected:         0,
 	}
-	selected, cancelled, err := runChoicePicker(console, lifecycle, picker)
-	if err != nil {
-		return projectUntrusted, err
-	}
-	if cancelled || selected < 0 || selected >= len(options) {
-		return projectUntrusted, nil
+	selected, cancelled, err := folder.pick(console, lifecycle, picker)
+	if err != nil || cancelled || selected < 0 || selected >= len(options) {
+		return denied, err
 	}
 	option := options[selected]
-	if err := store.saveChoice(option, language); err != nil {
-		return projectUntrusted, err
+	if err := before.saveChoice(option, language); err != nil {
+		return denied, err
 	}
 	if option.trusted {
-		return projectTrusted, nil
+		return approved, nil
 	}
-	return projectUntrusted, nil
+	return denied, nil
 }
 
-// stripTrustBOM removes a leading byte order mark.
+// stripTrustBOM removes the optional UTF-8 byte order mark before JSON decoding.
 func stripTrustBOM(raw []byte) []byte {
-	return bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
+	return bytes.TrimPrefix(raw, []byte("\uFEFF"))
 }

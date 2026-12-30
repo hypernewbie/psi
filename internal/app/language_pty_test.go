@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -52,13 +53,6 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	if !strings.Contains(out, "49,983 字节") || !strings.Contains(out, "/reload 会中断") {
 		t.Fatal("Chinese help lacks preview limits or active reload guidance")
 	}
-	// RPC clients need the literal event names to distinguish checkpoint
-	// completion from a later write failure and the end of the run.
-	for _, event := range []string{"compaction_end", "extension_error", "agent_settled"} {
-		if !strings.Contains(out, event) {
-			t.Errorf("Chinese help omitted the RPC event %q", event)
-		}
-	}
 	if !strings.Contains(out, "用法：psi [options] [messages...]") || !strings.Contains(out, "--docs [topic]             输出 psi 文档") {
 		t.Fatalf("help omitted Chinese usage or changed flag syntax: %q", out)
 	}
@@ -70,6 +64,25 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	}
 	if _, stderr := run(1, "--mode", "rpc", "--resume"); stderr != "psi: psi --resume 需要终端；在 RPC 模式下请使用 --session、--session-id 或 --continue\n" {
 		t.Fatalf("unexpected RPC diagnostic: %q", stderr)
+	}
+	// Unlike --resume, --continue reaches session discovery in RPC mode.
+	// Diagnostic paths must not add lines to stderr or leak onto stdout.
+	dir := filepath.Join(home, "会话\n目录")
+	if _, stderr := run(1, "--mode", "rpc", "--deny-project", "--continue", "--session-dir", dir); stderr != fmt.Sprintf("psi: 在 %q 中找不到会话\n", dir) {
+		t.Fatalf("unexpected RPC continuation diagnostic: %q", stderr)
+	}
+	// A read-only descriptor makes stdout fail without a pipe or a signal race.
+	readOnly, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+	cmd := exec.CommandContext(t.Context(), binary, "--help")
+	cmd.Dir, cmd.Env, cmd.Stdout = work, appTestEnv(home, agentDir), readOnly
+	var diagnostic bytes.Buffer
+	cmd.Stderr = &diagnostic
+	if err := cmd.Run(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || diagnostic.Len() == 0 {
+		t.Fatalf("unwritable help output: want exit 1 and stderr, got %v, %q", err, diagnostic.String())
 	}
 	writeAppFile(t, settings, `{"language":`)
 	if _, stderr := run(1, "--language", "invalid-fixture"); !strings.Contains(stderr, `--language must be "en" or "zh"`) {

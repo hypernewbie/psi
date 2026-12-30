@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -175,15 +176,26 @@ func TestMCPReloadOfFirstProjectConfigRequiresTrust(t *testing.T) {
 		name         string
 		defaultTrust string
 		wantProject  bool
+		replace      bool
 	}{
 		{name: "undecided", defaultTrust: "ask"},
 		{name: "never trust", defaultTrust: "never"},
 		{name: "always trust", defaultTrust: "always", wantProject: true},
+		{name: "replaced after saved approval", defaultTrust: "ask", replace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			work := t.TempDir()
+			work := filepath.Join(t.TempDir(), "project")
+			if err := os.Mkdir(work, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			options := Options{NoSkills: true, NoContextFiles: true}
 			agentDir := t.TempDir()
+			if tc.replace {
+				before := newProjectTrustStore(agentDir).snapshotForTest(t)
+				if err := before.saveChoice(projectTrustOption{savedPath: canonicalTrustPath(work), trusted: true}, "en"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			trust, err := resolveProjectTrust(options, work, agentDir, config.Settings{DefaultProjectTrust: tc.defaultTrust}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -199,6 +211,15 @@ func TestMCPReloadOfFirstProjectConfigRequiresTrust(t *testing.T) {
 				defer func() { r.stopMCP(); manager.Wait() }()
 				synctest.Wait()
 				before := manager.Snapshot().Revision
+				if tc.replace {
+					if !r.mcpInput().ProjectTrusted {
+						t.Fatal("original folder must be trusted before replacement")
+					}
+					// Keep the old folder alive so its identity cannot be reused.
+					if err := os.Rename(work, filepath.Join(filepath.Dir(work), "original")); err != nil {
+						t.Fatal(err)
+					}
+				}
 				// Disabled entries show which configs were accepted without starting a launcher.
 				writeAppFile(t, filepath.Join(work, ".pi", "mcp.json"),
 					`{"mcpServers":{"project":{"command":"fixture","enabled":false}}}`)

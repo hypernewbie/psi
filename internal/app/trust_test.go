@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,13 +11,27 @@ import (
 	"github.com/hypernewbie/psi/internal/config"
 )
 
-func savedTrust(t *testing.T, store *projectTrustStore, cwd string) (bool, string, bool) {
+func (s *projectTrustStore) snapshotForTest(t *testing.T) trustSnapshot {
 	t.Helper()
-	data, err := store.read()
+	before, err := s.read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return findNearestTrustEntryWithPath(data, cwd)
+	return before
+}
+
+func approvedProject(t *testing.T, cwd string) projectTrustDecision {
+	t.Helper()
+	folder, err := snapshotTrustFolder(cwd, config.LanguageEnglish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return projectTrustDecision{approved: &folder}
+}
+
+func savedTrust(t *testing.T, store *projectTrustStore, cwd string) (bool, string, bool) {
+	t.Helper()
+	return findNearestTrustEntry(store.snapshotForTest(t).decisions, canonicalTrustPath(cwd))
 }
 
 // Pi asks about a folder with trust-requiring project resources. The user
@@ -71,7 +87,7 @@ func TestHasTrustRequiringProjectResources(t *testing.T) {
 func TestProjectTrustStoreRemembersDecision(t *testing.T) {
 	agentDir := filepath.Join(t.TempDir(), "agent")
 	store := newProjectTrustStore(agentDir)
-	work := t.TempDir()
+	work := canonicalTrustPath(t.TempDir())
 	nested := filepath.Join(work, "nested")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatal(err)
@@ -80,7 +96,7 @@ func TestProjectTrustStoreRemembersDecision(t *testing.T) {
 		t.Fatal("empty store returned a decision")
 	}
 	trusted := true
-	if err := store.setMany([]projectTrustUpdate{{path: work, decision: &trusted}}); err != nil {
+	if err := store.snapshotForTest(t).setMany([]projectTrustUpdate{{path: work, decision: &trusted}}); err != nil {
 		t.Fatal(err)
 	}
 	if decision, _, ok := savedTrust(t, store, work); !ok || !decision {
@@ -90,7 +106,7 @@ func TestProjectTrustStoreRemembersDecision(t *testing.T) {
 		t.Fatalf("ancestor decision = %v, %v", decision, ok)
 	}
 	untrusted := false
-	if err := store.setMany([]projectTrustUpdate{{path: work, decision: &untrusted}}); err != nil {
+	if err := store.snapshotForTest(t).setMany([]projectTrustUpdate{{path: work, decision: &untrusted}}); err != nil {
 		t.Fatal(err)
 	}
 	if decision, _, ok := savedTrust(t, store, work); !ok || decision {
@@ -107,7 +123,7 @@ func TestProjectTrustStoreRemembersDecision(t *testing.T) {
 		t.Fatalf("trust store is not indented: %q", raw)
 	}
 	// A null decision removes the entry for the path.
-	if err := store.setMany([]projectTrustUpdate{{path: work, decision: nil}}); err != nil {
+	if err := store.snapshotForTest(t).setMany([]projectTrustUpdate{{path: work, decision: nil}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, ok := savedTrust(t, store, work); ok {
@@ -115,12 +131,104 @@ func TestProjectTrustStoreRemembersDecision(t *testing.T) {
 	}
 }
 
+func TestTrustSavePreservesConcurrentChanges(t *testing.T) {
+	const original = `{"other":true}`
+	const denied = `{"other":false}`
+	for _, tc := range []struct {
+		name, before, after string
+		moveOriginal        bool
+	}{
+		{"create", "", denied, false},
+		{"edit", original, denied, false},
+		{"malformed edit", original, "{\"bad\xff\":true}", false},
+		{"replace with identical bytes", original, original, true},
+		{"delete", original, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newProjectTrustStore(t.TempDir())
+			if tc.before != "" {
+				writeAppFile(t, store.path, tc.before)
+			}
+			lock, err := acquireTrustLock(store.path + ".lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.release()
+			before := store.snapshotForTest(t)
+			// Model an external editor that does not take the lock. Keep the
+			// old file on replacement so the file system cannot reuse its ID.
+			if tc.moveOriginal {
+				if err := os.Rename(store.path, store.path+".old"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.after != "" {
+				writeAppFile(t, store.path, tc.after)
+			}
+			trusted := true
+			updates := []projectTrustUpdate{{path: t.TempDir(), decision: &trusted}}
+			if err := before.write(updates, lock); !errors.Is(err, errTrustStoreChanged) {
+				t.Errorf("wanted a concurrent change error, got %v", err)
+			}
+			// These conflicts are detected after staging. A failed save
+			// must not leave a second copy of the decisions behind.
+			entries, err := os.ReadDir(filepath.Dir(store.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".psi-trust-") {
+					t.Errorf("aborted save left stage %q", entry.Name())
+				}
+			}
+			got, err := os.ReadFile(store.path)
+			if tc.after == "" {
+				if !os.IsNotExist(err) {
+					t.Fatalf("expected the store to remain absent, got %q, %v", got, err)
+				}
+				return
+			}
+			if err != nil || string(got) != tc.after {
+				t.Fatalf("intervening store changed: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestTrustSaveDoesNotStageInReplacementDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "agent")
+	store := newProjectTrustStore(dir)
+	writeAppFile(t, store.path, `{"other":false}`)
+	before := store.snapshotForTest(t)
+	lock, err := acquireTrustLock(store.path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.release()
+	// A directory replacement moves both the original store and its lock.
+	// Cleanup must not need to remove files in the new, unowned directory.
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := before.write([]projectTrustUpdate{{path: t.TempDir()}}, lock); err == nil {
+		t.Error("saved after the agent directory changed")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("replacement directory should be empty: %v, %v", entries, err)
+	}
+}
+
 func TestTrustSavePreservesOtherWriterFiles(t *testing.T) {
 	store := newProjectTrustStore(t.TempDir())
+	// An existing empty store is an update, not a first save.
+	writeAppFile(t, store.path, `{}`)
 	otherStage := store.path + ".tmp"
 	writeAppFile(t, otherStage, "pending")
-	work := t.TempDir()
-	if err := store.setMany(projectTrustOptions(work, "en", false)[0].updates); err != nil {
+	work := canonicalTrustPath(t.TempDir())
+	if err := store.snapshotForTest(t).saveChoice(projectTrustOption{savedPath: work, trusted: true}, "en"); err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := os.ReadFile(otherStage); err != nil || string(raw) != "pending" {
@@ -132,26 +240,18 @@ func TestTrustSavePreservesOtherWriterFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := store.snapshotForTest(t)
 	// Simulate a stale-lock handoff without waiting for a real timeout.
 	if err := os.Rename(lockPath, lockPath+".old"); err != nil {
 		t.Fatal(err)
 	}
 	writeAppFile(t, lockPath, "new owner")
-	if err := store.write(map[string]*bool{}, lock); err == nil {
+	if err := before.write([]projectTrustUpdate{{path: work, decision: nil}}, lock); err == nil {
 		t.Error("old owner replaced saved decisions after losing its lock")
 	}
 	lock.release()
 	if trusted, _, found := savedTrust(t, store, work); !found || !trusted {
 		t.Error("aborted save lost the existing decision")
-	}
-	entries, err := os.ReadDir(filepath.Dir(store.path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".psi-trust-") {
-			t.Errorf("aborted save left stage %q", entry.Name())
-		}
 	}
 	if raw, err := os.ReadFile(lockPath); err != nil || string(raw) != "new owner" {
 		t.Fatalf("old owner removed the replacement lock: %q, %v", raw, err)
@@ -166,20 +266,17 @@ func TestProjectTrustParentFolderDecision(t *testing.T) {
 	work := canonicalTrustPath(t.TempDir())
 	parent := filepath.Dir(work)
 	options := projectTrustOptions(work, "en", true)
-	labels := []string{"Trust", "Trust parent folder (" + parent + ")", "Trust (this session only)", "Do not trust", "Do not trust (this session only)"}
-	if len(options) != len(labels) {
-		t.Fatalf("trust options = %+v", options)
+	if len(options) != 5 || options[1].label != "Trust parent folder ("+consentPath(parent)+")" || options[3].label != "Do not trust" {
+		t.Fatalf("unexpected startup choices: %+v", options)
 	}
-	for i, option := range options {
-		if option.label != labels[i] {
-			t.Fatalf("option %d = %q, want %q", i, option.label, labels[i])
-		}
-	}
-	denied := false
-	if err := store.setMany([]projectTrustUpdate{{path: work, decision: &denied}}); err != nil {
+	trustParent, deny := options[1], options[3]
+	if err := store.snapshotForTest(t).saveChoice(deny, "en"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.setMany(options[1].updates); err != nil {
+	if trusted, path, ok := savedTrust(t, store, work); !ok || trusted || !trustPathsEqual(path, work) {
+		t.Fatalf("expected a local denial before trusting the parent: trusted=%v, path=%q, found=%v", trusted, path, ok)
+	}
+	if err := store.snapshotForTest(t).saveChoice(trustParent, "en"); err != nil {
 		t.Fatal(err)
 	}
 	if trusted, path, ok := savedTrust(t, store, work); !ok || !trusted || !trustPathsEqual(path, parent) {
@@ -187,9 +284,59 @@ func TestProjectTrustParentFolderDecision(t *testing.T) {
 	}
 }
 
+func TestUnresolvedFolderCannotInheritTrust(t *testing.T) {
+	parent, agentDir := canonicalTrustPath(t.TempDir()), t.TempDir()
+	store := newProjectTrustStore(agentDir)
+	if err := store.snapshotForTest(t).saveChoice(projectTrustOption{savedPath: parent, trusted: true}, "en"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a workspace disappearing after the session directory check.
+	cwd := filepath.Join(parent, "missing")
+	user := config.Settings{Language: config.LanguageChinese}
+	for _, opts := range []Options{{}, {AllowProj: true}} {
+		decision, err := resolveProjectTrust(opts, cwd, agentDir, user, nil, nil)
+		if err == nil || decision.allowsResources() || !strings.Contains(err.Error(), "项目文件夹") {
+			t.Errorf("unresolved folder with --approve=%v: decision=%v err=%v", opts.AllowProj, decision, err)
+		}
+	}
+	if denied, err := resolveProjectTrust(Options{DenyProj: true}, cwd, agentDir, user, nil, nil); err != nil || denied.allowsResources() {
+		t.Errorf("explicit denial should not need a folder lookup: %v, %v", denied, err)
+	}
+}
+
+func TestTrustConflictAtNearestFolder(t *testing.T) {
+	agentDir := t.TempDir()
+	store := newProjectTrustStore(agentDir)
+	folder := canonicalTrustPath(t.TempDir())
+	child := filepath.Join(folder, "child")
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The shorter spelling sorts first. It must not hide a denial for
+	// the same folder, even when the project inherits that decision.
+	raw, err := json.Marshal(map[string]bool{folder: true, folder + string(filepath.Separator): false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, store.path, string(raw))
+	for _, cwd := range []string{folder, child} {
+		decision, err := resolveProjectTrust(Options{}, cwd, agentDir, config.Settings{DefaultProjectTrust: "always"}, nil, nil)
+		if err != nil || decision.allowsResources() || decision.skipped {
+			t.Errorf("conflicting decisions: got %v, %v; want denial", decision, err)
+		}
+	}
+	// A nearer, explicit decision still overrides the parent.
+	if err := store.snapshotForTest(t).saveChoice(projectTrustOption{savedPath: child, trusted: true}, "en"); err != nil {
+		t.Fatal(err)
+	}
+	if trusted, path, ok := savedTrust(t, store, child); !ok || !trusted || !trustPathsEqual(path, child) {
+		t.Error("conflicting ancestor decisions overrode the child approval")
+	}
+}
+
 func TestTrustStoreRequiresLosslessPaths(t *testing.T) {
 	store := newProjectTrustStore(t.TempDir())
-	work := t.TempDir()
+	work := canonicalTrustPath(t.TempDir())
 	// JSON replaces malformed UTF-8 with the Unicode replacement character.
 	// Never change a decision for a real folder containing that character.
 	valid := filepath.Join(work, "项目\uFFFD")
@@ -197,35 +344,72 @@ func TestTrustStoreRequiresLosslessPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	denied := false
-	if err := store.setMany([]projectTrustUpdate{{path: valid, decision: &denied}}); err != nil {
+	if err := store.snapshotForTest(t).setMany([]projectTrustUpdate{{path: valid, decision: &denied}}); err != nil {
 		t.Fatal(err)
 	}
 	invalid := filepath.Join(work, "项目\xff")
 	allow := projectTrustOptions(invalid, config.LanguageChinese, false)[0]
-	if err := store.saveChoice(allow, config.LanguageChinese); err == nil || !strings.Contains(err.Error(), "无法保存信任决定") {
+	if err := store.snapshotForTest(t).saveChoice(allow, config.LanguageChinese); err == nil || !strings.Contains(err.Error(), "无法保存信任决定") {
 		t.Errorf("expected a Chinese save error for a non-UTF-8 folder, got %v", err)
 	}
 	if trusted, _, found := savedTrust(t, store, valid); !found || trusted {
 		t.Fatal("lost the saved denial for the valid Unicode folder")
+	}
+	// A UTF-8 BOM and a valid surrogate pair (U+20000, a CJK ideograph)
+	// must still round-trip through a save for another folder.
+	writeAppFile(t, store.path, "\uFEFF"+`{"\ud840\udc00":false,"unset":null}`)
+	if err := store.snapshotForTest(t).setMany([]projectTrustUpdate{{path: work, decision: &denied}}); err != nil {
+		t.Fatal(err)
+	}
+	data := store.snapshotForTest(t).decisions
+	unset, found := data["unset"]
+	if !found || unset != nil || data["\U00020000"] == nil || *data["\U00020000"] {
+		t.Fatalf("save lost a valid escaped denial or null entry: %v", data)
+	}
+}
+
+func TestBrokenTrustLinkIsNotAnEmptyStore(t *testing.T) {
+	work, agentDir := t.TempDir(), t.TempDir()
+	store := newProjectTrustStore(agentDir)
+	before := store.snapshotForTest(t)
+	target := filepath.Join(agentDir, "unavailable.json")
+	if err := os.Symlink(target, store.path); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	user := config.Settings{DefaultProjectTrust: "always", Language: config.LanguageChinese}
+	decision, err := resolveProjectTrust(Options{}, work, agentDir, user, nil, nil)
+	if err == nil || decision.allowsResources() || !strings.Contains(err.Error(), "无法读取 trust.json") {
+		t.Errorf("broken trust link: decision=%v, err=%v", decision, err)
+	}
+	if err := before.saveChoice(projectTrustOption{savedPath: work, trusted: true}, "en"); err == nil {
+		t.Error("saved over an unavailable trust store")
+	}
+	if got, err := os.Readlink(store.path); err != nil || got != target {
+		t.Fatalf("save changed the trust link: got %q, %v; want %q", got, err, target)
 	}
 }
 
 func TestInvalidTrustStoreStopsProjectLoading(t *testing.T) {
 	work, agentDir := t.TempDir(), t.TempDir()
 	store := newProjectTrustStore(agentDir)
-	for _, raw := range []string{`{"unfinished":`, "{\"bad\xff\":true}", `{} {"second":false}`} {
+	for _, raw := range []string{
+		`null`, `{"folder":"false"}`, `{"unfinished":`, "{\"bad\xff\":true}", `{} {"second":false}`,
+		// A lone surrogate must not become a decision for a folder named
+		// with the replacement character. Escapes can also hide duplicate keys.
+		`{"项目\ud800":true}`, `{"项目":false,"\u9879目":true}`,
+	} {
 		writeAppFile(t, store.path, raw)
 		decision, err := resolveProjectTrust(Options{}, work, agentDir, config.Settings{DefaultProjectTrust: "always"}, nil, nil)
 		if err == nil || decision.allowsResources() || !strings.Contains(err.Error(), "trust.json") {
 			t.Errorf("invalid store %q: decision=%v, err=%v", raw, decision, err)
 		}
-		// The store can change between opening the picker and saving.
-		if err := store.setMany(projectTrustOptions(work, "en", false)[0].updates); err == nil {
-			t.Error("saved trust over an invalid store")
-		}
-		if after, err := os.ReadFile(store.path); err != nil || string(after) != raw {
-			t.Fatalf("failed save changed invalid store: got %q, %v; want %q", after, err, raw)
-		}
+	}
+	// Explicit overrides must still work without reading a damaged store.
+	if got, err := resolveProjectTrust(Options{DenyProj: true}, work, agentDir, config.Settings{}, nil, nil); err != nil || got.allowsResources() {
+		t.Errorf("explicit denial with invalid store: %v, %v", got, err)
+	}
+	if got, err := resolveProjectTrust(Options{AllowProj: true}, work, agentDir, config.Settings{}, nil, nil); err != nil || !got.allowsResources() {
+		t.Errorf("explicit approval with invalid store: %v, %v", got, err)
 	}
 }
 
@@ -236,38 +420,38 @@ func TestResolveProjectTrustOrder(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	agentDir := filepath.Join(home, "agent")
-	work := t.TempDir()
+	work := canonicalTrustPath(t.TempDir())
 	if err := os.MkdirAll(filepath.Join(work, ".pi", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ask := config.Settings{DefaultProjectTrust: "ask"}
 	always := config.Settings{DefaultProjectTrust: "always"}
 	never := config.Settings{DefaultProjectTrust: "never"}
-	if trusted, err := resolveProjectTrust(Options{}, work, agentDir, ask, nil, nil); err != nil || trusted != projectUntrusted {
+	if trusted, err := resolveProjectTrust(Options{}, work, agentDir, ask, nil, nil); err != nil || trusted.allowsResources() || trusted.skipped {
 		t.Fatalf("undecided folder = %v, %v", trusted, err)
 	}
-	if trusted, err := resolveProjectTrust(Options{AllowProj: true}, work, agentDir, never, nil, nil); err != nil || trusted != projectTrusted {
+	if trusted, err := resolveProjectTrust(Options{AllowProj: true}, work, agentDir, never, nil, nil); err != nil || !trusted.allowsResources() {
 		t.Fatalf("approved folder = %v, %v", trusted, err)
 	}
-	if trusted, err := resolveProjectTrust(Options{DenyProj: true}, work, agentDir, always, nil, nil); err != nil || trusted != projectUntrusted {
+	if trusted, err := resolveProjectTrust(Options{DenyProj: true}, work, agentDir, always, nil, nil); err != nil || trusted.allowsResources() {
 		t.Fatalf("denied folder = %v, %v", trusted, err)
 	}
-	if trusted, err := resolveProjectTrust(Options{}, work, agentDir, always, nil, nil); err != nil || trusted != projectTrusted {
+	if trusted, err := resolveProjectTrust(Options{}, work, agentDir, always, nil, nil); err != nil || !trusted.allowsResources() {
 		t.Fatalf("always setting = %v, %v", trusted, err)
 	}
-	if trusted, err := resolveProjectTrust(Options{}, work, agentDir, never, nil, nil); err != nil || trusted != projectUntrusted {
+	if trusted, err := resolveProjectTrust(Options{}, work, agentDir, never, nil, nil); err != nil || trusted.allowsResources() || trusted.skipped {
 		t.Fatalf("never setting = %v, %v", trusted, err)
 	}
 	store := newProjectTrustStore(agentDir)
 	trusted := true
-	if err := store.setMany([]projectTrustUpdate{{path: work, decision: &trusted}}); err != nil {
+	if err := store.snapshotForTest(t).setMany([]projectTrustUpdate{{path: work, decision: &trusted}}); err != nil {
 		t.Fatal(err)
 	}
-	if decision, err := resolveProjectTrust(Options{}, work, agentDir, never, nil, nil); err != nil || decision != projectTrusted {
+	if decision, err := resolveProjectTrust(Options{}, work, agentDir, never, nil, nil); err != nil || !decision.allowsResources() {
 		t.Fatalf("stored decision = %v, %v", decision, err)
 	}
 	plain := t.TempDir()
-	if decision, err := resolveProjectTrust(Options{}, plain, agentDir, never, nil, nil); err != nil || decision != projectPromptSkipped {
+	if decision, err := resolveProjectTrust(Options{}, plain, agentDir, never, nil, nil); err != nil || !decision.skipped || decision.allowsResources() {
 		t.Fatalf("folder without project resources = %v, %v", decision, err)
 	}
 }

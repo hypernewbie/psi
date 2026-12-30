@@ -330,8 +330,11 @@ func TestPickerHelpTextFitsNarrowWidths(t *testing.T) {
 	for _, chinese := range []bool{false, true} {
 		for _, width := range []int{16, 20, 30, 40, 56, 80} {
 			text := pickerHelpText(width, chinese)
-			if terminal.CellWidth(text) > width-1 {
-				t.Fatalf("picker help does not fit width %d: %q", width, text)
+			if terminal.CellWidth(text) > width-1 || !strings.Contains(text, "Enter") || !strings.Contains(text, "Esc") {
+				t.Fatalf("picker help must fit both keys at width %d: %q", width, text)
+			}
+			if chinese && width == 80 && !strings.Contains(text, "Esc 取消") {
+				t.Errorf("missing Chinese cancel hint: %q", text)
 			}
 		}
 	}
@@ -344,11 +347,15 @@ func TestPickerHelpTextFitsNarrowWidths(t *testing.T) {
 
 func TestChineseSessionPickerPreservesSelectionAndTitle(t *testing.T) {
 	const name = "继续现有工作"
-	selector := NewSelector([]session.SessionInfo{{ID: "original-id", Name: name}}, "original-id")
+	selector := NewSelector([]session.SessionInfo{
+		{ID: "active", Name: "当前工作"},
+		{ID: "original-id", Name: name},
+	}, "active")
+	selector.Move(1)
 	selector.Chinese = true
 	for _, width := range []int{24, 80} {
 		rows := selector.RenderPickerRows(width, 8, true)
-		if !strings.HasPrefix(rows[0], "会话 · 1 项匹配") || !strings.Contains(rows[1], name) || selector.SelectedID != "original-id" {
+		if !strings.HasPrefix(rows[0], "会话 · 2 项匹配") || !strings.HasPrefix(rows[2], "›   "+name) || selector.SelectedID != "original-id" {
 			t.Fatalf("localized picker lost title or selection at width %d: %q", width, rows)
 		}
 		for _, row := range rows {

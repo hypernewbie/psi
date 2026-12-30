@@ -375,7 +375,7 @@ func helpText(version string) string {
 Usage: psi [options] [messages...]
 
 Pi-compatible options:
-  --continue, -c             Continue the most recent session
+  --continue, -c             Continue the most recent session for this folder. If none exists, startup stops.
   --resume, -r               Select a session to resume. Enlarge the terminal if only the pointer or no row is visible.
   --resume and /resume refuse to open a selection if its session ID or stored directory changed.
   --session <path|id>        Open session file or ID prefix in session directory
@@ -395,13 +395,18 @@ Pi-compatible options:
   --no-tools, -nt            Disable all selectable tools
   --no-builtin-tools, -nbt   Alias for --no-tools
   --no-mcp                   Disable MCP config reads, processes, and network requests
-  --approve, -a              Allow project resources
+  --approve, -a              Allow project resources, including project MCP servers
   --no-approve, -na          Deny project resources
   The startup trust prompt selects Trust. Enter saves a choice unless marked this session only. Esc denies without saving.
-  Enlarge the terminal if the choice is clipped. /trust changes saved decisions for the next start.
+  Enlarge the terminal if the choice is clipped. A failed redraw or pending shutdown cancels the choice.
+  /trust changes saved decisions for the next start.
   If psi cannot tell whether a protected resource exists, it applies the same trust policy as if the resource exists.
   If startup skips the trust prompt because no protected resources exist, /reload does not approve new ones.
-  Saving a trust decision requires a UTF-8 folder path.
+  Trust prompts show the resolved folder. If psi cannot verify it or detects a folder change, it refuses the choice.
+  Even --approve requires a verified folder. During this run, /reload does not transfer approval to a replacement folder.
+  Saving a trust decision requires a UTF-8 folder path. If psi detects a change to trust.json while you choose or save, it cancels the save.
+  If equivalent paths for the same folder have conflicting decisions, the denial wins.
+  Duplicate JSON keys and invalid Unicode escapes are not allowed in trust.json.
   If trust.json cannot be read or parsed, startup stops unless you override trust for this run.
   With an inherited denial, /trust highlights Do not trust. Enter saves a denial for this folder.
   --theme <path>             Load a theme (repeatable)
@@ -469,6 +474,7 @@ MCP management: psi mcp add --scope user|project --transport stdio <name> -- <co
 Use --name=<name> in place of the positional name if it begins with a hyphen.
 The server name, stdio command, and HTTP URL cannot be empty. Stdio arguments may be empty.
 /mcp opens the server list; /mcp status prints text; /mcp add and /mcp remove manage entries. /mcp enable|disable <name> and /mcp reconnect <name|all> work without the panel.
+If Enter only redraws the MCP panel after a resize, check the selection before pressing Enter again. Retry and reload can rerun !command values.
 Project disable preferences are stored per canonical working directory in <agentDir>/mcp-disabled.json; config enabled:false wins as a hard off. Removing a server also attempts to clear its project preference. See --docs mcp for keys, safe detail, and trust behavior.
 /mcp login <name> and /mcp logout <name> manage OAuth grants for user HTTP servers.
 MCP login requires a terminal and honors project disables. A project override cannot enable a user-disabled MCP server. Esc or Ctrl+C requests cancellation but does not undo a saved grant.
@@ -477,6 +483,7 @@ Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC reports write failures during checkpoint edits or their interruption as extension_error before agent_settled, even after abort.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
+A successful compaction_end confirms the checkpoint, not the later edits to tool results.
 Not supported: --print/-p, Pi JSON event mode, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
 `, version, config.DefaultToolsCSV()) + profileHelp
 }
@@ -506,7 +513,7 @@ func localizedHelpText(version, language string) string {
 用法：psi [options] [messages...]
 
 Pi 兼容选项：
-  --continue, -c             继续最近的会话
+  --continue, -c             继续当前文件夹中最近的会话。若找不到会话，psi 将报错并退出。
   --resume, -r               选择要继续的会话。若只显示指针或看不到选中行，请放大终端。
   若所选会话的 ID 或已保存的目录发生变化，--resume 和 /resume 将拒绝打开该会话。
   --session <path|id>        打开指定会话文件，或按 ID 前缀从会话目录查找
@@ -526,13 +533,18 @@ Pi 兼容选项：
   --no-tools, -nt            禁用所有可选工具
   --no-builtin-tools, -nbt   --no-tools 的别名
   --no-mcp                   禁止 MCP 读取配置、启动进程和发出网络请求
-  --approve, -a              允许使用项目资源
+  --approve, -a              允许使用项目资源，包括启动项目 MCP 服务器
   --no-approve, -na          拒绝使用项目资源
   启动时信任提示默认选中“信任”。Enter 保存选择，标有“仅本会话”的选项除外。Esc 拒绝且不保存。
-  若选项显示不全，请放大终端后再确认。/trust 只更改保存的决定，重启后生效。
+  若选项显示不全，请放大终端后再确认。若重绘失败或收到关闭信号，psi 将取消选择。
+  /trust 只更改保存的决定，重启后生效。
   若无法确定受保护的项目资源是否存在，psi 将按资源存在时的信任规则处理。
   若启动时因没有受保护的项目资源而跳过信任提示，/reload 不会加载后来添加的受保护资源。
-  只有文件夹路径是有效的 UTF-8 文本时，才能保存信任决定。
+  信任提示显示解析后的文件夹路径。若无法验证该文件夹或检测到文件夹已更改，psi 将拒绝本次选择。
+  即使使用 --approve，psi 也必须验证文件夹。若文件夹被替换，/reload 不会将本次运行的信任决定应用于新文件夹。
+  只有文件夹路径是有效的 UTF-8 文本时，才能保存信任决定。若选择或保存期间检测到 trust.json 已更改，psi 将取消保存，不覆盖更改。
+  若同一文件夹的等价路径有相互冲突的信任决定，以“不信任”为准。
+  trust.json 中不能有重复的键或无效的 Unicode 转义序列。
   若无法读取或解析 trust.json，psi 将停止启动，除非你在本次运行中显式指定信任或拒绝。
   若继承了上级文件夹的“不信任”决定，/trust 会选中“不信任”。按 Enter 可为当前文件夹保存该决定。
   --theme <path>             加载主题（可重复）
@@ -574,7 +586,7 @@ read_session 不受工具选择选项限制，读取当前分支的原始记录�
 上下文超限时，psi 先保存检查点，再缩短保留的工具输出。见 --docs compaction。
 syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done 声明完成，用 loop_approve 审核声明。定次循环还可使用 loop_next。
 /loop [items] <含 {} 的提示> 在当前会话中逐项执行任务。含逗号的项需加引号。单独成功调用 loop_next 才会推进列表。单独调用 loop_pause 可请求澄清；编辑器空闲时发送非空普通回复即可继续。单项累计十次未调用工具的回复后，列表会停止，该项仍未完成。/loop-stop 停止列表，不重试当前项，也不开始下一项。Ctrl+X 还会中止当前轮次。见 --docs quickstart。
-/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。若 /reload 在保存检查点后中断了工具输出的缩短操作，请先查看会话记录，再决定是否重新提交。桥接重新加载要求窗格空闲。详见 --docs keyboard。
+/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。若 /reload 在保存检查点后中断了工具输出的更新，psi 不会重放本轮。桥接重新加载要求窗格空闲。详见 --docs keyboard。
 模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
 如需查看省略的输出，请在有效期内使用提示中的 shell 输出文件路径或网页 responseId。
 
@@ -597,13 +609,14 @@ MCP 管理：psi mcp add --scope user|project --transport stdio <name> -- <comma
 如果名称以连字符开头，请使用 --name=<name> 代替位置参数。
 服务器名称、stdio 命令和 HTTP URL 不能为空。stdio 参数可以为空。
 /mcp 打开服务器列表；/mcp status 输出文本；/mcp add 和 /mcp remove 管理条目。/mcp enable|disable <name> 和 /mcp reconnect <name|all> 无需打开面板。
+调整终端大小后，若按 Enter 只重绘了 MCP 面板，请核对选项后再按 Enter。重试连接和重新加载配置都可能再次执行 !command。
 项目禁用设置按规范化的工作目录存储在 <agentDir>/mcp-disabled.json 中。配置中的 enabled:false 始终禁用服务器。删除服务器时也会尝试删除其项目设置。配置键、安全显示的详情和信任规则见 --docs mcp。
 /mcp login <name> 和 /mcp logout <name> 管理用户 HTTP 服务器的 OAuth 授权。
 MCP 登录需要终端，并遵守项目禁用设置。项目配置不能启用用户已禁用的 MCP 服务器。Esc 或 Ctrl+C 请求取消，但不会撤销已保存的授权。
 MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭据，再尝试撤销。
 在用户 settings.json 的 timeouts.mcpOAuth 中设置 MCP OAuth 超时。
 交互式编辑器：!command 运行本地 shell 命令，实时显示输出并支持召回命令。!!command 还会将保存的命令和输出排除在模型上下文之外。Ctrl+O 展开保留的输出。shell 命令可与一次普通模型运行重叠；完成的结果在模型运行边界追加。
-RPC 模式下，上下文超限后的 compaction_end 成功只表示已保存检查点，不表示工具输出已全部更新。即使已发送 abort，也请继续读取到 agent_settled，留意此前报告写入失败的 extension_error。
+RPC 模式下，compaction_end 成功只表示已保存检查点，不表示工具输出已全部更新。若更新工具输出或记录中断时写入失败，RPC 会在 agent_settled 之前发送 extension_error，即使已收到 abort 也会报告。
 RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
 不支持：--print/-p、Pi 的 JSON 事件模式、全屏模式、@file、--api-key、--models、--fork、--export、扩展和提示词模板。
 `, version, config.DefaultToolsCSV())
@@ -634,8 +647,8 @@ func Run(args []string, version string) error {
 		return nil
 	}
 	if o.Help {
-		fmt.Print(localizedHelpText(version, offlineOutputLanguage(o.Language)))
-		return nil
+		_, err := io.WriteString(os.Stdout, localizedHelpText(version, offlineOutputLanguage(o.Language)))
+		return err
 	}
 	if o.ListModels {
 		return listAvailableModels(os.Stdout, session.AgentDir(), o.ListModelsFilter)
@@ -1584,7 +1597,7 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			// The candidate may have been replaced between the header
 			// probe and the full open. Recheck the opened identity.
 			if store.Header().ID != o.SessionID || !session.SameDir(store.Header().Cwd, cwd) {
-				return nil, startupError(language, "session.id-changed", path, o.SessionID)
+				return nil, startupError(language, "session.id-changed", consentPath(path), o.SessionID)
 			}
 			return store, nil
 		}
@@ -1608,7 +1621,7 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			}
 			switch len(matches) {
 			case 0:
-				return nil, startupError(language, "session.not-found", path, dir)
+				return nil, startupError(language, "session.not-found", path, consentPath(dir))
 			case 1:
 				path = matches[0].Path
 			default:
@@ -1620,7 +1633,11 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 		return session.OpenFile(path, cwd, persist)
 	}
 	if o.Continue {
-		return session.Continue(cwd, dir, agentDir, persist)
+		store, err := session.Continue(cwd, dir, agentDir, persist)
+		if errors.Is(err, session.ErrNoSessions) {
+			return nil, cliDisplayError{text: startupText(language, "session.none-in", consentPath(dir)), cause: err}
+		}
+		return store, err
 	}
 	if o.Resume {
 		infos, err := workspaceSessions(dir, cwd)
@@ -1628,7 +1645,7 @@ func openSession(o Options, cwd, agentDir string, st config.Settings, ov config.
 			return nil, err
 		}
 		if len(infos) == 0 {
-			return nil, startupError(language, "session.none-in", dir)
+			return nil, startupError(language, "session.none-in", consentPath(dir))
 		}
 		selector := NewSelector(infos, "")
 		selector.Chinese = language == config.LanguageChinese
@@ -2753,16 +2770,21 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	openTrust := func() {
 		cwd := r.store.Cwd()
-		trustStore := newProjectTrustStore(r.agentDir)
 		language := effectivePromptLanguage(r.options, r.settings)
-		data, err := trustStore.read()
+		before, err := newProjectTrustStore(r.agentDir).read()
 		if err != nil {
 			notice(terminal.NoticeError, startupText(language, "trust.read-error"))
 			r.draw(console)
 			return
 		}
-		savedDecision, savedPath, hasSavedDecision := findNearestTrustEntryWithPath(data, cwd)
-		trustPath := canonicalTrustPath(cwd)
+		folder, err := snapshotTrustFolder(cwd, language)
+		if err != nil {
+			notice(terminal.NoticeError, err.Error())
+			r.draw(console)
+			return
+		}
+		trustPath := folder.path
+		savedDecision, savedPath, hasSavedDecision := findNearestTrustEntry(before.decisions, trustPath)
 		savedText := startupText(language, "trust.none")
 		if hasSavedDecision {
 			label := trustDecisionLabel(language, savedDecision)
@@ -2790,10 +2812,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			RequireFullLabel: true,
 			Language:         language,
 			Title:            startupText(language, "trust.panel"),
-			Context:          startupText(language, "trust.panel-context", consentPath(cwd), savedText, currentText),
+			Hint:             startupText(language, "trust.save-hint"),
+			Context:          startupText(language, "trust.panel-context", consentPath(trustPath), savedText, currentText),
 			Options:          choices, Selected: selected,
 		}
-		index, cancelled, err := runChoicePicker(console, r.lifecycle, picker)
+		index, cancelled, err := folder.pick(console, r.lifecycle, picker)
 		// Suspension replaces the input reader while the picker owns the console.
 		inputs = console.Inputs
 		if errors.Is(err, errTerminalShutdown) {
@@ -2808,7 +2831,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if !cancelled && index >= 0 && index < len(trustOptions) {
 			option := trustOptions[index]
-			if err := trustStore.saveChoice(option, language); err != nil {
+			if err := before.saveChoice(option, language); err != nil {
 				notice(terminal.NoticeError, err.Error())
 			} else {
 				printStatusText(out, startupText(language, "trust.saved", trustDecisionLabel(language, option.trusted)))

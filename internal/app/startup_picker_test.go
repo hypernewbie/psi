@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
 	"github.com/hypernewbie/psi/internal/testutil"
@@ -51,34 +53,53 @@ func TestInlineProjectTrustPickerOffersPiChoices(t *testing.T) {
 				q.write("\x1b[B\x1b[B\x1b[B") // select "Do not trust"
 			}
 			q.write("\r")
-			q.wait("esc interrupt")
-			q.prompt()
+			waitLanguageEditorReady(t, q)
 			if allow {
 				q.write("/skill:pro")
 				q.waitScreen("/skill:project")
-				q.prompt()
-				if !strings.Contains(q.screen.Text(), "/skill:project") {
-					t.Fatalf("trusted project skill was not loaded: %q", q.screen.Text())
-				}
-				q.write("\x03")
-				q.prompt()
 			} else {
 				q.write("/skill:project\r")
 				q.wait("skill \"project\" not found")
 				// A refused idle skill restores the submitted draft; clear it
 				// before quitting so /quit parses as a command.
 				q.waitScreen("/skill:project")
-				q.prompt()
-				q.write("\x03")
-				q.prompt()
-			}
-			if !allow {
 				if strings.Contains(q.raw.String(), "PROJECT_RESOURCE_CANARY") || strings.Contains(q.raw.String(), "PROJECT_SKILL_BODY") {
 					t.Fatal("project resources escaped the consent boundary")
 				}
 			}
+			q.write("\x03")
+			q.waitScreenGone("/skill:pro")
 			q.write("/quit\r")
 			q.finish()
+		})
+	}
+}
+
+func TestProjectTrustDisclosesServerStartup(t *testing.T) {
+	for _, language := range []string{config.LanguageEnglish, config.LanguageChinese} {
+		t.Run(language, func(t *testing.T) {
+			work, agentDir := t.TempDir(), t.TempDir()
+			writeAppFile(t, filepath.Join(work, ".pi", "mcp.json"), `{}`)
+			var output strings.Builder
+			console, in, lifecycle, cleanup := testPickerConsoleWithOutput(t, &output)
+			t.Cleanup(cleanup)
+			console.SetPresentation(terminal.PresentationSnapshot{Language: language})
+			if _, err := io.WriteString(in, "\x03"); err != nil {
+				t.Fatal(err)
+			}
+			decision, err := resolveProjectTrust(Options{}, work, agentDir, config.Settings{}, console, lifecycle)
+			if err != nil || decision.allowsResources() {
+				t.Fatalf("cancelled trust: decision=%v, err=%v", decision, err)
+			}
+			// The context row is clipped, not wrapped. Check the rendered
+			// prompt rather than just the catalog entry.
+			warning := "start project MCP servers"
+			if language == config.LanguageChinese {
+				warning = "启动项目 MCP 服务器"
+			}
+			if !strings.Contains(output.String(), warning) {
+				t.Error("80-column trust prompt hides project MCP startup")
+			}
 		})
 	}
 }
@@ -88,13 +109,15 @@ func TestChineseTrustRequiresVisibleChoice(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		width, height int
-		moves         string
-		want          projectTrustDecision
+		keys          string
+		wantApproval  bool
 	}{
+		// Ctrl+C cancels only after Enter fails to confirm a hidden choice.
 		// Nine columns show the pointer and 信任 but hide （仅本会话）.
-		{"clipped session-only label", 9, 24, down + down, projectUntrusted},
-		{"hidden persistent choice", 80, 5, "", projectUntrusted},
-		{"visible session-only choice", 24, 12, down + down, projectTrusted},
+		{"clipped session-only label", 9, 24, down + down + "\r\x03", false},
+		{"hidden persistent choice", 80, 5, "\r\x03", false},
+		{"visible session-only approval", 24, 12, down + down + "\r", true},
+		{"visible session-only denial", 24, 12, strings.Repeat(down, 4) + "\r", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, agentDir := t.TempDir(), t.TempDir()
@@ -103,16 +126,19 @@ func TestChineseTrustRequiresVisibleChoice(t *testing.T) {
 			t.Cleanup(cleanup)
 			console.SizeFunc = func() (int, int) { return tc.width, tc.height }
 			console.SetPresentation(terminal.PresentationSnapshot{Language: config.LanguageChinese})
-			// Ctrl+C denies if Enter could not confirm the displayed option.
-			if _, err := io.WriteString(in, tc.moves+"\r\x03"); err != nil {
+			if _, err := io.WriteString(in, tc.keys); err != nil {
+				t.Fatal(err)
+			}
+			// EOF fails the test if Enter did not accept a visible choice.
+			if err := in.Close(); err != nil {
 				t.Fatal(err)
 			}
 			got, err := resolveProjectTrust(Options{}, work, agentDir, config.Settings{DefaultProjectTrust: "ask"}, console, lifecycle)
-			if err != nil || got != tc.want {
-				t.Fatalf("trust = %v, %v; want %v", got, err, tc.want)
+			if err != nil || got.allowsResources() != tc.wantApproval {
+				t.Fatalf("trust = %v, %v; want approval=%v", got, err, tc.wantApproval)
 			}
-			if _, _, saved := savedTrust(t, newProjectTrustStore(agentDir), work); saved {
-				t.Fatal("unexpected persistent trust decision")
+			if _, err := os.Lstat(newProjectTrustStore(agentDir).path); !os.IsNotExist(err) {
+				t.Fatalf("cancelled or session-only choice must not create trust.json: %v", err)
 			}
 		})
 	}
@@ -126,15 +152,23 @@ func TestProjectResourceLookupFailureRequiresTrust(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			// A non-absence error during discovery must not authorize a
-			// later successful read, even when no other resource was found.
 			if err := os.Symlink(path, path); err != nil {
 				t.Fatal(err)
 			}
+			// Headless mode denies both skipped and unanswered prompts.
+			// Exercise the interactive path to prove discovery actually asks.
+			console, in, lifecycle, cleanup := testPickerConsole(t)
+			defer cleanup()
+			if _, err := io.WriteString(in, "\r\x03"); err != nil {
+				t.Fatal(err)
+			}
 			user := config.Settings{DefaultProjectTrust: "ask"}
-			decision, err := resolveProjectTrust(Options{}, work, agentDir, user, nil, nil)
-			if err != nil || decision.allowsResources() {
-				t.Fatalf("headless trust after failed lookup = %v, %v", decision, err)
+			decision, err := resolveProjectTrust(Options{}, work, agentDir, user, console, lifecycle)
+			if err != nil || !decision.allowsResources() {
+				t.Fatalf("approval after failed lookup = %v, %v", decision, err)
+			}
+			if trusted, _, ok := savedTrust(t, newProjectTrustStore(agentDir), work); !ok || !trusted {
+				t.Fatal("lookup error bypassed the trust prompt")
 			}
 		})
 	}
@@ -146,7 +180,7 @@ func TestProjectTrustLanguageFollowsConsent(t *testing.T) {
 		deny         bool
 		wantLanguage string
 	}{
-		{name: "accept project language", wantLanguage: config.LanguageEnglish},
+		{name: "accept and restart", wantLanguage: config.LanguageEnglish},
 		{name: "deny and restart", deny: true, wantLanguage: config.LanguageChinese},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,48 +206,73 @@ func TestProjectTrustLanguageFollowsConsent(t *testing.T) {
 			q.finish()
 			assertPromptLanguage(t, requests.system(t, 0), tc.wantLanguage)
 
-			wantRequests := 1
-			if tc.deny {
-				wantRequests++
-				q = startReviewPTY(t, home, work, agentDir, "--no-session")
-				waitLanguageEditorReady(t, q)
-				q.write("after restart\r")
-				q.wait("LANG_DONE_2")
-				waitLanguageEditorReady(t, q)
-				q.write("/quit\r")
-				q.finish()
-				assertPromptLanguage(t, requests.system(t, 1), tc.wantLanguage)
-			}
+			// A saved approval or denial must answer the next startup
+			// without input and select the same prompt language.
+			q = startReviewPTY(t, home, work, agentDir, "--no-session")
+			waitLanguageEditorReady(t, q)
+			q.write("after restart\r")
+			q.wait("LANG_DONE_2")
+			waitLanguageEditorReady(t, q)
+			q.write("/quit\r")
+			q.finish()
 			server.Close()
-			if got := requests.count(); got != wantRequests {
-				t.Fatalf("provider requests = %d, want %d", got, wantRequests)
+			assertPromptLanguage(t, requests.system(t, 1), tc.wantLanguage)
+			if got := requests.count(); got != 2 {
+				t.Fatalf("provider requests = %d, want 2", got)
 			}
 		})
 	}
 }
 
-// A folder is asked about once: the stored decision answers the next run.
-func TestProjectTrustIsAskedOnceAndRemembered(t *testing.T) {
-	home, work := t.TempDir(), t.TempDir()
+func TestReloadDoesNotTransferSessionApproval(t *testing.T) {
+	home, work, replacement := t.TempDir(), t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
-	reviewSettings(t, agentDir, "http://127.0.0.1:1")
-	writeAppFile(t, filepath.Join(work, ".pi", "SYSTEM.md"), "PROJECT_RESOURCE_CANARY")
-	q := startReviewPTY(t, home, work, agentDir, "--no-session")
-	q.wait("Trust project folder?")
+	server, requests := newLanguageProvider(t)
+	reviewSettings(t, agentDir, server.URL)
+	writeAppFile(t, filepath.Join(work, ".pi", "APPEND_SYSTEM.md"), "ORIGINAL_PROJECT")
+	writeAppFile(t, filepath.Join(replacement, ".pi", "APPEND_SYSTEM.md"), "REPLACEMENT_PROJECT")
+	writeAppFile(t, filepath.Join(replacement, ".pi", "settings.json"), `{"language":"zh"}`)
+	link := filepath.Join(home, "workspace")
+	if err := os.Symlink(work, link); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "session.jsonl")
+	writePickerSessionHeader(t, path, session.SessionHeader{
+		Type: "session", Version: new(session.CurrentSessionVersion), ID: "existing",
+		Timestamp: "2026-01-01T00:00:00Z", Cwd: link,
+	})
+	q := startReviewPTY(t, home, work, agentDir, "--session", path, "--no-session")
+	q.waitScreen("Enter confirm")
+	q.write("\x1b[B\x1b[B")
+	q.waitScreen("→   Trust (this session only)")
 	q.write("\r")
-	q.wait("esc interrupt")
+	waitLanguageEditorReady(t, q)
+	q.write("before reload\r")
+	q.wait("LANG_DONE_1")
+	waitLanguageEditorReady(t, q)
+	if !strings.Contains(requests.system(t, 0), "ORIGINAL_PROJECT") {
+		t.Fatal("session approval did not load the original instructions")
+	}
+	// Switch the session's stored path without changing the process cwd.
+	if err := os.Symlink(replacement, link+".next"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link+".next", link); err != nil {
+		t.Fatal(err)
+	}
+	q.write("/reload\r")
+	q.wait("Reloaded themes")
+	waitLanguageEditorReady(t, q)
+	q.write("after reload\r")
+	q.wait("LANG_DONE_2")
+	waitLanguageEditorReady(t, q)
 	q.write("/quit\r")
 	q.finish()
-	if _, err := os.Stat(filepath.Join(agentDir, "trust.json")); err != nil {
-		t.Fatalf("trust decision was not stored: %v", err)
+	system := requests.system(t, 1)
+	if strings.Contains(system, "REPLACEMENT_PROJECT") || strings.Contains(system, "ORIGINAL_PROJECT") {
+		t.Error("reload retained or transferred protected instructions after a workspace redirect")
 	}
-	second := startReviewPTY(t, home, work, agentDir, "--no-session")
-	second.prompt()
-	if strings.Contains(second.screen.Text(), "Trust project folder?") {
-		t.Fatalf("trust prompt appeared twice: %q", second.screen.Text())
-	}
-	second.write("/quit\r")
-	second.finish()
+	assertPromptLanguage(t, system, config.LanguageEnglish)
 }
 
 // Skipping the startup prompt is not approval. Saving a decision with
@@ -290,25 +349,51 @@ func TestStartupConfirmationPreservesPendingEditorInput(t *testing.T) {
 	}
 }
 
+func TestEmptySessionDirectoryUsesConsentedLanguage(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"language":"en"}`)
+	writeAppFile(t, filepath.Join(work, ".pi", "settings.json"), `{"language":"zh"}`)
+	dir := filepath.Join(home, "sessions\nempty")
+	for _, tc := range []struct {
+		flag, want string
+	}{
+		{"--continue", fmt.Sprintf("在 %q 中找不到会话", dir)},
+		{"--resume", fmt.Sprintf("在 %q 中找不到会话", dir)},
+		{"--session=absent", fmt.Sprintf(`找不到会话 "absent"（目录：%q）`, dir)},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			q := startReviewPTY(t, home, work, agentDir, "--approve", "--session-dir", dir, tc.flag)
+			q.wait(tc.want)
+			q.finishExitCode(1)
+		})
+	}
+}
+
 func TestStartupResumeUsesSearchableInlinePicker(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	reviewSettings(t, agentDir, "http://127.0.0.1:1")
-	store, err := session.New(session.OpenOptions{Cwd: work, SessionDir: session.DefaultSessionDir(work, agentDir), AgentDir: agentDir, Persist: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: "resume searchable marker"}}); err != nil {
-		t.Fatal(err)
+	for _, prompt := range []string{"resume searchable marker", "another conversation"} {
+		store, err := session.New(session.OpenOptions{Cwd: work, SessionDir: session.DefaultSessionDir(work, agentDir), AgentDir: agentDir, Persist: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AppendMessage(agentMessageUser(prompt)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	q := startReviewPTY(t, home, work, agentDir, "--resume", "--deny-project")
-	q.wait("Sessions ·")
-	q.prompt()
-	q.write("resume searchable marker")
-	q.prompt()
+	q.waitScreen("Sessions · 2 matches")
+	// Search includes the working directory, which contains the test name.
+	q.write("searchable marker")
+	q.waitScreen("Sessions · 1 matches")
+	q.waitScreen("›   resume searchable marker")
 	q.write("\r")
-	q.wait("resume searchable marker")
-	q.prompt()
+	waitScreenState(q, "selected conversation in editor", func(screen *testutil.VTModel) bool {
+		text := screen.Text()
+		return semanticEditorReady(screen) && !strings.Contains(text, "Sessions ·") && strings.Contains(text, "resume searchable marker")
+	})
 	q.write("/quit\r")
 	q.finish()
 }
@@ -325,7 +410,7 @@ func TestExplicitSessionUsesStoredWorkspaceCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := startReviewPTY(t, home, work, agentDir, "--session", store.File(), "--deny-project")
-	q.prompt()
+	waitLanguageEditorReady(t, q)
 	q.write("/session\r")
 	q.wait("cwd " + other)
 	if strings.Contains(q.screen.Text(), "Workspace confirmation") {
@@ -692,8 +777,8 @@ func TestActualSessionPickerSelectsAndCancelsInWorkspace(t *testing.T) {
 	agentDir := filepath.Join(home, "agent")
 	reviewSettings(t, agentDir, "http://127.0.0.1:1")
 	dir := filepath.Join(home, "sessions")
-	var files []string
-	for _, prompt := range []string{"alpha synthetic prompt", "beta synthetic prompt", "gamma synthetic prompt"} {
+	var active string
+	for i, prompt := range []string{"alpha synthetic prompt", "beta synthetic prompt"} {
 		store, err := session.New(session.OpenOptions{Cwd: work, SessionDir: dir, AgentDir: agentDir, Persist: true})
 		if err != nil {
 			t.Fatal(err)
@@ -701,29 +786,30 @@ func TestActualSessionPickerSelectsAndCancelsInWorkspace(t *testing.T) {
 		if _, err := store.AppendMessage(session.AgentMessage{Role: "user", User: &session.UserMessage{Role: "user", Content: prompt}}); err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, store.File())
+		// The picker sorts newest first. Do not depend on filesystem clock resolution.
+		modified := time.Date(2026, 1, 2-i, 0, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(store.File(), modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			active = store.File()
+		}
 	}
-	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--session", files[0])
-	q.prompt()
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--session", active)
+	waitLanguageEditorReady(t, q)
 	q.write("/resume\r")
-	q.wait("Sessions ·")
-	q.prompt()
-	screen := q.screen.Text()
-	if !strings.Contains(screen, "alpha synthetic prompt") || !strings.Contains(screen, "beta synthetic prompt") {
-		t.Fatalf("session picker did not list the workspace sessions: %q", screen)
-	}
-	q.write("\x1b[B") // A → B
-	q.prompt()
-	q.write("\x1b[A") // B → A
-	q.prompt()
-	q.write("\x03") // cancel restores the submitted draft
-	q.wait("/resume")
-	q.prompt()
-	if !strings.Contains(q.screen.Text(), "/resume") {
-		t.Fatalf("cancelled session picker did not restore its draft: %q", q.screen.Text())
-	}
+	q.waitScreen("› ✓ alpha synthetic prompt")
+	q.write("\x1b[B")
+	q.waitScreen("›   beta synthetic prompt")
+	q.write("\x1b[A")
+	q.waitScreen("› ✓ alpha synthetic prompt")
 	q.write("\x03")
-	q.prompt()
+	waitScreenState(q, "cancelled picker restores draft", func(screen *testutil.VTModel) bool {
+		text := screen.Text()
+		return semanticEditorReady(screen) && !strings.Contains(text, "Sessions ·") && strings.Contains(text, "/resume")
+	})
+	q.write("\x03")
+	q.waitScreenGone("/resume")
 	q.write("/quit\r")
 	q.finish()
 }
@@ -789,9 +875,16 @@ func TestResizeRedrawWaitPreservesSameSizePicker(t *testing.T) {
 	}
 }
 
-type resizeErrorWriter struct{ err error }
+type pickerOutput struct {
+	err      error
+	shutdown chan<- os.Signal
+}
 
-func (w *resizeErrorWriter) Write(p []byte) (int, error) {
+func (w *pickerOutput) Write(p []byte) (int, error) {
+	if w.shutdown != nil {
+		w.shutdown <- syscall.SIGTERM
+		w.shutdown = nil
+	}
 	if w.err != nil {
 		return 0, w.err
 	}
@@ -871,7 +964,7 @@ func TestChoicePickerLiveReleasesOwnedInputBeforeTick(t *testing.T) {
 	}
 }
 
-func TestStartupPickerResizeRequiresCurrentFrame(t *testing.T) {
+func TestStartupPickerRequiresCurrentFrame(t *testing.T) {
 	type result struct {
 		cancelled bool
 		err       error
@@ -881,27 +974,47 @@ func TestStartupPickerResizeRequiresCurrentFrame(t *testing.T) {
 		index, cancelled, err := runChoicePicker(console, lifecycle, picker)
 		return result{cancelled && index == -1, err}
 	}
+	retryPicker, actions := (&runtime{}).mcpActionPicker(mcp.ServerDetail{
+		Status:   mcp.ServerStatus{Name: "target", State: "failed", ConfigEnabled: true},
+		CanRetry: true,
+	})
+	retryPicker.Selected = slices.Index(actions, "retry")
+	if retryPicker.Selected < 0 {
+		t.Fatal("failed server has no retry action")
+	}
+	retry := func(console *terminal.Console, lifecycle *terminalLifecycle) result {
+		index, cancelled, err := runChoicePicker(console, lifecycle, retryPicker)
+		return result{cancelled && index == -1, err}
+	}
 	resume := func(console *terminal.Console, lifecycle *terminalLifecycle) result {
 		selector := NewSelector([]session.SessionInfo{{ID: "first"}, {ID: "second"}}, "")
 		selected, cancelled, err := runSessionPicker(console, lifecycle, selector)
 		return result{cancelled && selected == nil, err}
 	}
 	for _, tc := range []struct {
-		name     string
-		run      func(*terminal.Console, *terminalLifecycle) result
-		keys     []string
-		writeErr error
+		name         string
+		run          func(*terminal.Console, *terminalLifecycle) result
+		initialWidth int
+		keys         []string
+		wantErr      error
 	}{
-		{"choice resize fails", choice, nil, io.ErrClosedPipe},
-		{"session resize fails", resume, nil, io.ErrClosedPipe},
-		{"confirm redraw fails", choice, []string{"\r"}, io.ErrClosedPipe},
-		{"navigation redraw fails before confirm", resume, []string{"\x1b[B", "\r"}, io.ErrClosedPipe},
+		// At the original width the first write after Enter restores the editor.
+		{"shutdown during choice dismissal", choice, 80, []string{"\r"}, errTerminalShutdown},
+		{"shutdown during session dismissal", resume, 80, []string{"\r"}, errTerminalShutdown},
+		{"choice dismissal fails", choice, 80, []string{"\r"}, io.ErrClosedPipe},
+		{"session dismissal fails", resume, 80, []string{"\r"}, io.ErrClosedPipe},
+		{"choice resize fails", choice, 60, nil, io.ErrClosedPipe},
+		{"session resize fails", resume, 60, nil, io.ErrClosedPipe},
+		{"confirm redraw fails", choice, 60, []string{"\r"}, io.ErrClosedPipe},
+		{"navigation redraw fails before confirm", resume, 60, []string{"\x1b[B", "\r"}, io.ErrClosedPipe},
+		// Enter before the resize redraw must not rerun a failed server's setup.
+		{"MCP retry hidden before resize", retry, 5, []string{"\r", "\x03"}, nil},
 		// Both sizes fit. Enter must redraw, not confirm, and Ctrl+C must still cancel.
-		{"choice stale frame", choice, []string{"\r", "\x03"}, nil},
-		{"session stale frame", resume, []string{"\r", "\x03"}, nil},
+		{"choice stale frame", choice, 60, []string{"\r", "\x03"}, nil},
+		{"session stale frame", resume, 60, []string{"\r", "\x03"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := &resizeErrorWriter{}
+			out := &pickerOutput{}
 			console, _, _, cleanup := testPickerConsoleWithOutput(t, out)
 			defer cleanup()
 			// Use synthetic input in the fake-clock bubble, with no pipe reads.
@@ -910,15 +1023,19 @@ func TestStartupPickerResizeRequiresCurrentFrame(t *testing.T) {
 				inputs := make(chan terminal.Input, max(1, len(tc.keys)))
 				defer close(inputs)
 				console.Inputs = inputs
-				width := 80
+				width := tc.initialWidth
 				console.SizeFunc = func() (int, int) { return width, 24 }
-				lifecycle := &terminalLifecycle{console: console, signals: make(chan os.Signal)}
+				lifecycle := &terminalLifecycle{console: console, signals: make(chan os.Signal, 1)}
 				finished := make(chan result, 1)
 				go func() { finished <- tc.run(console, lifecycle) }()
 				synctest.Wait() // Initial draw succeeded and the picker is waiting for input.
 
-				width = 60
-				out.err = tc.writeErr
+				width = 80
+				if tc.wantErr == errTerminalShutdown {
+					out.shutdown = lifecycle.signals
+				} else {
+					out.err = tc.wantErr
+				}
 				if tc.keys == nil {
 					inputs <- terminal.Input{Resize: true}
 				} else {
@@ -929,8 +1046,8 @@ func TestStartupPickerResizeRequiresCurrentFrame(t *testing.T) {
 				}
 				select {
 				case got := <-finished:
-					if !got.cancelled || !errors.Is(got.err, tc.writeErr) {
-						t.Fatalf("resize returned %+v; want cancellation with error %v", got, tc.writeErr)
+					if !got.cancelled || !errors.Is(got.err, tc.wantErr) {
+						t.Fatalf("picker returned %+v; want cancellation with error %v", got, tc.wantErr)
 					}
 				case <-time.After(time.Second):
 					t.Fatal("picker still waiting after cancellation or redraw failure")

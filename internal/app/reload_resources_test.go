@@ -21,7 +21,7 @@ func TestReloadResourcesRefreshesInstructionsAndSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &runtime{store: store, agentDir: agentDir, projectTrust: projectTrusted, settings: config.Settings{DefaultTools: []string{"read"}}}
+	r := &runtime{store: store, agentDir: agentDir, projectTrust: approvedProject(t, cwd), settings: config.Settings{DefaultTools: []string{"read"}}}
 	skillDir := filepath.Join(cwd, ".pi", "skills", "fresh")
 	if err := os.MkdirAll(skillDir, 0700); err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestReloadResourcesRefreshesInstructionsAndSkills(t *testing.T) {
 	if !strings.Contains(r.prompt, "new instructions") || !strings.Contains(r.prompt, "fresh") || len(r.skills) != 1 || r.cfg.System != r.prompt {
 		t.Fatalf("resources not refreshed: skills=%v prompt=%s", r.skills, r.prompt)
 	}
-	r.projectTrust = projectUntrusted
+	r.projectTrust = projectTrustDecision{}
 	if err := r.reloadResources(); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestReloadResourcesInstallsMCPPolicyTransactionally(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &runtime{store: store, agentDir: agentDir, projectTrust: projectTrusted, settings: config.Settings{DefaultTools: []string{"read"}}}
+	r := &runtime{store: store, agentDir: agentDir, projectTrust: approvedProject(t, cwd), settings: config.Settings{DefaultTools: []string{"read"}}}
 	settingsPath := filepath.Join(agentDir, "settings.json")
 	if err := os.WriteFile(settingsPath, []byte(`{"mcp":{"allowProjectCommands":true},"timeouts":{"mcpOAuth":{"cleanup":2.5}}}`), 0600); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestReloadResourcesAppliesQueueModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &runtime{store: store, agentDir: agentDir, projectTrust: projectTrusted, settings: config.Settings{
+	r := &runtime{store: store, agentDir: agentDir, projectTrust: approvedProject(t, cwd), settings: config.Settings{
 		DefaultTools: []string{"read"}, SteeringMode: "one-at-a-time", FollowUpMode: "one-at-a-time",
 	}}
 	settingsPath := filepath.Join(agentDir, "settings.json")

@@ -47,7 +47,7 @@ type ChoicePicker struct {
 	Language         string
 	Title            string
 	Context          string
-	Hint             string // empty uses the startup save/cancel hint
+	Hint             string // empty uses the select/cancel hint
 	Options          []ChoiceOption
 	Selected         int
 	RequireFullLabel bool // Never accept a clipped confirmation choice.

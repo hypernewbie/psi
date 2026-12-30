@@ -104,6 +104,40 @@ func handleBootstrapSignal(lifecycle *terminalLifecycle, sig os.Signal, redraw f
 	return false, nil
 }
 
+func (l *terminalLifecycle) drainSignals(handle func(os.Signal) (bool, error)) (bool, error) {
+	for {
+		select {
+		case sig := <-l.signals:
+			if done, err := handle(sig); done || err != nil {
+				return done, err
+			}
+		default:
+			return false, nil
+		}
+	}
+}
+
+// A shutdown can arrive while the final editor frame is being written.
+// Check it before the caller saves a decision or opens a session.
+func dismissPicker(console *terminal.Console, lifecycle *terminalLifecycle, priorErr error) (bool, error) {
+	console.ClearPickerRows()
+	console.Editor.Clear()
+	console.Draw()
+	if priorErr != nil {
+		return true, priorErr
+	}
+	if err := console.Err(); err != nil {
+		return true, err
+	}
+	cancelled, err := lifecycle.drainSignals(func(sig os.Signal) (bool, error) {
+		return handleBootstrapSignal(lifecycle, sig, console.Draw)
+	})
+	if err != nil {
+		return true, err
+	}
+	return cancelled, console.Err()
+}
+
 // runChoicePicker displays a fixed decision in the picker region. Cancellation
 // returns no selection; callers must apply their explicit deny/default policy.
 func runChoicePicker(console *terminal.Console, lifecycle *terminalLifecycle, picker *terminal.ChoicePicker) (index int, cancelled bool, err error) {
@@ -130,16 +164,15 @@ func runChoicePickerLive(console *terminal.Console, lifecycle *terminalLifecycle
 	console.Editor.Clear()
 	resizeWait := newResizeRedrawWait(console)
 	defer resizeWait.Close()
+	defer func() {
+		if stop, exitErr := dismissPicker(console, lifecycle, err); stop || exitErr != nil {
+			index, cancelled, err = -1, true, exitErr
+		}
+	}()
 	draw()
 	if err := console.Err(); err != nil {
 		return -1, true, err
 	}
-	defer func() {
-		resizeWait.Fallback()
-		console.ClearPickerRows()
-		console.Editor.Clear()
-		console.Draw()
-	}()
 	var lastInput terminal.Input
 	defer lastInput.Release()
 	handleSignal := func(sig os.Signal) (bool, error) {
@@ -152,18 +185,6 @@ func runChoicePickerLive(console *terminal.Console, lifecycle *terminalLifecycle
 			return done, err
 		}
 		return done, console.Err()
-	}
-	drainSignals := func() (bool, error) {
-		for {
-			select {
-			case sig := <-lifecycle.signals:
-				if done, err := handleSignal(sig); done || err != nil {
-					return done, err
-				}
-			default:
-				return false, nil
-			}
-		}
 	}
 	handleInput := func(input terminal.Input, ok bool) (done bool, selected int, cancelled bool, err error) {
 		if !ok {
@@ -184,7 +205,7 @@ func runChoicePickerLive(console *terminal.Console, lifecycle *terminalLifecycle
 			return false, 0, false, nil
 		}
 		switch string(input.Key) {
-		case "\x1b", string([]byte{3}), string([]byte{4}):
+		case "\x1b", string([]byte{terminal.KeyCtrlC}), string([]byte{terminal.KeyCtrlD}):
 			return true, -1, true, nil
 		case "\x1b[A", "\x1bOA":
 			picker.Move(-1)
@@ -201,21 +222,14 @@ func runChoicePickerLive(console *terminal.Console, lifecycle *terminalLifecycle
 		case "\r":
 			// The blocking select can receive Enter while shutdown is also
 			// ready. Cancel the picker before accepting the confirmation.
-			if done, err := drainSignals(); done || err != nil {
+			if done, err := lifecycle.drainSignals(handleSignal); done || err != nil {
 				return true, -1, true, err
 			}
-			// A resize can arrive before its deferred redraw. For a decision
-			// requiring the full label, Enter must confirm the frame already seen.
-			if picker.RequireFullLabel {
-				if !console.PickerFrameCurrent(width, budget) {
-					draw()
-					break
-				}
-			} else {
+			// Enter can arrive before the resize redraw. Show the new frame
+			// without acting on it: even an MCP retry can rerun a command.
+			if !console.PickerFrameCurrent(width, budget) {
 				draw()
-				if err := console.Err(); err != nil {
-					return true, -1, true, err
-				}
+				break
 			}
 			if !selectable {
 				return false, 0, false, nil
@@ -232,7 +246,7 @@ func runChoicePickerLive(console *terminal.Console, lifecycle *terminalLifecycle
 		lastInput.Release()
 		// Buffered typing must not starve terminal signals. It still wins
 		// over a refresh so it stays with the displayed choice.
-		if done, err := drainSignals(); done || err != nil {
+		if done, err := lifecycle.drainSignals(handleSignal); done || err != nil {
 			return -1, true, err
 		}
 		select {
@@ -274,7 +288,7 @@ func runChoicePickerLive(console *terminal.Console, lifecycle *terminalLifecycle
 
 // runSessionPicker gives startup --resume the same searchable rows and key
 // behavior as /resume. Search text remains editor state and never enters recall.
-func runSessionPicker(console *terminal.Console, lifecycle *terminalLifecycle, selector *Selector) (*session.SessionInfo, bool, error) {
+func runSessionPicker(console *terminal.Console, lifecycle *terminalLifecycle, selector *Selector) (selection *session.SessionInfo, cancelled bool, err error) {
 	draw := func() {
 		width, rows := console.PickerSize()
 		snapshot := console.GetPresentation()
@@ -284,16 +298,12 @@ func runSessionPicker(console *terminal.Console, lifecycle *terminalLifecycle, s
 	console.Editor.Clear()
 	resizeWait := newResizeRedrawWait(console)
 	defer resizeWait.Close()
-	draw()
-	if err := console.Err(); err != nil {
-		return nil, true, err
-	}
 	defer func() {
-		resizeWait.Fallback()
-		console.ClearPickerRows()
-		console.Editor.Clear()
-		console.Draw()
+		if stop, exitErr := dismissPicker(console, lifecycle, err); stop || exitErr != nil {
+			selection, cancelled, err = nil, true, exitErr
+		}
 	}()
+	draw()
 	var lastInput terminal.Input
 	defer lastInput.Release()
 	for {
@@ -324,7 +334,7 @@ func runSessionPicker(console *terminal.Console, lifecycle *terminalLifecycle, s
 			}
 			if !input.Paste && !input.PasteStart && !input.PasteEnd {
 				switch string(input.Key) {
-				case "\x1b", string([]byte{3}):
+				case "\x1b", string([]byte{terminal.KeyCtrlC}):
 					return nil, true, nil
 				case "\x1b[A", "\x1bOA":
 					selector.Move(-1)

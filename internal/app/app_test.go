@@ -134,6 +134,32 @@ func TestCLISystemPromptOverrideAndFileInput(t *testing.T) {
 	}
 }
 
+func TestContinueDistinguishesNoMatchFromOpenFailure(t *testing.T) {
+	work, other, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	agentDir := t.TempDir()
+	// Discovery can read this header, but opening the truncated transcript
+	// must surface the recovery diagnostic rather than a no-match message.
+	header, err := json.Marshal(session.SessionHeader{
+		Type: "session", Version: new(session.CurrentSessionVersion), ID: "existing",
+		Timestamp: "2026-01-01T00:00:00Z", Cwd: other,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "existing.jsonl")
+	writeAppFile(t, path, string(header)+"\n"+`{"type":`)
+	o := Options{Continue: true, Language: config.LanguageChinese}
+	ov := config.StartupOverrides{SessionDir: dir}
+	if _, err := openSession(o, work, agentDir, config.Settings{}, ov, nil, nil); !errors.Is(err, session.ErrNoSessions) || err.Error() != "在 "+dir+" 中找不到会话" {
+		t.Fatalf("different workspace should report no matching session: %v", err)
+	}
+	_, want := session.OpenFile(path, other, true)
+	_, got := openSession(o, other, agentDir, config.Settings{}, ov, nil, nil)
+	if want == nil || got == nil || got.Error() != want.Error() {
+		t.Fatalf("continuation error = %v, want original open failure %v", got, want)
+	}
+}
+
 func TestOpenSessionResolvesPiSessionIDPrefix(t *testing.T) {
 	cwd, agentDir, sessionDir := t.TempDir(), t.TempDir(), t.TempDir()
 	store, err := session.New(session.OpenOptions{Cwd: cwd, AgentDir: agentDir, SessionDir: sessionDir, Persist: true})

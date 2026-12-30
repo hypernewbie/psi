@@ -265,7 +265,7 @@ func TestMCPStatusProjectPresenceAndZeroFallback(t *testing.T) {
 	if r.mcpPreferenceWarning != mcpPreferenceReadWarning {
 		t.Fatalf("bad preference store did not retain the fixed warning: %q", r.mcpPreferenceWarning)
 	}
-	r.projectTrust = projectPromptSkipped
+	r.projectTrust = projectTrustDecision{skipped: true}
 
 	var out bytes.Buffer
 	r.printMCPStatus(&out)
@@ -310,7 +310,7 @@ func TestMCPStatusProjectPresenceAndZeroFallback(t *testing.T) {
 		t.Fatalf("global notes missed reload detail: %q", joined)
 	}
 
-	r.projectTrust = projectUntrusted
+	r.projectTrust = projectTrustDecision{}
 	out.Reset()
 	r.printMCPStatus(&out)
 	denied := out.String()
@@ -330,7 +330,6 @@ func TestMCPStatusProjectPresenceAndZeroFallback(t *testing.T) {
 
 	missing := testRuntime(t)
 	missing.startMCP()
-	missing.projectTrust = projectUntrusted
 	t.Cleanup(func() {
 		missing.stopMCP()
 		missing.waitMCP(5 * time.Second)
