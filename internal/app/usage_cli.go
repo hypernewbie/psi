@@ -16,7 +16,8 @@ import (
 	"github.com/hypernewbie/psi/internal/provider"
 )
 
-const usageCLISyntax = "Usage: psi usage --provider <id> [--json] [--help]"
+const usageCLICommand = "psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]"
+const usageCLISyntax = "Usage: " + usageCLICommand
 
 var usageCLIHelp = usageCLISyntax + `
 
@@ -26,13 +27,17 @@ No retries, redirects, proxy, credential refresh or session. --json writes one
 report to stdout, including lookup errors. Exit: 0 report/help, 1 lookup or
 output failure, 2 invalid arguments.
 
+With a custom inference endpoint, --allow-custom-endpoint sends the credential
+directly to the official provider, not the gateway, for this lookup only.
+
 Providers: zai
 `
 
 type usageCLIOptions struct {
-	providerID string
-	help       bool
-	json       bool
+	allowCustom bool
+	providerID  string
+	help        bool
+	json        bool
 }
 
 type usageCLIExitError struct {
@@ -62,6 +67,7 @@ func parseUsageCLIArgs(args []string) (usageCLIOptions, error) {
 		options.providerID = value
 		return nil
 	})
+	flags.BoolVar(&options.allowCustom, "allow-custom-endpoint", false, "allow a direct usage request for a custom inference endpoint")
 	flags.BoolVar(&options.json, "json", false, "write one JSON report")
 	flags.BoolVar(&options.help, "help", false, "show usage help")
 	rest, err := argv.Parse(flags, args, argv.Rules{})
@@ -129,9 +135,15 @@ func runUsageCLIWithContext(args []string, stdout, stderr io.Writer, agentDir st
 		reason = usageReasonUnreadable
 	default:
 		capture, eligible := usageCaptureForModels(models, agentDir, options.providerID)
-		if !eligible {
+		needsConsent := eligible && capture.routes.custom && !options.allowCustom
+		if !eligible || needsConsent {
 			reason = usageReasonIneligible
+			if needsConsent && !options.json {
+				message := reason + ". " + usageConsentTitle + ". " + usageReason(usageConsentWarning(options.providerID))
+				return writeUsageCLITextFailure(stderr, options.providerID, message+" Use --allow-custom-endpoint to confirm.")
+			}
 		} else {
+			capture.consent = capture.routes.custom
 			capture.refresh = func(ctx context.Context) (usageCapture, usageReason) {
 				if ctx.Err() != nil {
 					return usageCapture{}, usageReasonTimeout

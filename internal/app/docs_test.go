@@ -117,7 +117,8 @@ func TestHelpLanguage(t *testing.T) {
 			}
 			for _, syntax := range []string{
 				"--language <en|zh>", "--docs [topic]", "--list-models [search]", "--name=--version",
-				"psi usage --provider <id> [--json] [--help]", "/loop [items]", "loop_next", "loop_pause",
+				"psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]", "Send once",
+				"/loop [items]", "loop_next", "loop_pause",
 				"read_session", "entryId", "nextOffset", "--docs sessions", "--docs compaction",
 				"providers.<provider>.compat.supportsCacheControlOnTools",
 				"compaction.evictToolResults=false", "compaction_end", "extension_error", "agent_settled",
