@@ -200,8 +200,8 @@ func TestUsageAuthCancellation(t *testing.T) {
 	}
 }
 
-// A custom route, an auth override, or a rotated key must refuse the request
-// before any usage traffic leaves the process.
+// A route change since installation, an auth override, or a rotated key must
+// block the request before any usage traffic leaves the process.
 func TestUsageZAIRefusesRouteAndCredential(t *testing.T) {
 	r := newUsageZAIRuntime(t)
 	capture, refusal := r.usageCapture("zai")

@@ -26,6 +26,12 @@ func TestCLIUsageArgumentsDoNotLoadConfiguration(t *testing.T) {
 		{name: "repeated provider", args: []string{"--provider", "zai", "--provider", "zai"}, code: 2},
 		{name: "unsupported provider with help", args: []string{"--help", "--provider", "fictional"}, code: 2},
 		{name: "inline, reordered and empty tail", args: []string{"--json", "--provider=ZAI", "--help", "--"}},
+		{name: "consent first", args: []string{"--allow-custom-endpoint", "--provider=zai", "--help", "--"}},
+		{name: "consent last", args: []string{"--help", "--provider=zai", "--allow-custom-endpoint", "--"}},
+		{name: "consent as value", args: []string{"--help", "--provider", "--allow-custom-endpoint"}, code: 2},
+		{name: "invalid consent", args: []string{"--help", "--allow-custom-endpoint=invalid"}, code: 2},
+		{name: "consent repeated provider", args: []string{"--help", "--provider=zai", "--allow-custom-endpoint", "--provider=zai"}, code: 2},
+		{name: "consent in tail", args: []string{"--help", "--", "--allow-custom-endpoint"}, code: 2},
 		{name: "missing value", args: []string{"--help", "--provider"}, code: 2},
 		{name: "flag for value", args: []string{"--provider", "--help"}, code: 2},
 		{name: "separator for value", args: []string{"--provider", "--", "zai"}, code: 2},
@@ -187,11 +193,21 @@ func TestCLIUsageIneligibleRouteStopsBeforeLookup(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	lookups := 0
-	err := runUsageCLI([]string{"--provider", "zai"}, &stdout, &stderr, agentDir, config.LoadModels, func(context.Context, usageCapture, time.Time) (provider.QuotaUsageResult, usageReason) {
+	lookup := func(context.Context, usageCapture, time.Time) (provider.QuotaUsageResult, usageReason) {
 		lookups++
 		return zaiPlanSample(10, 20), ""
-	})
+	}
+	err := runUsageCLI([]string{"--provider", "zai"}, &stdout, &stderr, agentDir, config.LoadModels, lookup)
+	if !strings.Contains(stderr.String(), "directly to Z.AI, not the gateway") || !strings.Contains(stderr.String(), "--allow-custom-endpoint") || strings.Contains(stderr.String(), "not-the-provider.example") {
+		t.Fatal("missing or unsafe gateway consent instructions")
+	}
 	if code, ok := UsageCLIExitCode(err); !ok || code != 1 || lookups != 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), string(usageReasonIneligible)) {
 		t.Fatalf("exit/calls/output = %v / %d / %q / %q", err, lookups, stdout.String(), stderr.String())
+	}
+	stderr.Reset()
+	writeAppFile(t, modelsPath, `{"providers":{"zai":{"authHeader":true}}}`)
+	err = runUsageCLI([]string{"--provider=zai"}, &stdout, &stderr, agentDir, config.LoadModels, lookup)
+	if code, _ := UsageCLIExitCode(err); code != 1 || lookups != 0 || stdout.Len() != 0 || strings.Contains(stderr.String(), "--allow-custom-endpoint") {
+		t.Fatal("hard refusal must not suggest consent")
 	}
 }

@@ -39,7 +39,7 @@ Commands (bounded inline completion and searchable editor pickers; no fullscreen
 - `/thinking [level]` — open the supported-level picker or set a level directly; `Ctrl+S` saves the highlighted level as the global default
 - `/name [name]` — show or set the session display name
 - `/session` — show session information and statistics
-- `/usage [provider]` — show the active or named account. Use Up/Down in Accounts. Press Enter to load a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel.
+- `/usage [provider]` — show the active or named account. Use Up/Down in Accounts. Press Enter to load a fully visible choice. For a custom inference endpoint, select **Send once** to send the credential directly to the official provider. Press Enter to confirm. Page Up/Page Down scroll the detail. Esc closes the panel.
 - `/context` — show what is using the context window in a read-only, local snapshot panel. Up/Down select, Enter/Right open, Left/Backspace go back, PageUp/PageDown scroll, and Esc, Ctrl+C, or Ctrl+D closes the panel. The command takes no argument; `/context all` remains ordinary prompt text. Close and reopen to refresh the snapshot.
 - `/hotkeys` — show keyboard shortcuts
 - `/clone` — duplicate the session at the current position
