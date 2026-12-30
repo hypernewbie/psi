@@ -1967,7 +1967,8 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 	}
 	branch := r.gitBranchFor(r.store.Cwd())
 	leaf, count, cached := r.store.ContextRevision()
-	key := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%s/%t/%d/%d/%d/%q/%t/%t/%t/%q/%s/%t/%s", r.store.Header().ID, leaf, count, r.ov.Provider, r.ov.Model, r.ov.Thinking, r.store.Cwd(), r.cfg.AutoCompact, r.settings.OutputPad, r.settings.EditorPaddingX, r.settings.AutocompleteMaxVisible, r.settings.MarkdownCodeBlockIndent, r.settings.HideThinkingBlock, cached, r.skillExpanded, branch, r.settings.ContextUsageDisplay, r.settings.SoftWrap, r.currentServiceTier())
+	language := effectivePromptLanguage(r.options, r.settings)
+	key := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%s/%t/%d/%d/%d/%q/%t/%t/%t/%q/%s/%t/%s/%s", r.store.Header().ID, leaf, count, r.ov.Provider, r.ov.Model, r.ov.Thinking, r.store.Cwd(), r.cfg.AutoCompact, r.settings.OutputPad, r.settings.EditorPaddingX, r.settings.AutocompleteMaxVisible, r.settings.MarkdownCodeBlockIndent, r.settings.HideThinkingBlock, cached, r.skillExpanded, branch, r.settings.ContextUsageDisplay, r.settings.SoftWrap, r.currentServiceTier(), language)
 	if key != r.footerKey {
 		home := os.Getenv("HOME")
 		if home == "" {
@@ -1979,7 +1980,7 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 		display.ExpandWeb = r.skillExpanded
 		display.ExpandShell = r.skillExpanded
 		snapshot := terminal.PresentationSnapshot{
-			Language:         effectivePromptLanguage(r.options, r.settings),
+			Language:         language,
 			Display:          display,
 			WorkingDirectory: r.store.Cwd(), HomeDirectory: home, SessionName: sessionName, GitBranch: branch,
 			Provider: r.ov.Provider, ProviderCount: footerProviderCount(r.models), Model: r.displayModelName(),

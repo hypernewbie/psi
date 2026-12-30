@@ -107,6 +107,9 @@ func (r *runtime) localized(key i18n.Key, args ...any) string {
 	return noticeText(r.chineseUI(), key, args...)
 }
 
+// noticeText resolves app-authored text in both catalogs for callers without a
+// runtime, such as selectors and the Codex login panel. Arguments follow
+// fmt.Sprintf rules when present.
 func noticeText(chinese bool, key i18n.Key, args ...any) string {
 	text := noticesCatalog.Text(chinese, key)
 	if text == string(key) {

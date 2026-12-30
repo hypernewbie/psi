@@ -20,7 +20,7 @@ type codexLoginPanel struct {
 }
 
 func (p *codexLoginPanel) text(key i18n.Key, args ...any) string {
-	return loginText(p.chinese, key, args...)
+	return noticeText(p.chinese, key, args...)
 }
 
 func (p *codexLoginPanel) rows(width, budget int, noColor bool, palette *theme.Theme) []string {
