@@ -294,8 +294,8 @@ func (m *MarkdownStream) canCommitRows() bool {
 }
 
 func (m *MarkdownStream) normalizeNewlines(text string) string {
-	if text == "" && !m.pendingCR {
-		return ""
+	if !m.pendingCR && strings.IndexByte(text, '\r') < 0 {
+		return text
 	}
 	var out strings.Builder
 	out.Grow(len(text) + 1)

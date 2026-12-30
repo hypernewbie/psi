@@ -106,3 +106,55 @@ func TestClassifyErrors(t *testing.T) {
 		t.Errorf("kind")
 	}
 }
+
+func TestParseSSELargeMultilineDelta(t *testing.T) {
+	var payload strings.Builder
+	for i := 0; i < 9000; i++ {
+		payload.WriteByte(byte('a' + i%26))
+	}
+	text := payload.String()
+	// Start a second data line before the delta object, at a JSON token boundary.
+	chunks := deltaStream(1, "text", func(int) string {
+		return "\ndata: " + `{"type":"text_delta","text":"` + text + `"}`
+	})
+	const deltaIndex = 2 // After message_start and content_block_start.
+	valid := strings.Join(chunks, "")
+	for _, tc := range []struct{ name, stream string }{
+		{name: "usual ending", stream: valid},
+		{name: "no newline after message_stop", stream: strings.TrimRight(valid, "\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			var got string
+			resp, err := parseSSE(strings.NewReader(tc.stream), 0, context.Background(), TextOnly(func(s string) {
+				calls++
+				got += s
+			}), Request{Model: ModelMeta{ID: "claude-x"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Text != text {
+				t.Fatalf("response text = %d bytes, want %d exact bytes", len(resp.Text), len(text))
+			}
+			if calls != 1 || got != text {
+				t.Fatalf("text callbacks = %d with %d bytes, want one exact payload", calls, len(got))
+			}
+			if resp.StopReason != "stop" {
+				t.Fatalf("stop reason = %q, want stop", resp.StopReason)
+			}
+		})
+	}
+	t.Run("trailing JSON after delta", func(t *testing.T) {
+		badChunks := append([]string(nil), chunks...)
+		badChunks[deltaIndex] = strings.TrimSuffix(badChunks[deltaIndex], "\n\n") + " {}\n\n"
+		bad := strings.Join(badChunks, "")
+		var calls int
+		_, err := parseSSE(strings.NewReader(bad), 0, context.Background(), TextOnly(func(string) { calls++ }), Request{Model: ModelMeta{ID: "claude-x"}})
+		if err == nil || !strings.Contains(err.Error(), `malformed SSE data for event "content_block_delta"`) {
+			t.Fatalf("error = %v, want malformed SSE data for content_block_delta", err)
+		}
+		if calls != 0 {
+			t.Fatalf("text callbacks = %d, want 0", calls)
+		}
+	})
+}
