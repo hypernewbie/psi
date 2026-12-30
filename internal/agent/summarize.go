@@ -235,9 +235,10 @@ func (l *Loop) CheckCompaction(cfg Config) (CompactionPreparation, error) {
 	return prepared, nil
 }
 
-// ErrCheckpointEdit marks a failure after the checkpoint was saved, before
-// the next provider turn. Hosts must not replay this work on cancellation.
-var ErrCheckpointEdit = errors.New("checkpoint saved, but edits to retained tool results stopped")
+// ErrCheckpointEdit marks a stop after the checkpoint was saved, before the
+// next provider turn, even when no tool results need editing. Hosts must not
+// replay this work on cancellation.
+var ErrCheckpointEdit = errors.New("checkpoint saved; stopped before continuing")
 
 func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason string) error {
 	applyLiveSettings(&cfg, l)
@@ -247,9 +248,6 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 	}
 	evict := cfg.EvictToolResults && cfg.SessionPagingAvailable && cfg.InternalTools["read_session"] != nil
 	overflow := reason == event.CompactionOverflow
-	if !evict && !overflow {
-		return nil
-	}
 	// A session change can move the leaf after CompactionEnd. Use the saved
 	// checkpoint ID for both passes and shorten only the updated projection.
 	if evict {
@@ -258,17 +256,19 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 	if err == nil && overflow {
 		err = pruneOverflowToolResults(ctx, l.store, checkpoint)
 	}
-	// Even a partial set of replacements invalidates the cached projection.
-	if _, projectionErr := l.store.Projection(); projectionErr != nil {
-		err = errors.Join(err, projectionErr)
-	}
-	// Cancellation or short results can skip all replacement writes.
-	// Keep a concurrent session write failure unless an edit reported it.
-	if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(err, writeErr) {
-		err = errors.Join(err, fmt.Errorf("storage failure, stopping: %w", writeErr))
+	if evict || overflow {
+		// Even a partial set of replacements invalidates the cached projection.
+		if _, projectionErr := l.store.Projection(); projectionErr != nil {
+			err = errors.Join(err, projectionErr)
+		}
 	}
 	if err == nil {
 		err = ctx.Err()
+	}
+	// A session command can fail after CompactionEnd even if no edit runs.
+	// Preserve the storage failure alongside cancellation or an edit error.
+	if writeErr := l.store.WriteError(); writeErr != nil && !errors.Is(err, writeErr) {
+		err = errors.Join(err, fmt.Errorf("storage failure, stopping: %w", writeErr))
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrCheckpointEdit, err)

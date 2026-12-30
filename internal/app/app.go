@@ -437,7 +437,7 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list without retrying the item or starting another. Ctrl+X also aborts the active turn. See --docs quickstart.
-/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload interrupts tool result edits after a checkpoint, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
+/reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload stops the run after psi saves a checkpoint but before it continues, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] shows the active or named eligible Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 For custom inference endpoints, Send once or --allow-custom-endpoint sends the credential directly to the official provider, not the gateway. Consent applies to one lookup.
 Interactive /context opens a local read-only snapshot of the context: headline and basis, a table of estimated category costs with useful zero-cost records and narrow-terminal stacked values, composition by prompt, tool definitions (MCP server and per-tool costs), message categories and images, native auto-compaction reserve/threshold/room, edits, and hidden or not-sent counts. Up/Down select, Enter or Right opens a category, group, or entry, Left or Backspace goes back, Page Up/Page Down scrolls, and Esc, Ctrl+C, or Ctrl+D closes only the panel. It sends no provider or MCP request, writes no session entry, and does not interrupt a run or shell command. Close and reopen to refresh the snapshot. /context <text> stays ordinary prompt text.
@@ -589,7 +589,7 @@ read_session 不受工具选择选项限制，读取当前分支的原始记录�
 设置 compaction.evictToolResults=false 可阻止生成新引用。上下文超限时，psi 仍会先保存检查点，再缩短保留的工具输出。见 --docs compaction。
 syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done 声明完成，用 loop_approve 审核声明。定次循环还可使用 loop_next。
 /loop [items] <含 {} 的提示> 在当前会话中逐项执行任务。含逗号的项需加引号。单独成功调用 loop_next 才会推进列表。单独调用 loop_pause 可请求澄清；编辑器空闲时发送非空普通回复即可继续。单项累计十次未调用工具的回复后，列表会停止，该项仍未完成。/loop-stop 停止列表，不重试当前项，也不开始下一项。Ctrl+X 还会中止当前轮次。见 --docs quickstart。
-/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。若 /reload 在保存检查点后中断了工具输出的更新，psi 不会重放本轮。桥接重新加载要求窗格空闲。详见 --docs keyboard。
+/reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。若 /reload 在检查点已保存、任务尚未继续时中断了任务，psi 不会重放本轮。桥接重新加载要求窗格空闲。详见 --docs keyboard。
 模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
 如需查看省略的输出，请在有效期内使用提示中的 shell 输出文件路径或网页 responseId。
 
