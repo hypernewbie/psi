@@ -336,7 +336,8 @@ type PresentationSnapshot struct {
 	HomeDirectory      string
 	SessionName        string
 	GitBranch          string
-	Usage              string  // only locally stored counters; empty means unavailable
+	Usage              string  // stored input and output token counts
+	CacheUsage         string  // cache reads, writes and hit rate
 	ContextEstimate    string  // compact estimate label, e.g. 8%/100k or 80k/200k
 	ContextPercent     float64 // numeric estimate used to fill the inline bar
 	ContextUsageLabel  string  // preformatted percentage (2.4%) or compact token count (80k)
@@ -493,7 +494,10 @@ func footerBarSpans(percent float64, width int) []StyledSpan {
 	}
 	green, yellow, red := footerBarZones(width)
 	eighths := footerBarEighths(percent, green+yellow+red)
-	spans := []StyledSpan{{Text: "[", Token: TokenMuted}}
+	// Two brackets and three bands. Only the band at the fill boundary
+	// can need separate filled and empty spans.
+	spans := make([]StyledSpan, 0, 6)
+	spans = append(spans, StyledSpan{Text: "[", Token: TokenMuted})
 	offset := 0
 	for _, band := range [...]struct {
 		cells int
@@ -526,7 +530,12 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 	path = truncateFooterText(path, width, "...")
 
 	// Measure the same trimmed labels that we draw beside the meters.
-	usage := strings.TrimSpace(SanitizeStatusRow(snapshot.Usage))
+	counts := strings.TrimSpace(SanitizeStatusRow(snapshot.Usage))
+	cache := strings.TrimSpace(SanitizeStatusRow(snapshot.CacheUsage))
+	usage := counts
+	if cache != "" {
+		usage = strings.TrimSpace(counts + " " + cache)
+	}
 	usageLabel := strings.TrimSpace(SanitizeStatusRow(snapshot.ContextUsageLabel))
 	windowLabel := strings.TrimSpace(SanitizeStatusRow(snapshot.ContextWindowLabel))
 	splitCaption := usageLabel != "" && windowLabel != ""
@@ -573,28 +582,27 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 		model = ""
 	}
 
-	// Fit quota before speed. The first optional label splits the two-space
-	// gap; each further label needs one more separator on the right.
+	// Fit quota on the right before speed on the left. Each label needs a
+	// separator from its neighbors, including the group across the gap.
 	gap := width - leftWidth - rightWidth
 	minGap := 0
 	if leftWidth > 0 && rightWidth > 0 {
 		minGap = 2
 	}
-	fitLabel := func(label string) string {
+	fitLabel := func(label string, sameSide, oppositeSide bool) string {
 		label = SanitizeStatusRow(label)
 		cells := CellWidth(label)
 		if cells == 0 {
 			return ""
 		}
-		if rightWidth > 0 {
+		if sameSide {
 			cells++
 		}
-		if cells > gap || (leftWidth > 0 && cells == gap) {
+		if cells > gap || (oppositeSide && cells == gap) {
 			return ""
 		}
 		gap -= cells
-		rightWidth += cells
-		if leftWidth > 0 {
+		if oppositeSide {
 			minGap = 1
 		}
 		return label
@@ -602,9 +610,13 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 	quotaInfo := snapshot.Quota
 	quota := ""
 	if quotaInfo.Deadline.IsZero() || time.Now().Before(quotaInfo.Deadline) {
-		quota = fitLabel(quotaInfo.Label)
+		quota = fitLabel(quotaInfo.Label, rightWidth > 0, leftWidth > 0)
 	}
-	rate := fitLabel(snapshot.Throughput)
+	hasRight := quota != "" || model != ""
+	rate := fitLabel(snapshot.Throughput, leftWidth > 0, hasRight)
+	if rate != "" {
+		usage = strings.TrimSpace(counts + " " + rate + " " + cache)
+	}
 
 	quotaMeter := quota != "" && quotaInfo.HasMeter
 	meterCount := 0
@@ -637,17 +649,16 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 		if auto != "" {
 			spans = append(spans, StyledSpan{Text: auto, Token: TokenMuted})
 		}
-	} else if leftWidth > 0 {
-		spans = append(spans, StyledSpan{Text: leftText, Token: TokenMuted})
-	}
-	if rightWidth > 0 && gap > 0 {
-		spans = append(spans, StyledSpan{Text: strings.Repeat(" ", gap), Token: TokenText})
-	}
-	if rate != "" {
-		spans = append(spans, StyledSpan{Text: rate, Token: TokenMuted})
-		if quota != "" || model != "" {
-			spans = append(spans, space)
+	} else {
+		if rate != "" {
+			leftText = strings.TrimSpace(usage + " " + caption + auto)
 		}
+		if leftText != "" {
+			spans = append(spans, StyledSpan{Text: leftText, Token: TokenMuted})
+		}
+	}
+	if hasRight && gap > 0 {
+		spans = append(spans, StyledSpan{Text: strings.Repeat(" ", gap), Token: TokenText})
 	}
 	if quota != "" {
 		token := quotaInfo.Token

@@ -15,9 +15,11 @@ footer shows the folder, session, model, and context usage.
 
 ## Read output speed
 
-When space permits, the bottom row shows output tokens per second (`tok/s`)
-before the quota and model. The speed never replaces those labels or adds a
-row. Each model request starts a new measurement.
+When space permits, the footer shows output tokens per second (`tok/s`) after
+the input and output token counts, for example `↑110 ↓184 92 tok/s`. Cache counters and context
+details follow on the left. Quota, model, and reasoning effort stay on the
+right. The speed never replaces those labels or adds a row. Each model
+request starts a new measurement.
 
 - `~87 tok/s` is a live estimate. psi counts streamed text and reasoning
   bytes over the last three seconds, assuming four bytes per token. It updates

@@ -460,7 +460,7 @@ OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API ke
 A custom provider using openai-completions, openai-responses, or anthropic-messages may omit the API key; built-in openai and anthropic may omit it only on an explicit non-default baseUrl override. An omitted key sends no generated auth header. authHeader: true still requires a key; explicit headers still apply.
 For anthropic-messages, compaction summaries omit explicit cache markers.
 For ordinary chat on this route, set providers.<provider>.compat.supportsCacheControlOnTools to false in models.json to omit only the tool cache marker. See --docs providers.
-When the complete labels and model fit, the interactive footer shows output speed before the quota: ~87 tok/s is a live estimate; 92 tok/s uses the provider's final token count; the rate never clips those labels. See --docs usage.
+When space permits, the footer shows output speed after the input and output token counts, before cache and context details. ~87 tok/s is a live estimate. 92 tok/s uses the provider's final output token count. See --docs usage.
 Eligible built-in openai-codex and zai models show remaining quota with a track that shares leftover footer width equally with the context bar; opencode-go shows rolling (R), weekly (W), and monthly (M) percentages as text. Codex shows primary ChatGPT quota; Z.AI shows the five-hour plan quota. If the minimum track does not fit, complete text labels remain without tracks. Reads are best effort and back off after failures.
 MCP tools appear from <agentDir>/mcp.json (normally ~/.pi/agent/mcp.json) and trusted .pi/mcp.json; this layer supports stdio and streamable HTTP. --no-mcp disables MCP.
 MCP list: psi mcp or psi mcp list starts permitted servers to check health and shows scope and transport.
@@ -593,7 +593,7 @@ syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done
 
 页脚上下文说明：contextUsageDisplay 可设为 "percent"（默认）或 "tokens"。上下文条占用换行安全行宽的全部剩余空间；配额条也放得下时，两条轨道平分该空间。最小轨道放不下时，psi 仅显示完整文本，不画轨道。
 在 /settings 中更改，或者编辑 settings.json 后运行 /reload。这是设置键，不是命令行选项。
-空间足够容纳完整标签和模型时，交互式页脚在配额前显示输出速度：~87 tok/s 是实时估算；92 tok/s 使用提供商报告的最终词元数；速度不会挤掉这些标签。见 --docs usage。
+空间足够时，页脚在输入和输出词元数之后、缓存和上下文信息之前显示输出速度。~87 tok/s 是实时估算。92 tok/s 使用提供商报告的最终输出词元数。见 --docs usage。
 OpenAI 可使用 /login openai（在 psi 中登录 ChatGPT 订阅）、已保存的 API 密钥或 OPENAI_API_KEY。OpenAI Codex 使用 /login openai-codex，不会改用 API 密钥。
 使用 openai-completions、openai-responses 或 anthropic-messages 的自定义提供商可以省略 API 密钥。内置的 openai 和 anthropic 只有在明确指定非默认 baseUrl 时才可省略。省略密钥时不生成身份验证请求头。authHeader: true 仍要求密钥；显式设置的请求头仍然生效。
 使用 anthropic-messages 时，压缩总结请求不带显式缓存标记。普通对话中，若只想省略工具缓存标记，请在 models.json 中将 providers.<provider>.compat.supportsCacheControlOnTools 设为 false。见 --docs providers。
@@ -1952,6 +1952,9 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 			if accounting.Usage.Output > 0 {
 				parts = append(parts, "↓"+formatFooterTokens(accounting.Usage.Output))
 			}
+			// The live rate goes between token counts and cache statistics.
+			snapshot.Usage = strings.Join(parts, " ")
+			parts = parts[:0]
 			if accounting.Usage.CacheRead > 0 {
 				parts = append(parts, "R"+formatFooterTokens(accounting.Usage.CacheRead))
 			}
@@ -1961,7 +1964,7 @@ func (r *runtime) refreshPresentation(console *terminal.Console) {
 			if (accounting.Usage.CacheRead > 0 || accounting.Usage.CacheWrite > 0) && accounting.CacheHitRate != nil {
 				parts = append(parts, "CH"+formatFooterFixedOneDecimal(*accounting.CacheHitRate, "%"))
 			}
-			snapshot.Usage = strings.Join(parts, " ")
+			snapshot.CacheUsage = strings.Join(parts, " ")
 		}
 		// Bridge telemetry is sampled here, next to the footer estimate, so
 		// both report the same point in time. Neither forces a projection.

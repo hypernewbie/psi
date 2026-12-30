@@ -623,7 +623,7 @@ func TestFooterUsesPiEllipsisForLongPathAndStats(t *testing.T) {
 
 func TestFooterRowWidthHoldsWithCacheStats(t *testing.T) {
 	rows, _ := formatFooter(PresentationSnapshot{
-		Usage: "↑126 ↓30 R874 CH87.4%", ContextEstimate: "8%/100k",
+		Usage: "↑126 ↓30", CacheUsage: "R874 CH87.4%", ContextEstimate: "8%/100k",
 		Model: "a-very-long-model-name-that-does-not-fit", NoColor: true,
 	}, 40, 3, true)
 	for i, row := range rows {
@@ -915,9 +915,19 @@ func TestFooterMetersShareRemainingWidth(t *testing.T) {
 		snapshot.Throughput = "~87 tok/s"
 		// The labels and three gaps use 42 cells. Two minimum meters add 14.
 		rows, _ := formatFooter(snapshot, 57, 3, true)
-		const want = "↑8k [█▋░░] 40%/100k ~87 tok/s [░░░░] Codex: 0% Left 模型"
+		const want = "↑8k ~87 tok/s [█▋░░] 40%/100k [░░░░] Codex: 0% Left 模型"
 		if rows[1] != want {
 			t.Fatalf("paired footer = %q, want %q", rows[1], want)
+		}
+	})
+
+	t.Run("rate_stays_left_without_tracks", func(t *testing.T) {
+		snapshot := shared
+		snapshot.Throughput = "~87 tok/s"
+		rows, _ := formatFooter(snapshot, 48, 3, true)
+		const want = "↑8k ~87 tok/s 40%/100k      Codex: 0% Left 模型"
+		if rows[1] != want {
+			t.Fatalf("text-only footer = %q, want %q", rows[1], want)
 		}
 	})
 

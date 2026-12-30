@@ -220,8 +220,8 @@ func TestFooterCacheStatsMatchPi(t *testing.T) {
 	console := terminal.NewConsole(input, &output)
 	defer console.Close()
 	r.refreshPresentation(console)
-	if r.footerSnapshot.Usage != "↑126 ↓30 R874 CH87.4%" {
-		t.Fatalf("footer usage=%q; want Pi format ↑126 ↓30 R874 CH87.4%%", r.footerSnapshot.Usage)
+	if got := r.footerSnapshot; got.Usage != "↑126 ↓30" || got.CacheUsage != "R874 CH87.4%" {
+		t.Fatalf("footer counts=%q cache=%q; want ↑126 ↓30 and R874 CH87.4%%", got.Usage, got.CacheUsage)
 	}
 }
 
@@ -243,8 +243,8 @@ func TestFooterCacheStatsOmitZeroCounters(t *testing.T) {
 	console := terminal.NewConsole(input, &output)
 	defer console.Close()
 	r.refreshPresentation(console)
-	if r.footerSnapshot.Usage != "↑126 ↓30" {
-		t.Fatalf("footer usage=%q; want ↑126 ↓30 with no cache segments", r.footerSnapshot.Usage)
+	if got := r.footerSnapshot; got.Usage != "↑126 ↓30" || got.CacheUsage != "" {
+		t.Fatalf("footer counts=%q cache=%q; want ↑126 ↓30 with no cache segments", got.Usage, got.CacheUsage)
 	}
 }
 
