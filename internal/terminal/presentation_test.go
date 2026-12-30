@@ -1,11 +1,15 @@
 package terminal
 
 import (
+	"bytes"
 	"math"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func TestStyledRowsSanitizeBeforeSemanticStyle(t *testing.T) {
@@ -188,23 +192,19 @@ func TestFooterDrawsInlineContextBar(t *testing.T) {
 	}
 }
 
-// barTrackCells returns the track width between the bar brackets.
+// barTrackCells returns the first track width between the bar brackets.
 func barTrackCells(line string) (int, bool) {
-	open := strings.IndexByte(line, '[')
-	if open < 0 {
+	_, bar, ok := strings.Cut(line, "[")
+	if !ok {
 		return 0, false
 	}
-	relativeClose := strings.IndexByte(line[open:], ']')
-	if relativeClose < 0 {
-		return 0, false
-	}
-	return CellWidth(line[open+1 : open+relativeClose]), true
+	track, _, ok := strings.Cut(bar, "]")
+	return CellWidth(track), ok
 }
 
-// TestFooterContextBarAdaptsToWidth pins the continuous 4-16 cell track.
-// A bar-mode stats group spends at most half the terminal on usage, the bar,
-// brackets, caption, and the auto marker; the textual fallback keeps the full
-// wrap-safe row even when it extends past that midpoint.
+// TestFooterContextBarAdaptsToWidth pins the text-first footer layout: the
+// context track grows to ten cells, then the gap before the right-aligned
+// model grows instead. Below four cells only the text remains.
 func TestFooterContextBarAdaptsToWidth(t *testing.T) {
 	snapshot := PresentationSnapshot{
 		Usage: "↑57k", ContextEstimate: "5.7%/1.0M",
@@ -213,12 +213,9 @@ func TestFooterContextBarAdaptsToWidth(t *testing.T) {
 		NoColor: true,
 	}
 	const (
-		caption = "5.7%/1.0M (auto)"
-		// Four usage cells, the complete caption, one separator after usage,
-		// one separator after the bar, and the two brackets.
-		barOverhead = 4 + 16 + 2 + 2
-		fallback    = "↑57k 5.7%/1.0M (auto)"
-		rightLabel  = "(anthropic) m • high"
+		caption    = "5.7%/1.0M (auto)"
+		fallback   = "↑57k 5.7%/1.0M (auto)"
+		rightLabel = "(anthropic) m • high"
 	)
 	checkRows := func(width int, rows []string, cells []int) {
 		t.Helper()
@@ -233,110 +230,74 @@ func TestFooterContextBarAdaptsToWidth(t *testing.T) {
 		}
 	}
 
-	for width := 56; width <= 81; width++ {
-		rows, cells := formatFooter(snapshot, width, 3, true)
-		checkRows(width, rows, cells)
+	for _, tc := range []struct{ width, track, gap int }{{55, 8, 2}, {57, 10, 2}, {80, 10, 25}, {120, 10, 65}} {
+		rows, cells := formatFooter(snapshot, tc.width, 3, true)
+		checkRows(tc.width, rows, cells)
 		line := Sanitize(rows[1])
 		track, ok := barTrackCells(line)
-		if !ok {
-			t.Fatalf("width %d: bar missing: %q", width, line)
-		}
-		if want := width/2 - barOverhead; track != want {
-			t.Fatalf("width %d: track=%d, want %d: %q", width, track, want, line)
+		if !ok || track != tc.track {
+			t.Fatalf("width %d: track=%d present=%v, want %d: %q", tc.width, track, ok, tc.track, line)
 		}
 		captionAt := strings.Index(line, caption)
 		if captionAt < 0 {
-			t.Fatalf("width %d: complete caption missing: %q", width, line)
+			t.Fatalf("width %d: complete caption missing: %q", tc.width, line)
 		}
-		leftEnd := CellWidth(line[:captionAt+len(caption)])
-		if leftEnd > width/2 {
-			t.Fatalf("width %d: bar-mode stats end at %d, past the midpoint %d: %q", width, leftEnd, width/2, line)
+		left := line[:captionAt+len(caption)]
+		if !strings.HasPrefix(line, "↑57k [") || !strings.HasSuffix(left, "] "+caption) {
+			t.Fatalf("width %d: bar is not before the caption: %q", tc.width, line)
 		}
-		if !strings.HasSuffix(line, rightLabel) || cells[1] != width-1 {
-			t.Fatalf("width %d: right label not aligned to the wrap-safe edge: %q", width, line)
+		if !strings.HasSuffix(line, rightLabel) || cells[1] != tc.width-1 {
+			t.Fatalf("width %d: right label not aligned to the wrap-safe edge: %q", tc.width, line)
 		}
-		gap := cells[1] - leftEnd - CellWidth(rightLabel)
-		if gap < 2 {
-			t.Fatalf("width %d: right label separated by %d cells, want at least 2: %q", width, gap, line)
+		if gap := cells[1] - CellWidth(left) - CellWidth(rightLabel); gap != tc.gap {
+			t.Fatalf("width %d: right label separated by %d cells, want %d: %q", tc.width, gap, tc.gap, line)
 		}
 		if strings.Contains(line, "~") || !strings.Contains(line, "5.7%/1.0M") {
-			t.Fatalf("width %d: caption is not compact: %q", width, line)
+			t.Fatalf("width %d: caption is not compact: %q", tc.width, line)
 		}
 	}
 
-	t.Run("maximum track", func(t *testing.T) {
-		const width = 120
-		rows, cells := formatFooter(snapshot, width, 3, true)
-		checkRows(width, rows, cells)
-		line := Sanitize(rows[1])
-		track, ok := barTrackCells(line)
-		if !ok || track != 16 {
-			t.Fatalf("width %d: track=%d present=%v, want 16: %q", width, track, ok, line)
+	t.Run("wide model boundary", func(t *testing.T) {
+		// ↑8k 40%/100k is 12 cells and 模型 is 4. With the two-cell gap, 25
+		// columns leave three track cells and 26 leave four.
+		boundary := PresentationSnapshot{
+			Usage: "↑8k", ContextEstimate: "40%/100k",
+			ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
+			Model: "模型", NoColor: true,
 		}
-		if !strings.HasSuffix(line, rightLabel) {
-			t.Fatalf("width %d: complete provider/model label missing: %q", width, line)
+		rows, cells := formatFooter(boundary, 25, 3, true)
+		checkRows(25, rows, cells)
+		line := Sanitize(rows[1])
+		if strings.ContainsAny(line, "[]") || !strings.HasPrefix(line, "↑8k 40%/100k") || !strings.HasSuffix(line, "模型") {
+			t.Fatalf("width 25: expected text-only boundary: %q", line)
+		}
+		rows, cells = formatFooter(boundary, 26, 3, true)
+		checkRows(26, rows, cells)
+		line = Sanitize(rows[1])
+		track, ok := barTrackCells(line)
+		captionAt := strings.Index(line, "] 40%/100k")
+		if !ok || track != 4 || !strings.HasPrefix(line, "↑8k [") || captionAt < 0 {
+			t.Fatalf("width 26: track=%d present=%v, want 4: %q", track, ok, line)
+		}
+		leftEnd := CellWidth(line[:captionAt+len("] 40%/100k")])
+		if gap := cells[1] - leftEnd - CellWidth("模型"); gap != 2 {
+			t.Fatalf("width 26: model separated by %d cells, want 2: %q", gap, line)
 		}
 	})
 
-	for _, width := range []int{55, 40} {
-		rows, cells := formatFooter(snapshot, width, 3, true)
-		checkRows(width, rows, cells)
+	t.Run("narrow fallback", func(t *testing.T) {
+		// Losing the provider must not bring back a context track.
+		rows, cells := formatFooter(snapshot, 40, 3, true)
+		checkRows(40, rows, cells)
 		line := Sanitize(rows[1])
-		if strings.ContainsAny(line, "[]") {
-			t.Fatalf("width %d: bar survived without its half-row budget: %q", width, line)
+		if line != fallback+strings.Repeat(" ", 10)+"m • high" {
+			t.Fatalf("width 40: expected padded text fallback: %q", line)
 		}
-		if !strings.HasPrefix(line, fallback) {
-			t.Fatalf("width %d: counters-first text is not the complete 21-cell fallback: %q", width, line)
-		}
-		if strings.Contains(line, "~") || !strings.Contains(line, "5.7%/1.0M (auto)") {
-			t.Fatalf("width %d: fallback is not compact: %q", width, line)
-		}
-		if width == 40 && (!strings.HasSuffix(line, "m • high") || strings.Contains(line, "anthropic")) {
-			t.Fatalf("width 40: model label or provider omission wrong: %q", line)
-		}
-	}
-
-	t.Run("fit boundaries", func(t *testing.T) {
-		// The minimum group is usage plus its separator, six bar cells (four
-		// track cells and two brackets), one separator, and the caption. The
-		// half-row budget doubles that group width.
-		for _, tc := range []struct {
-			name  string
-			usage string
-			auto  bool
-			first int
-		}{
-			{"usage auto", "↑57k", true, 56},
-			{"usage no auto", "↑57k", false, 42},
-			{"empty auto", "", true, 46},
-			{"empty no auto", "", false, 32},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				variant := snapshot
-				variant.Usage = tc.usage
-				variant.AutoCompact = tc.auto
-				caption := "5.7%/1.0M"
-				if tc.auto {
-					caption += " (auto)"
-				}
-				fallback := strings.TrimSpace(tc.usage + " " + caption)
-				for _, width := range []int{tc.first, tc.first + 1} {
-					rows, _ := formatFooter(variant, width, 3, true)
-					line := Sanitize(rows[1])
-					track, ok := barTrackCells(line)
-					if !ok || track != 4 {
-						t.Fatalf("width %d: track=%d present=%v, want 4: %q", width, track, ok, line)
-					}
-					if !strings.Contains(line, caption) {
-						t.Fatalf("width %d: incomplete caption: %q", width, line)
-					}
-				}
-				rows, _ := formatFooter(variant, tc.first-1, 3, true)
-				line := Sanitize(rows[1])
-				if strings.ContainsAny(line, "[]") || !strings.HasPrefix(line, fallback) {
-					t.Fatalf("width %d: bar survived below the fit boundary or text is incomplete: %q", tc.first-1, line)
-				}
-			})
+		// When even the bare label cannot fit, it is clipped after two cells.
+		rows, cells = formatFooter(snapshot, 31, 3, true)
+		checkRows(31, rows, cells)
+		if line = Sanitize(rows[1]); line != fallback+"  m • hig" {
+			t.Fatalf("width 31: expected clipped model fallback: %q", line)
 		}
 	})
 
@@ -374,8 +335,8 @@ func TestFooterContextBarAdaptsToWidth(t *testing.T) {
 				stats = Sanitize(rows[1])
 			}
 			track, ok := barTrackCells(stats)
-			if !ok || track != 16 {
-				t.Fatalf("height %d: track=%d present=%v, want 16: %q", height, track, ok, stats)
+			if !ok || track != 10 {
+				t.Fatalf("height %d: track=%d present=%v, want 10: %q", height, track, ok, stats)
 			}
 		}
 		if rows, cells := formatFooter(snapshot, 80, 1, true); len(rows) != 0 || len(cells) != 0 {
@@ -385,11 +346,11 @@ func TestFooterContextBarAdaptsToWidth(t *testing.T) {
 }
 
 func TestFooterBarRendersExactWidth(t *testing.T) {
-	for width := footerBarMinWidth; width <= footerBarMaxWidth; width++ {
+	for track := footerTrackMinCells; track <= footerTrackMaxCells; track++ {
 		for _, percent := range []float64{0, 0.1, 40, 70, 100} {
-			bar := StyledRow{Spans: footerBarSpans(percent, width)}
-			if got := bar.Width(); got != width {
-				t.Fatalf("bar at %v%% width=%d: rendered width=%d", percent, width, got)
+			bar := StyledRow{Spans: footerBarSpans(percent, track)}
+			if got, want := bar.Width(), track+2; got != want {
+				t.Fatalf("bar at %v%%: rendered width=%d, want %d including brackets", percent, got, want)
 			}
 			plain := bar.Plain()
 			if percent == 0 && strings.ContainsAny(plain, "█▏▎▍▌▋▊▉") {
@@ -406,24 +367,23 @@ func TestFooterBarRendersExactWidth(t *testing.T) {
 }
 
 func TestFooterBarZonesKeepEveryBandVisible(t *testing.T) {
-	for width := footerBarMinWidth; width <= footerBarMaxWidth; width++ {
-		green, yellow, red := footerBarZones(width)
+	for track := footerTrackMinCells; track <= footerTrackMaxCells; track++ {
+		green, yellow, red := footerBarZones(track)
 		if green < 1 || yellow < 1 || red < 1 {
-			t.Fatalf("width=%d: band widths (%d,%d,%d) hide a band", width, green, yellow, red)
+			t.Fatalf("track=%d: band widths (%d,%d,%d) hide a band", track, green, yellow, red)
 		}
-		track := green + yellow + red
-		if track != width-2 {
-			t.Fatalf("width=%d: track=%d, want %d", width, track, width-2)
+		if got := green + yellow + red; got != track {
+			t.Fatalf("band widths total %d, want %d", got, track)
 		}
 		if got, want := green, int(math.Round(0.40*float64(track))); got < want-1 || got > want+1 {
-			t.Fatalf("width=%d: green band=%d, want ~%d", width, got, want)
+			t.Fatalf("track=%d: green band=%d, want ~%d", track, got, want)
 		}
 		if got, want := green+yellow, int(math.Round(0.70*float64(track))); got < want-1 || got > want+1 {
-			t.Fatalf("width=%d: yellow ends at %d, want ~%d", width, got, want)
+			t.Fatalf("track=%d: yellow ends at %d, want ~%d", track, got, want)
 		}
 	}
-	if green, yellow, red := footerBarZones(footerBarMinWidth - 1); green+yellow+red != 0 {
-		t.Fatalf("narrow width produced bands (%d,%d,%d)", green, yellow, red)
+	if green, yellow, red := footerBarZones(footerTrackMinCells - 1); green+yellow+red != 0 {
+		t.Fatalf("narrow track produced bands (%d,%d,%d)", green, yellow, red)
 	}
 }
 
@@ -517,24 +477,6 @@ func TestFooterFallsBackToTokenTextOnNarrowTerminal(t *testing.T) {
 	}
 }
 
-func TestFooterTokenCaptionFitsOneColumnViewport(t *testing.T) {
-	rows, widths := formatFooter(PresentationSnapshot{
-		Usage: "↑79k ↓1.0k", ContextEstimate: "80k/200k",
-		ContextPercent: 40, ContextUsageLabel: "80k", ContextWindowLabel: "200k",
-		Model: "m", NoColor: true,
-	}, 1, 3, true)
-	if len(rows) != 2 || len(widths) != len(rows) {
-		t.Fatalf("rows=%d widths=%d; want two footer rows with widths", len(rows), len(widths))
-	}
-	for i, row := range rows {
-		width := CellWidth(Sanitize(row))
-		// A one-column viewport cannot reserve the usual wrap-safe column.
-		if width > 1 || widths[i] != width {
-			t.Fatalf("one-column viewport row %d width=%d reported=%d", i, width, widths[i])
-		}
-	}
-}
-
 func TestFooterTokenCaptionPreservesCountOutsideBarRange(t *testing.T) {
 	zero, _ := formatFooter(PresentationSnapshot{
 		ContextPercent: 0, ContextUsageLabel: "0", ContextWindowLabel: "200k", Model: "m", NoColor: true,
@@ -576,21 +518,6 @@ func TestFooterColorsContextLabelByBand(t *testing.T) {
 		if !strings.Contains(rows[1], want) {
 			t.Errorf("context label at %v%% lacks %q: %q", tc.percent, want, rows[1])
 		}
-	}
-}
-
-func TestFooterFallsBackToTextOnNarrowTerminal(t *testing.T) {
-	rows, widths := formatFooter(PresentationSnapshot{
-		Usage: "↑27k ↓5.1k", ContextEstimate: "2.4%/1.0M",
-		ContextPercent: 2.4, ContextUsageLabel: "2.4%", ContextWindowLabel: "1.0M",
-		Model: "m", NoColor: true,
-	}, 24, 3, true)
-	line := Sanitize(rows[1])
-	if strings.Contains(line, "[") || !strings.Contains(line, "2.4%/1.0M") {
-		t.Fatalf("narrow footer did not fall back to the textual estimate: %q", line)
-	}
-	if widths[1] > 23 {
-		t.Fatalf("narrow footer exceeded its wrap-safe width: %d", widths[1])
 	}
 }
 
@@ -659,7 +586,7 @@ func TestFooterUsesPiEllipsisForLongPathAndStats(t *testing.T) {
 
 func TestFooterRowWidthHoldsWithCacheStats(t *testing.T) {
 	rows, _ := formatFooter(PresentationSnapshot{
-		Usage: "↑126 ↓30 R874 CH87.4%", ContextEstimate: "8%/100k",
+		Usage: "↑126 ↓30", CacheUsage: "R874 CH87.4%", ContextEstimate: "8%/100k",
 		Model: "a-very-long-model-name-that-does-not-fit", NoColor: true,
 	}, 40, 3, true)
 	for i, row := range rows {
@@ -733,138 +660,208 @@ func TestIndexedFallbackMatchesPiPaletteSlots(t *testing.T) {
 }
 
 func TestFooterQuotaSuffixUsesOnlyUnusedGap(t *testing.T) {
-	quota := "[█████▊░░░░] Codex: 58% Left"
-	without, withoutWidths := formatFooter(PresentationSnapshot{
+	base := PresentationSnapshot{
+		WorkingDirectory: "project", Model: "模型✓",
 		ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
-		Model: "m", NoColor: true,
-	}, 120, 3, true)
-	with, withWidths := formatFooter(PresentationSnapshot{
-		ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
-		Model: "m", Quota: quota, QuotaToken: TokenSuccess, NoColor: true,
-	}, 120, 3, true)
-	if len(with) != 2 || len(without) != 2 {
-		t.Fatalf("footer rows = %d, want 2", len(with))
 	}
-	if with[0] != without[0] {
-		t.Fatalf("quota changed the path row: %q != %q", with[0], without[0])
-	}
-	if withWidths[1] != withoutWidths[1] || CellWidth(Sanitize(with[1])) != CellWidth(Sanitize(without[1])) {
-		t.Fatalf("quota changed the footer width: %d != %d", withWidths[1], withoutWidths[1])
-	}
-	line := Sanitize(with[1])
-	for _, want := range []string{" " + quota + " ", "] 40%/100k", "m"} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("quota footer missing %q: %q", want, line)
-		}
-	}
-	if !strings.HasSuffix(strings.TrimRight(line, " "), " "+quota+" m") {
-		t.Fatalf("quota was not right-aligned against the model side: %q", line)
-	}
-	colored := PresentationSnapshot{
-		ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
-		Model: "m", Quota: quota, QuotaToken: TokenSuccess,
-	}
-	coloredRows, _ := formatFooter(colored, 120, 3, false)
-	if !strings.Contains(coloredRows[1], "\x1b[32m"+quota) {
-		t.Fatalf("quota suffix did not use its token: %q", coloredRows[1])
-	}
-	if strings.Contains(Sanitize(without[1]), quota) {
-		t.Fatalf("baseline footer already contained quota: %q", without[1])
+	with := base
+	with.Quota = FooterQuota{Label: "Codex: 58% Left", Token: TokenSuccess, HasMeter: true, RemainingPercent: 58}
+
+	const want = "40%/100k Codex: 58% Left 模型✓"
+	width := CellWidth(want) + 1 // reserve the wrap column
+	rows, widths := formatFooter(with, width, 3, false)
+	if Sanitize(rows[1]) != want || widths[1] != width-1 || !strings.Contains(rows[1], "\x1b[32m"+with.Quota.Label) {
+		t.Fatalf("exact fit: rows=%q widths=%v, want %q with colored quota", rows, widths, want)
 	}
 
-	presentFrom := 0
-	for width := 40; width <= 140; width++ {
-		without, withoutWidths := formatFooter(PresentationSnapshot{
-			ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
-			Model: "模型✓", NoColor: true,
-		}, width, 3, true)
-		with, withWidths := formatFooter(PresentationSnapshot{
-			ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
-			Model: "模型✓", Quota: quota, QuotaToken: TokenSuccess, NoColor: true,
-		}, width, 3, true)
-		if with[0] != without[0] {
-			t.Fatalf("width %d: quota changed the path row: %q != %q", width, with[0], without[0])
-		}
-		if CellWidth(Sanitize(with[1])) != CellWidth(Sanitize(without[1])) || withWidths[1] != withoutWidths[1] {
-			t.Fatalf("width %d: quota changed the footer width: %d != %d", width, CellWidth(Sanitize(with[1])), CellWidth(Sanitize(without[1])))
-		}
-		line := Sanitize(with[1])
-		if strings.Contains(line, quota) {
-			if presentFrom == 0 {
-				presentFrom = width
-			}
-			if !strings.Contains(line, "] 40%/100k") || !strings.HasSuffix(strings.TrimRight(line, " "), " "+quota+" 模型✓") {
-				t.Fatalf("width %d: quota displaced context or model text or was not right-aligned: %q", width, line)
-			}
-			continue
-		}
-		if strings.Join(with, "\n") != strings.Join(without, "\n") {
-			t.Fatalf("width %d: footer changed without showing quota:\nwith=%q\nwithout=%q", width, with, without)
-		}
+	// A current quota that cannot fit must not give way to a context bar.
+	narrow, _ := formatFooter(with, width-1, 3, true)
+	if narrow[1] != "40%/100k"+strings.Repeat(" ", 16)+"模型✓" {
+		t.Fatalf("expected text only below the quota boundary: %q", narrow[1])
 	}
-	if presentFrom == 0 {
-		t.Fatal("quota never appeared between 40 and 140 columns")
-	}
-	if presentFrom > 40 {
-		without, _ := formatFooter(PresentationSnapshot{
-			ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
-			Model: "模型✓", NoColor: true,
-		}, presentFrom-1, 3, true)
-		with, _ := formatFooter(PresentationSnapshot{
-			ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
-			Model: "模型✓", Quota: quota, QuotaToken: TokenSuccess, NoColor: true,
-		}, presentFrom-1, 3, true)
-		if strings.Join(with, "\n") != strings.Join(without, "\n") {
-			t.Fatalf("width %d: quota fit below its first fitting width %d", presentFrom-1, presentFrom)
+}
+
+func TestFooterResizeKeepsQuotaBeforeSpeedProviderAndMeters(t *testing.T) {
+	var output bytes.Buffer
+	f := newResizeConsole(t, &output, 100, 12)
+	f.console.SetPresentation(PresentationSnapshot{
+		NoColor: true, Usage: "↑8k", Throughput: "~87 tok/s",
+		ContextUsageLabel: "40%", ContextWindowLabel: "100k", ContextPercent: 40,
+		Provider: "openai-codex", ProviderCount: 2, Model: "m", Thinking: "high",
+		Quota: FooterQuota{Label: "Codex: 58% Left", HasMeter: true, RemainingPercent: 58},
+	})
+	f.console.Draw()
+	screen := testutil.NewVTModel(f.width, f.height)
+	screen.Feed(output.Bytes())
+
+	// At each boundary, remove only the lowest-priority items. In particular,
+	// the lost provider prefix could fit two short meters, but must not do so.
+	const wide = "↑8k ~87 tok/s [████░░░░░░] 40%/100k [█████▊░░░░] Codex: 58% Left (openai-codex) m • high"
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{89, wide},
+		{63, "↑8k ~87 tok/s 40%/100k Codex: 58% Left (openai-codex) m • high"},
+		{62, "↑8k ~87 tok/s 40%/100k" + strings.Repeat(" ", 15) + "Codex: 58% Left m • high"},
+		{48, "↑8k ~87 tok/s 40%/100k Codex: 58% Left m • high"},
+		{47, "↑8k 40%/100k" + strings.Repeat(" ", 10) + "Codex: 58% Left m • high"},
+		{38, "↑8k 40%/100k Codex: 58% Left m • high"},
+		{37, "↑8k 40%/100k" + strings.Repeat(" ", 16) + "m • high"},
+		{89, wide},
+	} {
+		output.Reset()
+		f.width = tc.width
+		f.handleResize(false)
+		f.console.Draw()
+		f.requireRebuild(&output)
+		screen.Resize(tc.width, f.height)
+		screen.Feed(output.Bytes())
+		text := strings.TrimRight(screen.Text(), "\n")
+		_, row, _ := strings.CutLast(text, "\n")
+		if screen.Modes["?2026"] || row != tc.want {
+			t.Fatalf("width %d: expected a complete frame with footer %q, got %q", tc.width, tc.want, text)
 		}
 	}
 }
 
-func TestFooterThroughputUsesOnlySpaceLeftAfterQuota(t *testing.T) {
-	const rate = "~87 tok/s"
-	for _, quota := range []string{"", "[████░░] 67%"} {
-		base := PresentationSnapshot{Usage: "↑8k", Model: "模型 fast", Thinking: "high", Quota: quota}
-		with := base
-		with.Throughput = rate
-		want := "↑8k " + rate + " "
-		if quota != "" {
-			want += quota + " "
-		}
-		want += "模型 fast • high"
-		width := CellWidth(want) + 1 // leave the terminal wrap cell unused
-		rows, widths := formatFooter(with, width, 3, true)
-		if len(rows) != 2 || rows[1] != want || widths[1] != width-1 {
-			t.Fatalf("exact fit: rows=%q widths=%v, want %q", rows, widths, want)
-		}
-		narrow, _ := formatFooter(with, width-1, 3, true)
-		without, _ := formatFooter(base, width-1, 3, true)
-		if narrow[1] != without[1] || (quota != "" && !strings.Contains(narrow[1], quota)) {
-			t.Fatalf("rate displaced footer content: %q vs %q", narrow, without)
-		}
+func TestFooterThroughputFitsWithoutQuota(t *testing.T) {
+	with := PresentationSnapshot{Usage: "↑8k", Throughput: "~87 tok/s", Model: "模型 fast", Thinking: "high"}
+	const want = "↑8k ~87 tok/s 模型 fast • high"
+	width := CellWidth(want) + 1 // leave the terminal wrap cell unused
+	rows, _ := formatFooter(with, width, 3, true)
+	if rows[1] != want {
+		t.Fatalf("exact fit: got %q, want %q", rows[1], want)
+	}
+	narrow, _ := formatFooter(with, width-1, 3, true)
+	with.Throughput = ""
+	without, _ := formatFooter(with, width-1, 3, true)
+	if narrow[1] != without[1] {
+		t.Fatalf("rate displaced footer content: %q vs %q", narrow[1], without[1])
 	}
 }
 
 func TestFooterQuotaExpiresAtCompositionTime(t *testing.T) {
-	quota := "[██████████] Codex: 100% Left"
-	base := PresentationSnapshot{
-		ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
-		Model: "m", NoColor: true,
+	synctest.Test(t, func(t *testing.T) {
+		base := PresentationSnapshot{
+			ContextPercent: 40, ContextUsageLabel: "40%", ContextWindowLabel: "100k",
+			Model: "m", NoColor: true,
+		}
+		with := base
+		with.Quota = FooterQuota{Label: "Codex: 100% Left", HasMeter: true, RemainingPercent: 100}
+		// The virtual clock stays fixed while the formatter runs.
+		with.Quota.Deadline = time.Now().Add(time.Nanosecond)
+		rows, _ := formatFooter(with, 42, 3, true)
+		if !strings.Contains(rows[1], "[████] Codex: 100% Left m") {
+			t.Fatalf("quota missing before deadline: %q", rows[1])
+		}
+		with.Quota.Deadline = time.Now()
+		expired, _ := formatFooter(with, 42, 3, true)
+		baseline, _ := formatFooter(base, 42, 3, true)
+		if expired[1] != baseline[1] || !strings.Contains(expired[1], "[████░░░░░░] 40%/100k") {
+			t.Fatalf("context did not reclaim quota space at deadline: got %q, want %q", expired, baseline)
+		}
+	})
+}
+
+func TestFooterMetersShareRemainingWidth(t *testing.T) {
+	shared := PresentationSnapshot{
+		Usage: "↑8k", ContextEstimate: "40%/100k", ContextPercent: 40,
+		ContextUsageLabel: "40%", ContextWindowLabel: "100k", Model: "模型",
+		Quota:   FooterQuota{Label: "Codex: 0% Left", Token: TokenMuted, HasMeter: true, RemainingPercent: 0},
+		NoColor: true,
 	}
-	with := base
-	with.Quota = quota
-	with.QuotaToken = TokenMuted
-	future := time.Now().Add(time.Hour)
-	with.QuotaDeadline = future
-	rows, _ := formatFooter(with, 120, 3, true)
-	if !strings.Contains(Sanitize(rows[1]), quota) {
-		t.Fatalf("future deadline hid quota: %q", rows[1])
+	// Both tracks appear at four cells, then grow together. An odd spare
+	// cell stays in the gap. Zero remaining quota still has an empty track.
+	for _, tc := range []struct {
+		width int
+		rate  string
+		want  string
+	}{
+		{46, "", "↑8k 40%/100k" + strings.Repeat(" ", 14) + "Codex: 0% Left 模型"},
+		{47, "", "↑8k [█▋░░] 40%/100k [░░░░] Codex: 0% Left 模型"},
+		{48, "", "↑8k [█▋░░] 40%/100k  [░░░░] Codex: 0% Left 模型"},
+		{49, "", "↑8k [██░░░] 40%/100k [░░░░░] Codex: 0% Left 模型"},
+		{48, "~87 tok/s", "↑8k ~87 tok/s 40%/100k      Codex: 0% Left 模型"},
+		{57, "~87 tok/s", "↑8k ~87 tok/s [█▋░░] 40%/100k [░░░░] Codex: 0% Left 模型"},
+	} {
+		snapshot := shared
+		snapshot.Throughput = tc.rate
+		rows, widths := formatFooter(snapshot, tc.width, 3, true)
+		if rows[1] != tc.want || widths[1] != tc.width-1 {
+			t.Errorf("width %d, rate %q: got %q (%d cells), want %q (%d cells)", tc.width, tc.rate, rows[1], widths[1], tc.want, tc.width-1)
+		}
 	}
-	with.QuotaDeadline = time.Now().Add(-time.Second)
-	expired, _ := formatFooter(with, 120, 3, true)
-	baseline, _ := formatFooter(base, 120, 3, true)
-	if strings.Join(expired, "\n") != strings.Join(baseline, "\n") {
-		t.Fatalf("expired quota changed the footer:\nexpired=%q\nbaseline=%q", expired, baseline)
-	}
+
+	t.Run("trimmed_counters_do_not_clip_model", func(t *testing.T) {
+		snapshot := shared
+		snapshot.Usage = "\t" + shared.Usage
+		rows, _ := formatFooter(snapshot, 47, 3, true)
+		baseline, _ := formatFooter(shared, 47, 3, true)
+		if rows[1] != baseline[1] {
+			t.Fatalf("counter whitespace changed the fitted row: %q, want %q", rows[1], baseline[1])
+		}
+	})
+
+	t.Run("text_only_quota_leaves_context_meter", func(t *testing.T) {
+		snapshot := shared
+		snapshot.Model = "m"
+		snapshot.Quota = FooterQuota{Label: "Go R90% W45% M<1%"}
+		rows, widths := formatFooter(snapshot, 45, 3, true)
+		line := rows[1]
+		if track, ok := barTrackCells(line); !ok || track != 9 || widths[1] != 44 {
+			t.Fatalf("want one 9-cell context track: %q", line)
+		}
+		if !strings.Contains(line, "Go R90% W45% M<1% m") {
+			t.Fatalf("text-only quota missing: %q", line)
+		}
+	})
+
+	t.Run("omitted_quota_caption_leaves_context_meter", func(t *testing.T) {
+		base := shared
+		base.Model = "m"
+		base.Quota = FooterQuota{}
+		snapshot := base
+		snapshot.Quota = FooterQuota{HasMeter: true, RemainingPercent: 50}
+		rows, widths := formatFooter(snapshot, 28, 3, true)
+		baseline, _ := formatFooter(base, 28, 3, true)
+		if strings.Join(rows, "\n") != strings.Join(baseline, "\n") {
+			t.Fatalf("omitted quota caption changed the footer: %q != %q", rows, baseline)
+		}
+		if track, ok := barTrackCells(rows[1]); !ok || track != 9 || widths[1] != 27 {
+			t.Fatalf("want one 9-cell context track: %q", rows[1])
+		}
+	})
+
+	t.Run("estimate_only_caption_skips_context_meter", func(t *testing.T) {
+		// Without both split labels the context caption stays text-only, so
+		// the quota meter receives the whole slack.
+		snapshot := PresentationSnapshot{
+			Usage: "↑8k", ContextEstimate: "40%/100k", ContextPercent: 40, Model: "m",
+			Quota:   FooterQuota{Label: "Codex: 50% Left", Token: TokenMuted, HasMeter: true, RemainingPercent: 50},
+			NoColor: true,
+		}
+		rows, widths := formatFooter(snapshot, 43, 3, true)
+		line := rows[1]
+		if track, ok := barTrackCells(line); !ok || track != 9 || widths[1] != 42 {
+			t.Fatalf("want one 9-cell quota track: %q", line)
+		}
+		if !strings.Contains(line, "↑8k 40%/100k") || !strings.HasSuffix(line, "Codex: 50% Left m") {
+			t.Fatalf("estimate-only caption changed the footer text: %q", line)
+		}
+	})
+
+	t.Run("quota_alone_stays_right_aligned_with_quota_token", func(t *testing.T) {
+		snapshot := PresentationSnapshot{
+			Model: "m",
+			Quota: FooterQuota{Label: "Codex: 50% Left", Token: TokenSuccess, HasMeter: true, RemainingPercent: 50},
+		}
+		rows, widths := formatFooter(snapshot, 40, 3, false)
+		const want = "[█████░░░░░] Codex: 50% Left"
+		if widths[1] != 39 || Sanitize(rows[1]) != strings.Repeat(" ", 9)+want+" m" || !strings.Contains(rows[1], "\x1b[32m"+want+"\x1b[0m") {
+			t.Fatalf("want a right-aligned ten-cell quota meter and label in TokenSuccess: %q", rows[1])
+		}
+	})
 }
 
 func TestFooterBarEighthsAndCells(t *testing.T) {
@@ -879,12 +876,12 @@ func TestFooterBarEighthsAndCells(t *testing.T) {
 		{99.5, 80},
 		{100, 80},
 	} {
-		if got := FooterBarEighths(tc.percent, 10); got != tc.eighths {
-			t.Fatalf("FooterBarEighths(%v, 10) = %d, want %d", tc.percent, got, tc.eighths)
+		if got := footerBarEighths(tc.percent, 10); got != tc.eighths {
+			t.Fatalf("footerBarEighths(%v, 10) = %d, want %d", tc.percent, got, tc.eighths)
 		}
-		filled, empty := FooterBarCells(tc.eighths, 10)
+		filled, empty := footerBarCells(tc.eighths, 10)
 		if CellWidth(filled)+CellWidth(empty) != 10 {
-			t.Fatalf("FooterBarCells(%d, 10) widths = %d + %d", tc.eighths, CellWidth(filled), CellWidth(empty))
+			t.Fatalf("footerBarCells(%d, 10) widths = %d + %d", tc.eighths, CellWidth(filled), CellWidth(empty))
 		}
 	}
 }

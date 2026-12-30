@@ -162,8 +162,11 @@ Built-in OpenAI requests do not follow redirects with either credential type.
 When the active built-in `openai-codex` model uses the
 `openai-codex-responses` API, psi periodically reads the account's used primary
 quota from the fixed `https://chatgpt.com/backend-api/wham/usage` endpoint and
-shows the remaining percentage in a ten-cell track (one cell per ten percent)
-that starts full and drains as quota is used, inside unused footer space.
+shows the remaining percentage next to a track that starts full and drains as
+quota is used. The footer fits the labels first. Each track has at most 10
+cells between its brackets. The quota and context tracks shrink together.
+If fewer than 4 cells fit per track, psi shows the labels without the tracks.
+Zero remaining draws an empty track instead of hiding the meter.
 Polling is faster near a limit, backs off exponentially after failures,
 honors `Retry-After`, and stops for the rest of the session when the server
 asks for more than 24 hours. The reading is best effort and uses only a
@@ -176,12 +179,14 @@ credentials do not provide this reading; manage ChatGPT plan usage at
 
 For an active built-in `zai` model, psi reads the five-hour model plan quota
 from `https://api.z.ai/api/monitor/usage/quota/limit` and shows
-`GLM 5h <remaining>% Left` next to a ten-cell track.
+`GLM 5h <remaining>% Left` next to a remaining-percent track that follows the
+same shared-width rules as Codex.
 For `opencode-go`, it reads `https://opencode.ai/zen/go/v1/usage` and shows
-`Go R<remaining>% W<remaining>% M<remaining>%`: rolling (5-hour), weekly, and
-monthly windows, respectively. All percentages are server-reported remaining
-quota, rounded down (a positive value below 1% is shown as `<1%`). No local
-usage estimate or assumed dollar allowance substitutes for the server.
+`Go R<remaining>% W<remaining>% M<remaining>%` as text: rolling (5-hour),
+weekly, and monthly windows, respectively. All percentages are server-reported
+remaining quota, rounded down (a positive value below 1% is shown as `<1%`).
+No local usage estimate or assumed dollar allowance substitutes for the
+server.
 
 For an active built-in `deepseek` model on the official endpoint, psi reads
 `https://api.deepseek.com/user/balance`. A successful read schedules the next
@@ -197,9 +202,10 @@ configured authorization or API-key header override. Quota GETs use fixed
 HTTPS endpoints, do not use a proxy or follow redirects, have bounded response
 sizes and timeouts, and never expose response bodies in the UI. Only the active
 provider is polled. Each provider has its own backoff and `Retry-After` stop
-state. A missing key, failed or unsupported response, expired sample, provider
-switch, or insufficient footer space hides the indicator; it does not block
-inference. The displays are interactive-only and best effort.
+state. A missing key, failed or unsupported response, expired sample, or
+provider switch hides the indicator. As the footer narrows, psi hides the
+tracks first, then the provider name, then output speed, and finally the
+quota label. The displays are interactive-only and do not block inference.
 
 Credential values in `models.json` accept `$VAR`, `${VAR}`, `$$`, and `$!`
 escapes. `!command` values are rejected without being executed.

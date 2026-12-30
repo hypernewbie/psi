@@ -171,6 +171,10 @@ func TestActualAppPTYResize(t *testing.T) {
 
 	// Phase 2: Resize during streaming. The provider stays paused on streamHold,
 	// so every footer below is produced without new provider data.
+	const (
+		fullModelLabel = "(anthropic) local-model"
+		bareModelLabel = "local-model"
+	)
 	referenceText, referenceCaption := "", ""
 	for index, size := range [][2]int{{120, 40}, {60, 16}, {40, 12}, {20, 6}, {80, 24}} {
 		width, height := size[0], size[1]
@@ -239,7 +243,7 @@ func TestActualAppPTYResize(t *testing.T) {
 				}
 				if index == 0 {
 					track, ok := contextBarTrackCells(stats)
-					if !ok || track != 16 {
+					if !ok {
 						continue
 					}
 					open := strings.IndexByte(stats, '[')
@@ -260,28 +264,34 @@ func TestActualAppPTYResize(t *testing.T) {
 						continue
 					}
 					referenceText, referenceCaption = strings.TrimSpace(usage+" "+caption), caption
-					t.Logf("streaming footer reference %dx%d: %q", width, height, referenceText)
+					const wantTrack = 10 // the initial 120-column frame fits a full track
+					if !strings.HasSuffix(stats, fullModelLabel) || track != wantTrack {
+						continue
+					}
+					t.Logf("streaming footer reference %dx%d: %q (track %d)", width, height, referenceText, track)
 					redrawDetected = true
 					continue
 				}
-				// A bar adds two brackets and one separator to the track,
-				// compared with the text-only reference.
-				availableTrack := width/2 - terminal.CellWidth(referenceText) - 3
-				if availableTrack >= 4 {
+				// A track requires the complete provider and model label.
+				// Reserve the model gap, brackets and caption separator.
+				wantTrack := min(10, wrapSafe-terminal.CellWidth(referenceText)-terminal.CellWidth(fullModelLabel)-2-3)
+				if wantTrack >= 4 {
 					track, ok := contextBarTrackCells(stats)
-					if !ok || track != min(16, availableTrack) {
+					if !ok || track != wantTrack {
 						continue
 					}
 					usage := strings.TrimSpace(stats[:strings.IndexByte(stats, '[')])
 					if strings.TrimSpace(usage+" "+referenceCaption) != referenceText {
 						continue
 					}
-					captionAt := strings.Index(stats, referenceCaption)
-					if captionAt < 0 || terminal.CellWidth(stats[:captionAt+len(referenceCaption)]) > width/2 {
+					if !strings.Contains(stats, "] "+referenceCaption) || !strings.HasSuffix(stats, fullModelLabel) {
 						continue
 					}
 				} else {
 					if strings.ContainsAny(stats, "[]") {
+						continue
+					}
+					if width == 40 && !strings.HasSuffix(stats, "  "+bareModelLabel) {
 						continue
 					}
 					if terminal.CellWidth(referenceText) <= wrapSafe {

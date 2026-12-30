@@ -14,7 +14,9 @@ import (
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
+	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func codexQuotaOAuthEntry(access string, expires time.Time) string {
@@ -80,12 +82,10 @@ func waitCodexQuotaResult(t *testing.T, q *quotaOwner) quotaResult {
 func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 	r := newCodexQuotaTestRuntime(t)
 	start := time.Unix(1_800_000_000, 0)
-	checked := make(chan struct{}, 1)
 	var authPath string
 	var notBefore time.Time
 	q, clock := newScheduledCodexQuotaOwner(func(_ context.Context, path string, before time.Time) provider.QuotaUsageResult {
 		authPath, notBefore = path, before
-		checked <- struct{}{}
 		return codexQuotaSampleResult(42, start, start.Add(time.Hour))
 	}, start)
 	defer q.close()
@@ -97,16 +97,15 @@ func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 		t.Fatalf("first due = %v/%t, want %v", due, ok, clock.at)
 	}
 	q.pump(r)
-	<-checked
 	if !q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("first usable reading did not request a redraw")
 	}
-	text, token, deadline := q.presentation(r)
-	if text == "" || token != terminal.TokenMuted {
-		t.Fatalf("presentation = %q/%q, want a nonempty reading with token %q", text, token, terminal.TokenMuted)
+	quota := q.presentation(r)
+	if quota.Label == "" || quota.Token != terminal.TokenMuted || !quota.HasMeter || quota.RemainingPercent != 58 {
+		t.Fatalf("presentation = %+v, want a nonempty 58%% remaining meter with token %q", quota, terminal.TokenMuted)
 	}
-	if !deadline.Equal(clock.at.Add(quotaSampleTTL)) {
-		t.Fatalf("deadline = %v, want %v", deadline, clock.at.Add(quotaSampleTTL))
+	if !quota.Deadline.Equal(clock.at.Add(quotaSampleTTL)) {
+		t.Fatalf("deadline = %v, want %v", quota.Deadline, clock.at.Add(quotaSampleTTL))
 	}
 	if !q.nextStart.Equal(clock.at.Add(60*time.Second)) || !q.nextPoll.Equal(q.nextStart) {
 		t.Fatalf("next start/poll = %v/%v", q.nextStart, q.nextPoll)
@@ -117,28 +116,45 @@ func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 	if q.failures != 0 {
 		t.Fatalf("successful reading kept %d failures", q.failures)
 	}
-	q.pump(r) // Not due yet: no early check.
-	select {
-	case <-checked:
+	q.pump(r)
+	// pump marks the worker running before it launches the goroutine.
+	if q.running {
 		t.Fatal("pump made an early check")
-	default:
 	}
 }
 
-func TestCodexQuotaSuffixDrainsRemainingTrack(t *testing.T) {
+func TestCodexQuotaOwnerKeepsZeroRemainingMeter(t *testing.T) {
+	r := newCodexQuotaTestRuntime(t)
+	start := time.Unix(1_800_000_000, 0)
+	q, _ := newScheduledCodexQuotaOwner(func(context.Context, string, time.Time) provider.QuotaUsageResult {
+		return codexQuotaSampleResult(100, start, start.Add(time.Hour))
+	}, start)
+	defer q.close()
+	q.observe(r)
+	q.pump(r)
+	if !q.handleResult(waitCodexQuotaResult(t, q)) {
+		t.Fatal("zero remaining reading did not request a redraw")
+	}
+	quota := q.presentation(r)
+	if !quota.HasMeter || quota.RemainingPercent != 0 || quota.Label != "Codex: 0% Left" {
+		t.Fatalf("presentation = %+v, want a 0%% remaining meter", quota)
+	}
+}
+
+func TestCodexQuotaCaptionRounding(t *testing.T) {
 	for _, tc := range []struct {
 		used float64
 		want string
 	}{
-		{0, "[██████████] Codex: 100% Left"},
-		{0.01, "[██████████] Codex: 99% Left"},
-		{75, "[██▌░░░░░░░] Codex: 25% Left"},
-		{99, "[▏░░░░░░░░░] Codex: 1% Left"},
-		{99.5, "[▏░░░░░░░░░] Codex: <1% Left"},
-		{100, "[░░░░░░░░░░] Codex: 0% Left"},
+		{0, "Codex: 100% Left"},
+		{0.01, "Codex: 99% Left"},
+		{75, "Codex: 25% Left"},
+		{99, "Codex: 1% Left"},
+		{99.5, "Codex: <1% Left"},
+		{100, "Codex: 0% Left"},
 	} {
-		if got := codexQuotaSuffix(tc.used); got != tc.want {
-			t.Fatalf("used %v suffix = %q, want %q", tc.used, got, tc.want)
+		if got := codexQuotaCaption(tc.used); got != tc.want {
+			t.Fatalf("used %v caption = %q, want %q", tc.used, got, tc.want)
 		}
 	}
 }
@@ -312,7 +328,7 @@ func TestCodexQuotaOwnerNon200StopsActivation(t *testing.T) {
 	if want := clock.at.Add(60 * time.Second); !q.nextStart.Equal(want) {
 		t.Fatalf("non-200 next start = %v, want %v", q.nextStart, want)
 	}
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("non-200 kept the old reading")
 	}
 
@@ -340,7 +356,7 @@ func TestCodexQuotaOwnerSchedulesFromCompletion(t *testing.T) {
 	if want := completed.Add(60 * time.Second); !q.nextStart.Equal(want) || !q.nextPoll.Equal(want) {
 		t.Fatalf("late-handled result start/poll = %v/%v, want %v", q.nextStart, q.nextPoll, want)
 	}
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("expired late sample was displayed")
 	}
 }
@@ -364,7 +380,7 @@ func TestCodexQuotaOwnerStaleFailureExtendsNewActivation(t *testing.T) {
 	if q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("stale 429 requested a redraw")
 	}
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("stale 429 published a reading")
 	}
 	if q.failures != 1 || !q.nextStart.Equal(clock.at.Add(5*time.Minute)) {
@@ -389,7 +405,7 @@ func TestCodexQuotaOwnerStaleFailureExtendsNewActivation(t *testing.T) {
 	if !q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("new activation did not publish after the delay")
 	}
-	if got := q.presentationText(r); !strings.HasSuffix(got, "93% Left") {
+	if got := q.presentation(r).Label; got != "Codex: 93% Left" {
 		t.Fatalf("new activation reading = %q", got)
 	}
 }
@@ -416,7 +432,7 @@ func TestCodexQuotaOwnerStaleSuccessKeepsFailureCount(t *testing.T) {
 	if q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("stale success requested a redraw")
 	}
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("stale success published a reading")
 	}
 	if q.failures != 2 {
@@ -640,7 +656,7 @@ func TestCodexQuotaActivationGates(t *testing.T) {
 	r.cfg.Model.API = "openai-responses"
 	r.prov = provider.NewResponsesClient("https://api.openai.com/v1", "synthetic-key", 0, 0)
 	check("direct openai", 1)
-	if q.presentationText(r) != "" {
+	if q.presentation(r).Label != "" {
 		t.Fatal("direct OpenAI inherited a Codex reading")
 	}
 
@@ -705,11 +721,47 @@ func TestCodexQuotaIndicatorThroughREPL(t *testing.T) {
 	r.quotaCheck = func(context.Context, string, time.Time) provider.QuotaUsageResult {
 		return codexQuotaSampleResult(42, started, started.Add(time.Hour))
 	}
-	_, out, _, _ := startLoginTestREPLWidth(t, r, 160)
-	waitAppOutput(t, out, "[█████▊░░░░] Codex: 58% Left")
-	if strings.Contains(out.String(), "Using ChatGPT plan") || strings.Contains(out.String(), "Manage usage") {
-		t.Fatalf("old fallback text remained: %q", out.String())
+	r.cfg.Model.ContextWindow = 200000
+	r.cfg.AutoCompact = false
+	if _, err := r.store.AppendMessage(agentMessageUser("seeded question")); err != nil {
+		t.Fatalf("append user: %v", err)
 	}
+	assistant := session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", API: "openai-codex-responses", Provider: "openai-codex", Model: "gpt-5.6-luna", StopReason: "stop",
+		Usage:   session.Usage{Input: 80000, TotalTokens: 80000},
+		Content: []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "seeded answer"}}},
+	}}
+	if _, err := r.store.AppendMessage(assistant); err != nil {
+		t.Fatalf("append assistant: %v", err)
+	}
+	_, out, _, _ := startLoginTestREPLWidth(t, r, 160)
+	screen := &mcpPanelScreen{out: out, model: testutil.NewVTModel(160, 24)}
+	var stats string
+	waitMCPPanelScreen(t, screen, "paired footer", func(text string) bool {
+		if screen.model.Modes["?2026"] {
+			return false // wait for the synchronized redraw to finish
+		}
+		for row := range strings.SplitSeq(text, "\n") {
+			if strings.Contains(row, "40.0%/200k") && strings.Contains(row, "Codex: 58% Left") && strings.Contains(row, "gpt-5.6-luna") {
+				stats = row
+				return true
+			}
+		}
+		return false
+	})
+	if text := out.String(); strings.Contains(text, "Using ChatGPT plan") || strings.Contains(text, "Manage usage") {
+		t.Fatalf("old fallback text remained: %q", text)
+	}
+	// At 160 columns both tracks stop at ten cells. The spare width stays
+	// between the 40% context reading and the 58% remaining quota.
+	want := "↑80k [████░░░░░░] 40.0%/200k" + strings.Repeat(" ", 60) + "[█████▊░░░░] Codex: 58% Left "
+	if !strings.HasPrefix(stats, want) {
+		t.Fatalf("paired footer = %q, want prefix %q", stats, want)
+	}
+	if width := terminal.CellWidth(stats); width != 159 {
+		t.Fatalf("footer width = %d, want 159: %q", width, stats)
+	}
+	t.Logf("footer tracks: 10 cells each: %q", stats)
 }
 
 func codexQuotaReplyStream(text string) string {
@@ -829,9 +881,4 @@ func TestCodexQuotaREPLExitDoesNotWaitForCheck(t *testing.T) {
 	}
 	close(release)
 	<-done
-}
-
-func (q *quotaOwner) presentationText(r *runtime) string {
-	text, _, _ := q.presentation(r)
-	return text
 }
