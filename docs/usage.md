@@ -39,17 +39,23 @@ and does not tell you which service tier the provider used.
 
 ## Read context usage
 
-When a context estimate and window are available, the second footer row shows
-stored usage counters first, then a compact estimate such as `5.7%/1.0M`. A
-width-adaptive bar can sit between them.
+When a context estimate and window are available, the second footer row uses
+the full wrap-safe row width, leaving only the last column unused for
+automatic wrapping. Stored usage counters come first, then a compact estimate
+such as `5.7%/1.0M`. A width-adaptive bar can sit between them.
 
-- The bar has 4 to 16 track cells between two brackets. With the brackets it
-  uses 6 to 18 cells. It grows continuously and does not snap to preset
-  lengths.
-- Green marks less than 40%, yellow marks 40% to less than 70%, and red marks
+- The footer fits its complete text groups first: usage counters, the context
+  caption, a complete quota label, output speed, and the model side. Any
+  remaining cells become meter tracks and gap padding. Text is never clipped
+  to make room for a track.
+- The context bar and a remaining-quota meter (Codex and Z.AI) share the
+  remaining cells equally. Each track uses its share after its two brackets
+  and one separator. A meter draws only when its track has at least 4 cells
+  (6 cells with brackets). If the track is too short, no meter draws and all
+  leftover cells stay as gap padding. An odd cell stays as padding.
+- The context bar grows continuously through every intermediate length.
+  Green marks less than 40%, yellow marks 40% to less than 70%, and red marks
   70% or more. Empty track cells stay dim.
-- Usage, brackets, track, caption, and the ` (auto)` marker must fit in the
-  left half of the terminal. If they do not, psi omits the bar.
 - `contextUsageDisplay: "percent"` (default) shows `40.0%/200k`. Set it to
   `"tokens"` to show a compact estimate such as `80k/200k`. Both modes omit
   the `~` and use no spaces around `/`. The token count is an estimate, not an
@@ -60,10 +66,10 @@ width-adaptive bar can sit between them.
   `settings.json` followed by `/reload`. A trusted project `.pi/settings.json`
   can override it. If the window is unknown or the estimate is unavailable,
   psi omits the caption.
-- The text-only footer keeps the complete estimate even when it extends past
-  the midpoint. At 80 columns the bar uses a 16-cell track, for example
-  `↑57k [▉░░░░░░░░░░░░░░░] 5.7%/1.0M (auto)`. At 40 columns the bar is omitted
-  and the 21-cell text `↑57k 5.7%/1.0M (auto)` ends one cell past the midpoint.
+- When even the minimum track cannot fit, the text-only footer keeps the
+  complete labels across the wrap-safe row. With no quota meter, the 80-column
+  example above gets a 33-cell track; with one, both tracks share that space.
+  At narrow widths the complete caption stays visible without a track.
 - Counters stay first. At the full wrap-safe row width, they can use the room
   that the context label needs, so the context label can disappear.
 - Sizing uses only the terminal width. psi does not request provider data to
@@ -200,6 +206,13 @@ running reply.
 
 The panel and footer use separate requests. The footer also supports
 OpenCode Go with all three windows and Codex with a primary window.
+
+Codex and Z.AI use a remaining-percent track in the footer. The track starts
+full and drains as quota is used, shares leftover wrap-safe width equally with
+the context bar, and falls back to its complete text label when the minimum
+track does not fit. OpenCode Go and DeepSeek show text labels without a track.
+Zero remaining is a valid reading and draws an empty track. An omitted or
+expired quota label reserves no meter space.
 
 ## Query provider usage from the CLI
 

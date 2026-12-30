@@ -14,7 +14,9 @@ import (
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
+	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func codexQuotaOAuthEntry(access string, expires time.Time) string {
@@ -101,12 +103,12 @@ func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 	if !q.handleResult(waitCodexQuotaResult(t, q)) {
 		t.Fatal("first usable reading did not request a redraw")
 	}
-	text, token, deadline := q.presentation(r)
-	if text == "" || token != terminal.TokenMuted {
-		t.Fatalf("presentation = %q/%q, want a nonempty reading with token %q", text, token, terminal.TokenMuted)
+	quota := q.presentation(r)
+	if quota.Label == "" || quota.Token != terminal.TokenMuted || !quota.HasMeter || quota.RemainingPercent != 58 {
+		t.Fatalf("presentation = %+v, want a nonempty 58%% remaining meter with token %q", quota, terminal.TokenMuted)
 	}
-	if !deadline.Equal(clock.at.Add(quotaSampleTTL)) {
-		t.Fatalf("deadline = %v, want %v", deadline, clock.at.Add(quotaSampleTTL))
+	if !quota.Deadline.Equal(clock.at.Add(quotaSampleTTL)) {
+		t.Fatalf("deadline = %v, want %v", quota.Deadline, clock.at.Add(quotaSampleTTL))
 	}
 	if !q.nextStart.Equal(clock.at.Add(60*time.Second)) || !q.nextPoll.Equal(q.nextStart) {
 		t.Fatalf("next start/poll = %v/%v", q.nextStart, q.nextPoll)
@@ -125,20 +127,41 @@ func TestCodexQuotaOwnerPublishesPrimaryReading(t *testing.T) {
 	}
 }
 
-func TestCodexQuotaSuffixDrainsRemainingTrack(t *testing.T) {
+func TestCodexQuotaOwnerKeepsZeroRemainingMeter(t *testing.T) {
+	r := newCodexQuotaTestRuntime(t)
+	start := time.Unix(1_800_000_000, 0)
+	checked := make(chan struct{}, 1)
+	q, _ := newScheduledCodexQuotaOwner(func(context.Context, string, time.Time) provider.QuotaUsageResult {
+		checked <- struct{}{}
+		return codexQuotaSampleResult(100, start, start.Add(time.Hour))
+	}, start)
+	defer q.close()
+	q.observe(r)
+	q.pump(r)
+	<-checked
+	if !q.handleResult(waitCodexQuotaResult(t, q)) {
+		t.Fatal("zero remaining reading did not request a redraw")
+	}
+	quota := q.presentation(r)
+	if !quota.HasMeter || quota.RemainingPercent != 0 || quota.Label != "Codex: 0% Left" {
+		t.Fatalf("presentation = %+v, want a 0%% remaining meter", quota)
+	}
+}
+
+func TestCodexQuotaCaptionRounding(t *testing.T) {
 	for _, tc := range []struct {
 		used float64
 		want string
 	}{
-		{0, "[██████████] Codex: 100% Left"},
-		{0.01, "[██████████] Codex: 99% Left"},
-		{75, "[██▌░░░░░░░] Codex: 25% Left"},
-		{99, "[▏░░░░░░░░░] Codex: 1% Left"},
-		{99.5, "[▏░░░░░░░░░] Codex: <1% Left"},
-		{100, "[░░░░░░░░░░] Codex: 0% Left"},
+		{0, "Codex: 100% Left"},
+		{0.01, "Codex: 99% Left"},
+		{75, "Codex: 25% Left"},
+		{99, "Codex: 1% Left"},
+		{99.5, "Codex: <1% Left"},
+		{100, "Codex: 0% Left"},
 	} {
-		if got := codexQuotaSuffix(tc.used); got != tc.want {
-			t.Fatalf("used %v suffix = %q, want %q", tc.used, got, tc.want)
+		if got := codexQuotaCaption(tc.used); got != tc.want {
+			t.Fatalf("used %v caption = %q, want %q", tc.used, got, tc.want)
 		}
 	}
 }
@@ -699,16 +722,75 @@ func TestConfigureCapturesCodexQuotaAuthorizationOverride(t *testing.T) {
 	}
 }
 
+func codexFooterTracks(line string) []int {
+	var tracks []int
+	for {
+		open := strings.IndexByte(line, '[')
+		if open < 0 {
+			return tracks
+		}
+		closeAt := strings.IndexByte(line[open:], ']')
+		if closeAt < 0 {
+			return tracks
+		}
+		tracks = append(tracks, terminal.CellWidth(line[open+1:open+closeAt]))
+		line = line[open+closeAt+1:]
+	}
+}
+
 func TestCodexQuotaIndicatorThroughREPL(t *testing.T) {
 	r := newCodexQuotaTestRuntime(t)
 	started := time.Now()
 	r.quotaCheck = func(context.Context, string, time.Time) provider.QuotaUsageResult {
 		return codexQuotaSampleResult(42, started, started.Add(time.Hour))
 	}
+	r.cfg.Model.ContextWindow = 200000
+	r.cfg.AutoCompact = false
+	if _, err := r.store.AppendMessage(agentMessageUser("seeded question")); err != nil {
+		t.Fatalf("append user: %v", err)
+	}
+	assistant := session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+		Role: "assistant", API: "openai-codex-responses", Provider: "openai-codex", Model: "gpt-5.6-luna", StopReason: "stop",
+		Usage:   session.Usage{Input: 80000, TotalTokens: 80000},
+		Content: []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "seeded answer"}}},
+	}}
+	if _, err := r.store.AppendMessage(assistant); err != nil {
+		t.Fatalf("append assistant: %v", err)
+	}
 	_, out, _, _ := startLoginTestREPLWidth(t, r, 160)
-	waitAppOutput(t, out, "[█████▊░░░░] Codex: 58% Left")
-	if strings.Contains(out.String(), "Using ChatGPT plan") || strings.Contains(out.String(), "Manage usage") {
-		t.Fatalf("old fallback text remained: %q", out.String())
+	screen := testutil.NewVTModel(160, 24)
+	fed := 0
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	for {
+		text := out.String()
+		if len(text) > fed {
+			screen.Feed([]byte(text[fed:]))
+			fed = len(text)
+		}
+		stats := ""
+		for _, row := range strings.Split(screen.Text(), "\n") {
+			if strings.Contains(row, "40.0%/200k") && strings.Contains(row, "Codex: 58% Left") && strings.Contains(row, "gpt-5.6-luna") {
+				stats = row
+				break
+			}
+		}
+		if stats != "" && !screen.Modes["?2026"] {
+			tracks := codexFooterTracks(stats)
+			if len(tracks) != 2 || tracks[0] != tracks[1] || tracks[0] < 4 {
+				t.Fatalf("footer tracks = %v, want two equal tracks of at least 4 cells: %q", tracks, stats)
+			}
+			if terminal.CellWidth(stats) != 159 {
+				t.Fatalf("footer width = %d, want 159: %q", terminal.CellWidth(stats), stats)
+			}
+			t.Logf("footer tracks: %d cells each: %q", tracks[0], stats)
+			return
+		}
+		select {
+		case <-out.notify:
+		case <-deadline.C:
+			t.Fatalf("timeout waiting for paired footer: %q", out.String())
+		}
 	}
 }
 
@@ -832,6 +914,5 @@ func TestCodexQuotaREPLExitDoesNotWaitForCheck(t *testing.T) {
 }
 
 func (q *quotaOwner) presentationText(r *runtime) string {
-	text, _, _ := q.presentation(r)
-	return text
+	return q.presentation(r).Label
 }

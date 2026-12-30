@@ -347,15 +347,20 @@ type PresentationSnapshot struct {
 	Model              string
 	Thinking           string
 	Throughput         string // optional output rate, lower priority than quota
-	// Quota is an optional suffix placed in the unused gap between the
-	// context stats and the model side. An empty value omits it. QuotaToken
-	// selects its color; empty means TokenMuted. QuotaDeadline hides a stale
-	// suffix at composition time without a background timer.
-	Quota         string
-	QuotaToken    ThemeToken
-	QuotaDeadline time.Time
-	NoColor       bool
-	Theme         *pitheme.Theme
+	Quota              FooterQuota
+	NoColor            bool
+	Theme              *pitheme.Theme
+}
+
+type FooterQuota struct {
+	Label string
+	Token ThemeToken
+	// Deadline hides a stale label at composition time without a timer.
+	Deadline time.Time
+	// HasMeter marks a remaining-percent track; RemainingPercent is valid at
+	// zero, which draws an empty track rather than omitting the meter.
+	HasMeter         bool
+	RemainingPercent float64
 }
 
 type EditorView struct {
@@ -402,10 +407,9 @@ func truncateFooterText(text string, width int, ellipsis string) string {
 }
 
 const (
-	// Brackets add two cells, leaving a 4-16 cell track. The bar uses every
-	// intermediate length so it absorbs whatever width remains.
+	// Brackets add two cells, so footerBarMinWidth leaves four track cells.
+	// The bar uses every intermediate length to absorb remaining width.
 	footerBarMinWidth  = 6
-	footerBarMaxWidth  = 18
 	footerBarGreenEnd  = 40
 	footerBarYellowEnd = 70
 )
@@ -452,9 +456,9 @@ func footerBarToken(percent float64) ThemeToken {
 	}
 }
 
-// FooterBarEighths converts a percentage into eighth-block units for a track
+// footerBarEighths converts a percentage into eighth-block units for a track
 // of cells. Positive usage keeps one partial cell visible at low values.
-func FooterBarEighths(percent float64, cells int) int {
+func footerBarEighths(percent float64, cells int) int {
 	if cells <= 0 {
 		return 0
 	}
@@ -464,12 +468,6 @@ func FooterBarEighths(percent float64, cells int) int {
 		eighths = 1
 	}
 	return eighths
-}
-
-// FooterBarCells renders a bare track for compact callers such as the Codex
-// quota footer. The returned strings total exactly cells display cells.
-func FooterBarCells(eighths, cells int) (filled, empty string) {
-	return footerBarCells(eighths, cells)
 }
 
 // footerBarCells renders one band with eighth-block precision so low usage
@@ -493,12 +491,8 @@ func footerBarSpans(percent float64, width int) []StyledSpan {
 	if width < footerBarMinWidth {
 		return nil
 	}
-	percent = footerBarPercent(percent)
 	green, yellow, red := footerBarZones(width)
-	eighths := int(math.Round(percent * float64(green+yellow+red) * 8 / 100))
-	if percent > 0 && eighths == 0 {
-		eighths = 1
-	}
+	eighths := footerBarEighths(percent, green+yellow+red)
 	spans := []StyledSpan{{Text: "[", Token: TokenMuted}}
 	offset := 0
 	for _, band := range [...]struct {
@@ -517,52 +511,29 @@ func footerBarSpans(percent float64, width int) []StyledSpan {
 	return append(spans, StyledSpan{Text: "]", Token: TokenMuted})
 }
 
-// footerStatsRow prefers the inline context bar, then falls back to Pi's
-// textual estimate when the bar and its label cannot fit. width is the
-// wrap-safe budget for the textual fallback. barStatsWidth is the left
-// half-row budget for usage, brackets, track, caption, and auto marker; the
-// bar disappears rather than stretching past that budget.
-func footerStatsRow(snapshot PresentationSnapshot, width, barStatsWidth int) StyledRow {
-	usage := SanitizeStatusRow(snapshot.Usage)
-	auto := ""
-	if snapshot.AutoCompact && snapshot.ContextEstimate != "" {
-		auto = " (auto)"
-	}
-	if snapshot.ContextUsageLabel != "" && snapshot.ContextWindowLabel != "" {
-		label := SanitizeStatusRow(snapshot.ContextUsageLabel) + "/" + SanitizeStatusRow(snapshot.ContextWindowLabel)
-		avail := barStatsWidth - CellWidth(label) - CellWidth(auto) - 1
-		if usage != "" {
-			avail -= CellWidth(usage) + 1
-		}
-		bandToken := footerBarToken(footerBarPercent(snapshot.ContextPercent))
-		barWidth := max(footerBarMinWidth, min(footerBarMaxWidth, avail))
-		for ; barWidth >= footerBarMinWidth; barWidth-- {
-			var spans []StyledSpan
-			if usage != "" {
-				spans = append(spans, StyledSpan{Text: usage, Token: TokenMuted}, StyledSpan{Text: " ", Token: TokenText})
-			}
-			spans = append(spans, footerBarSpans(snapshot.ContextPercent, barWidth)...)
-			spans = append(spans, StyledSpan{Text: " " + label, Token: bandToken})
-			if auto != "" {
-				spans = append(spans, StyledSpan{Text: auto, Token: TokenMuted})
-			}
-			row := StyledRow{Spans: spans}
-			if row.Width() <= barStatsWidth {
-				return row
-			}
+// footerGroupSeparators returns the minimum cells between shown footer groups
+// in display order: stats, throughput, quota, model. A pair of stats and model
+// alone needs two cells; otherwise each adjacent pair needs one.
+func footerGroupSeparators(stats, throughput, quota, model bool) int {
+	shown := 0
+	for _, present := range [...]bool{stats, throughput, quota, model} {
+		if present {
+			shown++
 		}
 	}
-	text := strings.TrimSpace(usage + " " + snapshot.ContextEstimate + auto)
-	return StyledRow{Spans: []StyledSpan{{Text: truncateFooterText(text, width, "..."), Token: TokenMuted}}}
+	if shown < 2 {
+		return 0
+	}
+	if shown == 2 && stats && model {
+		return 2
+	}
+	return shown - 1
 }
 
 func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor bool) ([]string, []int) {
 	if height <= 0 || width <= 0 {
 		return nil, nil
 	}
-	// Bar-mode stats stay inside the left half of the original terminal.
-	// The textual fallback may still use the full wrap-safe row.
-	barStatsWidth := width / 2
 	width = max(1, width-1) // reserve the final cell against terminal autowrap
 	path := homeAbbreviated(snapshot.WorkingDirectory, snapshot.HomeDirectory)
 	if snapshot.GitBranch != "" {
@@ -572,68 +543,173 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 		path += " • " + SanitizeStatusRow(snapshot.SessionName)
 	}
 	path = truncateFooterText(path, width, "...")
-	leftRow := ClipStyledRow(footerStatsRow(snapshot, width, barStatsWidth), width)
-	statsWidth := leftRow.Width()
+	usage := SanitizeStatusRow(snapshot.Usage)
+	usageLabel := SanitizeStatusRow(snapshot.ContextUsageLabel)
+	windowLabel := SanitizeStatusRow(snapshot.ContextWindowLabel)
+	splitCaption := usageLabel != "" && windowLabel != ""
+	caption := SanitizeStatusRow(snapshot.ContextEstimate)
+	if splitCaption {
+		caption = usageLabel + "/" + windowLabel
+	}
+	auto := ""
+	if snapshot.AutoCompact && caption != "" {
+		auto = " (auto)"
+	}
+	fullLeft := strings.TrimSpace(usage + " " + caption + auto)
+	leftClipped := CellWidth(fullLeft) > width
+	leftText := truncateFooterText(fullLeft, width, "...")
+	leftWidth := CellWidth(leftText)
 	modelSide := SanitizeStatusRow(snapshot.Model)
 	if snapshot.Thinking != "" {
 		modelSide += " • " + SanitizeStatusRow(snapshot.Thinking)
 	}
+	modelSideWidth := CellWidth(modelSide)
 	right := modelSide
+	rightClipped := false
+	providerSelected := false
 	if snapshot.ProviderCount > 1 && snapshot.Provider != "" && snapshot.Model != "" {
 		withProvider := "(" + SanitizeStatusRow(snapshot.Provider) + ") " + modelSide
-		// Pi includes the provider only when the complete label fits alongside
-		// the existing stats and its minimum two-cell separator.
-		if statsWidth+2+CellWidth(withProvider) <= width {
+		separator := 0
+		if leftWidth > 0 {
+			separator = 2
+		}
+		if leftWidth+separator+CellWidth(withProvider) <= width {
 			right = withProvider
+			providerSelected = true
 		}
 	}
-	pathRow := ClipStyledRow(StyledRow{Spans: []StyledSpan{{Text: path, Token: TokenMuted}}}, width)
-	rightWidth := CellWidth(right)
-	gap := 0
-	// Pi keeps the stats left and truncates the model side when the minimum gap cannot fit.
-	if statsWidth+2+rightWidth <= width {
-		gap = width - statsWidth - rightWidth
-	} else {
-		availableForRight := width - statsWidth - 2
-		if availableForRight > 0 {
-			right = TruncateToWidth(right, availableForRight)
-		} else {
+	if !providerSelected {
+		// Pi keeps the stats left and truncates the model side when the
+		// minimum gap cannot fit.
+		separator := 0
+		if leftWidth > 0 && modelSideWidth > 0 {
+			separator = 2
+		}
+		available := width - leftWidth - separator
+		if modelSideWidth > available {
+			rightClipped = true
 			right = ""
+			if available > 0 {
+				right = TruncateToWidth(modelSide, available)
+			}
 		}
-		gap = max(0, width-statsWidth-CellWidth(right))
 	}
-	// Use only the existing gap. Reserve quota first so a changing rate
-	// cannot move it or displace the model or context stats. Each label
-	// needs a trailing space and the group needs one leading space.
-	quota := SanitizeStatusRow(snapshot.Quota)
-	if !snapshot.QuotaDeadline.IsZero() && !time.Now().Before(snapshot.QuotaDeadline) {
+	quotaInfo := snapshot.Quota
+	quota := SanitizeStatusRow(quotaInfo.Label)
+	if quota != "" && !quotaInfo.Deadline.IsZero() && !time.Now().Before(quotaInfo.Deadline) {
 		quota = ""
 	}
-	if cells := CellWidth(quota); quota != "" && cells+2 <= gap {
-		gap -= cells + 1
-	} else {
-		quota = ""
-	}
+	quotaWidth := CellWidth(quota)
 	rate := SanitizeStatusRow(snapshot.Throughput)
-	if cells := CellWidth(rate); rate != "" && cells+2 <= gap {
-		gap -= cells + 1
-	} else {
-		rate = ""
-	}
-	space := StyledSpan{Text: " ", Token: TokenText}
-	spans := append(leftRow.Spans, StyledSpan{Text: strings.Repeat(" ", gap), Token: TokenText})
-	if rate != "" {
-		spans = append(spans, StyledSpan{Text: rate, Token: TokenMuted}, space)
-	}
+	rateWidth := CellWidth(rate)
+	modelWidth := CellWidth(right)
+	showStats, showModel := leftWidth > 0, modelWidth > 0
+	showQuota, showRate := false, false
+	totalWidth := leftWidth + modelWidth + footerGroupSeparators(showStats, false, false, showModel)
 	if quota != "" {
-		token := snapshot.QuotaToken
+		candidate := leftWidth + modelWidth + quotaWidth + footerGroupSeparators(showStats, false, true, showModel)
+		if candidate <= width {
+			showQuota = true
+			totalWidth = candidate
+		}
+	}
+	if rate != "" {
+		shownQuotaWidth := 0
+		if showQuota {
+			shownQuotaWidth = quotaWidth
+		}
+		candidate := leftWidth + modelWidth + shownQuotaWidth + rateWidth + footerGroupSeparators(showStats, true, showQuota, showModel)
+		if candidate <= width {
+			showRate = true
+			totalWidth = candidate
+		}
+	}
+	slack := width - totalWidth
+	var contextMeter, quotaMeter bool
+	meterCount := 0
+	if !leftClipped && !rightClipped {
+		contextMeter = splitCaption
+		quotaMeter = showQuota && quotaInfo.HasMeter
+		if contextMeter {
+			meterCount++
+		}
+		if quotaMeter {
+			meterCount++
+		}
+	}
+	trackCells := 0
+	drawMeters := false
+	if meterCount > 0 {
+		trackCells = slack/meterCount - 3
+		drawMeters = trackCells+2 >= footerBarMinWidth
+	}
+	renderStatsWidth := leftWidth
+	if drawMeters && contextMeter {
+		renderStatsWidth += trackCells + 3
+	}
+	var spans []StyledSpan
+	if showStats {
+		if drawMeters && contextMeter {
+			if usage != "" {
+				spans = append(spans, StyledSpan{Text: usage, Token: TokenMuted}, StyledSpan{Text: " ", Token: TokenText})
+			}
+			spans = append(spans, footerBarSpans(snapshot.ContextPercent, trackCells+2)...)
+			bandToken := footerBarToken(footerBarPercent(snapshot.ContextPercent))
+			spans = append(spans, StyledSpan{Text: " " + caption, Token: bandToken})
+			if auto != "" {
+				spans = append(spans, StyledSpan{Text: auto, Token: TokenMuted})
+			}
+		} else {
+			spans = append(spans, StyledSpan{Text: leftText, Token: TokenMuted})
+		}
+	}
+	type rightGroup struct {
+		spans []StyledSpan
+		width int
+	}
+	var groups []rightGroup
+	if showRate {
+		groups = append(groups, rightGroup{spans: []StyledSpan{{Text: rate, Token: TokenMuted}}, width: rateWidth})
+	}
+	if showQuota {
+		token := quotaInfo.Token
 		if token == "" {
 			token = TokenMuted
 		}
-		spans = append(spans, StyledSpan{Text: quota, Token: token}, space)
+		if drawMeters && quotaMeter {
+			filled, empty := footerBarCells(footerBarEighths(quotaInfo.RemainingPercent, trackCells), trackCells)
+			quotaSpans := []StyledSpan{{Text: "[", Token: token}}
+			if filled != "" {
+				quotaSpans = append(quotaSpans, StyledSpan{Text: filled, Token: token})
+			}
+			if empty != "" {
+				quotaSpans = append(quotaSpans, StyledSpan{Text: empty, Token: token})
+			}
+			quotaSpans = append(quotaSpans, StyledSpan{Text: "] " + quota, Token: token})
+			groups = append(groups, rightGroup{spans: quotaSpans, width: quotaWidth + trackCells + 3})
+		} else {
+			groups = append(groups, rightGroup{spans: []StyledSpan{{Text: quota, Token: token}}, width: quotaWidth})
+		}
 	}
-	second := StyledRow{Spans: append(spans, StyledSpan{Text: right, Token: TokenText})}
-	second = ClipStyledRow(second, width)
+	if showModel {
+		groups = append(groups, rightGroup{spans: []StyledSpan{{Text: right, Token: TokenText}}, width: modelWidth})
+	}
+	if len(groups) > 0 {
+		rightWidth := 0
+		for _, group := range groups {
+			rightWidth += group.width
+		}
+		padding := width - renderStatsWidth - rightWidth - (len(groups) - 1)
+		spans = append(spans, StyledSpan{Text: strings.Repeat(" ", max(0, padding)), Token: TokenText})
+		for i, group := range groups {
+			if i > 0 {
+				spans = append(spans, StyledSpan{Text: " ", Token: TokenText})
+			}
+			spans = append(spans, group.spans...)
+		}
+	}
+	pathRow := ClipStyledRow(StyledRow{Spans: []StyledSpan{{Text: path, Token: TokenMuted}}}, width)
+	second := ClipStyledRow(StyledRow{Spans: spans}, width)
 	rows := []string{pathRow.SerializeWithTheme(snapshot.Theme, noColor), second.SerializeWithTheme(snapshot.Theme, noColor)}
 	cells := []int{pathRow.Width(), second.Width()}
 	if height == 1 {

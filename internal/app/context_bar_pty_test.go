@@ -98,7 +98,7 @@ func TestActualAppContextBarAdaptsToWidth(t *testing.T) {
 		}
 		stats := statsRow()
 		right := "(anthropic) " + rightSuffix
-		if width == 40 {
+		if width == 40 || width == 38 {
 			right = rightSuffix
 		}
 		if !strings.HasSuffix(stats, right) || terminal.CellWidth(stats) != width-1 {
@@ -117,12 +117,15 @@ func TestActualAppContextBarAdaptsToWidth(t *testing.T) {
 		if wantTrack < 0 {
 			return !strings.ContainsAny(stats, "[]") && left == fallback
 		}
+		if terminal.CellWidth(gap) != 2 {
+			return false
+		}
 		track, ok := contextBarTrackCells(stats)
 		// Compared with text-only stats, the bar adds its track, two
 		// brackets, and one extra separator.
 		wantLeftWidth := terminal.CellWidth(fallback) + wantTrack + 3
 		return ok && track == wantTrack && strings.HasPrefix(left, usagePrefix+"[") &&
-			strings.HasSuffix(left, "] "+caption) && terminal.CellWidth(left) == wantLeftWidth && wantLeftWidth <= width/2
+			strings.HasSuffix(left, "] "+caption) && terminal.CellWidth(left) == wantLeftWidth
 	}
 	// A negative erase mark permits the initial paint without a resize.
 	waitFooter := func(width, height, wantTrack, eraseMark int) {
@@ -151,23 +154,24 @@ func TestActualAppContextBarAdaptsToWidth(t *testing.T) {
 	}
 
 	// The startup footer establishes the seeded compact estimate.
-	waitFooter(80, 40, 16, -1)
+	waitFooter(80, 40, 33, -1)
 
 	for _, state := range []struct {
 		width     int
 		height    int
 		wantTrack int
 	}{
-		{80, 12, 16},
-		{70, 12, 11},
-		{60, 12, 6},
-		{56, 12, 4},
-		{55, 12, noBarTrack},
-		{40, 12, noBarTrack},
-		{80, 12, 16},
+		{80, 12, 33},
+		{70, 12, 23},
+		{60, 12, 13},
+		{56, 12, 9},
+		{55, 12, 8},
+		{40, 12, 5},
+		{38, 12, noBarTrack},
+		{80, 12, 33},
 		// Growing only the height retains a valid old footer in the VT model.
 		// It must not satisfy the wait before the app redraws that footer.
-		{80, 40, 16},
+		{80, 40, 33},
 	} {
 		height := state.height
 		writesBefore := q.screen.WriteCalls
