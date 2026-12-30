@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"math"
 	"path/filepath"
 	"strings"
@@ -283,19 +284,12 @@ func TestFooterContextBarAdaptsToWidth(t *testing.T) {
 	})
 
 	t.Run("narrow fallback", func(t *testing.T) {
-		// 40 columns keep the bare model label next to a five-cell track.
+		// Losing the provider must not bring back a context track.
 		rows, cells := formatFooter(snapshot, 40, 3, true)
 		checkRows(40, rows, cells)
 		line := Sanitize(rows[1])
-		track, ok := barTrackCells(line)
-		if !ok || track != 5 || strings.Contains(line, "anthropic") || !strings.HasSuffix(line, "m • high") {
-			t.Fatalf("width 40: track=%d present=%v: %q", track, ok, line)
-		}
-		// 38 columns leave three track cells, so the slack pads the gap.
-		rows, cells = formatFooter(snapshot, 38, 3, true)
-		checkRows(38, rows, cells)
-		if line = Sanitize(rows[1]); line != fallback+strings.Repeat(" ", 8)+"m • high" {
-			t.Fatalf("width 38: expected padded text fallback: %q", line)
+		if line != fallback+strings.Repeat(" ", 10)+"m • high" {
+			t.Fatalf("width 40: expected padded text fallback: %q", line)
 		}
 		// When even the bare label cannot fit, it is clipped after two cells.
 		rows, cells = formatFooter(snapshot, 31, 3, true)
@@ -712,11 +706,44 @@ func TestFooterQuotaSuffixUsesOnlyUnusedGap(t *testing.T) {
 		t.Fatalf("exact fit: rows=%q widths=%v, want %q with colored quota", rows, widths, want)
 	}
 
-	// One cell less must hide the entire quota and return its space to context.
+	// A current quota that cannot fit must not give way to a context bar.
 	narrow, _ := formatFooter(with, width-1, 3, true)
-	baseline, _ := formatFooter(base, width-1, 3, true)
-	if narrow[0] != baseline[0] || narrow[1] != baseline[1] || !strings.Contains(narrow[1], "[████░░░░░░] 40%/100k") {
-		t.Fatalf("omitted quota changed the footer: got %q, want %q", narrow, baseline)
+	if narrow[1] != "40%/100k"+strings.Repeat(" ", 16)+"模型✓" {
+		t.Fatalf("expected text only below the quota boundary: %q", narrow[1])
+	}
+}
+
+func TestFooterResizeKeepsQuotaBeforeSpeedProviderAndMeters(t *testing.T) {
+	var output bytes.Buffer
+	f := newResizeConsole(t, &output, 100, 12)
+	f.console.SetPresentation(PresentationSnapshot{
+		NoColor: true, Usage: "↑8k", Throughput: "~87 tok/s",
+		ContextUsageLabel: "40%", ContextWindowLabel: "100k", ContextPercent: 40,
+		Provider: "openai-codex", ProviderCount: 2, Model: "m", Thinking: "high",
+		Quota: FooterQuota{Label: "Codex: 58% Left", HasMeter: true, RemainingPercent: 58},
+	})
+	f.console.Draw()
+
+	// At each boundary, remove only the lowest-priority items. In particular,
+	// the lost provider prefix could fit two short meters, but must not do so.
+	const wide = "↑8k ~87 tok/s [████░░░░░░] 40%/100k [█████▊░░░░] Codex: 58% Left (openai-codex) m • high"
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{89, wide},
+		{63, "↑8k ~87 tok/s 40%/100k Codex: 58% Left (openai-codex) m • high"},
+		{62, "↑8k ~87 tok/s 40%/100k" + strings.Repeat(" ", 15) + "Codex: 58% Left m • high"},
+		{48, "↑8k ~87 tok/s 40%/100k Codex: 58% Left m • high"},
+		{38, "↑8k 40%/100k Codex: 58% Left m • high"},
+		{37, "↑8k 40%/100k" + strings.Repeat(" ", 16) + "m • high"},
+		{89, wide},
+	} {
+		output.Reset()
+		f.width = tc.width
+		f.handleResize(false)
+		f.console.Draw()
+		f.requireRebuild(&output, tc.want)
 	}
 }
 

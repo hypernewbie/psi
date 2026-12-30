@@ -98,7 +98,7 @@ func TestActualAppContextBarAdaptsToWidth(t *testing.T) {
 		}
 		stats := statsRow()
 		right := "(anthropic) " + rightSuffix
-		if width == 40 || width == 38 {
+		if width == 40 {
 			right = rightSuffix
 		}
 		if !strings.HasSuffix(stats, right) || terminal.CellWidth(stats) != width-1 {
@@ -162,8 +162,9 @@ func TestActualAppContextBarAdaptsToWidth(t *testing.T) {
 		{57, 12, 10},
 		{56, 12, 9},
 		{55, 12, 8},
-		{40, 12, 5},
-		{38, 12, noBarTrack},
+		{51, 12, 4},
+		{50, 12, noBarTrack},
+		{40, 12, noBarTrack},
 		{80, 12, 10},
 		// Growing only the height retains a valid old footer in the VT model.
 		// It must not satisfy the wait before the app redraws that footer.

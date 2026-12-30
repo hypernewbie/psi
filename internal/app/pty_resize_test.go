@@ -272,17 +272,10 @@ func TestActualAppPTYResize(t *testing.T) {
 					redrawDetected = true
 					continue
 				}
-				modelLabel := fullModelLabel
-				if terminal.CellWidth(referenceText)+2+terminal.CellWidth(modelLabel) > wrapSafe {
-					modelLabel = bareModelLabel
-				}
-				fitsModel := terminal.CellWidth(referenceText)+2+terminal.CellWidth(modelLabel) <= wrapSafe
-				wantTrack := 0
-				if fitsModel {
-					// Reserve the model gap, brackets and caption separator.
-					wantTrack = min(10, wrapSafe-terminal.CellWidth(referenceText)-terminal.CellWidth(modelLabel)-2-3)
-				}
-				if fitsModel && wantTrack >= 4 {
+				// A track requires the complete provider and model label.
+				// Reserve the model gap, brackets and caption separator.
+				wantTrack := min(10, wrapSafe-terminal.CellWidth(referenceText)-terminal.CellWidth(fullModelLabel)-2-3)
+				if wantTrack >= 4 {
 					track, ok := contextBarTrackCells(stats)
 					if !ok || track != wantTrack {
 						continue
@@ -291,11 +284,14 @@ func TestActualAppPTYResize(t *testing.T) {
 					if strings.TrimSpace(usage+" "+referenceCaption) != referenceText {
 						continue
 					}
-					if !strings.Contains(stats, "] "+referenceCaption) || !strings.HasSuffix(stats, modelLabel) {
+					if !strings.Contains(stats, "] "+referenceCaption) || !strings.HasSuffix(stats, fullModelLabel) {
 						continue
 					}
 				} else {
 					if strings.ContainsAny(stats, "[]") {
+						continue
+					}
+					if width == 40 && !strings.HasSuffix(stats, "  "+bareModelLabel) {
 						continue
 					}
 					if terminal.CellWidth(referenceText) <= wrapSafe {

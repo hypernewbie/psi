@@ -454,7 +454,7 @@ After overflow, use the header on the retry page. See psi --docs sessions for li
 syncboard has separate availability checks.
 Goal and count loops use loop_done and loop_approve. Count loops also allow loop_next. A runnable list item offers loop_next and loop_pause. Only a solitary successful loop_next advances a list. A paused list resumes on the next nonempty ordinary editor reply while idle.
 After a saved compaction checkpoint, psi can replace older retained tool results with read_session references. Set compaction.evictToolResults=false to prevent new references. Overflow shortening is separate. See --docs compaction.
-Footer context caption: contextUsageDisplay is "percent" (default) or "tokens". The context and quota tracks each use 4 to 10 cells between brackets. They shrink together and leave extra space between the footer groups. If the minimum does not fit, psi shows only the labels.
+Footer context caption: contextUsageDisplay is "percent" (default) or "tokens". The context and quota tracks each use 4 to 10 cells between brackets. They shrink together and leave extra space between the footer groups. As the footer narrows, psi hides the tracks first, then the provider name, output speed, and finally the quota label.
 Change it in /settings, or edit settings.json and run /reload. It is a settings key, not a CLI flag.
 OpenAI uses /login openai (ChatGPT subscription sign-in in psi), a stored API key, or OPENAI_API_KEY. OpenAI Codex uses /login openai-codex and never falls back to an API key.
 A custom provider using openai-completions, openai-responses, or anthropic-messages may omit the API key; built-in openai and anthropic may omit it only on an explicit non-default baseUrl override. An omitted key sends no generated auth header. authHeader: true still requires a key; explicit headers still apply.
@@ -591,7 +591,7 @@ syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done
 模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
 如需查看省略的输出，请在有效期内使用提示中的 shell 输出文件路径或网页 responseId。
 
-页脚上下文说明：contextUsageDisplay 可设为 "percent"（默认）或 "tokens"。上下文条和配额条的方括号内各占 4 到 10 格。两条轨道等宽，同步缩短，多余的空间留在左右两组信息之间。每条轨道不足 4 格时，psi 只显示文字。
+页脚上下文说明：contextUsageDisplay 可设为 "percent"（默认）或 "tokens"。上下文条和配额条的方括号内各占 4 到 10 格。两条轨道等宽，同步缩短，多余的空间留在左右两组信息之间。页脚变窄时，psi 依次隐藏轨道、提供商名称、输出速度，最后才隐藏配额文字。
 在 /settings 中更改，或者编辑 settings.json 后运行 /reload。这是设置键，不是命令行选项。
 空间足够时，页脚在输入和输出词元数之后、缓存和上下文信息之前显示输出速度。~87 tok/s 是实时估算。92 tok/s 使用提供商报告的最终输出词元数。见 --docs usage。
 OpenAI 可使用 /login openai（在 psi 中登录 ChatGPT 订阅）、已保存的 API 密钥或 OPENAI_API_KEY。OpenAI Codex 使用 /login openai-codex，不会改用 API 密钥。

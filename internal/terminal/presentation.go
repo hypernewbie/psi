@@ -552,8 +552,8 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 	}
 	leftText := strings.TrimSpace(usage + " " + caption + auto)
 	leftWidth := CellWidth(leftText)
-	clipped := leftWidth > width
-	if clipped {
+	textOmitted := leftWidth > width
+	if textOmitted {
 		leftText = truncateFooterText(leftText, width, "...")
 		leftWidth = CellWidth(leftText)
 	}
@@ -569,28 +569,26 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 	}
 	rightWidth := CellWidth(model)
 	if rightWidth > available {
-		clipped = true
+		textOmitted = true
 		model = TruncateToWidth(model, available)
 		rightWidth = CellWidth(model)
-	} else if snapshot.ProviderCount > 1 && snapshot.Provider != "" && snapshot.Model != "" {
-		withProvider := "(" + SanitizeStatusRow(snapshot.Provider) + ") " + model
-		if cells := CellWidth(withProvider); cells <= available {
-			model, rightWidth = withProvider, cells
-		}
 	}
 
 	if rightWidth == 0 {
 		model = ""
 	}
 
-	// Fit quota on the right before speed on the left. Each label needs a
-	// separator from its neighbors, including the group across the gap.
+	// Fit quota, speed, then the provider prefix. Stop at the first label
+	// that cannot fit so shrinking the row never brings back a meter.
 	gap := width - leftWidth - rightWidth
 	minGap := 0
 	if leftWidth > 0 && rightWidth > 0 {
 		minGap = 2
 	}
 	fitLabel := func(label string, sameSide, oppositeSide bool) string {
+		if textOmitted {
+			return ""
+		}
 		label = SanitizeStatusRow(label)
 		cells := CellWidth(label)
 		if cells == 0 {
@@ -600,6 +598,7 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 			cells++
 		}
 		if cells > gap || (oppositeSide && cells == gap) {
+			textOmitted = true
 			return ""
 		}
 		gap -= cells
@@ -619,6 +618,17 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 		usage = strings.TrimSpace(counts + " " + rate + " " + cache)
 	}
 
+	// The prefix belongs to the model group and must preserve the gap.
+	if !textOmitted && rightWidth > 0 && snapshot.ProviderCount > 1 && snapshot.Provider != "" && snapshot.Model != "" {
+		withProvider := "(" + SanitizeStatusRow(snapshot.Provider) + ") " + model
+		if extra := CellWidth(withProvider) - rightWidth; extra <= gap-minGap {
+			model = withProvider
+			gap -= extra
+		} else {
+			textOmitted = true
+		}
+	}
+
 	quotaMeter := quota != "" && quotaInfo.HasMeter
 	meterCount := 0
 	if splitCaption {
@@ -628,7 +638,7 @@ func formatFooter(snapshot PresentationSnapshot, width int, height int, noColor 
 		meterCount++
 	}
 	barWidth := 0
-	if !clipped && meterCount > 0 {
+	if !textOmitted && meterCount > 0 {
 		// Each bracketed bar needs one space before its caption. Leave any
 		// odd cell in the gap and show either all eligible bars or none.
 		share := min(footerBarMaxWidth+1, (gap-minGap)/meterCount)

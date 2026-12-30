@@ -199,10 +199,10 @@ configured authorization or API-key header override. Quota GETs use fixed
 HTTPS endpoints, do not use a proxy or follow redirects, have bounded response
 sizes and timeouts, and never expose response bodies in the UI. Only the active
 provider is polled. Each provider has its own backoff and `Retry-After` stop
-state. A missing key, failed or unsupported response, expired sample, provider
-switch, or a footer too narrow for the complete label hides the indicator; a
-narrower row can omit the track while keeping the complete text label. It does
-not block inference. The displays are interactive-only and best effort.
+state. A missing key, failed or unsupported response, expired sample, or
+provider switch hides the indicator. As the footer narrows, psi hides the
+tracks first, then the provider name, then output speed, and finally the
+quota label. The displays are interactive-only and do not block inference.
 
 Credential values in `models.json` accept `$VAR`, `${VAR}`, `$$`, and `$!`
 escapes. `!command` values are rejected without being executed.

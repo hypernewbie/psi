@@ -47,9 +47,9 @@ automatic wrapping. Stored usage counters come first, then a compact estimate
 such as `5.7%/1.0M`. A width-adaptive bar can sit between them.
 
 - The footer fits the counters and context caption first, then the model and
-  thinking level. If the provider name also fits, psi shows it before the model.
-  Next, psi reserves space for the quota label, then for output speed.
-  The footer never clips text to make room for a track.
+  thinking level. It adds the quota label, output speed, and optional provider
+  name in that order. If a label does not fit, psi omits it and all lower
+  priority items. The meters appear only after all available labels fit.
 - Each track has 4 to 10 cells between its brackets. The context and quota
   tracks shrink together and stay equal in width. If fewer than 4 cells fit
   per track, psi shows the labels without the tracks. Extra space stays
@@ -68,8 +68,8 @@ such as `5.7%/1.0M`. A width-adaptive bar can sit between them.
   psi omits the caption.
 - For example, at 80 columns, `↑57k 5.7%/1.0M (auto)` and `(anthropic) m • high`
   leave space for a 10-cell track and a 25-cell gap without quota or speed.
-  At 38 columns,
-  psi omits the provider and the track but keeps the caption and `m • high`.
+  At 40 columns, psi omits the provider and the track but keeps the caption
+  and `m • high`.
 - Counters stay first. At the full wrap-safe row width, they can use the room
   that the context label needs, so the context label can disappear.
 - Sizing uses only the terminal width. psi does not request provider data to
@@ -211,8 +211,9 @@ Codex and Z.AI use a remaining-percent track in the footer. The track starts
 full and drains as quota is used. It has the same 4 to 10 cells as the context
 track. If the minimum track does not fit, psi shows only the label.
 OpenCode Go and DeepSeek show text labels without a track.
-Zero remaining is a valid reading and draws an empty track. An omitted or
-expired quota label reserves no meter space.
+Zero remaining is a valid reading and draws an empty track. If the current
+quota label does not fit, psi hides both tracks. A missing or expired reading
+does not affect the context track.
 
 ## Query provider usage from the CLI
 
