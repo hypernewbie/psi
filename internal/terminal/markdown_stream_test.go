@@ -269,6 +269,26 @@ func TestMarkdownActiveTailKeepsFooterAndReflowsOnResize(t *testing.T) {
 	}
 }
 
+func TestMarkdownStreamNormalizeNewlinesCarriesLoneCR(t *testing.T) {
+	for _, tc := range []struct{ name, next, want string }{
+		{"LF", "\n", "\n"},
+		{"text", "plain", "\nplain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stream MarkdownStream
+			if got := stream.normalizeNewlines("\r"); got != "" {
+				t.Fatalf("lone CR output = %q, want empty", got)
+			}
+			if got := stream.normalizeNewlines(tc.next); got != tc.want {
+				t.Fatalf("output after lone CR = %q, want %q", got, tc.want)
+			}
+			if got := stream.normalizeNewlines("tail"); got != "tail" {
+				t.Fatalf("chunk after carried CR = %q, want tail", got)
+			}
+		})
+	}
+}
+
 func TestMarkdownStreamSetWidthOnlyReflowsTail(t *testing.T) {
 	stream := NewMarkdownStream(30, true)
 	stable, _ := stream.Feed("A completed paragraph.\n\nAn active paragraph with enough words to wrap at the current width")

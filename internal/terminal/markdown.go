@@ -551,12 +551,14 @@ func softWrapMarkdown(spans []StyledSpan, firstPrefix, continuationPrefix []Styl
 	hasText := false
 	for _, span := range spans {
 		text := strings.ReplaceAll(Sanitize(span.Text), "\t", " ")
-		for i, part := range strings.Split(text, "\n") {
-			if i > 0 {
+		first := true
+		for part := range strings.SplitSeq(text, "\n") {
+			if !first {
 				rows = append(rows, row)
 				row = StyledRow{Spans: append([]StyledSpan(nil), continuationPrefix...)}
 				hasText = false
 			}
+			first = false
 			if part != "" {
 				styled := span
 				styled.Text = part

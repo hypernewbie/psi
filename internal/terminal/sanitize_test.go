@@ -9,6 +9,7 @@ import (
 func TestSanitizeStatusRowFoldsCarriageReturnsWithoutLeakingSequences(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"before\rafter\nnext\ttab", "before after next tab"},
+		{"clean\nlabel\ttab", "clean label tab"},
 		{"left\x1b]52;c;secret\rpayload\x07right", "leftright"},
 		{"left\x1bPsecret\rpayload\x1b\\right", "leftright"},
 		{"left\x1b[31\rmright", "leftright"},
@@ -73,6 +74,21 @@ func TestSanitizePolicy(t *testing.T) {
 		if Sanitize(f) == f {
 			t.Errorf("forbidden survived sanitize: %q", f)
 		}
+	}
+}
+
+func TestSanitizerCleanChunkDiscardsInterruptedUTF8(t *testing.T) {
+	const text = "界"
+	var sanitizer Sanitizer
+	if got := sanitizer.Feed(text[:1]); got != "" {
+		t.Fatalf("partial rune = %q, want no output", got)
+	}
+	if got := sanitizer.Feed("plain"); got != "plain" {
+		t.Fatalf("clean chunk = %q, want plain", got)
+	}
+	// The clean chunk interrupted the rune, so its trailing bytes cannot complete it.
+	if got := sanitizer.Feed(text[1:]); got != "" {
+		t.Fatalf("trailing bytes after interruption = %q, want no output", got)
 	}
 }
 

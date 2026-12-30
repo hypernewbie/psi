@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,6 +46,29 @@ func TestSoftWrapKeepsHardBreaks(t *testing.T) {
 	rows := FormatAssistantMessageWithDisplay("alpha  \nbeta", 40, true, display)
 	if len(rows) != 3 || rows[0] != "  alpha" || rows[1] != "  beta" {
 		t.Fatalf("hard break rows = %q", rows)
+	}
+}
+
+func TestSoftWrapMarkdownSplitsStyledSpansAcrossNewlines(t *testing.T) {
+	firstPrefix := []StyledSpan{{Text: "F:", Token: TokenText, Bold: true}}
+	continuationPrefix := []StyledSpan{{Text: "C:", Token: TokenText, Italic: true}}
+	spans := []StyledSpan{
+		{Text: "a\n", Token: TokenText, Underline: true},
+		{Text: "\nb\n", Token: TokenText, Strikethrough: true},
+	}
+	rows := softWrapMarkdown(spans, firstPrefix, continuationPrefix)
+	if len(rows) != 3 {
+		t.Fatalf("soft rows = %d, want 3: %v", len(rows), rows)
+	}
+	want := [][]StyledSpan{
+		{firstPrefix[0], {Text: "a", Token: TokenText, Underline: true}},
+		{continuationPrefix[0]},
+		{continuationPrefix[0], {Text: "b", Token: TokenText, Strikethrough: true}},
+	}
+	for i, row := range rows {
+		if !slices.Equal(row.Spans, want[i]) {
+			t.Fatalf("row %d spans = %+v, want %+v", i, row.Spans, want[i])
+		}
 	}
 }
 

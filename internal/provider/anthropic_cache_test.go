@@ -357,7 +357,7 @@ func assertNoCacheMarker(t *testing.T, block map[string]any) {
 	}
 }
 
-func cacheTestObjects(t *testing.T, parent map[string]any, field string, count int) []map[string]any {
+func cacheTestObjects(t testing.TB, parent map[string]any, field string, count int) []map[string]any {
 	t.Helper()
 	items, ok := parent[field].([]any)
 	if !ok || len(items) != count {

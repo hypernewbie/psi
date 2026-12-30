@@ -627,15 +627,20 @@ func parseSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func
 		if total > maxStreamBytes {
 			return resp, fmt.Errorf("provider stream exceeds 32 MiB")
 		}
-		// ReadSlice fragments can split a line. Accumulate only within this bound.
-		line := append([]byte(nil), part...)
-		for err == bufio.ErrBufferFull {
-			part, err = br.ReadSlice('\n')
-			total += len(part)
-			if total > maxStreamBytes {
-				return resp, fmt.Errorf("provider stream exceeds 32 MiB")
+		// A complete line borrows ReadSlice storage, which is copied by the
+		// string conversion below before the next read. A line that fills the
+		// buffer must own its fragments before reading again.
+		line := part
+		if err == bufio.ErrBufferFull {
+			line = bytes.Clone(part)
+			for err == bufio.ErrBufferFull {
+				part, err = br.ReadSlice('\n')
+				total += len(part)
+				if total > maxStreamBytes {
+					return resp, fmt.Errorf("provider stream exceeds 32 MiB")
+				}
+				line = append(line, part...)
 			}
-			line = append(line, part...)
 		}
 		t := strings.TrimRight(string(line), "\r\n")
 		switch {

@@ -439,3 +439,112 @@ func BenchmarkPerfProvider(b *testing.B) {
 		})
 	}
 }
+
+func perfDistinctASCIIText(n int) string {
+	var b strings.Builder
+	b.Grow(n)
+	for i := 0; i < n; i++ {
+		// Printable ASCII 0x20..0x7e, nonuniform across the text.
+		b.WriteByte(byte(0x20 + i%95))
+	}
+	return b.String()
+}
+
+func BenchmarkAllocationSSE(b *testing.B) {
+	const deltaCount = 128
+	segment := strings.Repeat("0123456789abcdef", 6) + "x" // 97 ASCII bytes.
+	delta := `{"type":"text_delta","text":"` + segment + `"}`
+	chunks := deltaStream(deltaCount, "text", func(int) string { return delta })
+	stream := strings.Join(chunks, "")
+	req := Request{Model: ModelMeta{ID: "claude-x"}}
+	var response *Response
+	b.ReportAllocs()
+	for b.Loop() {
+		var err error
+		response, err = parseSSE(strings.NewReader(stream), 0, context.Background(), nil, req)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	wantText := strings.Repeat(segment, deltaCount)
+	if response == nil || response.Text != wantText || response.StopReason != "stop" {
+		b.Fatalf("final response = %+v, want %d bytes and stop reason", response, len(wantText))
+	}
+}
+
+func BenchmarkAllocationHistory(b *testing.B) {
+	const callID = "call_alloc_1"
+	const pathArg = "example.txt"
+	toolText := perfDistinctASCIIText(50 * 1024)
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{name: "Short", text: "x"},
+		{name: "Long", text: perfDistinctASCIIText(140 * 1024)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			req := anthropicCacheRequest()
+			req.Messages = append(req.Messages,
+				Message{Role: "assistant", Content: []Block{
+					{Type: "text", Text: tc.text},
+					{Type: "toolCall", ID: callID, Name: "read", Arguments: map[string]any{"path": pathArg}},
+				}},
+				Message{Role: "toolResult", ToolCallID: callID, ToolName: "read", Content: []Block{{Type: "text", Text: toolText}}},
+			)
+			var encoded []byte
+			totalBytes := 0
+			b.ReportAllocs()
+			for b.Loop() {
+				body, err := BuildAnthropicRequest(req)
+				if err != nil {
+					b.Fatal(err)
+				}
+				var marshalErr error
+				encoded, marshalErr = json.Marshal(body)
+				if marshalErr != nil {
+					b.Fatal(marshalErr)
+				}
+				totalBytes += len(encoded)
+			}
+			if totalBytes <= 0 {
+				b.Fatal("recorded no request bytes")
+			}
+			b.ReportMetric(float64(totalBytes)/float64(b.N), "request-bytes/op")
+
+			var decoded map[string]any
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				b.Fatal(err)
+			}
+			messages := cacheTestObjects(b, decoded, "messages", 3)
+			initial := cacheTestObjects(b, messages[0], "content", 1)[0]
+			if messages[0]["role"] != "user" ||
+				!perfBodyContainsPrompt(initial["text"], req.Messages[0].Content[0].Text) {
+				b.Fatal("initial user message missing exact prompt")
+			}
+			if messages[1]["role"] != "assistant" {
+				b.Fatal("want an assistant message before the tool result")
+			}
+			assistant := cacheTestObjects(b, messages[1], "content", 2)
+			text, call := assistant[0], assistant[1]
+			if text["type"] != "text" || !perfBodyContainsPrompt(text["text"], tc.text) {
+				b.Fatal("assistant content missing exact text")
+			}
+			input, _ := call["input"].(map[string]any)
+			if call["type"] != "tool_use" || call["id"] != callID || call["name"] != "read" || input["path"] != pathArg {
+				b.Fatalf("tool call = %#v, want tool_use %q for read with path %q", call, callID, pathArg)
+			}
+			if messages[2]["role"] != "user" {
+				b.Fatal("want a following user message with the tool result")
+			}
+			result := cacheTestObjects(b, messages[2], "content", 1)[0]
+			if result["type"] != "tool_result" || result["tool_use_id"] != callID {
+				b.Fatalf("following message has type %v and tool_use_id %v, want tool_result %q", result["type"], result["tool_use_id"], callID)
+			}
+			resultText := cacheTestObjects(b, result, "content", 1)[0]
+			if resultText["type"] != "text" || !perfBodyContainsPrompt(resultText["text"], toolText) {
+				b.Fatal("tool result content missing exact text")
+			}
+		})
+	}
+}

@@ -375,7 +375,20 @@ func rowsAppend(rows []string) string {
 	if len(rows) == 0 {
 		return ""
 	}
-	return strings.Join(rows, "\r\n") + "\r\n"
+	if len(rows) == 1 {
+		return rows[0] + "\r\n"
+	}
+	size := 0
+	for _, row := range rows {
+		size += len(row) + len("\r\n")
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for _, row := range rows {
+		b.WriteString(row)
+		b.WriteString("\r\n")
+	}
+	return b.String()
 }
 
 // AppendDocumentBlock is the structured counterpart to Write for callers that
@@ -1259,7 +1272,7 @@ func (c *Console) MarkdownWrite(p []byte) (int, error) {
 	if c.streamGapVisible {
 		appendTextPrefix = c.takeStreamGap()
 	}
-	appendText := appendTextPrefix + markdownRowsAppend(stable)
+	appendText := appendTextPrefix + rowsAppend(stable)
 	if err := c.emitComposed(appendText); err != nil {
 		return 0, err
 	}
@@ -1315,8 +1328,8 @@ func (c *Console) ThinkingWrite(p []byte) (int, error) {
 			c.fullDocumentRedraw = true
 		}
 		c.thinkingRows = tail
-		appendText += markdownRowsAppend(stable)
-		appendText += markdownRowsAppend(committed)
+		appendText += rowsAppend(stable)
+		appendText += rowsAppend(committed)
 	}
 	if err := c.emitComposed(appendText); err != nil {
 		return 0, err
@@ -1354,7 +1367,7 @@ func (c *Console) CloseThinking() error {
 	if !hadOutput || c.presentation.Display.HideThinking {
 		return c.emitComposed("")
 	}
-	return c.emitComposed(markdownRowsAppend(rows) + "\r\n")
+	return c.emitComposed(rowsAppend(rows) + "\r\n")
 }
 
 // takeStreamGap releases the blank row held for the live reply once the reply
@@ -1397,7 +1410,7 @@ func (c *Console) CloseMarkdown() error {
 	}
 	gap := c.streamGapText
 	c.streamGapText, c.streamHeldGap, c.streamHeldStatus, c.streamGapVisible = "", false, false, false
-	return c.emitComposed(gap + markdownRowsAppend(rows) + "\r\n")
+	return c.emitComposed(gap + rowsAppend(rows) + "\r\n")
 }
 
 // markThinkingDisplayed records the rows already rendered by a full document
@@ -1408,13 +1421,6 @@ func (c *Console) markThinkingDisplayed() {
 	}
 	c.thinkingStream.MarkDisplayed()
 	c.thinkingRows = c.thinkingStream.DisplayTail()
-}
-
-func markdownRowsAppend(rows []string) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	return strings.Join(rows, "\r\n") + "\r\n"
 }
 
 func (c *Console) BeginFrame() { c.frameDepth++ }
@@ -1544,7 +1550,7 @@ func (c *Console) emitComposed(appendText string) error {
 		// its clipped prefix rather than silently folding those reasoning rows.
 		clipped := min(len(c.thinkingRows), max(0, len(fragmentRows)-view.fragmentRows))
 		c.thinkingStream.appendEmitted(c.thinkingRows[:clipped])
-		appendText += markdownRowsAppend(c.thinkingRows[:clipped])
+		appendText += rowsAppend(c.thinkingRows[:clipped])
 		c.thinkingRows = c.thinkingRows[clipped:]
 	}
 	hideCursor := (c.activity != "" && c.secret == nil) || (c.picker != nil && c.picker.mode == PickerChoice)

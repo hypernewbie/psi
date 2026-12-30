@@ -13,6 +13,9 @@ type Sanitizer struct {
 }
 
 func (s *Sanitizer) Feed(text string) string {
+	if s.state == 0 && s.pendingUTF8 == "" && !requiresSanitization(text) {
+		return text
+	}
 	return s.feed(text, false)
 }
 
@@ -118,9 +121,6 @@ func (s *Sanitizer) feed(text string, foldCR bool) string {
 }
 
 func Sanitize(text string) string {
-	if !requiresSanitization(text) {
-		return text
-	}
 	var s Sanitizer
 	return s.Feed(text)
 }
@@ -174,6 +174,8 @@ func SanitizeStatusRow(s string) string {
 	if requiresSanitization(s) {
 		var sanitizer Sanitizer
 		s = sanitizer.feed(s, true)
+	} else if !strings.ContainsAny(s, "\n\t") {
+		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))

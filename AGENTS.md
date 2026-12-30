@@ -57,6 +57,19 @@ conditions. In this repository those profiles run from
 `.github/workflows/stress.yml` (weekly schedule and manual dispatch), never
 from `.github/workflows/ci.yml`.
 
+## Performance-sensitive paths
+
+Changes to streaming, terminal rendering, provider parsing, or capped reads
+must include same-host before/after allocation and output evidence for each
+affected path, following [dev/performance.md](dev/performance.md). Reuse the
+terminal, provider, and capped-read measurements there. Investigate a
+repeatable increase before accepting the change. Do not update baselines
+automatically, add timing gates or CI jobs, or change the suite registry.
+Keep ordinary correctness tests independent of performance checks.
+
+For a new benchmark, add the benchmark before editing production code. Its
+first measurement is a reference, not a comparison.
+
 ## Keep documentation and prompts current
 
 For each tool or capability that you add, change, rename, or remove, complete these steps in the same change:
