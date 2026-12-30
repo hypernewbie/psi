@@ -423,7 +423,7 @@ Pi-compatible options:
   --version, -v              Show version, commit, and build
 
 Non-interactive usage: %s
-Usage IDs: zai
+Usage IDs: zai, deepseek
 
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
@@ -562,7 +562,7 @@ Pi 兼容选项：
   --version, -v              显示版本、提交和构建信息
 
 非交互式用量查询：%s
-支持的提供商 ID：zai
+支持的提供商 ID：zai, deepseek
 
 交互式凭据设置：/login 选择提供商。OpenAI 打开 ChatGPT 登录；OpenAI Codex 在专用面板中提供浏览器登录和设备代码登录；其他受支持的提供商使用掩码 API 密钥输入框。Codex 浏览器登录接受掩码输入的重定向 URL 或代码；设备代码模式下按 Enter 打开验证页面。Esc 取消 Codex 登录；Ctrl+D 取消并退出。/logout 删除选定的已保存 API 密钥或 OAuth 凭据，并尝试撤销 OAuth 授权。凭据处理说明见 docs/security.md。
 会话存储（Unix）：新建目录和缺失的父目录使用 0700 权限。已有目录权限保持不变。
