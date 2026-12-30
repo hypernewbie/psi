@@ -22,6 +22,8 @@ import (
 	"github.com/hypernewbie/psi/internal/terminal"
 )
 
+const expectProfile = true
+
 // Trace ownership, sampling and forced GC counts are process-wide. Run only
 // the named case in a fresh process, then analyze files in the parent.
 func profileChild(t *testing.T, debug string) (dir string, child bool) {
@@ -246,6 +248,11 @@ func TestProfileDirectoryChangedBeforeStart(t *testing.T) {
 	if err := p.startTrace(); err == nil {
 		p.stop()
 		t.Fatal("started a trace in a replacement directory")
+	}
+	var out bytes.Buffer
+	p.heap(&out)
+	if !strings.Contains(out.String(), "profiling directory changed") {
+		t.Fatalf("heap did not report the replaced directory: %q", out.String())
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
