@@ -1,12 +1,81 @@
 package app
 
 import (
+	"fmt"
+	"math/rand"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
 )
+
+func TestLivePropertyReplay(t *testing.T) {
+	type item struct {
+		kind, text string
+	}
+	for _, seed := range []int64{4107, 92031} {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			dir := t.TempDir()
+			store, err := session.New(session.OpenOptions{Cwd: dir, SessionDir: dir, Persist: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rng := rand.New(rand.NewSource(seed))
+			user := fmt.Sprintf("question %d", rng.Intn(100))
+			reason := fmt.Sprintf("reason %d", rng.Intn(100))
+			answer := fmt.Sprintf("  answer %d\n   continuation", rng.Intn(100))
+			want := []item{{"user", user}, {"thinking", reason + "\n\n" + reason}, {"tool", "read: done"}, {"thinking", reason}, {"assistant", answer}}
+			thinking := func(text string) session.ContentBlock {
+				return session.ContentBlock{Type: "thinking", Thinking: &session.ThinkingContent{Type: "thinking", Thinking: text}}
+			}
+			assistant := func(stop string, content ...session.ContentBlock) session.AgentMessage {
+				return session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
+					Role: "assistant", API: "anthropic-messages", Provider: "anthropic", Model: "synthetic", StopReason: stop, Content: content,
+				}}
+			}
+			call := session.ContentBlock{Type: "toolCall", Call: &session.ToolCall{Type: "toolCall", ID: "synthetic-call", Name: "read", Arguments: map[string]any{"path": "fixture.txt"}}}
+			result := session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{Role: "toolResult", ToolCallID: "synthetic-call", ToolName: "read"}}
+			text := session.ContentBlock{Type: "text", Text: &session.TextContent{Type: "text", Text: answer}}
+			for _, message := range []session.AgentMessage{
+				agentMessageUser(user), assistant("toolUse", thinking(" \n"+reason+" "), thinking("\n\t  "), thinking(reason+"\n"), call),
+				result, assistant("stop", thinking(" "+reason), text),
+			} {
+				if _, err := store.AppendMessage(message); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opened, err := session.OpenFile(store.File(), dir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var timeline []item
+			complete, err := opened.Timeline(false, 0, func(it session.TranscriptItem) bool {
+				timeline = append(timeline, item{string(it.Kind), it.Text})
+				return true
+			})
+			if err != nil || !complete || !slices.Equal(timeline, want) {
+				t.Fatalf("timeline got %+v, want %+v (complete=%t error=%v)", timeline, want, complete, err)
+			}
+			act, err := PrepareActivation(opened)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var blocks []item
+			if !replayActivationDocument(func(block terminal.DocumentBlock) bool {
+				blocks = append(blocks, item{string(block.Kind), block.Text})
+				return true
+			}, act, true, "") {
+				t.Fatal("activation replay did not complete")
+			}
+			want = append([]item{{"boundary", "session " + opened.Header().ID}}, want...)
+			if !slices.Equal(blocks, want) {
+				t.Fatalf("activation got %+v, want %+v", blocks, want)
+			}
+		})
+	}
+}
 
 func TestActivationReplayRetainsCompletedMessageSource(t *testing.T) {
 	dir := t.TempDir()

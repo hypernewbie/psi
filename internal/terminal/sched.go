@@ -12,21 +12,29 @@ const (
 
 // WriteBounded handles short writes without losing or duplicating their suffix.
 func WriteBounded(w io.Writer, b []byte) error {
+	_, err := writeBoundedProgress(w, b)
+	return err
+}
+
+// writeBoundedProgress reports whether the terminal might have changed. An
+// impossible count makes progress unknown even if the writer reports an error.
+func writeBoundedProgress(w io.Writer, b []byte) (changed bool, err error) {
 	for len(b) > 0 {
 		n := min(len(b), maxWriteUnit)
 		m, err := w.Write(b[:n])
 		if m < 0 || m > n {
-			return io.ErrShortWrite
+			return true, io.ErrShortWrite
 		}
+		changed = changed || m > 0
 		if err != nil {
-			return err
+			return changed, err
 		}
 		if m == 0 {
-			return io.ErrShortWrite
+			return changed, io.ErrShortWrite
 		}
 		b = b[m:]
 	}
-	return nil
+	return changed, nil
 }
 
 // Batches splits text at UTF-8 boundaries for bounded transcript output.

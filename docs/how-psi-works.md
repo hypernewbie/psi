@@ -19,10 +19,14 @@ calls. psi records the response, runs each tool call, and records the results.
 That completes one turn. If the tool results require another model request, the
 run continues with another turn. Otherwise the run ends.
 
-Streamed reasoning is shown as its own italic block before the answer. It is
-kept in the session file, so replay and resume show the same blocks. `Ctrl+T`
-collapses the block to one `Thinking...` label; the reasoning stays in the
-file either way.
+While a response streams, psi previews unfinished Markdown above the editor.
+Later text can change that preview. Only settled rows enter native scrollback;
+if the preview is taller than the available space, psi shows its latest rows.
+
+Streamed reasoning appears as a separate italic block before the answer and
+uses the same preview rules. `Ctrl+T` collapses it to one `Thinking...` label.
+Reasoning stays in the session file either way, so you can reveal it after
+resuming the session.
 
 A `/skill:<name> [args]` submission becomes Pi's `<skill …>` block in the user
 message. The transcript keeps it collapsed as `[skill] name (ctrl+o to

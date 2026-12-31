@@ -145,14 +145,28 @@ func FormatThinkingBlock(source string, width int, noColor bool, display Display
 // FormatDocument lays out the complete displayed ledger. Tool rows stay grouped
 // until a non-tool block or an explicit gap ends the group.
 func FormatDocument(blocks []DocumentBlock, width int, presentation PresentationSnapshot) []string {
+	return formatDocument(blocks, width, presentation, nil)
+}
+
+// replace supplies the settled rows of an active block on redraw. Tool and
+// gap handling must stay the same on either side of the replacement.
+func formatDocument(blocks []DocumentBlock, width int, presentation PresentationSnapshot, replace func(int) ([]string, bool)) []string {
 	var rows []string
 	toolPending := false
-	for _, block := range blocks {
+	for i, block := range blocks {
 		if block.Kind != DocumentTool && block.Kind != DocumentGap && toolPending {
 			rows = append(rows, "")
 			toolPending = false
 		}
-		rows = append(rows, FormatDocumentBlock(block, width, presentation)...)
+		var blockRows []string
+		replaced := false
+		if replace != nil {
+			blockRows, replaced = replace(i)
+		}
+		if !replaced {
+			blockRows = FormatDocumentBlock(block, width, presentation)
+		}
+		rows = append(rows, blockRows...)
 		if block.Kind == DocumentTool {
 			toolPending = true
 		}

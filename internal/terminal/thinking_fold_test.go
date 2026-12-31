@@ -15,14 +15,24 @@ func thinkingVisible(vt *testutil.VTModel) string {
 	return strings.Join(vt.Scrollback, "\n") + "\n" + vt.Text()
 }
 
-func TestThinkingLongProseStreamsIntoScrollback(t *testing.T) {
+func checkUnsettledReasoning(t *testing.T, vt *testutil.VTModel, prefix, latest string) {
+	t.Helper()
+	if strings.Contains(strings.Join(vt.Scrollback, "\n"), prefix) || !strings.Contains(vt.Text(), latest) {
+		t.Fatalf("unsettled reasoning must stay in the preview, with %q visible:\n%s", latest, thinkingVisible(vt))
+	}
+}
+
+func TestThinkingSettledParagraphsStreamIntoScrollback(t *testing.T) {
 	c, vt, _ := newTestConsole(80, 12)
 	c.SetPresentation(PresentationSnapshot{NoColor: true, Model: "test-model"})
 	for i := 1; i <= 30; i++ {
 		line := fmt.Sprintf("reasoning line %02d with enough words to wrap", i)
-		if _, err := c.ThinkingWrite([]byte(line + "\n")); err != nil {
+		if _, err := c.ThinkingWrite([]byte(line + "\n\n")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if history := strings.Join(vt.Scrollback, "\n"); strings.Count(history, "reasoning line 01") != 1 {
+		t.Fatalf("settled paragraph did not reach history: %q", history)
 	}
 	live := thinkingVisible(vt)
 	for i := 1; i <= 30; i++ {
@@ -56,7 +66,7 @@ func TestThinkingLongProseStreamsIntoScrollback(t *testing.T) {
 	}
 }
 
-func TestThinkingLongSingleLineStreamsIntoScrollback(t *testing.T) {
+func TestThinkingLongSingleLineStaysProvisional(t *testing.T) {
 	c, vt, _ := newTestConsole(40, 12)
 	c.SetPresentation(PresentationSnapshot{NoColor: true})
 	words := make([]string, 40)
@@ -66,15 +76,19 @@ func TestThinkingLongSingleLineStreamsIntoScrollback(t *testing.T) {
 	if _, err := c.ThinkingWrite([]byte(strings.Join(words, " "))); err != nil {
 		t.Fatal(err)
 	}
-	live := thinkingVisible(vt)
+	checkUnsettledReasoning(t, vt, "word00", "word39")
+	if err := c.CloseThinking(); err != nil {
+		t.Fatal(err)
+	}
+	closed := thinkingVisible(vt)
 	for _, word := range words {
-		if got := strings.Count(live, word); got != 1 {
-			t.Fatalf("live %q count = %d, want 1\n%s", word, got, live)
+		if got := strings.Count(closed, word); got != 1 {
+			t.Fatalf("closed %q count = %d, want 1\n%s", word, got, closed)
 		}
 	}
 }
 
-func TestThinkingListsStreamIntoScrollback(t *testing.T) {
+func TestThinkingListsSettleOnClose(t *testing.T) {
 	t.Run("flat", func(t *testing.T) {
 		c, vt, _ := newTestConsole(80, 12)
 		c.SetPresentation(PresentationSnapshot{NoColor: true})
@@ -83,11 +97,15 @@ func TestThinkingListsStreamIntoScrollback(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		live := thinkingVisible(vt)
+		checkUnsettledReasoning(t, vt, "list item", "list item 20")
+		if err := c.CloseThinking(); err != nil {
+			t.Fatal(err)
+		}
+		closed := thinkingVisible(vt)
 		for i := 1; i <= 20; i++ {
 			needle := fmt.Sprintf("list item %02d", i)
-			if got := strings.Count(live, needle); got != 1 {
-				t.Fatalf("live %q count = %d, want 1\n%s", needle, got, live)
+			if got := strings.Count(closed, needle); got != 1 {
+				t.Fatalf("closed %q count = %d, want 1\n%s", needle, got, closed)
 			}
 		}
 	})
@@ -99,11 +117,15 @@ func TestThinkingListsStreamIntoScrollback(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		live := thinkingVisible(vt)
+		checkUnsettledReasoning(t, vt, "ordered item", "ordered item 12")
+		if err := c.CloseThinking(); err != nil {
+			t.Fatal(err)
+		}
+		closed := thinkingVisible(vt)
 		for i := 1; i <= 12; i++ {
 			needle := fmt.Sprintf("ordered item %02d", i)
-			if got := strings.Count(live, needle); got != 1 {
-				t.Fatalf("live %q count = %d, want 1\n%s", needle, got, live)
+			if got := strings.Count(closed, needle); got != 1 {
+				t.Fatalf("closed %q count = %d, want 1\n%s", needle, got, closed)
 			}
 		}
 	})
@@ -116,15 +138,7 @@ func TestThinkingListsStreamIntoScrollback(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		live := thinkingVisible(vt)
-		for i := 1; i <= 20; i++ {
-			for _, kind := range []string{"parent", "child"} {
-				needle := fmt.Sprintf("%s %02d", kind, i)
-				if got := strings.Count(live, needle); got != 1 {
-					t.Fatalf("live %q count = %d, want 1\n%s", needle, got, live)
-				}
-			}
-		}
+		checkUnsettledReasoning(t, vt, "parent", "child 20")
 		if err := c.CloseThinking(); err != nil {
 			t.Fatal(err)
 		}
@@ -263,11 +277,15 @@ func TestThinkingQuoteAndIndentedCodeStream(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		live := thinkingVisible(vt)
+		checkUnsettledReasoning(t, vt, "quote line", "quote line 20")
+		if err := c.CloseThinking(); err != nil {
+			t.Fatal(err)
+		}
+		closed := thinkingVisible(vt)
 		for i := 1; i <= 20; i++ {
 			needle := fmt.Sprintf("quote line %02d", i)
-			if got := strings.Count(live, needle); got != 1 {
-				t.Fatalf("live %q count = %d, want 1\n%s", needle, got, live)
+			if got := strings.Count(closed, needle); got != 1 {
+				t.Fatalf("closed %q count = %d, want 1\n%s", needle, got, closed)
 			}
 		}
 	})
@@ -279,11 +297,15 @@ func TestThinkingQuoteAndIndentedCodeStream(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		live := thinkingVisible(vt)
+		checkUnsettledReasoning(t, vt, "code line", "code line 20")
+		if err := c.CloseThinking(); err != nil {
+			t.Fatal(err)
+		}
+		closed := thinkingVisible(vt)
 		for i := 1; i <= 20; i++ {
 			needle := fmt.Sprintf("code line %02d", i)
-			if got := strings.Count(live, needle); got != 1 {
-				t.Fatalf("live %q count = %d, want 1\n%s", needle, got, live)
+			if got := strings.Count(closed, needle); got != 1 {
+				t.Fatalf("closed %q count = %d, want 1\n%s", needle, got, closed)
 			}
 		}
 	})
@@ -301,11 +323,15 @@ func TestThinkingResizeRebuildsOnce(t *testing.T) {
 	c.SizeFunc = func() (int, int) { return 60, 12 }
 	c.RequestFullRedraw()
 	c.Draw()
-	live := thinkingVisible(vt)
+	checkUnsettledReasoning(t, vt, "resize line", "resize line 30")
+	if err := c.CloseThinking(); err != nil {
+		t.Fatal(err)
+	}
+	closed := thinkingVisible(vt)
 	for i := 1; i <= 30; i++ {
 		needle := fmt.Sprintf("resize line %02d", i)
-		if got := strings.Count(live, needle); got != 1 {
-			t.Fatalf("after resize %q count = %d, want 1\n%s", needle, got, live)
+		if got := strings.Count(closed, needle); got != 1 {
+			t.Fatalf("after resize and close %q count = %d, want 1\n%s", needle, got, closed)
 		}
 	}
 }
@@ -321,21 +347,27 @@ func TestThinkingHideShowMidRun(t *testing.T) {
 	c.SetPresentation(PresentationSnapshot{NoColor: true, Display: DisplaySettings{HideThinking: true}})
 	c.RequestFullRedraw()
 	c.Draw()
+	if hidden := thinkingVisible(vt); strings.Contains(hidden, "toggle line") || strings.Count(hidden, "Thinking...") != 1 {
+		t.Fatalf("hidden reasoning lost its label or exposed content:\n%s", hidden)
+	}
 	c.SetPresentation(PresentationSnapshot{NoColor: true})
 	c.RequestFullRedraw()
 	c.Draw()
-	c.SetDeferDraw(false)
-	c.Draw()
+	checkUnsettledReasoning(t, vt, "toggle line", "toggle line 20")
 	for i := 21; i <= 25; i++ {
 		if _, err := c.ThinkingWrite([]byte(fmt.Sprintf("toggle line %02d with enough words to wrap\n", i))); err != nil {
 			t.Fatal(err)
 		}
 	}
-	live := thinkingVisible(vt)
+	checkUnsettledReasoning(t, vt, "toggle line", "toggle line 25")
+	if err := c.CloseThinking(); err != nil {
+		t.Fatal(err)
+	}
+	closed := thinkingVisible(vt)
 	for i := 1; i <= 25; i++ {
 		needle := fmt.Sprintf("toggle line %02d", i)
-		if got := strings.Count(live, needle); got != 1 {
-			t.Fatalf("after toggle %q count = %d, want 1\n%s", needle, got, live)
+		if got := strings.Count(closed, needle); got != 1 {
+			t.Fatalf("after toggle and close %q count = %d, want 1\n%s", needle, got, closed)
 		}
 	}
 }
@@ -363,11 +395,18 @@ func TestThinkingMultiParagraphRedraw(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	live := thinkingVisible(vt)
+	checkUnsettledReasoning(t, vt, "para two", "para two line 45")
+	if got := strings.Count(thinkingVisible(vt), "para one line 10"); got != 1 {
+		t.Fatalf("settled first paragraph count after redraw=%d, want 1", got)
+	}
+	if err := c.CloseThinking(); err != nil {
+		t.Fatal(err)
+	}
+	closed := thinkingVisible(vt)
 	for i := 1; i <= 45; i++ {
 		needle := fmt.Sprintf("line %02d", i)
-		if got := strings.Count(live, needle); got != 1 {
-			t.Fatalf("multi-para redraw %q count = %d, want 1\n%s", needle, got, live)
+		if got := strings.Count(closed, needle); got != 1 {
+			t.Fatalf("multi-para redraw and close %q count = %d, want 1\n%s", needle, got, closed)
 		}
 	}
 	rows := append(append([]string(nil), vt.Scrollback...), strings.Split(vt.Text(), "\n")...)
@@ -422,13 +461,7 @@ func TestThinkingByteAtATimeDeltas(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	live := thinkingVisible(vt)
-	for i := 1; i <= 30; i++ {
-		needle := fmt.Sprintf("fragmented line %02d", i)
-		if got := strings.Count(live, needle); got != 1 {
-			t.Fatalf("live %q count = %d, want 1\n%s", needle, got, live)
-		}
-	}
+	checkUnsettledReasoning(t, vt, "fragmented line", "fragmented line 30")
 	if err := c.CloseThinking(); err != nil {
 		t.Fatal(err)
 	}
@@ -459,13 +492,7 @@ func TestThinkingCRLFAndLoneCR(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	live := thinkingVisible(vt)
-	for i := 1; i <= 20; i++ {
-		needle := fmt.Sprintf("crlf line %02d", i)
-		if got := strings.Count(live, needle); got != 1 {
-			t.Fatalf("live %q count = %d, want 1\n%s", needle, got, live)
-		}
-	}
+	checkUnsettledReasoning(t, vt, "crlf line", "crlf line 20")
 	if err := c.CloseThinking(); err != nil {
 		t.Fatal(err)
 	}
@@ -489,24 +516,21 @@ func TestThinkingWideChars(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, phase := range []string{"live", "closed"} {
-		if phase == "closed" {
-			if err := c.CloseThinking(); err != nil {
-				t.Fatal(err)
-			}
+	checkUnsettledReasoning(t, vt, "思", "w15")
+	if err := c.CloseThinking(); err != nil {
+		t.Fatal(err)
+	}
+	visible := thinkingVisible(vt)
+	for i := 1; i <= 15; i++ {
+		needle := fmt.Sprintf("w%02d", i)
+		if got := strings.Count(visible, needle); got != 1 {
+			t.Fatalf("closed %q count = %d, want 1\n%s", needle, got, visible)
 		}
-		visible := thinkingVisible(vt)
-		for i := 1; i <= 15; i++ {
-			needle := fmt.Sprintf("w%02d", i)
-			if got := strings.Count(visible, needle); got != 1 {
-				t.Fatalf("%s %q count = %d, want 1\n%s", phase, needle, got, visible)
-			}
-		}
-		// VT text inserts spaces between wide cells, so count the glyphs too.
-		for _, glyph := range []string{"思", "换", "😀"} {
-			if got := strings.Count(visible, glyph); got != 15 {
-				t.Fatalf("%s %q count = %d, want 15\n%s", phase, glyph, got, visible)
-			}
+	}
+	// VT text inserts spaces between wide cells, so count the glyphs too.
+	for _, glyph := range []string{"思", "换", "😀"} {
+		if got := strings.Count(visible, glyph); got != 15 {
+			t.Fatalf("closed %q count = %d, want 15\n%s", glyph, got, visible)
 		}
 	}
 }

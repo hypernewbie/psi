@@ -741,14 +741,56 @@ func EditorComponentRowBudget(height int) int {
 	return max(0, height-footer-4)
 }
 
+type editorViewCache struct {
+	// The console may still be showing one slot while it builds the other.
+	views                   [2]EditorView
+	next                    int
+	footerKey               editorFooterKey
+	footerRows              []string
+	footerWidths            []int
+	topBorder, bottomBorder cachedEditorBorder
+}
+
+type editorFooterKey struct {
+	snapshot      PresentationSnapshot
+	width, height int
+	noColor       bool
+}
+
+type editorBorderKey struct {
+	theme           *pitheme.Theme
+	token           ThemeToken
+	width, overflow int
+	activity        string
+	noColor         bool
+}
+
+type cachedEditorBorder struct {
+	key   editorBorderKey
+	row   string
+	cells int
+}
+
 // ComposeConsoleViewComponents places an active fragment above the editor,
 // then editor-owned suggestions, then the persistent footer.
 func ComposeConsoleViewComponents(width, height int, buf []rune, pos int, snapshot PresentationSnapshot, activity string, fragmentRows, completionRows []string) EditorView {
+	var cache editorViewCache
+	return cache.compose(width, height, buf, pos, snapshot, activity, fragmentRows, completionRows)
+}
+
+func (cache *editorViewCache) compose(width, height int, buf []rune, pos int, snapshot PresentationSnapshot, activity string, fragmentRows, completionRows []string) EditorView {
 	width, height = max(1, width), max(1, height)
 	noColor := colorDisabled(snapshot)
 	editorPad, draftWidth := snapshot.Display.normalized().editorGeometry(width)
-	layout := LayoutDraft(buf, pos, draftWidth)
-	footerRows, footerWidths := formatFooter(snapshot, width, height, noColor)
+	layout := Layout{Rows: []string{""}}
+	if len(buf) > 0 {
+		layout = LayoutDraft(buf, pos, draftWidth)
+	}
+	slot := &cache.views[cache.next]
+	// Clear vacated references before this slot is reused, even on a tiny
+	// screen where only the editor row will be replaced.
+	clear(slot.Rows)
+	rows, cells := slot.Rows[:0], slot.CellWidth[:0]
 
 	// At the smallest sizes keep the focused input usable before chrome.
 	if height <= 2 {
@@ -757,9 +799,23 @@ func ComposeConsoleViewComponents(width, height int, buf []rune, pos int, snapsh
 			row += TruncateToWidth(layout.Rows[layout.CursorRow], max(0, width-1-editorPad))
 		}
 		col := min(layout.CursorCol+editorPad, max(0, width-1))
-		return EditorView{Rows: []string{row}, CellWidth: []int{CellWidth(row)}, CursorCol: col}
+		slot.Rows, slot.CellWidth = append(rows, row), append(cells, CellWidth(row))
+		return EditorView{Rows: slot.Rows, CellWidth: slot.CellWidth, CursorCol: col}
 	}
 
+	key := editorFooterKey{snapshot: snapshot, width: width, height: height, noColor: noColor}
+	var footerRows []string
+	var footerWidths []int
+	if !snapshot.Quota.Deadline.IsZero() {
+		// A quota can expire without any other frame input changing.
+		footerRows, footerWidths = formatFooter(snapshot, width, height, noColor)
+	} else {
+		if cache.footerKey != key {
+			cache.footerRows, cache.footerWidths = formatFooter(snapshot, width, height, noColor)
+			cache.footerKey = key
+		}
+		footerRows, footerWidths = cache.footerRows, cache.footerWidths
+	}
 	footerCount := len(footerRows)
 	if height < 8 && footerCount > 0 {
 		// Preserve model/status line before the optional folder line.
@@ -794,6 +850,15 @@ func ComposeConsoleViewComponents(width, height int, buf []rune, pos int, snapsh
 	above, below := start, len(layout.Rows)-end
 	borderToken := thinkingToken(snapshot.Thinking)
 	borderRow := func(top bool) (string, int) {
+		cached := &cache.bottomBorder
+		key := editorBorderKey{theme: snapshot.Theme, token: borderToken, width: width, overflow: below, noColor: noColor}
+		if top {
+			cached = &cache.topBorder
+			key.overflow, key.activity = above, activity
+		}
+		if cached.key == key {
+			return cached.row, cached.cells
+		}
 		borderWidth := max(1, width-1)
 		overflow := ""
 		status := ""
@@ -825,11 +890,14 @@ func ComposeConsoleViewComponents(width, height int, buf []rune, pos int, snapsh
 				row.Spans = append(row.Spans, StyledSpan{Text: status, Token: TokenMuted}, StyledSpan{Text: text[end:], Token: borderToken})
 			}
 		}
-		return row.SerializeWithTheme(snapshot.Theme, noColor), row.Width()
+		*cached = cachedEditorBorder{key: key, row: row.SerializeWithTheme(snapshot.Theme, noColor), cells: row.Width()}
+		return cached.row, cached.cells
 	}
 	fragmentCount := len(fragmentRows)
-	rows := make([]string, 0, len(fragmentRows)+borderCount+bodyBudget+footerCount)
-	cells := make([]int, 0, cap(rows))
+	needed := len(fragmentRows) + spacerCount + borderCount + bodyBudget + len(completionRows) + footerCount
+	if cap(rows) < needed {
+		rows, cells = make([]string, 0, needed), make([]int, 0, needed)
+	}
 	for _, row := range fragmentRows {
 		rows, cells = append(rows, row), append(cells, CellWidth(Sanitize(row)))
 	}
@@ -853,6 +921,8 @@ func ComposeConsoleViewComponents(width, height int, buf []rune, pos int, snapsh
 	}
 	rows = append(rows, footerRows...)
 	cells = append(cells, footerWidths...)
+	// Keep the entire populated span for clearing, not just the visible view.
+	slot.Rows, slot.CellWidth = rows, cells
 	if len(rows) > height {
 		// Height fallback must not discard the focused row or cancellation signal.
 		fragmentCount = max(0, fragmentCount-(len(rows)-height))

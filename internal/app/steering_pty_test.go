@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 // Pi's editor stays active while the agent runs. Enter queues a steering
@@ -40,9 +41,11 @@ func TestActualAppSteeringWhileRunning(t *testing.T) {
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
 		}
 		index := int(requests.Add(1))
-		text := map[int]string{1: "FIRST_REPLY", 2: "AFTER_STEER", 3: "AFTER_SKILL_STEER", 4: "AFTER_FOLLOWUP", 5: "AFTER_SKILL_FOLLOWUP"}[index]
+		text := map[int]string{1: "**FIRST_REPLY", 2: "AFTER_STEER**", 3: "AFTER_SKILL_STEER", 4: "AFTER_FOLLOWUP", 5: "AFTER_SKILL_FOLLOWUP"}[index]
 		if text == "" {
-			text = "EXTRA_REPLY"
+			t.Error("unexpected extra turn")
+			http.Error(w, "unexpected turn", http.StatusBadRequest)
+			return
 		}
 		emit("message_start", map[string]any{"message": map[string]any{"id": fmt.Sprintf("steer-%d", index), "model": "m", "usage": map[string]any{"input_tokens": 1}}})
 		emit("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
@@ -86,7 +89,7 @@ func TestActualAppSteeringWhileRunning(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--session", store.File())
 	q.prompt()
 	q.write("ASK_UX\r")
-	q.wait("FIRST_REPLY")
+	q.waitScreen("**FIRST_REPLY")
 	// An unknown busy skill restores the draft without queue, store, or provider
 	// effects; editor deletion, not Ctrl+C, clears it.
 	q.write("/skill:missing nope\r")
@@ -108,15 +111,18 @@ func TestActualAppSteeringWhileRunning(t *testing.T) {
 	q.waitScreen("Follow-up: <skill name=\"qfollow\"")
 	// Admission is proven by all four pending rows; only then release the run.
 	release()
-	q.wait("AFTER_STEER")
-	q.wait("AFTER_SKILL_STEER")
-	q.wait("AFTER_FOLLOWUP")
-	q.wait("AFTER_SKILL_FOLLOWUP")
-	q.prompt()
+	waitScreenState(q, "five settled turns", func(screen *testutil.VTModel) bool {
+		return strings.Contains(screen.Text(), "AFTER_SKILL_FOLLOWUP") && semanticEditorReady(screen) && !screen.Modes["?2026"] && !strings.Contains(screen.Text(), "Working")
+	})
 	rows := append(append([]string{}, q.screen.Scrollback...), strings.Split(q.screen.Text(), "\n")...)
 	joined := strings.Join(rows, "\n")
-	if !strings.Contains(joined, "› STEER_ME") || !strings.Contains(joined, "› FOLLOW_ME") {
-		t.Fatalf("delivered messages were not rendered as user messages: %q", rows)
+	last := -1
+	for _, mark := range []string{"**FIRST_REPLY", "› STEER_ME", "AFTER_STEER**", "› steer-args", "AFTER_SKILL_STEER", "› FOLLOW_ME", "AFTER_FOLLOWUP", "› follow-args", "AFTER_SKILL_FOLLOWUP"} {
+		pos := strings.Index(joined, mark)
+		if pos <= last || strings.Count(joined, mark) != 1 {
+			t.Fatalf("delivered turn lost, duplicated or reordered %q: %q", mark, rows)
+		}
+		last = pos
 	}
 	for _, want := range []string{
 		"[skill] qsteer (ctrl+o to expand)", "› steer-args",
