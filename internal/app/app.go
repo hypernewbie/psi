@@ -698,7 +698,7 @@ func Run(args []string, version string) error {
 		return runRPC(o, version)
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return errors.New(noticeText(offlineOutputLanguage(o.Language) == config.LanguageChinese, "startup.no-terminal"))
+		return startupError(offlineOutputLanguage(o.Language), "startup.no-terminal")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -849,13 +849,13 @@ func Run(args []string, version string) error {
 			fmt.Fprintln(startupOut, line)
 		}
 		writeSkillDiagnostics(startupOut, language, resources.diagnostics)
-		if r.authErr != nil {
-			for _, line := range r.noticeRows(terminal.NoticeWarning, r.localized("notice.auth-offline-suffix", r.authFailureText()), 80) {
-				fmt.Fprintln(startupOut, line)
-			}
+	}
+	if r.authErr != nil {
+		text := r.authFailureText()
+		if !st.QuietStartup {
+			text = r.localized("notice.auth-offline-suffix", text)
 		}
-	} else if r.authErr != nil {
-		for _, line := range r.noticeRows(terminal.NoticeWarning, r.authFailureText(), 80) {
+		for _, line := range r.noticeRows(terminal.NoticeWarning, text, 80) {
 			fmt.Fprintln(startupOut, line)
 		}
 	}
@@ -5990,7 +5990,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 					watch.SetSelected(r.selectedUserThemePath())
 				}
 				if err != nil {
-					print("error: " + err.Error())
+					if cmd.Name == "reload" && r.chineseUI() {
+						notice(terminal.NoticeError, r.localized("notice.resource-reload-failed", err.Error()))
+					} else {
+						print("error: " + err.Error())
+					}
 				}
 				if quit {
 					return nil

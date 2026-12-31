@@ -158,10 +158,7 @@ func (r *runtime) loginCommand(arg string, console *terminal.Console) error {
 		return r.openCodexLoginMethodSelector(console)
 	}
 	spec, ok := providerregistry.Lookup(providerID)
-	if !ok {
-		return r.localizedError("login.unknown-provider", providerID, strings.Join(loginProviderIDs(), ", "))
-	}
-	if spec.Auth != providerregistry.AuthAPIKey {
+	if !ok || spec.Auth != providerregistry.AuthAPIKey {
 		return r.localizedError("login.unknown-provider", providerID, strings.Join(loginProviderIDs(), ", "))
 	}
 	return r.startLogin(providerID, spec.Name, console)

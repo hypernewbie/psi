@@ -31,9 +31,8 @@ func TestLocalizedFallsBackToEnglish(t *testing.T) {
 	r := testSettingsRuntime(t)
 	r.settings.Language = ""
 	r.options.Language = ""
-	got := r.localized("notice.request-cancelled")
-	if got != noticesCatalog["notice.request-cancelled"].English {
-		t.Fatalf("localized notice = %q, want English default", got)
+	if got, want := r.localized("notice.request-cancelled"), "Request cancelled."; got != want {
+		t.Fatalf("localized notice = %q, want %q", got, want)
 	}
 }
 
