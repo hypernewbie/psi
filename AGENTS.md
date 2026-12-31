@@ -19,6 +19,7 @@
 - Remove unnecessary work instead of adding code to manage it. Add abstractions for current needs, not hypothetical future uses.
 - Explain special values, including Unicode code points and bit masks, where the code uses them.
 - For character exceptions, state the character names and why the rule includes or excludes them.
+- For identifier validators, follow the [string validation rules](dev/README.md#string-validation).
 - Use meaningful names for constants and helper functions that clarify a rule. Do not add abstractions that only hide unexplained values.
 - Use comments to explain intent, constraints, and exceptions, not to repeat the syntax.
 - Read the changed code as a maintainer before you finish. Rewrite code that requires readers to decode literals or reconstruct unexplained rules.

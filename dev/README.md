@@ -13,10 +13,13 @@ contributor guidance is not a `psi --docs` topic.
 
 ## String validation
 
-Prefer a short, anchored regular expression over a character loop when it makes
-an identifier or format rule easier to read. Compile fixed patterns once with
-`regexp.MustCompile` at package scope. Keep a parser or loop when it gives
-clearer errors or must process input incrementally.
+Do not write a byte or rune loop solely to validate a fixed ASCII identifier
+or format. Use a short, anchored regular expression instead. Compile it once
+with `regexp.MustCompile` at package scope. Reuse the compiled expression for
+each input.
+
+Use a loop or parser for incremental input or to report where an error occurs.
+Keep a loop on a hot path only if measurements show that it is necessary.
 
 ## Performance and resource use
 
