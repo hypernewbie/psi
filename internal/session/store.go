@@ -475,34 +475,62 @@ func (s *Store) CachedContextUsage() (*Projection, int, string, bool) {
 }
 
 func (s *Store) lastContextUsageLocked() (int, string, bool) {
-	path, err := s.pathLocked()
+	var tokens int
+	var id string
+	var found, decided bool
+	err := walkParents(s.byID, s.entries, s.leafID, nil, func(entry *Entry) {
+		if decided {
+			return
+		}
+		candidate, done := usageAtEntry(entry)
+		if !done {
+			return
+		}
+		decided = true
+		if candidate > 0 {
+			tokens = candidate
+			id = entry.ID()
+			found = true
+		}
+	})
 	if err != nil {
 		return 0, "", false
 	}
-	return lastContextUsage(path)
+	return tokens, id, found
+}
+
+// usageAtEntry reports provider usage and whether this entry settles the
+// newest-first search. Compaction and context edits settle it with no usage;
+// invalid, aborted and zero-usage assistants do not.
+func usageAtEntry(entry *Entry) (int, bool) {
+	if entry.Kind == "compaction" || entry.Kind == "context_edit" {
+		return 0, true
+	}
+	if entry.Kind != "message" || entry.Message == nil || entry.Message.Message.Assistant == nil {
+		return 0, false
+	}
+	assistant := entry.Message.Message.Assistant
+	if assistant.StopReason == "aborted" || assistant.StopReason == "error" {
+		return 0, false
+	}
+	if tokens := ContextTokens(assistant.Usage); tokens > 0 {
+		return tokens, true
+	}
+	return 0, false
 }
 
 // lastContextUsage scans one already-resolved active path for the newest
 // usable provider usage anchor after the latest compaction or context edit.
 func lastContextUsage(path []*Entry) (int, string, bool) {
-	latestInvalidating := -1
-	for i, e := range path {
-		if e.Kind == "compaction" || e.Kind == "context_edit" {
-			latestInvalidating = i
-		}
-	}
-	for i := len(path) - 1; i > latestInvalidating; i-- {
-		e := path[i]
-		if e.Kind != "message" || e.Message == nil || e.Message.Message.Assistant == nil {
+	for i := len(path) - 1; i >= 0; i-- {
+		tokens, decided := usageAtEntry(path[i])
+		if !decided {
 			continue
 		}
-		a := e.Message.Message.Assistant
-		if a.StopReason == "aborted" || a.StopReason == "error" {
-			continue
+		if tokens > 0 {
+			return tokens, path[i].ID(), true
 		}
-		if tokens := ContextTokens(a.Usage); tokens > 0 {
-			return tokens, e.ID(), true
-		}
+		return 0, "", false
 	}
 	return 0, "", false
 }

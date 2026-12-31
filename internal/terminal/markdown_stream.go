@@ -5,10 +5,25 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/hypernewbie/psi/internal/secretmem"
 	pitheme "github.com/hypernewbie/psi/internal/theme"
 )
 
 const maxMarkdownActiveSource = 64 * 1024
+
+// Keep the start of the line for block classification after rows retire.
+const fallbackPrefixLimit = 256
+
+// fallbackBuffer holds the unresolved bytes of one oversized source line.
+// Storage stays lazy while data is smaller than maxMarkdownActiveSource: the
+// live bytes are contiguous in data[:size] with head at zero. A full-window
+// slice uses head as the oldest live byte and wraps appends without moving
+// live spans.
+type fallbackBuffer struct {
+	data []byte
+	head int
+	size int
+}
 
 // MarkdownStream commits complete, stable blocks and keeps only the unresolved
 // block in its active tail. Oversized blocks switch to sanitized source rows
@@ -37,7 +52,7 @@ type MarkdownStream struct {
 	candidateEnd     int
 
 	fallback          bool
-	fallbackLine      []byte
+	fallbackLine      fallbackBuffer
 	fallbackLineStart []byte
 	fallbackCandidate bool
 	fallbackNoResume  bool
@@ -98,8 +113,8 @@ func (m *MarkdownStream) Finish() []string {
 	m.filter.pendingUTF8 = ""
 	m.filter.state = 0
 	if m.fallback {
-		if len(m.fallbackLine) > 0 {
-			m.appendRawFallbackLine(string(m.fallbackLine), &rows)
+		if m.fallbackLine.size > 0 {
+			m.appendRawFallbackLine(m.fallbackLine.text(), &rows)
 		}
 	} else if m.fenceByte != 0 {
 		if len(m.pending) > 0 && !isMarkdownFenceClose(m.pending, m.fenceByte, m.fenceLen) {
@@ -151,7 +166,7 @@ func (m *MarkdownStream) SetWidth(width int) []string {
 }
 
 func (m *MarkdownStream) BufferedBytes() int {
-	return len(m.pending) + len(m.fallbackLine) + len(m.fallbackLineStart)
+	return len(m.pending) + m.fallbackLine.size + len(m.fallbackLineStart)
 }
 
 func (m *MarkdownStream) HasOutput() bool { return m.seenOutput || m.finishedOutput }
@@ -169,11 +184,17 @@ func (m *MarkdownStream) TakeFinishedSource() string {
 // CommittedSource returns the prefix already moved out of the active tail.
 func (m *MarkdownStream) CommittedSource() string {
 	source := m.source.String()
-	active := string(m.previewSource())
-	if active != "" && strings.HasSuffix(source, active) {
-		return source[:len(source)-len(active)]
+	first, second := m.previewParts()
+	activeLen := len(first) + len(second)
+	if activeLen == 0 || activeLen > len(source) {
+		return source
 	}
-	return source
+	start := len(source) - activeLen
+	split := start + len(first)
+	if string(first) != source[start:split] || string(second) != source[split:] {
+		return source
+	}
+	return source[:start]
 }
 
 func (m *MarkdownStream) Tail() []string { return append([]string(nil), m.tailRows...) }
@@ -190,8 +211,8 @@ func (m *MarkdownStream) DisplayTail() []string {
 }
 
 func (m *MarkdownStream) displayRows() []string {
-	source := m.previewSource()
-	if len(source) == 0 {
+	first, second := m.previewParts()
+	if len(first)+len(second) == 0 {
 		return nil
 	}
 	// The live tail is addressed by logical row, so it stays hard-wrapped.
@@ -202,11 +223,11 @@ func (m *MarkdownStream) displayRows() []string {
 	var rows []string
 	switch {
 	case m.fallback:
-		rows = wrapAssistantFragment(Sanitize(string(source)), m.width)
+		rows = wrapAssistantFragment(Sanitize(joinPreviewSpans(first, second)), m.width)
 	case m.fenceByte != 0:
-		rows = renderCodeRows(source, m.width, m.noColor, m.palette, display)
+		rows = renderCodeRows(first, m.width, m.noColor, m.palette, display)
 	default:
-		rows = renderMarkdownCoreWithStyle(string(source), m.width, m.noColor, display, m.style, m.palette)
+		rows = renderMarkdownCoreWithStyle(joinPreviewSpans(first, second), m.width, m.noColor, display, m.style, m.palette)
 	}
 	if m.needsSeparator && len(rows) > 0 {
 		rows = append([]string{""}, rows...)
@@ -289,7 +310,7 @@ func (m *MarkdownStream) canCommitRows() bool {
 	if m.fallback || m.fenceByte != 0 || m.fallbackNoResume {
 		return false
 	}
-	source := string(m.previewSource())
+	source := string(m.pending)
 	return !strings.ContainsAny(source, "|*_`[]<\\")
 }
 
@@ -568,8 +589,9 @@ func (m *MarkdownStream) enterFallback(stable *[]string) {
 	m.fallbackCandidate = m.candidateStart >= 0
 	m.fallbackNoResume = m.fallbackNoResume || markdownHasReferenceCandidate(m.pending)
 	m.clearFallbackLine()
-	m.fallbackLine = append(m.fallbackLine, m.pending[m.lineStart:]...)
-	m.fallbackLineStart = append(m.fallbackLineStart, m.fallbackLine[:min(len(m.fallbackLine), 256)]...)
+	partial := m.pending[m.lineStart:]
+	m.fallbackLine.appendOwned(partial)
+	m.fallbackLineStart = appendOwnedBytes(m.fallbackLineStart, partial[:min(len(partial), fallbackPrefixLimit)])
 	m.clearPending()
 	m.flushOversizedFallbackLine(stable)
 }
@@ -582,7 +604,7 @@ func (m *MarkdownStream) consumeFallback(text []byte, stable *[]string) []byte {
 			return nil
 		}
 		m.appendFallbackBytes(text[:newline], stable)
-		line := string(m.fallbackLine)
+		line := m.fallbackLine.text()
 		classLine := line
 		if len(m.fallbackLineStart) > 0 {
 			classLine = string(m.fallbackLineStart)
@@ -652,38 +674,180 @@ func (m *MarkdownStream) fallbackSafeBoundary(nextLine string) bool {
 	return !(m.inQuote && markdownQuoteLine([]byte(nextLine)))
 }
 
+// parts borrows the live bytes in logical order as at most two spans.
+func (b *fallbackBuffer) parts() (first, second []byte) {
+	firstLen := min(b.size, len(b.data)-b.head)
+	return b.data[b.head : b.head+firstLen], b.data[:b.size-firstLen]
+}
+
+// text copies the live spans into one immutable renderer string. The caller
+// owns that string copy; it is not part of this buffer's storage and is not
+// wiped here.
+func (b *fallbackBuffer) text() string {
+	return joinPreviewSpans(b.parts())
+}
+
+// joinPreviewSpans copies two borrowed spans into one immutable renderer
+// string and reserves the exact combined length once when both spans are
+// present. The returned string is outside this buffer's ownership and is not
+// wiped here.
+func joinPreviewSpans(first, second []byte) string {
+	if len(second) == 0 {
+		return string(first)
+	}
+	var out strings.Builder
+	out.Grow(len(first) + len(second))
+	out.Write(first)
+	out.Write(second)
+	return out.String()
+}
+
+// clear wipes both used spans and resets the logical line after the caller has
+// rendered them. A full-window allocation stays allocated for reuse.
+func (b *fallbackBuffer) clear() {
+	if b.size > 0 {
+		first, second := b.parts()
+		secretmem.Wipe(first)
+		secretmem.Wipe(second)
+	}
+	b.head = 0
+	b.size = 0
+	if len(b.data) < maxMarkdownActiveSource {
+		b.data = b.data[:0]
+	}
+}
+
+func (b *fallbackBuffer) appendOwned(src []byte) {
+	if len(src) == 0 {
+		return
+	}
+	newSize := b.size + len(src)
+	if newSize > maxMarkdownActiveSource {
+		panic("terminal: fallback line exceeds active source limit")
+	}
+	// Switch to the full window if appendOwnedBytes would double past it.
+	if newSize > cap(b.data) && 2*cap(b.data) > maxMarkdownActiveSource {
+		b.ensureWindow()
+	}
+	if len(b.data) < maxMarkdownActiveSource {
+		b.data = appendOwnedBytes(b.data, src)
+	} else {
+		tail := (b.head + b.size) % len(b.data)
+		n := copy(b.data[tail:], src)
+		copy(b.data, src[n:])
+	}
+	b.size = newSize
+}
+
+// ensureWindow reserves the full active-source window before the first head
+// advance so circular writes never grow or compact live spans.
+func (b *fallbackBuffer) ensureWindow() {
+	if cap(b.data) == maxMarkdownActiveSource {
+		b.data = b.data[:maxMarkdownActiveSource]
+		return
+	}
+	next := make([]byte, maxMarkdownActiveSource)
+	copy(next, b.data[:b.size])
+	secretmem.Wipe(b.data[:cap(b.data)])
+	b.data = next
+}
+
+// retire wipes the first n live bytes after the caller rendered them. A partial
+// retirement advances head in the full window; retiring the whole line resets
+// the buffer.
+func (b *fallbackBuffer) retire(n int) {
+	if n <= 0 {
+		return
+	}
+	if n >= b.size {
+		b.clear()
+		return
+	}
+	b.ensureWindow()
+	first, second := b.parts()
+	take := min(n, len(first))
+	secretmem.Wipe(first[:take])
+	if take < n {
+		secretmem.Wipe(second[:n-take])
+	}
+	b.head = (b.head + n) % len(b.data)
+	b.size -= n
+}
+
 func (m *MarkdownStream) appendFallbackBytes(text []byte, stable *[]string) {
 	for len(text) > 0 {
-		if len(m.fallbackLineStart) < 256 {
-			prefix := min(len(text), 256-len(m.fallbackLineStart))
-			m.fallbackLineStart = append(m.fallbackLineStart, text[:prefix]...)
+		if len(m.fallbackLineStart) < fallbackPrefixLimit {
+			prefix := min(len(text), fallbackPrefixLimit-len(m.fallbackLineStart))
+			m.fallbackLineStart = appendOwnedBytes(m.fallbackLineStart, text[:prefix])
 		}
-		room := maxMarkdownActiveSource - len(m.fallbackLine) - len(m.fallbackLineStart)
-		if room <= 0 {
-			m.flushOversizedFallbackLine(stable)
-			room = maxMarkdownActiveSource - len(m.fallbackLine) - len(m.fallbackLineStart)
-		}
+		// At exact fit, ingest one more byte to trigger row retirement.
+		room := maxMarkdownActiveSource - m.fallbackLine.size - len(m.fallbackLineStart)
 		n := min(len(text), max(1, room))
-		m.fallbackLine = append(m.fallbackLine, text[:n]...)
+		m.fallbackLine.appendOwned(text[:n])
 		text = text[n:]
 		m.flushOversizedFallbackLine(stable)
 	}
 }
 
 func (m *MarkdownStream) flushOversizedFallbackLine(stable *[]string) {
-	for len(m.fallbackLine)+len(m.fallbackLineStart) > maxMarkdownActiveSource {
-		end := streamPrefixLen(m.fallbackLine, m.width)
-		if end <= 0 || end > len(m.fallbackLine) {
-			_, size := utf8.DecodeRune(m.fallbackLine)
-			if size <= 0 {
-				size = 1
-			}
-			end = size
-		}
-		m.appendRawFallbackLine(string(m.fallbackLine[:end]), stable)
-		clear(m.fallbackLine[:end])
-		m.fallbackLine = m.fallbackLine[end:]
+	for m.fallbackLine.size+len(m.fallbackLineStart) > maxMarkdownActiveSource {
+		row, n := m.nextFallbackRow()
+		m.appendRawFallbackLine(row, stable)
+		m.fallbackLine.retire(n)
+		m.blockGeneration++
 	}
+}
+
+// nextFallbackRow returns one owned row string and how many source bytes it
+// consumed. A wrapped first-span cut is accepted only when two printable ASCII
+// bytes follow the rejected cluster inside that span, which fixes the cluster
+// boundary and width without looking at the second span. Otherwise both spans
+// are copied in order into the idle pending scratch and measured as one view.
+func (m *MarkdownStream) nextFallbackRow() (string, int) {
+	front, back := m.fallbackLine.parts()
+	end := streamPrefixLen(front, m.width)
+	if len(back) == 0 || (end > 0 && end < len(front) && fallbackBoundaryClear(front[end:])) {
+		end = fallbackRowEnd(front, end)
+		return string(front[:end]), end
+	}
+	m.clearPending()
+	scratch := appendOwnedBytes(m.pending, front)
+	scratch = appendOwnedBytes(scratch, back)
+	end = fallbackRowEnd(scratch, streamPrefixLen(scratch, m.width))
+	row := string(scratch[:end])
+	secretmem.Wipe(scratch)
+	m.pending = scratch[:0]
+	return row, end
+}
+
+// fallbackBoundaryClear reports whether the cluster rejected at rest[0] ends
+// inside the first span. Two consecutive printable ASCII bytes (0x20 space
+// through 0x7e tilde) cannot join a combining sequence across the physical
+// span boundary, so the first byte is a complete one-cell cluster and the cut
+// does not depend on the second span.
+func fallbackBoundaryClear(rest []byte) bool {
+	return len(rest) >= 2 && printableASCII(rest[0]) && printableASCII(rest[1])
+}
+
+func printableASCII(b byte) bool {
+	const (
+		firstPrintableASCII = 0x20 // space
+		lastPrintableASCII  = 0x7e // tilde
+	)
+	return b >= firstPrintableASCII && b <= lastPrintableASCII
+}
+
+// fallbackRowEnd keeps the existing oversized-grapheme policy on a complete
+// view; it advances by one decoded rune, never by an assumed byte bound.
+func fallbackRowEnd(view []byte, end int) int {
+	if end <= 0 || end > len(view) {
+		_, size := utf8.DecodeRune(view)
+		if size <= 0 {
+			size = 1
+		}
+		end = size
+	}
+	return end
 }
 
 func (m *MarkdownStream) appendRawFallbackLine(line string, stable *[]string) {
@@ -700,34 +864,43 @@ func (m *MarkdownStream) appendRawFallbackLine(line string, stable *[]string) {
 	m.seenOutput = true
 }
 
-func (m *MarkdownStream) previewSource() []byte {
+func (m *MarkdownStream) previewParts() (first, second []byte) {
 	if m.fallback {
-		return m.fallbackLine
+		return m.fallbackLine.parts()
 	}
-	return m.pending
+	return m.pending, nil
 }
 
 func (m *MarkdownStream) updateTail(previousGeneration uint64) {
-	source := m.previewSource()
-	incremental := previousGeneration == m.blockGeneration && m.tailGeneration == m.blockGeneration && len(source) >= m.activePreviewLen
-	if incremental {
-		suffix := source[m.activePreviewLen:]
-		if previewASCII(suffix) {
-			m.appendPreviewASCII(suffix)
-		} else if len(suffix) > 0 {
+	first, second := m.previewParts()
+	size := len(first) + len(second)
+	incremental := previousGeneration == m.blockGeneration && m.tailGeneration == m.blockGeneration && size >= m.activePreviewLen
+	if incremental && size > m.activePreviewLen {
+		// Trim the previous preview once, then validate both spans before
+		// appending either to the borrowed rows.
+		if m.activePreviewLen < len(first) {
+			first = first[m.activePreviewLen:]
+		} else {
+			second = second[m.activePreviewLen-len(first):]
+			first = nil
+		}
+		if previewASCII(first) && previewASCII(second) {
+			m.appendPreviewASCII(first)
+			m.appendPreviewASCII(second)
+		} else {
 			incremental = false
 		}
 	}
 	if !incremental {
 		m.renderTail()
 	}
-	m.activePreviewLen = len(source)
+	m.activePreviewLen = size
 	m.tailGeneration = m.blockGeneration
 }
 
 func previewASCII(text []byte) bool {
 	for _, b := range text {
-		if b != '\n' && (b < 0x20 || b > 0x7e) {
+		if b != '\n' && !printableASCII(b) {
 			return false
 		}
 	}
@@ -769,11 +942,11 @@ func (m *MarkdownStream) renderTail() {
 	clear(m.tailRows)
 	m.tailRows = m.tailRows[:0]
 	m.tailCells = 0
-	source := m.previewSource()
-	if len(source) == 0 {
+	first, second := m.previewParts()
+	if len(first)+len(second) == 0 {
 		return
 	}
-	rows := wrapAssistantFragment(Sanitize(string(source)), m.width)
+	rows := wrapAssistantFragment(Sanitize(joinPreviewSpans(first, second)), m.width)
 	if m.needsSeparator && len(rows) > 0 {
 		m.tailRows = append(m.tailRows, "")
 	}
@@ -806,18 +979,17 @@ func (m *MarkdownStream) clearPending() {
 	if len(m.pending) > 0 {
 		m.blockGeneration++
 	}
-	clear(m.pending)
+	secretmem.Wipe(m.pending)
 	m.pending = m.pending[:0]
 	m.lineStart = 0
 }
 
 func (m *MarkdownStream) clearFallbackLine() {
-	if len(m.fallbackLine) > 0 || len(m.fallbackLineStart) > 0 {
+	if m.fallbackLine.size > 0 || len(m.fallbackLineStart) > 0 {
 		m.blockGeneration++
 	}
-	clear(m.fallbackLine)
-	clear(m.fallbackLineStart)
-	m.fallbackLine = m.fallbackLine[:0]
+	m.fallbackLine.clear()
+	secretmem.Wipe(m.fallbackLineStart)
 	m.fallbackLineStart = m.fallbackLineStart[:0]
 }
 

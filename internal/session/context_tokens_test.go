@@ -171,6 +171,72 @@ func TestLastContextTokens(t *testing.T) {
 	})
 }
 
+func TestLastContextUsageRejectsBrokenAncestry(t *testing.T) {
+	cases := []struct {
+		name         string
+		brokenParent func(rootID, editID string) *string
+	}{
+		{
+			name: "missing parent",
+			brokenParent: func(string, string) *string {
+				return strPtr("missing")
+			},
+		},
+		{
+			name: "parent cycle",
+			brokenParent: func(_ string, editID string) *string {
+				return strPtr(editID)
+			},
+		},
+		{name: "valid ancestry"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := New(OpenOptions{Cwd: "/tmp/ws", Persist: false})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rootID := appendUsageMessage(t, store, Usage{TotalTokens: 90}, "stop")
+			editID, err := store.AppendContextEdit(rootID, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leafID := appendUsageMessage(t, store, Usage{TotalTokens: 42}, "stop")
+			if tc.brokenParent != nil {
+				store.mu.Lock()
+				store.byID[rootID].Base.ParentID = tc.brokenParent(rootID, editID)
+				store.mu.Unlock()
+				if tokens, id, ok := store.LastContextUsage(); tokens != 0 || id != "" || ok {
+					t.Fatalf("LastContextUsage = (%d, %q, %t), want zero usage", tokens, id, ok)
+				}
+				if projection, tokens, id, ok := store.CachedContextUsage(); projection != nil || tokens != 0 || id != "" || ok {
+					t.Fatalf("CachedContextUsage = (%v, %d, %q, %t), want no projection or usage", projection, tokens, id, ok)
+				}
+				return
+			}
+			if tokens, id, ok := store.LastContextUsage(); tokens != 42 || id != leafID || !ok {
+				t.Fatalf("LastContextUsage = (%d, %q, %t), want (%d, %q, true)", tokens, id, ok, 42, leafID)
+			}
+			if projection, tokens, id, ok := store.CachedContextUsage(); projection != nil || tokens != 42 || id != leafID || !ok {
+				t.Fatalf("CachedContextUsage = (%v, %d, %q, %t), want nil projection and (%d, %q, true)", projection, tokens, id, ok, 42, leafID)
+			}
+			if err := store.Branch(rootID); err != nil {
+				t.Fatal(err)
+			}
+			appendUsageMessage(t, store, Usage{TotalTokens: 99}, "stop")
+			if err := store.Branch(leafID); err != nil {
+				t.Fatal(err)
+			}
+			if tokens, id, ok := store.LastContextUsage(); tokens != 42 || id != leafID || !ok {
+				t.Fatalf("LastContextUsage after branching = (%d, %q, %t), want (%d, %q, true)", tokens, id, ok, 42, leafID)
+			}
+			if projection, tokens, id, ok := store.CachedContextUsage(); projection != nil || tokens != 42 || id != leafID || !ok {
+				t.Fatalf("CachedContextUsage after branching = (%v, %d, %q, %t), want nil projection and (%d, %q, true)", projection, tokens, id, ok, 42, leafID)
+			}
+		})
+	}
+}
+
 func TestContextSnapshotMissingLeafReturnsNoSnapshot(t *testing.T) {
 	store, err := New(OpenOptions{Cwd: "/tmp/ws", Persist: false})
 	if err != nil {

@@ -762,8 +762,7 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		if err != nil {
 			return err
 		}
-		estimated := l.projectedContextTokens(proj, cfg)
-		if ShouldCompact(estimated, cfg.Model.ContextWindow, cfg.ReserveTokens, cfg.AutoCompact) {
+		if cfg.AutoCompact && cfg.Model.ContextWindow > 0 && ShouldCompact(l.projectedContextTokens(proj, cfg), cfg.Model.ContextWindow, cfg.ReserveTokens, cfg.AutoCompact) {
 			thresholdAttempted = true
 			if err := l.compactWithReason(ctx, cfg, "", event.CompactionThreshold); err != nil && !IsCompactionNoWork(err) {
 				if ctx.Err() != nil || !IsSummaryFailure(err) {
@@ -1091,6 +1090,9 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 					if err != nil {
 						return err
 					}
+					if !cfg.AutoCompact || cfg.Model.ContextWindow <= 0 {
+						return nil
+					}
 					usage, usageID, hasUsage := l.store.LastContextUsage()
 					overLimit := ShouldCompact(ProjectedContextTokens(fresh, cfg, usage, usageID, hasUsage), cfg.Model.ContextWindow, cfg.ReserveTokens, cfg.AutoCompact)
 					newMeasurement := hasUsage && usageID != usageAfterThresholdAttempt
@@ -1297,7 +1299,7 @@ func (l *Loop) persistStreamUsage(cfg Config, err error) error {
 
 func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, cfg Config) (provider.Request, error) {
 	llm = session.TransformMessagesForAPI(llm)
-	var msgs []provider.Message
+	msgs := make([]provider.Message, 0, len(llm))
 	for _, m := range llm {
 		switch m.Role {
 		case "system":
@@ -1373,6 +1375,9 @@ func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, c
 		default:
 			return provider.Request{}, fmt.Errorf("unsupported role %q in request", m.Role)
 		}
+	}
+	if len(msgs) == 0 {
+		msgs = nil
 	}
 	sys := session.ReplaySystem(llm).Content
 	if sys == "" {
