@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"math/rand"
 	"strconv"
 	"testing"
 )
@@ -94,6 +95,23 @@ func TestStderrRingTail(t *testing.T) {
 		third[1], third[2] = 0x00, 0xff
 		runRingCase(t, maxStderrRetain, fill, first, second, third)
 	})
+}
+
+func TestStderrRingWritePartitions(t *testing.T) {
+	// Small limits force repeated wraps, including non-power-of-two lengths.
+	for limit := 1; limit <= 16; limit++ {
+		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			rng := rand.New(rand.NewSource(int64(limit)))
+			for range 8 {
+				inputs := make([][]byte, 24)
+				for i := range inputs {
+					inputs[i] = make([]byte, rng.Intn(limit+2))
+					rng.Read(inputs[i])
+				}
+				runRingCase(t, limit, inputs...)
+			}
+		})
+	}
 }
 
 func TestStderrRingWipesReplacedStorage(t *testing.T) {
