@@ -11,6 +11,7 @@ import (
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
+	"github.com/hypernewbie/psi/internal/providerregistry"
 )
 
 func validSubagentID(id string) bool {
@@ -37,7 +38,9 @@ func validateSubagentModelRoute(providerID string, m config.ModelMeta, configure
 	if m.ID == "" || strings.TrimSpace(m.ID) != m.ID {
 		return provider.ModelMeta{}, errors.New("worker model ID is invalid")
 	}
-	if !m.Custom || m.API != "openai-completions" {
+	// Match host model selection even when the supplied metadata claims otherwise.
+	_, builtin := providerregistry.Lookup(providerID)
+	if builtin || !m.Custom || m.API != "openai-completions" {
 		return provider.ModelMeta{}, errors.New("worker requires a custom openai-completions model")
 	}
 	if m.ContextWindow <= 0 || m.MaxTokens <= 0 {
@@ -52,7 +55,7 @@ func validateSubagentModelRoute(providerID string, m config.ModelMeta, configure
 	// The host policy checks both authHeader flags and distinguishes a blank
 	// provider key from an omitted one.
 	input, allowMissing := apiKeyPolicy(providerID, m, configured)
-	if !input.Strict || !allowMissing || input.Present {
+	if !allowMissing || input.Present {
 		return provider.ModelMeta{}, errors.New("worker route requires a keyless provider")
 	}
 	if !slices.Contains(provider.ValidLevels, thinking) {
@@ -66,10 +69,8 @@ func validateSubagentModelRoute(providerID string, m config.ModelMeta, configure
 	// The Completions adapter accepts but does not inspect this unused flag.
 	// Do not let arbitrary JSON pass through it as model metadata.
 	const affinity = "sendSessionAffinityHeaders"
-	if _, present := m.Compat.Raw(affinity); present && !m.Compat.IsNull(affinity) {
-		if _, valid, _ := m.Compat.Bool(affinity); !valid {
-			return provider.ModelMeta{}, errors.New("worker model session affinity flag is invalid")
-		}
+	if _, isBool, present := m.Compat.Bool(affinity); present && !isBool && !m.Compat.IsNull(affinity) {
+		return provider.ModelMeta{}, errors.New("worker model session affinity flag is invalid")
 	}
 	model := providerModel(providerID, m)
 	model.AllowMissingAPIKey = allowMissing
