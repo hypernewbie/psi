@@ -91,9 +91,40 @@ data: {"index":0,"delta":{"type":"text_delta","text":"UNFINISHED`
 	if err == nil || !slices.Equal(got, want) {
 		t.Fatalf("incomplete JSON delta: got %q, err=%v", got, err)
 	}
-	got, err = parse(iotest.ErrReader(io.ErrUnexpectedEOF))
-	if !errors.Is(err, io.ErrUnexpectedEOF) || len(got) != 0 {
-		t.Fatalf("read failure before first delta: got %q, err=%v", got, err)
+	// Losing the connection between data lines must not turn a transport
+	// failure into a JSON error for an unfinished multiline event.
+	partial := "event: content_block_delta\r\ndata: {\r\n"
+	got, err = parse(io.MultiReader(strings.NewReader(prefix+partial), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !slices.Equal(got, want) {
+		t.Fatalf("interrupted multiline event: got %q, err=%v", got, err)
+	}
+	// A reset at any byte must keep exactly the deltas whose blank-line
+	// separator arrived. Even a complete stop payload needs its separator.
+	for cut := 0; cut < len(full); cut++ {
+		got, err := parse(io.MultiReader(strings.NewReader(full[:cut]), iotest.ErrReader(io.ErrUnexpectedEOF)))
+		accepted := want
+		if cut < len(prefix) {
+			accepted = nil
+		}
+		if !errors.Is(err, io.ErrUnexpectedEOF) || !slices.Equal(got, accepted) {
+			t.Fatalf("reset at byte %d: got %q, want %q, err=%v", cut, got, accepted, err)
+		}
+	}
+}
+
+func TestParseSSECancellationWithBufferedEvents(t *testing.T) {
+	// Both deltas and the stop event fit in the first read. Cancelling
+	// after the first callback must not depend on another network read.
+	chunks := deltaStream(2, "text", func(int) string { return `{"type":"text_delta","text":"repeat"}` })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var got []string
+	_, err := parseSSE(strings.NewReader(strings.Join(chunks, "")), 0, ctx, TextOnly(func(text string) {
+		got = append(got, text)
+		cancel()
+	}), Request{})
+	if !errors.Is(err, context.Canceled) || !slices.Equal(got, []string{"repeat"}) {
+		t.Fatalf("cancelled response got %q, err=%v", got, err)
 	}
 }
 
@@ -113,7 +144,11 @@ func TestParseSSECancellationClosesStalledReader(t *testing.T) {
 			_, parseErr = parseSSE(body, 0, ctx, TextOnly(func(text string) { got = append(got, text) }), Request{})
 			done = true
 		}()
-		if _, err := io.WriteString(sender, prefix); err != nil {
+		// The second delta has valid JSON but no terminating blank line.
+		pending := `event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"pending"}}
+`
+		if _, err := io.WriteString(sender, prefix+pending); err != nil {
 			t.Fatal(err)
 		}
 		// With the sender still open, the parser must have consumed the

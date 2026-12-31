@@ -328,6 +328,7 @@ func TestLiveFallback(t *testing.T) {
 					trialLiveSettlement(t, nearCap, width, soft, step, core(nearCap))
 				}
 				for _, source := range []string{
+					strings.Repeat(" ", capBytes+1) + "\n**MARK**\n\n**NEXT**\n",
 					"  1. " + largeLine + "\n\n1. **MARK**\n\n**NEXT**\n",
 					largeLine + "\n\n" + strings.Repeat("b", 308) + "**MARK**" + strings.Repeat("c", capBytes-316) + "\n\n**NEXT**\n",
 					largeLine + "\n" + strings.Repeat(" ", 256) + "x\n**MARK**\n\n**NEXT**\n",

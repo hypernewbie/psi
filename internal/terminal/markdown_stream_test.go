@@ -92,6 +92,11 @@ func TestMarkdownStreamRetiresOnlyVerifiedBoundaries(t *testing.T) {
 		"|t|u|\n\n~~~|**\nx\t\n\nx\t ~\n\n|</div> x\t",
 		"~~~go\na\tb\n> ~~~\nstill code\n~~~",
 		"```foo`bar\nx\n```",
+		// A non-breaking space is paragraph content unless the entire reply is whitespace.
+		"\u00a0\n~~~\ncode\n~~~",
+		"start\n\n\u00a0\n\nend",
+		"start\n\n\u00a0",
+		"\t\u00a0\n\n",
 		"text\n#x\n\nend",
 		"1. first\n\n1. item",
 		"  1. first\n\n1. second\n",
@@ -126,6 +131,7 @@ func TestLivePropertySettlement(t *testing.T) {
 		completions []string
 	}{
 		{"1. first\n\n1", []string{"", ".", ". item", " thing"}},
+		{"\u00a0\n\n", []string{"\u00a0", "end"}},
 		{"text\n#", []string{"", "x", " heading"}},
 		{"text\n-", []string{"", "--\n", " item\n"}},
 		{"a|b\n-", []string{"", "--|---\nx|y", " item"}},
