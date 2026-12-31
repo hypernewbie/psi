@@ -172,6 +172,15 @@ func TestUsageConsentDoesNotEnableBalancePolling(t *testing.T) {
 	}
 }
 
+func TestUsageConsentCodex(t *testing.T) {
+	r := newCodexQuotaTestRuntime(t)
+	r.models.Providers["openai-codex"] = config.ProviderMeta{BaseURL: usageGateway}
+	if err := r.configure(r.ov); err != nil {
+		t.Fatal(err)
+	}
+	assertUsageConsent(t, r, "https://chatgpt.com/backend-api/wham/usage", codexFullUsage)
+}
+
 func TestCLIUsageConsent(t *testing.T) {
 	clearProviderAPIKeys(t)
 	t.Setenv("ZAI_API_KEY", zaiUsageKey)
