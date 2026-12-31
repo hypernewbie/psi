@@ -55,7 +55,9 @@ func usageCaptureForModels(models *config.ModelsFile, agentDir, id string) (usag
 		}
 	}
 	capture := usageCapture{providerID: id, routes: routes, models: models, authPath: filepath.Join(agentDir, "auth.json")}
-	capture.keyInput, capture.allowMissing = apiKeyPolicy(id, config.ModelMeta{}, configured)
+	if id != "openai-codex" {
+		capture.keyInput, capture.allowMissing = apiKeyPolicy(id, config.ModelMeta{}, configured)
+	}
 	return capture, true
 }
 
@@ -87,7 +89,12 @@ func (r *runtime) usageAccountCandidates(shown string) []usageCapture {
 func discoverUsageAccounts(ctx context.Context, candidates []usageCapture) ([]string, usageReason) {
 	var accounts []string
 	for _, capture := range candidates {
-		_, _, reason := checkedUsageKey(ctx, capture)
+		var reason usageReason
+		if capture.providerID == "openai-codex" {
+			_, reason = checkedCodexUsageCredential(ctx, capture.authPath)
+		} else {
+			_, _, reason = checkedUsageKey(ctx, capture)
+		}
 		switch reason {
 		case "":
 			accounts = append(accounts, capture.providerID)

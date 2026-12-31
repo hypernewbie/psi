@@ -19,6 +19,29 @@ import (
 )
 
 func TestUsageAccountPicker(t *testing.T) {
+	t.Run("inactive Codex requires fresh OAuth", func(t *testing.T) {
+		r := newUsageZAIRuntime(t)
+		t.Setenv("OPENAI_API_KEY", "synthetic-decoy")
+		r.usageDetailTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			t.Fatal("discovery sent request")
+			return nil, io.ErrUnexpectedEOF
+		})
+		path := filepath.Join(r.agentDir, "auth.json")
+		for _, tc := range []struct {
+			expires time.Time
+			want    []string
+		}{{time.Now().Add(time.Hour), []string{"zai", "openai-codex"}}, {time.Unix(1, 0), []string{"zai"}}} {
+			before := strings.TrimSuffix(codexQuotaOAuthEntry("synthetic-access", tc.expires), "}") + `,"zai":{"type":"api_key","key":"` + zaiUsageKey + `"}}`
+			writeAppFile(t, path, before)
+			ids, reason := discoverUsageAccounts(context.Background(), r.usageAccountCandidates("zai"))
+			if reason != "" || !slices.Equal(ids, tc.want) {
+				t.Fatalf("discovery %v: %s", ids, reason)
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != before {
+				t.Fatal("discovery changed synthetic auth")
+			}
+		}
+	})
 	t.Run("switch accounts without switching inference", func(t *testing.T) {
 		r := newUsageZAIRuntime(t)
 		t.Setenv("NO_COLOR", "1")

@@ -9,6 +9,8 @@ import (
 	"math"
 	"net/http"
 	"time"
+
+	"github.com/hypernewbie/psi/internal/secretmem"
 )
 
 const (
@@ -16,6 +18,80 @@ const (
 	codexQuotaUserAgent  = "psi-chatgpt-usage"
 	codexQuotaAccountMax = 1024
 )
+
+// CodexUsageDetail contains validated quota fields from the manual Codex path.
+type CodexUsageDetail struct {
+	Plan                 string
+	RateLimit            *CodexUsageRateLimit
+	Credits              *CodexUsageCredits
+	SpendControl         *CodexUsageSpendControl
+	AdditionalRateLimits []*CodexUsageRateLimit
+	RateLimitReachedType string
+}
+
+// CodexUsageRateLimit contains only validated flags and windows.
+type CodexUsageRateLimit struct {
+	Allowed      *bool
+	LimitReached *bool
+	Unavailable  []string // Supplied invalid slots for display only, never evidence of a reading.
+	Windows      []CodexUsageWindow
+}
+
+// CodexUsageWindow holds one server-reported percentage and optional resets.
+type CodexUsageWindow struct {
+	Name              string
+	UsedPercent       float64
+	WindowSeconds     *int64
+	ResetAfterSeconds *int64
+	ResetAt           *time.Time
+}
+
+// CodexUsageCredits holds independent reported credit fields.
+type CodexUsageCredits struct {
+	HasCredits *bool
+	Unlimited  *bool
+	Balance    string // Empty means absent, not zero.
+}
+
+// CodexUsageSpendControl holds the reached flag and optional individual limit.
+type CodexUsageSpendControl struct {
+	Reached         *bool
+	IndividualLimit *CodexUsageIndividualLimit
+}
+
+// CodexUsageIndividualLimit holds validated money, percentages, and resets.
+type CodexUsageIndividualLimit struct {
+	Limit             string
+	Used              string
+	Remaining         string
+	UsedPercent       *int64
+	RemainingPercent  *int64
+	ResetAfterSeconds *int64
+	ResetAt           *time.Time
+}
+
+func (detail *CodexUsageDetail) Usable() bool {
+	if detail == nil {
+		return false
+	}
+	// Unknown enums can accompany a reading but cannot establish one.
+	return (detail.Plan != "" && detail.Plan != "unknown") ||
+		(detail.RateLimitReachedType != "" && detail.RateLimitReachedType != "unknown") ||
+		detail.RateLimit.Usable() || detail.Credits.Usable() || detail.SpendControl.Usable() ||
+		len(detail.AdditionalRateLimits) > 0
+}
+
+func (rateLimit *CodexUsageRateLimit) Usable() bool {
+	return rateLimit != nil && (rateLimit.Allowed != nil || rateLimit.LimitReached != nil || len(rateLimit.Windows) > 0)
+}
+
+func (credits *CodexUsageCredits) Usable() bool {
+	return credits != nil && (credits.HasCredits != nil || credits.Unlimited != nil || credits.Balance != "")
+}
+
+func (control *CodexUsageSpendControl) Usable() bool {
+	return control != nil && (control.Reached != nil || control.IndividualLimit != nil)
+}
 
 // CodexUsageCredential is one read-only snapshot of Pi's Codex OAuth entry.
 // It is never refreshed or written back by the quota path.
@@ -70,7 +146,17 @@ func FetchCodexUsage(ctx context.Context, authPath string, credential CodexUsage
 	return fetchCodexUsage(ctx, authPath, credential, notBefore, newQuotaHTTPClient(nil))
 }
 
+// FetchCodexUsageDetail borrows the snapshot for one GET. The caller checks
+// for OAuth replacement after reloading the local configuration.
+func FetchCodexUsageDetail(ctx context.Context, credential CodexUsageCredential, notBefore time.Time, transport http.RoundTripper) QuotaUsageResult {
+	return fetchCodexUsageWith(ctx, "", credential, notBefore, newUsageHTTPClient(transport), strictUsageJSON)
+}
+
 func fetchCodexUsage(ctx context.Context, authPath string, credential CodexUsageCredential, notBefore time.Time, client *http.Client) QuotaUsageResult {
+	return fetchCodexUsageWith(ctx, authPath, credential, notBefore, client, readRejectedQuotaBody)
+}
+
+func fetchCodexUsageWith(ctx context.Context, authPath string, credential CodexUsageCredential, notBefore time.Time, client *http.Client, bodyPolicy quotaBodyPolicy) QuotaUsageResult {
 	if !safeQuotaHeaderValue(credential.Access, quotaBodyLimit) || !safeQuotaHeaderValue(credential.AccountID, codexQuotaAccountMax) {
 		return QuotaUsageResult{Outcome: QuotaUsageNoCredential}
 	}
@@ -82,23 +168,28 @@ func fetchCodexUsage(ctx context.Context, authPath string, credential CodexUsage
 		return QuotaUsageResult{Outcome: QuotaUsageUnsupported}
 	}
 
+	// Authorization requires a string copy. HTTP can retain header copies.
 	headers := http.Header{
 		"Authorization":      {"Bearer " + credential.Access},
 		"Chatgpt-Account-Id": {credential.AccountID},
 		"Accept":             {"application/json"},
 		"User-Agent":         {codexQuotaUserAgent},
 	}
-	result := fetchQuota(ctx, codexQuotaEndpoint, headers, client, func(body []byte) ([3]float64, bool) {
+	if bodyPolicy == strictUsageJSON {
+		return fetchQuotaWith(ctx, codexQuotaEndpoint, headers, client, bodyPolicy, parseCodexUsageDetail)
+	}
+	parse := func(body []byte) quotaSample {
 		used, ok := parseCodexPrimaryUsedPercent(body)
-		return [3]float64{used}, ok
-	})
+		return quotaSample{values: [3]float64{used}, ok: ok}
+	}
+	result := fetchQuotaWith(ctx, codexQuotaEndpoint, headers, client, bodyPolicy, parse)
 	if !result.Sample {
 		return result
 	}
 
-	// A replacement during the GET makes the sample unusable. This read is
-	// local and does not refresh or acquire the auth lease. Transport tests
-	// may omit the path; production always supplies it.
+	// A replacement during the GET makes the sample unusable. This
+	// read is local and does not refresh or acquire the auth lease. Transport
+	// tests may omit the path; production always supplies it.
 	expiresAt := credential.Expires
 	if authPath != "" {
 		latest, ok := ReadCodexUsageCredential(authPath, time.Now())
@@ -110,6 +201,256 @@ func fetchCodexUsage(ctx context.Context, authPath string, credential CodexUsage
 	result.ExpiresAt = expiresAt
 	result.EntryHash = credential.EntryHash
 	return result
+}
+
+func parseCodexUsageDetail(data []byte) quotaSample {
+	envelope := usageDetailObject(data)
+	defer releaseRawEntries(envelope)
+	if envelope == nil {
+		return quotaSample{}
+	}
+
+	detail := &CodexUsageDetail{}
+	if raw, present := envelope["plan_type"]; present {
+		var plan string
+		if !isCodexNull(raw) && json.Unmarshal(raw, &plan) == nil {
+			if !isKnownCodexPlan(plan) {
+				plan = "unknown"
+			}
+			detail.Plan = plan
+		}
+	}
+	if raw, present := envelope["rate_limit"]; present {
+		detail.RateLimit = parseCodexUsageRateLimit(raw)
+	}
+	if raw, present := envelope["credits"]; present {
+		detail.Credits = parseCodexUsageCredits(raw)
+	}
+	if raw, present := envelope["spend_control"]; present {
+		detail.SpendControl = parseCodexUsageSpendControl(raw)
+	}
+	if raw, present := envelope["additional_rate_limits"]; present {
+		detail.AdditionalRateLimits = parseCodexAdditionalRateLimits(raw)
+	}
+	if raw, present := envelope["rate_limit_reached_type"]; present {
+		detail.RateLimitReachedType = parseCodexReachedType(raw)
+	}
+	if !detail.Usable() {
+		return quotaSample{}
+	}
+
+	return quotaSample{codex: detail}
+}
+
+func parseCodexUsageRateLimit(raw json.RawMessage) *CodexUsageRateLimit {
+	if len(raw) == 0 || isCodexNull(raw) {
+		return nil
+	}
+	fields := usageObject(raw)
+	defer releaseRawEntries(fields)
+	rateLimit := &CodexUsageRateLimit{
+		Allowed:      parseCodexOptionalBool(fields, "allowed"),
+		LimitReached: parseCodexOptionalBool(fields, "limit_reached"),
+	}
+	for _, name := range []string{"primary", "secondary"} {
+		rawWindow, present := fields[name+"_window"]
+		if !present {
+			continue
+		}
+		if window, ok := parseCodexUsageWindow(rawWindow, name); ok {
+			rateLimit.Windows = append(rateLimit.Windows, window)
+		} else {
+			rateLimit.Unavailable = append(rateLimit.Unavailable, name)
+		}
+	}
+	if !rateLimit.Usable() && len(rateLimit.Unavailable) == 0 {
+		return nil
+	}
+	return rateLimit
+}
+
+func parseCodexUsageWindow(raw json.RawMessage, name string) (CodexUsageWindow, bool) {
+	fields := usageObject(raw)
+	defer releaseRawEntries(fields)
+	used, ok := usageBoundedDecimal(fields["used_percent"], 100)
+	if !ok {
+		return CodexUsageWindow{}, false
+	}
+	window := CodexUsageWindow{Name: name, UsedPercent: used}
+	window.WindowSeconds = parseCodexInt64(fields, "limit_window_seconds", 1, math.MaxInt64)
+	window.ResetAfterSeconds, window.ResetAt = parseCodexReset(fields)
+	return window, true
+}
+
+func parseCodexReset(fields map[string]json.RawMessage) (*int64, *time.Time) {
+	after := parseCodexInt64(fields, "reset_after_seconds", 0, math.MaxInt64)
+	seconds := parseCodexInt64(fields, "reset_at", 1, codexMaxResetUnixSeconds)
+	if seconds == nil {
+		return after, nil
+	}
+	at := time.Unix(*seconds, 0).UTC()
+	return after, &at
+}
+
+func parseCodexUsageCredits(raw json.RawMessage) *CodexUsageCredits {
+	if isCodexNull(raw) {
+		return nil
+	}
+	fields := usageObject(raw)
+	defer releaseRawEntries(fields)
+	credits := &CodexUsageCredits{
+		HasCredits: parseCodexOptionalBool(fields, "has_credits"),
+		Unlimited:  parseCodexOptionalBool(fields, "unlimited"),
+		Balance:    formatUsageMoney(usageDecimalToken(fields["balance"])),
+	}
+	if !credits.Usable() {
+		return nil
+	}
+	return credits
+}
+
+func parseCodexUsageSpendControl(raw json.RawMessage) *CodexUsageSpendControl {
+	if isCodexNull(raw) {
+		return nil
+	}
+	fields := usageObject(raw)
+	defer releaseRawEntries(fields)
+	control := &CodexUsageSpendControl{Reached: parseCodexOptionalBool(fields, "reached")}
+	if rawLimit, present := fields["individual_limit"]; present {
+		control.IndividualLimit = parseCodexUsageIndividualLimit(rawLimit)
+	}
+	if !control.Usable() {
+		return nil
+	}
+	return control
+}
+
+func parseCodexUsageIndividualLimit(raw json.RawMessage) *CodexUsageIndividualLimit {
+	if isCodexNull(raw) {
+		return nil
+	}
+	fields := usageObject(raw)
+	defer releaseRawEntries(fields)
+	limit := &CodexUsageIndividualLimit{
+		Limit:            parseCodexMoney(fields, "limit"),
+		Used:             parseCodexMoney(fields, "used"),
+		Remaining:        parseCodexMoney(fields, "remaining"),
+		UsedPercent:      parseCodexInt64(fields, "used_percent", 0, 100),
+		RemainingPercent: parseCodexInt64(fields, "remaining_percent", 0, 100),
+	}
+	limit.ResetAfterSeconds, limit.ResetAt = parseCodexReset(fields)
+	if !limit.Usable() {
+		return nil
+	}
+	return limit
+}
+
+func (limit *CodexUsageIndividualLimit) Usable() bool {
+	return limit != nil && (limit.Limit != "" || limit.Used != "" || limit.Remaining != "" ||
+		limit.UsedPercent != nil || limit.RemainingPercent != nil || limit.ResetAfterSeconds != nil || limit.ResetAt != nil)
+}
+
+func parseCodexAdditionalRateLimits(raw json.RawMessage) []*CodexUsageRateLimit {
+	if isCodexNull(raw) {
+		return nil
+	}
+	var entries []json.RawMessage
+	defer func() { wipeQuotaRows(entries) }()
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var limits []*CodexUsageRateLimit
+	for _, entry := range entries {
+		fields := usageObject(entry)
+		rateLimit := parseCodexUsageRateLimit(fields["rate_limit"])
+		releaseRawEntries(fields)
+		if rateLimit.Usable() {
+			limits = append(limits, rateLimit)
+		}
+	}
+	return limits
+}
+
+func parseCodexReachedType(raw json.RawMessage) string {
+	if isCodexNull(raw) {
+		return ""
+	}
+	fields := usageObject(raw)
+	defer releaseRawEntries(fields)
+	var value string
+	rawType, present := fields["type"]
+	if !present || isCodexNull(rawType) || json.Unmarshal(rawType, &value) != nil {
+		return ""
+	}
+	switch value {
+	case "rate_limit_reached", "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
+		"workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached":
+		return value
+	default:
+		return "unknown"
+	}
+}
+
+func parseCodexOptionalBool(fields map[string]json.RawMessage, name string) *bool {
+	raw, present := fields[name]
+	if !present || isCodexNull(raw) {
+		return nil
+	}
+	var value bool
+	if json.Unmarshal(raw, &value) != nil {
+		return nil
+	}
+	return &value
+}
+
+// Unlike credit balances, individual spend amounts must be JSON strings.
+func parseCodexMoney(fields map[string]json.RawMessage, name string) string {
+	raw, present := fields[name]
+	if !present || isCodexNull(raw) {
+		return ""
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return formatUsageMoney(value)
+}
+
+func parseCodexInt64(fields map[string]json.RawMessage, name string, minimum, maximum int64) *int64 {
+	value, ok := usageInteger(fields[name])
+	if !ok || value < minimum || value > maximum {
+		return nil
+	}
+	return &value
+}
+
+func isCodexNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func isKnownCodexPlan(plan string) bool {
+	switch plan {
+	case "guest", "free", "go", "plus", "pro", "prolite", "promax", "free_workspace", "team",
+		"self_serve_business_prolite", "self_serve_business_usage_based", "business", "ent26",
+		"enterprise_cbp_automation", "enterprise_cbp_usage_based", "education", "quorum", "k12",
+		"enterprise", "edu", "edu_plus", "edu_pro", "sci", "sci_plus":
+		return true
+	default:
+		return false
+	}
+}
+
+const codexMaxResetUnixSeconds = int64(253402300799) // Last second of UTC year 9999.
+
+func parseCodexUsedPercent(raw json.RawMessage) (float64, bool) {
+	if len(bytes.TrimSpace(raw)) == 0 || isCodexNull(raw) {
+		return 0, false
+	}
+	var used float64
+	if json.Unmarshal(raw, &used) != nil || math.IsNaN(used) || math.IsInf(used, 0) || used < 0 || used > 100 {
+		return 0, false
+	}
+	return used, true
 }
 
 func parseCodexPrimaryUsedPercent(data []byte) (float64, bool) {
@@ -128,15 +469,17 @@ func parseCodexPrimaryUsedPercent(data []byte) (float64, bool) {
 			} `json:"primary_window"`
 		} `json:"rate_limit"`
 	}
+	defer func() {
+		if payload.RateLimit != nil && payload.RateLimit.PrimaryWindow != nil {
+			raw := payload.RateLimit.PrimaryWindow.UsedPercent
+			secretmem.Wipe(raw[:cap(raw)])
+		}
+	}()
 	if json.Unmarshal(data, &payload) != nil || payload.RateLimit == nil || payload.RateLimit.PrimaryWindow == nil {
 		return 0, false
 	}
-	raw := bytes.TrimSpace(payload.RateLimit.PrimaryWindow.UsedPercent)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return 0, false
-	}
-	var used float64
-	if json.Unmarshal(raw, &used) != nil || math.IsNaN(used) || math.IsInf(used, 0) || used < 0 || used > 100 {
+	used, ok := parseCodexUsedPercent(payload.RateLimit.PrimaryWindow.UsedPercent)
+	if !ok {
 		return 0, false
 	}
 	return used, true

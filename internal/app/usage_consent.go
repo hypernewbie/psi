@@ -67,7 +67,7 @@ func validUsageGateway(base string) bool {
 }
 
 func (routes *usageRoutes) provider(id string, p config.ProviderMeta) bool {
-	if p.AuthHeader || usageAuthHeader(p.Headers) {
+	if p.AuthHeader || usageAuthHeader(p.Headers) || (id == "openai-codex" && p.APIKey != "") {
 		return false
 	}
 	api := p.API
@@ -79,7 +79,7 @@ func (routes *usageRoutes) provider(id string, p config.ProviderMeta) bool {
 
 func (routes *usageRoutes) model(id string, p config.ProviderMeta, m config.ModelMeta) bool {
 	return !m.Custom && m.ID != "" && m.API != "" && m.BaseURL != "" && (p.API == "" || p.API == m.API) &&
-		!m.AuthHeader && !usageAuthHeader(m.Headers) &&
+		(id != "openai-codex" || m.APIKey == "") && !m.AuthHeader && !usageAuthHeader(m.Headers) &&
 		routes.add(id, m.ID, m.API, m.BaseURL, m.BaseURLOverride)
 }
 
