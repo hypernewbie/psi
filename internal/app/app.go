@@ -221,6 +221,21 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 			return o, fs, badOption("at-file")
 		}
 	}
+	if o.Mode == "worker" {
+		if len(o.Messages) > 0 {
+			return o, fs, badOption("worker-positional")
+		}
+		var unrelated string
+		fs.Visit(func(f *flag.Flag) {
+			if unrelated == "" && f.Name != "mode" {
+				unrelated = f.Name
+			}
+		})
+		if unrelated != "" {
+			return o, fs, badOption("worker-flag", unrelated)
+		}
+		return o, fs, nil
+	}
 	if o.AllowProj && o.DenyProj {
 		return o, fs, badOption("trust-conflict")
 	}
@@ -414,7 +429,7 @@ Pi-compatible options:
   --no-themes                Disable theme loading
   --no-skills, -ns           Disable skills
   --no-context-files, -nc    Disable AGENTS.md and CLAUDE.md
-  --mode text|rpc            Select interactive text or headless JSONL RPC mode
+  --mode text|rpc            Select interactive text or headless JSONL RPC mode (worker is internal)
   --tui-mode regular         Select the inline terminal mode
   --offline                  No-op; psi does not refresh Pi's model cache
   --list-models [search]     List cached, bundled, and models.json models without network access (no credential filter)
@@ -554,7 +569,7 @@ Pi 兼容选项：
   --no-themes                禁止加载主题
   --no-skills, -ns           禁用技能
   --no-context-files, -nc    禁用 AGENTS.md 和 CLAUDE.md
-  --mode text|rpc            选择交互文本模式或无界面的 JSONL RPC 模式
+  --mode text|rpc            选择交互文本模式或无界面的 JSONL RPC 模式（worker 为内部模式）
   --tui-mode regular         选择内联终端模式
   --offline                  不改变行为；psi 不刷新 Pi 的模型缓存
   --list-models [search]     离线列出缓存、内置和 models.json 中的模型（不按凭据筛选）
@@ -641,6 +656,11 @@ func Run(args []string, version string) error {
 	}
 	o, _, err := Parse(args)
 	if err != nil {
+		if o.Mode == "worker" {
+			// An internal worker invocation must not load the user profile
+			// for its CLI diagnostics. Worker language comes from start.
+			return err
+		}
 		return displayCLIError(offlineOutputLanguage(o.Language), err)
 	}
 	if o.Version {
@@ -660,6 +680,9 @@ func Run(args []string, version string) error {
 	}
 	if o.Docs {
 		return printDocs(os.Stdout, o.DocsTopic)
+	}
+	if o.Mode == "worker" {
+		return runSubagentWorkerMode()
 	}
 	if o.Mode == "rpc" {
 		return runRPC(o, version)
