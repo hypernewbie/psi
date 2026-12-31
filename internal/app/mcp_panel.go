@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -130,15 +131,10 @@ func (r *runtime) mcpActionPicker(detail mcp.ServerDetail) (*terminal.ChoicePick
 	return picker, actions
 }
 
+var mcpToolNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
 func mcpToolDisplayName(raw string) string {
-	if len(raw) == 0 || len(raw) > 128 {
-		return "[invalid tool name]"
-	}
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' {
-			continue
-		}
+	if !mcpToolNamePattern.MatchString(raw) {
 		return "[invalid tool name]"
 	}
 	return terminal.SanitizeStatusRow(raw)

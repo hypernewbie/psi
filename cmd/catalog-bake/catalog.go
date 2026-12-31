@@ -614,21 +614,7 @@ var claudeXHighAndMax = []string{
 	"sonnet-5", "sonnet.5", "haiku-5", "haiku.5",
 }
 
-func isClaudeLatestAlias(id string) bool {
-	if !strings.HasPrefix(id, "~anthropic/claude-") || !strings.HasSuffix(id, "-latest") {
-		return false
-	}
-	middle := strings.TrimSuffix(strings.TrimPrefix(id, "~anthropic/claude-"), "-latest")
-	if middle == "" {
-		return false
-	}
-	for _, char := range middle {
-		if char < 'a' || char > 'z' {
-			return false
-		}
-	}
-	return true
-}
+var claudeLatestAliasPattern = regexp.MustCompile(`^~anthropic/claude-([a-z]+-)?latest$`)
 
 func applyClaudeFamilyRules(model *catalogModel) {
 	if idIncludesAny(model.ID, claudeMaxEffortOnly) {
@@ -643,7 +629,7 @@ func applyClaudeFamilyRules(model *catalogModel) {
 	if model.API != "anthropic-messages" {
 		return
 	}
-	if isClaudeLatestAlias(model.ID) || idIncludesAny(model.ID, claudeAdaptiveThinking) {
+	if claudeLatestAliasPattern.MatchString(model.ID) || idIncludesAny(model.ID, claudeAdaptiveThinking) {
 		mergeCompat(model, map[string]any{"forceAdaptiveThinking": true})
 	}
 	if idIncludesAny(strings.ToLower(model.ID), claudeTemperatureUnsupported) {

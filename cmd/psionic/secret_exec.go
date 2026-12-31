@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -241,14 +242,11 @@ func prepareSecretExec(alias string, provider *secretProvider, id string, lookup
 	return opts, nil
 }
 
+var execSecretIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$`)
+
 func validExecSecretID(id string) bool {
-	if len(id) == 0 || len(id) > 256 || !isAlphaNumeric(id[0]) {
+	if !execSecretIDPattern.MatchString(id) {
 		return false
-	}
-	for _, char := range id {
-		if !((char >= 'A' && char <= 'Z') || (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || strings.ContainsRune("._:/#-", char)) {
-			return false
-		}
 	}
 	for _, segment := range strings.Split(id, "/") {
 		if segment == "." || segment == ".." {
@@ -256,10 +254,6 @@ func validExecSecretID(id string) bool {
 		}
 	}
 	return true
-}
-
-func isAlphaNumeric(value byte) bool {
-	return value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z' || value >= '0' && value <= '9'
 }
 
 func runSecretExec(opts secretExecOptions) (string, error) {

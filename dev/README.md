@@ -11,6 +11,16 @@ Open the skill file directly or use `/skill:add-slash-command` when project
 skills are allowed. The skill is not advertised in the model prompt. This
 contributor guidance is not a `psi --docs` topic.
 
+## String validation
+
+Do not write a byte or rune loop solely to validate a fixed ASCII identifier
+or format. Use a short, anchored regular expression instead. Compile it once
+with `regexp.MustCompile` at package scope. Reuse the compiled expression for
+each input.
+
+Use a loop or parser for incremental input or to report where an error occurs.
+Keep a loop on a hot path only if measurements show that it is necessary.
+
 ## Performance and resource use
 
 1. **Keep the binary small.** Get user approval before adding any external

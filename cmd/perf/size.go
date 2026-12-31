@@ -67,25 +67,13 @@ func (d commandDeps) buildInfoFor() buildInfoReader {
 }
 
 var (
+	lowerHexPattern        = regexp.MustCompile(`^[0-9a-f]+$`)
 	numericVersionPattern  = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 	mainVersionLinePattern = regexp.MustCompile(`^var version = "([0-9]+\.[0-9]+\.[0-9]+)"$`)
 )
 
 func isNumericVersion(value string) bool {
 	return numericVersionPattern.MatchString(value)
-}
-
-func isLowerHex(value string) bool {
-	if value == "" {
-		return false
-	}
-	for index := 0; index < len(value); index++ {
-		c := value[index]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // readMainVersion mirrors the anchored version declaration check used by
@@ -172,7 +160,7 @@ func parseManifest(data []byte, expected []string, expectedSet map[string]bool) 
 			return nil, errors.New("asset manifest is malformed")
 		}
 		digest, name := fields[0], fields[1]
-		if len(digest) != sha256.Size*2 || !isLowerHex(digest) {
+		if len(digest) != sha256.Size*2 || !lowerHexPattern.MatchString(digest) {
 			return nil, errors.New("asset manifest contains an invalid digest")
 		}
 		rest := line[len(digest):]
