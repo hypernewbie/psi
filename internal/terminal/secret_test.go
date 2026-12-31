@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -50,6 +51,69 @@ func TestSecretEditorMasksAndSubmitsWithoutHistory(t *testing.T) {
 	}
 	if len(c.Editor.History()) != 0 {
 		t.Fatal("secret input was added to editor history")
+	}
+}
+
+func TestSecretBypassesRetainedViews(t *testing.T) {
+	c, vt, wire := newTestConsole(80, 24)
+	c.writer = NewWriter(io.MultiWriter(vtFeed{vt}, wire))
+	c.Status("NORMAL_FIRST")
+	c.Status("NORMAL_SECOND")
+	for _, view := range c.viewCache.views {
+		if len(view.Rows) == 0 {
+			t.Fatal("normal frames did not populate both view slots")
+		}
+	}
+	const secretStatus = "PRIVATE_STATUS"
+	canary := []byte("synthetic-key-canary")
+	wipeTestSecret(t, canary)
+	mask := strings.Repeat("*", len(canary))
+	checkCache := func() {
+		t.Helper()
+		check := func(row string) {
+			if strings.Contains(row, secretStatus) || strings.Contains(row, mask) || bytes.Contains([]byte(row), canary) {
+				t.Fatal("secret-mode content entered reusable view storage")
+			}
+		}
+		for _, view := range c.viewCache.views {
+			for _, row := range view.Rows[:cap(view.Rows)] {
+				check(row)
+			}
+		}
+		for _, row := range c.viewCache.footerRows {
+			check(row)
+		}
+		for _, border := range []cachedEditorBorder{c.viewCache.topBorder, c.viewCache.bottomBorder} {
+			check(border.row)
+			check(border.key.activity)
+		}
+	}
+	c.BeginSecret()
+	t.Cleanup(c.DiscardSecret)
+	c.Status(secretStatus)
+	if !strings.Contains(vt.Text(), secretStatus) {
+		t.Fatal("empty secret prompt did not show its status")
+	}
+	checkCache()
+	if _, submitted, cancelled, err := secretInput(c, Input{Key: canary}); err != nil || submitted || cancelled {
+		t.Fatal("could not enter the synthetic secret")
+	}
+	c.Draw()
+	if !strings.Contains(vt.Text(), mask) || bytes.Contains([]byte(vt.Text()), canary) {
+		t.Fatal("active secret prompt did not mask its input")
+	}
+	checkCache()
+	c.Status("")
+	c.DiscardSecret()
+	for _, status := range []string{"NORMAL_AFTER_FIRST", "NORMAL_AFTER_SECOND"} {
+		c.Status(status)
+		if !strings.Contains(vt.Text(), status) || strings.Contains(strings.Join(c.visibleTail, "\n"), mask) {
+			t.Fatal("normal frame did not replace the secret view")
+		}
+	}
+	checkCache()
+	if wire.Len() == 0 || !bytes.Contains(wire.Bytes(), []byte(mask)) || bytes.Contains(wire.Bytes(), canary) {
+		t.Fatal("secret-mode wire capture did not contain only masked input")
 	}
 }
 

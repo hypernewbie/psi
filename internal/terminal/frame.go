@@ -1,10 +1,12 @@
 package terminal
 
 import (
-	"bytes"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
+
+	"github.com/hypernewbie/psi/internal/secretmem"
 )
 
 // Frame represents one inline main-screen update. Ordinary frames append source
@@ -33,11 +35,13 @@ type Writer struct {
 	prevTail                     []string
 	prevTailCellWidth            []int
 	prevCursorRow, prevCursorCol int
+	prevWidth, prevHeight        int
 	resizeCursorRow              int
 	resizeCursorKnown            bool
 	writes, frames, bytes        int
 	unchanged                    int
 	invalidTail                  bool
+	frameScratch                 []byte
 }
 
 func NewWriter(out io.Writer) *Writer { return &Writer{Out: out} }
@@ -57,19 +61,101 @@ func (w *Writer) Stats() (writes, frames, bytes, unchanged int) {
 	return w.writes, w.frames, w.bytes, w.unchanged
 }
 
+// promotedRows counts complete leading rows that can settle in place. The
+// physical cursor must remain in the portion still owned by the tail.
+func (w *Writer) promotedRows(f Frame) int {
+	if f.Append == "" || w.invalidTail || f.Width <= 0 || f.Height <= 0 ||
+		f.Width != w.prevWidth || f.Height != w.prevHeight || len(w.prevTail) > f.Height ||
+		len(f.Tail) == 0 || len(f.Tail) > f.Height || w.prevCursorRow >= len(w.prevTail) ||
+		f.CursorRow < 0 || f.CursorRow >= len(f.Tail) {
+		return 0
+	}
+	text := f.Append
+	for i, old := range w.prevTail {
+		if i >= w.prevCursorRow || i >= len(w.prevTailCellWidth) {
+			return 0
+		}
+		cells := w.prevTailCellWidth[i]
+		// Even serialized bytes must fit short of the last cell. Some
+		// terminals display joined emoji separately, and tabs can expand.
+		if cells < 0 || cells >= f.Width || len(old) >= f.Width || strings.ContainsAny(old, "\r\n\t") {
+			return 0
+		}
+		line, rest, complete := strings.Cut(text, "\r\n")
+		if !complete || line != old {
+			return 0
+		}
+		if rest == "" {
+			return i + 1
+		}
+		text = rest
+	}
+	return 0
+}
+
+// A frame may contain user input. This append-only buffer wipes any retired
+// allocation on growth, which bytes.Buffer does not do.
+type frameBytes []byte
+
+func (b *frameBytes) Write(p []byte) (int, error) {
+	*b = appendOwnedBytes(*b, p)
+	return len(p), nil
+}
+
+func (b *frameBytes) WriteString(s string) (int, error) {
+	*b = appendOwnedBytes(*b, []byte(s))
+	return len(s), nil
+}
+
+func (b *frameBytes) WriteByte(c byte) error {
+	*b = appendOwnedBytes(*b, []byte{c})
+	return nil
+}
+
+func (b *frameBytes) Grow(extra int) {
+	if len(*b)+extra > cap(*b) {
+		next := make(frameBytes, len(*b), len(*b)+extra)
+		copy(next, *b)
+		secretmem.Wipe((*b)[:cap(*b)])
+		*b = next
+	}
+}
+
+func (w *Writer) takeFrameScratch() frameBytes {
+	b := frameBytes(w.frameScratch)
+	w.frameScratch = nil
+	return b
+}
+
+func (w *Writer) retireFrameScratch(b *frameBytes) {
+	const maxRetainedFrameBytes = 4 * 1024
+	data := *b
+	if cap(data) > maxRetainedFrameBytes {
+		secretmem.Wipe(data[:cap(data)])
+		return
+	}
+	secretmem.Wipe(data)
+	w.frameScratch = data[:0]
+}
+
 func (w *Writer) Emit(f Frame) error {
 	w.frames++
 	if f.FullRedraw {
 		return w.emitFullDocument(f)
 	}
-	if !w.invalidTail && f.Append == "" && equalRows(w.prevTail, f.Tail) && f.CursorRow == w.prevCursorRow && f.CursorCol == w.prevCursorCol && !f.HideCursor && !f.ShowCursor {
+	if !w.invalidTail && f.Append == "" && f.Width == w.prevWidth && f.Height == w.prevHeight &&
+		slices.Equal(w.prevTail, f.Tail) && f.CursorRow == w.prevCursorRow && f.CursorCol == w.prevCursorCol && !f.HideCursor && !f.ShowCursor {
+		if !slices.Equal(w.prevTailCellWidth, f.TailCellWidth) {
+			w.prevTailCellWidth = slices.Clone(f.TailCellWidth)
+		}
 		w.unchanged++
 		return nil
 	}
 	if w.invalidTail && w.resizeCursorKnown && f.Width > 0 && f.Height > 0 {
 		return w.emitResizedFrame(f)
 	}
-	var b bytes.Buffer
+	b := w.takeFrameScratch()
+	defer w.retireFrameScratch(&b)
 	row, col := w.prevCursorRow, w.prevCursorCol
 	move := func(r, c int) {
 		if r < row {
@@ -92,6 +178,24 @@ func (w *Writer) Emit(f Frame) error {
 		oldLen = f.Height
 	}
 	staleRows := oldLen
+	if n := w.promotedRows(f); n > 0 {
+		// Shift the logical origin without moving the physical cursor. Keep
+		// the stale row count so a shrinking tail still scrolls as before.
+		old = old[n:]
+		oldLen -= n
+		row -= n
+		f.Append = ""
+
+		// Ordinary appends grow the buffer before painting the tail. Reserve
+		// space for the rows left to repaint when that append is promoted.
+		reserve := 0
+		for i, line := range f.Tail {
+			if i >= oldLen || line != old[i] {
+				reserve += len(line) + len("\x1b[1B\r\x1b[K")
+			}
+		}
+		b.Grow(reserve)
+	}
 	if invalidated {
 		if f.Height > 0 && row >= f.Height {
 			row = f.Height - 1
@@ -165,7 +269,7 @@ func (w *Writer) Emit(f Frame) error {
 			targetCursorRow = f.Height - 1
 		}
 		// Always use the target column, not a signed column delta.
-		if w.invalidTail || !equalRows(old, f.Tail) {
+		if w.invalidTail || !slices.Equal(old, f.Tail) {
 			// Keep the initial prompt positioning explicit as well.
 			if row != targetCursorRow {
 				move(targetCursorRow, 0)
@@ -195,43 +299,43 @@ func (w *Writer) Emit(f Frame) error {
 	if f.ShowCursor {
 		b.WriteString("\x1b[?25h")
 	}
-	if b.Len() == 0 {
+	if len(b) == 0 {
+		w.rememberTail(f)
 		w.unchanged++
 		return nil
 	}
-	if err := WriteBounded(w.Out, b.Bytes()); err != nil {
+	if changed, err := writeBoundedProgress(w.Out, b); err != nil {
+		w.invalidTail = w.invalidTail || changed
 		return err
 	}
 	w.invalidTail = false
 	w.writes++
-	w.bytes += b.Len()
-	w.prevTail = append([]string(nil), f.Tail...)
-	w.prevTailCellWidth = append([]int(nil), f.TailCellWidth...)
-	w.prevCursorRow, w.prevCursorCol = f.CursorRow, f.CursorCol
+	w.bytes += len(b)
+	w.rememberTail(f)
 	return nil
+}
+
+func (w *Writer) rememberTail(f Frame) {
+	w.prevTail = slices.Clone(f.Tail)
+	w.prevTailCellWidth = slices.Clone(f.TailCellWidth)
+	w.prevCursorRow, w.prevCursorCol = f.CursorRow, f.CursorCol
+	w.prevWidth, w.prevHeight = f.Width, f.Height
 }
 
 func (w *Writer) emitFullDocument(f Frame) error {
 	width := max(1, f.Width)
-	w.invalidTail = true
+	progress := false
 	write := func(s string) error {
-		if s == "" {
-			return nil
+		changed, err := writeBoundedProgress(w.Out, []byte(s))
+		progress = progress || changed
+		if err == nil {
+			w.bytes += len(s)
 		}
-		if err := WriteBounded(w.Out, []byte(s)); err != nil {
-			return err
-		}
-		w.bytes += len(s)
-		return nil
-	}
-	endSync := func() {
-		const end = "\x1b[?2026l"
-		if err := WriteBounded(w.Out, []byte(end)); err == nil {
-			w.bytes += len(end)
-		}
+		return err
 	}
 	fail := func(err error) error {
-		endSync()
+		_ = write("\x1b[?2026l") // Best effort; preserve the first error.
+		w.invalidTail = w.invalidTail || progress
 		return err
 	}
 	if err := write("\x1b[?2026h"); err != nil {
@@ -290,9 +394,7 @@ func (w *Writer) emitFullDocument(f Frame) error {
 	w.invalidTail = false
 	w.resizeCursorKnown = false
 	w.writes++
-	w.prevTail = append([]string(nil), f.Tail...)
-	w.prevTailCellWidth = append([]int(nil), f.TailCellWidth...)
-	w.prevCursorRow, w.prevCursorCol = f.CursorRow, f.CursorCol
+	w.rememberTail(f)
 	return nil
 }
 
@@ -304,7 +406,8 @@ func (w *Writer) emitResizedFrame(f Frame) error {
 	anchor := max(oldAnchor, w.resizeCursorRow-f.CursorRow)
 	anchor = min(height-1, anchor)
 
-	var b bytes.Buffer
+	b := w.takeFrameScratch()
+	defer w.retireFrameScratch(&b)
 	cup := func(row, col int) {
 		fmt.Fprintf(&b, "\x1b[%d;%dH", row+1, col+1)
 	}
@@ -352,16 +455,15 @@ func (w *Writer) emitResizedFrame(f Frame) error {
 	if f.ShowCursor {
 		b.WriteString("\x1b[?25h")
 	}
-	if err := WriteBounded(w.Out, b.Bytes()); err != nil {
+	if changed, err := writeBoundedProgress(w.Out, b); err != nil {
+		w.invalidTail = w.invalidTail || changed
 		return err
 	}
 	w.invalidTail = false
 	w.resizeCursorKnown = false
 	w.writes++
-	w.bytes += b.Len()
-	w.prevTail = append([]string(nil), f.Tail...)
-	w.prevTailCellWidth = append([]int(nil), f.TailCellWidth...)
-	w.prevCursorRow, w.prevCursorCol = f.CursorRow, f.CursorCol
+	w.bytes += len(b)
+	w.rememberTail(f)
 	return nil
 }
 
@@ -407,16 +509,4 @@ func frameTailWidth(f Frame, row int) int {
 		return f.TailCellWidth[row]
 	}
 	return CellWidth(Sanitize(f.Tail[row]))
-}
-
-func equalRows(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

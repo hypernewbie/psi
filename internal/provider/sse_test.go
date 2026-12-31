@@ -2,9 +2,13 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 )
 
@@ -50,6 +54,118 @@ func TestParseSSEFragmented(t *testing.T) {
 	if resp.StopReason != "stop" || resp.Usage.Output != 5 {
 		t.Errorf("resp=%+v", resp)
 	}
+}
+
+func TestParseSSEReadBoundaries(t *testing.T) {
+	prefix := `event: message_start
+data: {"message":{"id":"fixture"}}
+
+event: content_block_start
+data: {"index":0,"content_block":{"type":"text"}}
+
+event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"hello 🌍\nline"}}
+
+`
+	prefix = strings.ReplaceAll(prefix, "\n", "\r\n")
+	ending := "event: content_block_stop\r\ndata: {\"index\":0}\r\n\r\nevent: message_delta\r\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\r\n\r\nevent: message_stop\r\ndata: {}\r\n\r\n"
+	parse := func(r io.Reader) ([]string, error) {
+		var got []string
+		_, err := parseSSE(r, 0, t.Context(), TextOnly(func(text string) { got = append(got, text) }), Request{})
+		return got, err
+	}
+	full := prefix + ending
+	want, err := parse(strings.NewReader(full))
+	if err != nil || !slices.Equal(want, []string{"hello 🌍\nline"}) {
+		t.Fatalf("whole response: got %q, err=%v", want, err)
+	}
+	for _, cut := range []int{strings.Index(full, "🌍") + 1, strings.Index(full, "\r\n") + 1, strings.Index(full, `\nline`) + 1} {
+		got, err := parse(io.MultiReader(strings.NewReader(full[:cut]), strings.NewReader(full[cut:])))
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("cut %d: got %q, err=%v", cut, got, err)
+		}
+	}
+	truncated := `event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"UNFINISHED`
+	got, err := parse(io.MultiReader(strings.NewReader(prefix), strings.NewReader(truncated)))
+	if err == nil || !slices.Equal(got, want) {
+		t.Fatalf("incomplete JSON delta: got %q, err=%v", got, err)
+	}
+	// Losing the connection between data lines must not turn a transport
+	// failure into a JSON error for an unfinished multiline event.
+	partial := "event: content_block_delta\r\ndata: {\r\n"
+	got, err = parse(io.MultiReader(strings.NewReader(prefix+partial), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !slices.Equal(got, want) {
+		t.Fatalf("interrupted multiline event: got %q, err=%v", got, err)
+	}
+	// A reset at any byte must keep exactly the deltas whose blank-line
+	// separator arrived. Even a complete stop payload needs its separator.
+	for cut := 0; cut < len(full); cut++ {
+		got, err := parse(io.MultiReader(strings.NewReader(full[:cut]), iotest.ErrReader(io.ErrUnexpectedEOF)))
+		accepted := want
+		if cut < len(prefix) {
+			accepted = nil
+		}
+		if !errors.Is(err, io.ErrUnexpectedEOF) || !slices.Equal(got, accepted) {
+			t.Fatalf("reset at byte %d: got %q, want %q, err=%v", cut, got, accepted, err)
+		}
+	}
+}
+
+func TestParseSSECancellationWithBufferedEvents(t *testing.T) {
+	// Both deltas and the stop event fit in the first read. Cancelling
+	// after the first callback must not depend on another network read.
+	chunks := deltaStream(2, "text", func(int) string { return `{"type":"text_delta","text":"repeat"}` })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var got []string
+	_, err := parseSSE(strings.NewReader(strings.Join(chunks, "")), 0, ctx, TextOnly(func(text string) {
+		got = append(got, text)
+		cancel()
+	}), Request{})
+	if !errors.Is(err, context.Canceled) || !slices.Equal(got, []string{"repeat"}) {
+		t.Fatalf("cancelled response got %q, err=%v", got, err)
+	}
+}
+
+func TestParseSSECancellationClosesStalledReader(t *testing.T) {
+	prefix := "event: message_start\ndata: {\"message\":{\"id\":\"fixture\"}}\n\n" +
+		"event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"accepted\"}}\n\n"
+	synctest.Test(t, func(t *testing.T) {
+		body, sender := io.Pipe()
+		defer sender.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var got []string
+		var parseErr error
+		var done bool
+		go func() {
+			_, parseErr = parseSSE(body, 0, ctx, TextOnly(func(text string) { got = append(got, text) }), Request{})
+			done = true
+		}()
+		// The second delta has valid JSON but no terminating blank line.
+		pending := `event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"pending"}}
+`
+		if _, err := io.WriteString(sender, prefix+pending); err != nil {
+			t.Fatal(err)
+		}
+		// With the sender still open, the parser must have consumed the
+		// prefix and blocked on its next read before we cancel.
+		synctest.Wait()
+		if done || !slices.Equal(got, []string{"accepted"}) {
+			t.Fatalf("expected a stalled read after the accepted delta, got %q", got)
+		}
+		cancel()
+		synctest.Wait()
+		if !done {
+			t.Fatal("cancellation did not release the blocked read")
+		}
+		if !errors.Is(parseErr, context.Canceled) || !slices.Equal(got, []string{"accepted"}) {
+			t.Fatalf("cancelled response got %q, err=%v", got, parseErr)
+		}
+	})
 }
 
 func TestParseSSEToolCalls(t *testing.T) {

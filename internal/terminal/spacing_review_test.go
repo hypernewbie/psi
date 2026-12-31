@@ -161,26 +161,31 @@ func TestWhitespaceOnlyMarkdownDoesNotAddTranscriptGaps(t *testing.T) {
 			// Tool rows, not raw command output: raw text has its own rule,
 			// which opens a gap before content (see
 			// TestCommandReplyOpensGapBeforeContentOnly).
-			_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentTool, ToolName: "one", ToolState: "done"})
+			_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentTool, ToolName: "FIRST_TOOL", ToolState: "done"})
 			stream := NewStreamer(StreamOutput{Console: c}, true)
 			stream.Delta(text)
 			stream.Flush()
+			if text == "\n\n" {
+				c.RequestFullRedraw()
+				c.Draw()
+			}
 			stream.Close()
 			stream.Close()
-			_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentTool, ToolName: "two", ToolState: "done"})
-			rows := append(append([]string{}, vt.Scrollback...), strings.Split(vt.Text(), "\n")...)
-			one, two := -1, -1
-			for i, row := range rows {
-				if strings.Contains(row, "one") {
-					one = i
+			_ = c.AppendTranscriptBlock(DocumentBlock{Kind: DocumentTool, ToolName: "NEXT_TOOL", ToolState: "done"})
+			check := func(stage string) {
+				t.Helper()
+				rows := strings.Split(thinkingVisible(vt), "\n")
+				for i := 1; i < len(rows); i++ {
+					if strings.Contains(rows[i-1], "FIRST_TOOL") && strings.Contains(rows[i], "NEXT_TOOL") {
+						return
+					}
 				}
-				if strings.Contains(row, "two") {
-					two = i
-				}
+				t.Fatalf("%s: expected adjacent tool rows: %q", stage, rows)
 			}
-			if one < 0 || two != one+1 {
-				t.Fatalf("empty assistant inserted a gap: %q", rows)
-			}
+			check("close")
+			c.RequestFullRedraw()
+			c.Draw()
+			check("redraw")
 		})
 	}
 }
@@ -222,12 +227,21 @@ func TestCommandReplyOpensGapBeforeContentOnly(t *testing.T) {
 		c.Write([]byte("Fast mode off.\r\n"))
 		stream := NewStreamer(StreamOutput{Console: c}, true)
 		stream.Delta("answer")
-		stream.Close()
-		all := rows(c, vt)
-		at := find(t, all, "Fast mode off.", "answer")
-		if strings.TrimSpace(all[at[0]+1]) != "" || at[1] != at[0]+2 {
-			t.Fatalf("reply stuck to the status line: %q", all)
+		checkGap := func(stage string) {
+			t.Helper()
+			all := rows(c, vt)
+			at := find(t, all, "Fast mode off.", "answer")
+			if at[1] != at[0]+2 || strings.TrimSpace(all[at[0]+1]) != "" {
+				t.Fatalf("%s: expected one gap before the answer: %q", stage, all)
+			}
 		}
+		stream.Flush()
+		checkGap("preview")
+		c.RequestFullRedraw()
+		c.Draw()
+		checkGap("redraw")
+		stream.Close()
+		checkGap("close")
 	})
 	t.Run("tool row after a status message", func(t *testing.T) {
 		c, vt := newConsole()
