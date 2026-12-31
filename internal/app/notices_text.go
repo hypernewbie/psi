@@ -13,7 +13,6 @@ import (
 // in the terminal. Entries may contain fmt.Sprintf verbs; callers pass the
 // dynamic values through localized or localizedError.
 var noticesCatalog = i18n.Catalog{
-	"startup.no-terminal":       {English: "noninteractive input: psi needs a terminal (no print/RPC mode)", Chinese: "输入不是交互式终端：psi 需要终端（当前不在 RPC 模式，且 psi 不支持打印模式）"},
 	"auth.codex-login-required": {English: provider.ErrCodexLoginRequired.Error(), Chinese: "没有 Codex OAuth 登录；请运行 /login openai-codex（不会回退到 API 密钥）"},
 	"notice.theme-watch-unavailable": {
 		English: "Theme file watching is unavailable; use /reload to apply theme changes.",

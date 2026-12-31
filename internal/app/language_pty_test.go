@@ -62,6 +62,9 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	if out, _ := run(0, "--language", "en", "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
 		t.Fatal("explicit English did not override saved Chinese help")
 	}
+	if _, stderr := run(1); stderr != "psi: 输入不是交互式终端：psi 需要终端（当前不在 RPC 模式，且 psi 不支持打印模式）\n" {
+		t.Fatalf("unexpected noninteractive diagnostic: %q", stderr)
+	}
 	if _, stderr := run(1, "--no-mcp=invalid-fixture"); stderr != "psi: 选项的值无效。请查看 --help。\n" {
 		t.Fatalf("unexpected option diagnostic: %q", stderr)
 	}
@@ -296,6 +299,7 @@ func TestActualAppLanguageControls(t *testing.T) {
 		assertPromptLanguage(t, first, config.LanguageChinese)
 		assertChinesePromptGuidance(t, first, true)
 
+		writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","language":"en","compaction":{"enabled":false}}`)
 		q.write("/reload\r")
 		waitLanguageScreenMatch(t, q, regexp.MustCompile(`已\s*重\s*新\s*加\s*载\s*主\s*题`))
 		waitLanguageEditorReady(t, q)
@@ -383,6 +387,31 @@ func TestActualAppLanguageControls(t *testing.T) {
 			t.Fatalf("provider requests = %d, want 1", got)
 		}
 	})
+}
+
+func TestIdleReloadFailureKeepsDiagnostic(t *testing.T) {
+	const detail = `reload theme settings: unsupported\s+defaultThinkingLevel\s+"invalid-fixture"`
+	for _, tc := range []struct {
+		language string
+		prefix   string
+	}{
+		{config.LanguageEnglish, `(?m)^error: `},
+		{config.LanguageChinese, `错\s*误\s*：\s*资\s*源\s*重\s*新\s*加\s*载\s*失\s*败\s*。\s*`},
+	} {
+		t.Run(tc.language, func(t *testing.T) {
+			home, work := t.TempDir(), t.TempDir()
+			agentDir := filepath.Join(home, "agent")
+			reviewSettings(t, agentDir, "http://127.0.0.1:9")
+			q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--language", tc.language)
+			waitLanguageEditorReady(t, q)
+
+			writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultThinkingLevel":"invalid-fixture"}`)
+			q.write("/reload\r")
+			waitLanguageScreenMatch(t, q, regexp.MustCompile(tc.prefix+detail))
+			q.write("/quit\r")
+			q.finish()
+		})
+	}
 }
 
 // TestChineseLoginPicker proves the sign-in picker uses Chinese provider
