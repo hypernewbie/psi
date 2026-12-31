@@ -2271,6 +2271,20 @@ func (r *runtime) restoreQueuedText(editor *terminal.Editor, messages []string, 
 	return count
 }
 
+// replFrameDelay preserves the slower activity-only cadence. Pending output
+// of either kind needs the normal frame cadence, even on a clean console.
+func replFrameDelay(pending, dirty, shell, active, hasActivity bool) time.Duration {
+	if !pending && !dirty {
+		if !shell && !(active && hasActivity) {
+			return 0
+		}
+		if active {
+			return 80 * time.Millisecond
+		}
+	}
+	return time.Second / 30
+}
+
 func (r *runtime) repl(console *terminal.Console) error {
 	defer func() {
 		r.queuedTextRecovery = nil
@@ -2998,6 +3012,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		console.Status(fmt.Sprintf("Restored %d queued message%s to editor", count, plural))
 	}
+	closeStreams := func() {
+		thinkingStream.Close()
+		stream.Close()
+	}
 	applyEvent := func(ev event.Event) {
 		if ev.Generation != 0 && ev.Generation != r.generation {
 			return
@@ -3031,6 +3049,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		switch ev.Type {
 		case event.AssistantStart:
+			closeStreams()
 			if r.loops != nil {
 				console.SetLoopStatus(r.loops.StatusLine())
 			}
@@ -3096,6 +3115,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				launch.input = agent.UserInput{}
 				r.reloadInputBytes = 0
 			}
+			closeStreams()
 			showQueuedMessages()
 			console.EnsureTranscriptGap()
 			_ = out.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentUser, Text: ev.Text})
@@ -3113,8 +3133,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// the retry indicator, and the retried response follow its partial
 			// text. Pi shows the cause with the failed response; the run-end
 			// notice comes much later, so state it here as well.
-			thinkingStream.Close()
-			stream.Close()
+			closeStreams()
 			console.SetThinking(false)
 			notice(terminal.NoticeError, ev.Text)
 			if r.state != StateCancelling {
@@ -3147,8 +3166,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			// CompactionEnd clears the active status after the summary settles.
 		case event.ToolStart:
 			console.SetThinking(false)
-			thinkingStream.Close()
-			stream.Close()
+			closeStreams()
 			r.state = StateRunningTool
 			r.activeTools = append(r.activeTools, activeTool{name: ev.ToolName, callID: ev.ToolCallID, summary: ev.Summary})
 			display := presentationDisplay(r.settings)
@@ -3185,8 +3203,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				launch.cancelledSummary = false
 			}
 			console.SetThinking(false)
-			thinkingStream.Close()
-			stream.Close()
+			closeStreams()
 			r.state = StateCompacting
 			r.compactActive = true
 			setActivity(compactionActivity(ev.State))
@@ -4179,13 +4196,12 @@ func (r *runtime) repl(console *terminal.Console) error {
 			close(queued)
 			inputSource = queued
 		}
-		if !released && frameTick == nil && (stream.Pending() || console.NeedsDraw() || shell != nil || (operationActive() && activityText != "")) {
-			delay := time.Second / 30
-			if operationActive() && !stream.Pending() && !console.NeedsDraw() {
-				delay = 80 * time.Millisecond
+		pendingStream := stream.Pending() || thinkingStream.Pending()
+		if !released && frameTick == nil {
+			if delay := replFrameDelay(pendingStream, console.NeedsDraw(), shell != nil, operationActive(), activityText != ""); delay != 0 {
+				frameTimer.Reset(delay)
+				frameTick = frameTimer.C
 			}
-			frameTimer.Reset(delay)
-			frameTick = frameTimer.C
 		}
 		select {
 		case <-quotaTick:
@@ -4489,8 +4505,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if !reloadRequested {
 				recoverDraft(undelivered)
 			}
-			thinkingStream.Close()
-			stream.Close()
+			closeStreams()
 			console.SetThinking(false)
 			console.ClearToolRow()
 			for _, active := range r.activeTools {

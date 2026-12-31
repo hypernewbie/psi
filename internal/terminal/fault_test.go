@@ -6,8 +6,11 @@ package terminal
 // with correct byte order.
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -39,6 +42,159 @@ func (w *faultWriter) Write(p []byte) (int, error) {
 	}
 	w.buf = append(w.buf, p...)
 	return len(p), nil
+}
+
+type frameWriteFault struct {
+	accepted bytes.Buffer
+	left     int
+	fail     error
+	cleanup  bool
+	failed   bool
+}
+
+func (f *frameWriteFault) Write(p []byte) (int, error) {
+	if f.failed {
+		if f.cleanup && string(p) == "\x1b[?2026l" {
+			return f.accepted.Write(p)
+		}
+		return 0, io.ErrUnexpectedEOF
+	}
+	n, _ := f.accepted.Write(p[:min(len(p), f.left)])
+	f.left -= n
+	if f.left == 0 && (f.fail != nil || n == 0) {
+		f.failed = true
+		return n, f.fail
+	}
+	return n, nil
+}
+
+func TestFrameScratchWipedAfterFailureAndGrowth(t *testing.T) {
+	for _, large := range []bool{false, true} {
+		t.Run(fmt.Sprintf("growth=%t", large), func(t *testing.T) {
+			w := NewWriter(io.Discard)
+			initial := Frame{Width: 80, Height: 24, Tail: []string{"original draft"}, TailCellWidth: []int{14}, CursorCol: 14}
+			if err := w.Emit(initial); err != nil {
+				t.Fatal(err)
+			}
+			old := w.frameScratch[:cap(w.frameScratch)]
+			if len(old) == 0 {
+				t.Fatal("small frame scratch was not retained")
+			}
+			w.Out = &frameWriteFault{left: 1, fail: io.ErrClosedPipe}
+			update := initial
+			update.Tail = []string{"new draft"}
+			update.TailCellWidth, update.CursorCol = []int{9}, 9
+			if large {
+				update.Append = strings.Repeat("a", 8192) + "\r\n"
+			}
+			if err := w.Emit(update); !errors.Is(err, io.ErrClosedPipe) || !w.invalidTail || !slices.Equal(w.prevTail, initial.Tail) {
+				t.Fatal("failed frame changed the last successful snapshot")
+			}
+			if large && cap(w.frameScratch) != 0 || !large && cap(w.frameScratch) == 0 {
+				t.Fatal("incorrect scratch retention after a failed frame")
+			}
+			for _, data := range [][]byte{old, w.frameScratch[:cap(w.frameScratch)]} {
+				for _, b := range data {
+					if b != 0 {
+						t.Fatal("a retired frame byte survived the write failure")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestLiveFrameWriteFailurePreservesTail(t *testing.T) {
+	initial := Frame{Width: 80, Height: 10, Tail: []string{"old", "> "}, TailCellWidth: []int{3, 2}, CursorRow: 1, CursorCol: 2}
+	appendFrame := Frame{Width: 80, Height: 10, Append: strings.Repeat("a", 70000) + "\r\n", Tail: []string{"new", "> edit"}, TailCellWidth: []int{3, 6}, CursorRow: 1, CursorCol: 6}
+	makeWriter := func() (*Writer, *bytes.Buffer) {
+		t.Helper()
+		var wire bytes.Buffer
+		w := NewWriter(&wire)
+		if err := w.Emit(initial); err != nil {
+			t.Fatal(err)
+		}
+		wire.Reset()
+		return w, &wire
+	}
+	checkSnapshot := func(t *testing.T, w *Writer, invalid bool) {
+		t.Helper()
+		if !slices.Equal(w.prevTail, initial.Tail) || !slices.Equal(w.prevTailCellWidth, initial.TailCellWidth) || w.prevCursorRow != initial.CursorRow || w.prevCursorCol != initial.CursorCol || w.invalidTail != invalid {
+			t.Fatalf("failed write changed saved tail, or invalid=%t, want %t", w.invalidTail, invalid)
+		}
+	}
+	control, wire := makeWriter()
+	if err := control.Emit(appendFrame); err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{0, 1, 11, 65536, 65537, wire.Len()} {
+		for _, injected := range []error{nil, io.ErrClosedPipe} {
+			if offset == wire.Len() && injected == nil {
+				continue // Accepting the entire frame without error is success.
+			}
+			t.Run(fmt.Sprintf("append/%d/%v", offset, injected), func(t *testing.T) {
+				w, _ := makeWriter()
+				fault := &frameWriteFault{left: offset, fail: injected}
+				w.Out = fault
+				wantErr := injected
+				if wantErr == nil {
+					wantErr = io.ErrShortWrite
+				}
+				if err := w.Emit(appendFrame); !errors.Is(err, wantErr) {
+					t.Fatalf("got %v, want %v", err, wantErr)
+				}
+				if !bytes.Equal(fault.accepted.Bytes(), wire.Bytes()[:offset]) {
+					t.Fatal("accepted bytes are not the successful prefix")
+				}
+				checkSnapshot(t, w, offset > 0)
+			})
+		}
+	}
+	for _, mode := range []string{"zero", "badcount"} {
+		t.Run(mode, func(t *testing.T) {
+			w, _ := makeWriter()
+			w.Out = &faultWriter{mode: mode}
+			if err := w.Emit(appendFrame); !errors.Is(err, io.ErrShortWrite) {
+				t.Fatalf("got %v, want ErrShortWrite", err)
+			}
+			checkSnapshot(t, w, mode == "badcount")
+		})
+	}
+	redraw := Frame{FullRedraw: true, Width: 75, Height: 8, DocumentRows: []string{"history"}, Tail: []string{"next"}, TailCellWidth: []int{4}}
+	fullControl, fullWire := makeWriter()
+	if err := fullControl.Emit(redraw); err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{0, len("\x1b[?2026h") + 1} {
+		for _, cleanup := range []bool{false, true} {
+			t.Run(fmt.Sprintf("redraw/%d/cleanup=%t", offset, cleanup), func(t *testing.T) {
+				w, _ := makeWriter()
+				out := &frameWriteFault{left: offset, fail: io.ErrClosedPipe, cleanup: cleanup}
+				w.Out = out
+				if err := w.Emit(redraw); !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatalf("redraw did not preserve the first error: %v", err)
+				}
+				want := fullWire.String()[:offset]
+				if cleanup {
+					want += "\x1b[?2026l"
+				}
+				if out.accepted.String() != want {
+					t.Fatalf("redraw accepted %q, want %q", out.accepted.String(), want)
+				}
+				checkSnapshot(t, w, offset > 0 || cleanup)
+			})
+		}
+	}
+	t.Run("failed compatibility resize keeps invalid tail", func(t *testing.T) {
+		w, _ := makeWriter()
+		w.InvalidateTail()
+		w.SetResizeCursorPosition(2, 0)
+		w.Out = &frameWriteFault{fail: io.ErrClosedPipe}
+		if err := w.Emit(Frame{Width: 79, Height: 9, Tail: []string{"new"}}); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("resize failure: %v", err)
+		}
+		checkSnapshot(t, w, true)
+	})
 }
 
 func TestF53WriterFaults(t *testing.T) {

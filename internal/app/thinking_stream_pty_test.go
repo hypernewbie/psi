@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,9 +23,13 @@ func TestActualAppShowsLiveThinkingAndCollapsesItWithCtrlT(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	releaseText := make(chan struct{})
+	allowText := sync.OnceFunc(func() { close(releaseText) })
 	var reasoning strings.Builder
 	for i := 1; i <= 60; i++ {
-		fmt.Fprintf(&reasoning, "reason %02d\n", i)
+		fmt.Fprintf(&reasoning, "reason %02d\n\n", i)
+	}
+	for i := 1; i <= 30; i++ {
+		fmt.Fprintf(&reasoning, "unresolved %02d\n", i)
 	}
 	reasoning.WriteString("WEIGHOPTIONS")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +51,11 @@ data: {"index":0}
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		<-releaseText
+		select {
+		case <-releaseText:
+		case <-r.Context().Done():
+			return
+		}
 		fmt.Fprint(w, `event: content_block_start
 data: {"index":1,"content_block":{"type":"text","text":""}}
 
@@ -65,7 +74,7 @@ data: {}
 `)
 	}))
 	defer server.Close()
-	defer close(releaseText)
+	defer allowText()
 	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"synthetic-model","defaultThinkingLevel":"off","defaultTools":[],"compaction":{"enabled":false},"outputPad":0}`)
 	writeAppFile(t, filepath.Join(agentDir, "models.json"), fmt.Sprintf(`{"providers":{"anthropic":{"models":[{"id":"synthetic-model","api":"anthropic-messages","baseUrl":%q,"contextWindow":65536,"maxTokens":4096,"reasoning":true,"input":["text"]}]}}}`, strings.TrimRight(server.URL, "/")))
 	writeAppFile(t, filepath.Join(agentDir, "auth.json"), `{"anthropic":{"type":"api_key","key":"synthetic-thinking-key"}}`)
@@ -73,26 +82,35 @@ data: {}
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
 	q.waitScreen("synthetic-model")
 	q.write("hello\r")
-	q.wait("WEIGHOPTIONSMORE")
-	live := strings.Join(q.screen.Scrollback, "\n") + "\n" + q.screen.Text()
+	view := func(screen *testutil.VTModel) string {
+		return strings.Join(screen.Scrollback, "\n") + "\n" + screen.Text()
+	}
+	waitScreenState(q, "unresolved reasoning preview", func(screen *testutil.VTModel) bool {
+		return !screen.Modes["?2026"] && strings.Contains(screen.Text(), "WEIGHOPTIONSMORE")
+	})
+	live := view(q.screen)
 	for i := 1; i <= 60; i++ {
 		needle := fmt.Sprintf("reason %02d", i)
 		if got := strings.Count(live, needle); got != 1 {
 			t.Fatalf("live reasoning %q appears %d times, want 1:\n%s", needle, got, live)
 		}
 	}
-	if !strings.Contains(strings.Join(q.screen.Scrollback, "\n"), "reason 01") {
-		t.Fatalf("oldest live reasoning never reached native scrollback:\n%s", live)
+	history := strings.Join(q.screen.Scrollback, "\n")
+	if !strings.Contains(history, "reason 01") || strings.Contains(history, "unresolved") {
+		t.Fatalf("history did not separate settled and unresolved reasoning:\n%s", live)
 	}
 
 	// Toggle while the run is still live: only the reasoning has arrived.
 	q.write("\x14")
-	q.wait("Thinking...")
-	releaseText <- struct{}{}
+	waitScreenState(q, "hidden reasoning label", func(screen *testutil.VTModel) bool {
+		text := view(screen)
+		return !screen.Modes["?2026"] && strings.Count(text, "Thinking...") == 1 && !strings.Contains(text, "reason 01") && !strings.Contains(text, "unresolved") && !strings.Contains(text, "WEIGHOPTIONSMORE")
+	})
+	allowText()
 	// Raw output can match an earlier frame while the screen is mid-redraw.
 	// Wait for the editor to be ready and the synchronized update to end.
 	waitScreenState(q, "settled editor after the run", func(screen *testutil.VTModel) bool {
-		return !screen.Modes["?2026"] && semanticEditorReady(screen)
+		return !screen.Modes["?2026"] && semanticEditorReady(screen) && strings.Contains(screen.Text(), "ANSWER_TOKENS")
 	})
 	screen := q.screen.Text()
 	if strings.Contains(screen, "WEIGHOPTIONSMORE") {
@@ -107,15 +125,31 @@ data: {}
 
 	// The toggle works again and restores the reasoning.
 	q.write("\x14")
-	q.wait("WEIGHOPTIONSMORE")
-	restored := strings.Join(q.screen.Scrollback, "\n") + "\n" + q.screen.Text()
-	for i := 1; i <= 60; i++ {
+	waitScreenState(q, "restored settled reasoning", func(screen *testutil.VTModel) bool {
+		return !screen.Modes["?2026"] && strings.Contains(view(screen), "WEIGHOPTIONSMORE") && strings.Contains(screen.Text(), "Thinking blocks: visible")
+	})
+	restored := view(q.screen)
+	last := -1
+	for i := 1; i <= 90; i++ {
 		needle := fmt.Sprintf("reason %02d", i)
-		if got := strings.Count(restored, needle); got != 1 {
-			t.Fatalf("restored reasoning %q appears %d times, want 1:\n%s", needle, got, restored)
+		if i > 60 {
+			needle = fmt.Sprintf("unresolved %02d", i-60)
 		}
+		pos := strings.Index(restored, needle)
+		if got := strings.Count(restored, needle); got != 1 || pos <= last {
+			t.Fatalf("restored reasoning %q missing, duplicated or reordered:\n%s", needle, restored)
+		}
+		last = pos
 	}
-	q.write("/quit\r")
+	// The toggle's status banner hides the cursor, but typing must still
+	// update the editor row and position beneath it.
+	const draft = "RESTORED_EDIT"
+	q.write(draft)
+	waitScreenState(q, "editable prompt after revealing reasoning", func(screen *testutil.VTModel) bool {
+		rows := strings.Split(screen.Text(), "\n")
+		return !screen.Modes["?2026"] && rows[screen.CursorRow] == draft && screen.CursorCol == len(draft)
+	})
+	q.write("\x15/quit\r")
 	q.finish()
 }
 

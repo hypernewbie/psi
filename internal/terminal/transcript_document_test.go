@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -280,6 +281,12 @@ func TestConsoleResizeOutputFailureKeepsGeometry(t *testing.T) {
 				}
 			}
 			lastW, lastH := f.console.lastW, f.console.lastH
+			visible := slices.Clone(f.console.visibleTail)
+			lastDraft, lastCursor := f.console.lastDraft, f.console.lastCursor
+			hidden := f.console.hidden
+			f.console.Editor.Insert("different draft")
+			f.console.Editor.MoveLeft()
+			f.console.activity = "Working"
 			f.width = 80
 			out.fail = true
 			if test.firstAppend {
@@ -295,6 +302,9 @@ func TestConsoleResizeOutputFailureKeepsGeometry(t *testing.T) {
 			}
 			if f.console.lastW != lastW || f.console.lastH != lastH {
 				t.Fatalf("failed output advanced geometry to %dx%d, want %dx%d", f.console.lastW, f.console.lastH, lastW, lastH)
+			}
+			if !slices.Equal(f.console.visibleTail, visible) || f.console.lastDraft != lastDraft || f.console.lastCursor != lastCursor || f.console.hidden != hidden {
+				t.Fatal("failed output replaced the last displayed editor state")
 			}
 
 			// The failed rebuild may end synchronized output. Only later calls

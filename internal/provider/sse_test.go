@@ -2,9 +2,13 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"io"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -49,6 +53,96 @@ func TestParseSSEFragmented(t *testing.T) {
 	}
 	if resp.StopReason != "stop" || resp.Usage.Output != 5 {
 		t.Errorf("resp=%+v", resp)
+	}
+}
+
+func TestParseSSEReadBoundaries(t *testing.T) {
+	prefix := `event: message_start
+data: {"message":{"id":"fixture"}}
+
+event: content_block_start
+data: {"index":0,"content_block":{"type":"text"}}
+
+event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"hello 🌍\nline"}}
+
+`
+	prefix = strings.ReplaceAll(prefix, "\n", "\r\n")
+	ending := "event: content_block_stop\r\ndata: {\"index\":0}\r\n\r\nevent: message_delta\r\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\r\n\r\nevent: message_stop\r\ndata: {}\r\n\r\n"
+	parse := func(r io.Reader) ([]string, error) {
+		var got []string
+		_, err := parseSSE(r, 0, t.Context(), TextOnly(func(text string) { got = append(got, text) }), Request{})
+		return got, err
+	}
+	full := prefix + ending
+	want, err := parse(strings.NewReader(full))
+	if err != nil || !slices.Equal(want, []string{"hello 🌍\nline"}) {
+		t.Fatalf("whole response: got %q, err=%v", want, err)
+	}
+	for _, cut := range []int{strings.Index(full, "🌍") + 1, strings.Index(full, "\r\n") + 1, strings.Index(full, `\nline`) + 1} {
+		got, err := parse(io.MultiReader(strings.NewReader(full[:cut]), strings.NewReader(full[cut:])))
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("cut %d: got %q, err=%v", cut, got, err)
+		}
+	}
+	truncated := `event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"UNFINISHED`
+	got, err := parse(io.MultiReader(strings.NewReader(prefix), strings.NewReader(truncated)))
+	if err == nil || !slices.Equal(got, want) {
+		t.Fatalf("incomplete JSON delta: got %q, err=%v", got, err)
+	}
+	got, err = parse(iotest.ErrReader(io.ErrUnexpectedEOF))
+	if !errors.Is(err, io.ErrUnexpectedEOF) || len(got) != 0 {
+		t.Fatalf("read failure before first delta: got %q, err=%v", got, err)
+	}
+}
+
+type stalledSSEBody struct {
+	prefix          *strings.Reader
+	entered, closed chan struct{}
+	closeOnce       sync.Once
+}
+
+func (r *stalledSSEBody) Read(p []byte) (int, error) {
+	if r.prefix.Len() != 0 {
+		return r.prefix.Read(p)
+	}
+	close(r.entered)
+	<-r.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (r *stalledSSEBody) Close() error {
+	r.closeOnce.Do(func() { close(r.closed) })
+	return nil
+}
+
+func TestParseSSECancellationClosesStalledReader(t *testing.T) {
+	prefix := "event: message_start\ndata: {\"message\":{\"id\":\"fixture\"}}\n\n" +
+		"event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"accepted\"}}\n\n"
+	body := &stalledSSEBody{prefix: strings.NewReader(prefix), entered: make(chan struct{}), closed: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	var got []string
+	go func() {
+		_, err := parseSSE(body, 0, ctx, TextOnly(func(text string) { got = append(got, text) }), Request{})
+		done <- err
+	}()
+	select {
+	case <-body.entered:
+	case err := <-done:
+		t.Fatalf("parser returned before the stalled read: %v", err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) || !slices.Equal(got, []string{"accepted"}) {
+		t.Fatalf("cancelled response got %q, err=%v", got, err)
+	}
+	select {
+	case <-body.closed:
+	default:
+		t.Fatal("reader remained open after cancellation")
 	}
 }
 
