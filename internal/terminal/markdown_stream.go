@@ -395,7 +395,6 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 		}
 		start, end := m.lineStart, len(m.pending)
 		lineBytes := m.pending[start : end-1]
-		line := string(lineBytes)
 		m.lineStart = end
 
 		if m.fenceByte != 0 {
@@ -410,22 +409,23 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 			m.clearPending()
 			return
 		}
-		if marker, count, ok := markdownFenceStart(lineBytes); ok {
-			if m.candidateStart >= 0 && m.safeNormalBoundary(m.pending, m.candidateEnd, lineBytes) {
-				block := m.pending[:m.candidateStart]
-				rest := append([]byte(nil), m.pending[m.candidateEnd:]...)
-				m.commitBlock(block, stable)
-				m.clearPending()
-				m.pending = append(m.pending, rest...)
-				m.resetBlockState()
-				m.processNormalLine(stable)
-				return
+		if markdownBlank(lineBytes) {
+			if m.candidateStart < 0 {
+				m.candidateStart = start
 			}
+			m.candidateEnd = end
+			return
+		}
+		if m.candidateStart >= 0 && m.safeBoundary(lineBytes, false) {
+			m.commitCandidate(stable)
+			continue // Process the retained line as the start of a new block.
+		}
+		if marker, count, ok := markdownFenceStart(lineBytes); ok {
 			if len(bytes.TrimSpace(m.pending[:start])) > 0 {
 				// The fence belongs to an unfinished block, for example a list
 				// item. Keep the block together so the Markdown renderer can
 				// nest the fence inside it.
-				m.noteBlockShape(line)
+				m.noteBlockShape(lineBytes)
 				return
 			}
 			m.fenceByte, m.fenceLen = marker, count
@@ -437,27 +437,8 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 			m.clearPending()
 			return
 		}
-		if markdownBlank(lineBytes) {
-			if m.candidateStart < 0 {
-				m.candidateStart = start
-			}
-			m.candidateEnd = end
-			return
-		}
-		if m.candidateStart >= 0 {
-			if m.safeNormalBoundary(m.pending, m.candidateEnd, lineBytes) {
-				block := m.pending[:m.candidateStart]
-				rest := append([]byte(nil), m.pending[m.candidateEnd:]...)
-				m.commitBlock(block, stable)
-				m.clearPending()
-				m.pending = append(m.pending, rest...)
-				m.resetBlockState()
-				m.processNormalLine(stable)
-				return
-			}
-			m.candidateStart, m.candidateEnd = -1, -1
-		}
-		m.noteBlockShape(line)
+		m.candidateStart, m.candidateEnd = -1, -1
+		m.noteBlockShape(lineBytes)
 		return
 	}
 }
@@ -467,18 +448,18 @@ func (m *MarkdownStream) commitPartialBoundary(stable *[]string) {
 		return
 	}
 	nextLine := m.pending[m.lineStart:]
-	if markdownBlank(nextLine) || !m.safeNormalBoundary(m.pending, m.candidateEnd, nextLine) {
-		return
+	if !markdownBlank(nextLine) && m.safeBoundary(nextLine, true) {
+		m.commitCandidate(stable)
 	}
-	block := m.pending[:m.candidateStart]
-	rest := append([]byte(nil), m.pending[m.candidateEnd:]...)
-	m.commitBlock(block, stable)
-	m.clearPending()
-	m.pending = append(m.pending, rest...)
+}
+
+func (m *MarkdownStream) commitCandidate(stable *[]string) {
+	m.commitBlock(m.pending[:m.candidateStart], stable)
+	m.retirePending(m.candidateEnd)
 	m.resetBlockState()
 }
 
-func (m *MarkdownStream) safeNormalBoundary(_ []byte, _ int, nextLine []byte) bool {
+func (m *MarkdownStream) safeBoundary(nextLine []byte, partial bool) bool {
 	if m.fenceByte != 0 || m.fallbackNoResume {
 		return false
 	}
@@ -486,11 +467,8 @@ func (m *MarkdownStream) safeNormalBoundary(_ []byte, _ int, nextLine []byte) bo
 		return false
 	}
 	if m.listBase >= 0 {
-		indent, marker := markdownListIndent(nextLine)
-		if marker && indent >= m.listBase {
-			return false
-		}
-		if markdownLineIndent(nextLine) > m.listBase {
+		indent, marker := markdownListIndent(nextLine, partial)
+		if indent > m.listBase || (indent == m.listBase && marker) {
 			return false
 		}
 	}
@@ -610,7 +588,7 @@ func (m *MarkdownStream) consumeFallback(text []byte, stable *[]string) []byte {
 			classLine = string(m.fallbackLineStart)
 		}
 		text = text[newline+1:]
-		if m.fallbackCandidate && m.fallbackSafeBoundary(classLine) {
+		if m.fallbackCandidate && m.safeBoundary([]byte(classLine), false) {
 			m.fallback = false
 			m.fallbackCandidate = false
 			m.fallbackNoResume = false
@@ -644,34 +622,12 @@ func (m *MarkdownStream) consumeFallback(text []byte, stable *[]string) []byte {
 			continue
 		}
 		m.fallbackCandidate = false
-		m.noteBlockShape(classLine)
+		m.noteBlockShape([]byte(classLine))
 		if marker, count, ok := markdownFenceStart([]byte(classLine)); ok {
 			m.fenceByte, m.fenceLen = marker, count
 		}
-		if markdownHasReferenceCandidate([]byte(classLine)) || markdownRawHTMLStart([]byte(classLine)) {
-			m.fallbackNoResume = true
-		}
 	}
 	return nil
-}
-
-func (m *MarkdownStream) fallbackSafeBoundary(nextLine string) bool {
-	if m.fallbackNoResume || m.fenceByte != 0 {
-		return false
-	}
-	if m.indentedCode && markdownContentIndent([]byte(nextLine)) >= 4 {
-		return false
-	}
-	if m.listBase >= 0 {
-		indent, marker := markdownListIndent([]byte(nextLine))
-		if marker && indent >= m.listBase {
-			return false
-		}
-		if markdownLineIndent([]byte(nextLine)) > m.listBase {
-			return false
-		}
-	}
-	return !(m.inQuote && markdownQuoteLine([]byte(nextLine)))
 }
 
 // parts borrows the live bytes in logical order as at most two spans.
@@ -976,11 +932,16 @@ func (m *MarkdownStream) reset() {
 }
 
 func (m *MarkdownStream) clearPending() {
-	if len(m.pending) > 0 {
+	m.retirePending(len(m.pending))
+}
+
+func (m *MarkdownStream) retirePending(n int) {
+	if n > 0 {
 		m.blockGeneration++
 	}
-	secretmem.Wipe(m.pending)
-	m.pending = m.pending[:0]
+	remaining := copy(m.pending, m.pending[n:])
+	secretmem.Wipe(m.pending[remaining:])
+	m.pending = m.pending[:remaining]
 	m.lineStart = 0
 }
 
@@ -1001,17 +962,18 @@ func (m *MarkdownStream) resetBlockState() {
 	m.fallbackNoResume = false
 }
 
-func (m *MarkdownStream) noteBlockShape(line string) {
-	if indent, ok := markdownListIndent([]byte(line)); ok && m.listBase < 0 {
-		m.listBase = indent
+func (m *MarkdownStream) noteBlockShape(line []byte) {
+	if m.listBase < 0 {
+		if indent, ok := markdownListIndent(line, false); ok {
+			m.listBase = indent
+		} else if markdownContentIndent(line) >= 4 {
+			m.indentedCode = true
+		}
 	}
-	if markdownQuoteLine([]byte(line)) {
+	if markdownQuoteLine(line) {
 		m.inQuote = true
 	}
-	if m.listBase < 0 && markdownContentIndent([]byte(line)) >= 4 {
-		m.indentedCode = true
-	}
-	if markdownHasReferenceCandidate([]byte(line)) || markdownRawHTMLStart([]byte(line)) {
+	if markdownHasReferenceCandidate(line) || markdownRawHTMLStart(line) {
 		m.fallbackNoResume = true
 	}
 }
@@ -1033,20 +995,30 @@ func markdownLineIndent(line []byte) int {
 	return indent
 }
 
-func markdownListIndent(line []byte) (int, bool) {
+// A chunk ending in digits alone can still become an ordered list marker.
+func markdownListIndent(line []byte, partial bool) (int, bool) {
 	indent := markdownLineIndent(line)
 	if indent > 3 || indent >= len(line) {
 		return indent, false
 	}
 	i := indent
-	if line[i] == '-' || line[i] == '+' || line[i] == '*' {
-		return indent, i+1 < len(line) && (line[i+1] == ' ' || line[i+1] == '\t')
+	if line[i] != '-' && line[i] != '+' && line[i] != '*' {
+		// CommonMark permits one to nine digits before the delimiter.
+		for i < len(line) && i-indent < 9 && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i == len(line) {
+			return indent, partial
+		}
+		if i == indent || (line[i] != '.' && line[i] != ')') {
+			return indent, false
+		}
 	}
-	start := i
-	for i < len(line) && line[i] >= '0' && line[i] <= '9' && i-start < 9 {
-		i++
+	// A marker at the end of a complete line starts an empty list item.
+	if i+1 == len(line) {
+		return indent, true
 	}
-	return indent, i > start && i+1 < len(line) && (line[i] == '.' || line[i] == ')') && (line[i+1] == ' ' || line[i+1] == '\t')
+	return indent, line[i+1] == ' ' || line[i+1] == '\t'
 }
 
 func markdownQuoteLine(line []byte) bool {
