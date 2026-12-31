@@ -2,46 +2,17 @@
 
 package tools
 
-// Unix-only shell regressions: escaped-pipe release and post-exit
-// cancellation depend on setsid and process-group kills, which Windows
-// lacks. Windows stops the leader only (see proc_windows.go).
+// Post-exit cancellation depends on Unix process-group kills. Windows
+// stops the leader only (see proc_windows.go).
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
-
-func TestReviewEscapedQuietPipeCannotHoldReader(t *testing.T) {
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid unavailable for inherited-pipe fixture")
-	}
-	dir := t.TempDir()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan Result, 1)
-	go func() {
-		done <- NewRegistry(dir).DispatchCtx(ctx, Invocation{Name: Bash, Arguments: map[string]any{
-			"command": "setsid bash -c 'echo $$ > escaped.pid; sleep 30' &",
-		}})
-	}()
-	pid := reviewWaitPID(t, filepath.Join(dir, "escaped.pid"))
-	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
-	select {
-	case res := <-done:
-		if res.IsError {
-			t.Fatalf("quiet inherited pipe changed the leader status: %+v", res)
-		}
-	case <-time.After(time.Second):
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		<-done
-		t.Fatal("pipe reader waited for an escaped descendant after idle drain")
-	}
-}
 
 func TestReviewCancellationAfterLeaderExit(t *testing.T) {
 	dir := t.TempDir()
