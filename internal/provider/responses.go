@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -294,8 +293,7 @@ type responsesSlot struct {
 func parseResponsesSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func(Delta), req Request) (*Response, error) {
 	reader := newStreamReader(ctx, r, idle)
 	defer reader.close()
-	scanner := bufio.NewScanner(io.LimitReader(reader, maxStreamBytes+1))
-	scanner.Buffer(make([]byte, 64*1024), maxStreamBytes+1)
+	scanner := newSSEScanner(reader)
 	response := &Response{Model: req.Model.ID}
 	// Provider-native effort, so a later request can replay it as a
 	// configuration_update item.
@@ -477,8 +475,9 @@ func parseResponsesSSE(r io.Reader, idle time.Duration, ctx context.Context, onD
 	}
 
 	for scanner.Scan() {
-		line := strings.TrimSuffix(scanner.Text(), "\r")
-		totalBytes += len(scanner.Text()) + 1
+		scannedLine := scanner.Text()
+		totalBytes += len(scannedLine) + 1
+		line := strings.TrimSuffix(scannedLine, "\r")
 		if totalBytes > maxStreamBytes {
 			return partial(), fmt.Errorf("OpenAI Responses stream exceeds size limit")
 		}

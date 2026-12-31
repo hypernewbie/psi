@@ -162,7 +162,7 @@ func RenderMarkdownWithDisplay(source string, width int, noColor bool, display D
 	if len(palette) > 0 {
 		stream.SetTheme(palette[0])
 	}
-	stable, _ := stream.Feed(source)
+	stable := stream.feedStable(source)
 	return append(stable, stream.Finish()...)
 }
 
@@ -175,7 +175,7 @@ func RenderThinkingMarkdown(source string, width int, noColor bool, display Disp
 	if len(palette) > 0 {
 		stream.SetTheme(palette[0])
 	}
-	stable, _ := stream.Feed(source)
+	stable := stream.feedStable(source)
 	return append(stable, stream.DisplayTail()...)
 }
 

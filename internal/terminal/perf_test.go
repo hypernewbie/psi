@@ -3,6 +3,8 @@
 package terminal
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -455,6 +457,191 @@ func BenchmarkPerfTerminal(b *testing.B) {
 			b.ReportMetric(float64(frames)/n, "frames/op")
 			b.ReportMetric(float64(writes)/n, "writes/op")
 			b.ReportMetric(float64(outputBytes)/n, "output-bytes/op")
+		})
+	}
+}
+
+type perfFallbackConsoleCase struct {
+	name   string
+	kind   DocumentKind
+	chunks []string
+}
+
+func buildPerfFallbackConsoleCases() []perfFallbackConsoleCase {
+	single := []string{strings.Repeat("x", 65_664)}
+	repeated := []string{strings.Repeat("a", 65_537)}
+	for _, letter := range "bcdefghi" {
+		repeated = append(repeated, strings.Repeat(string(letter), 512))
+	}
+	return []perfFallbackConsoleCase{
+		{"Markdown/Single", DocumentAssistant, single},
+		{"Thinking/Single", DocumentThinking, single},
+		{"Markdown/Repeated", DocumentAssistant, repeated},
+		{"Thinking/Repeated", DocumentThinking, repeated},
+	}
+}
+
+type perfFallbackRenderCase struct {
+	name  string
+	input string
+}
+
+var perfFallbackConsoleCases = buildPerfFallbackConsoleCases()
+
+var perfFallbackWholeRenderControls = []perfFallbackRenderCase{
+	{name: "WholeRender/69632", input: strings.Repeat("a", 69_632)},
+	{name: "WholeRender/ShortLines", input: strings.Repeat(strings.Repeat("a", 64)+"\n", 1_024) + "tail"},
+}
+
+func perfFallbackOneMiBInputs() []perfFallbackRenderCase {
+	styledUnit := "A paragraph with Unicode 世界, **bold**, and `inline code`. "
+	plainUnit := "A plain paragraph with Unicode 世界 and ordinary words. "
+	return []perfFallbackRenderCase{
+		{name: "RenderMarkdown1MiB", input: strings.Repeat(styledUnit, (1<<20)/len(styledUnit)+1)},
+		{name: "RenderMarkdownPlain1MiB", input: strings.Repeat(plainUnit, (1<<20)/len(plainUnit)+1)},
+	}
+}
+
+func newPerfFallbackSession(tb testing.TB, tc perfFallbackConsoleCase, tee io.Writer) *perfTerminalSession {
+	tb.Helper()
+	session := newPerfTerminalSession(perfTerminalCase{name: tc.name}, tee, nil)
+	session.width = 40
+	session.console.Draw()
+	if err := session.console.Err(); err != nil {
+		tb.Fatalf("resize Console.Err(): %v", err)
+	}
+	session.sink.calls, session.sink.bytes = 0, 0
+	_, session.beforeFrames, _, _ = session.console.FrameStats()
+	return session
+}
+
+func writePerfFallback(tc perfFallbackConsoleCase, session *perfTerminalSession) error {
+	for _, chunk := range tc.chunks {
+		var n int
+		var err error
+		if tc.kind == DocumentThinking {
+			n, err = session.console.ThinkingWrite([]byte(chunk))
+		} else {
+			n, err = session.console.MarkdownWrite([]byte(chunk))
+		}
+		if err != nil {
+			return err
+		}
+		if n != len(chunk) {
+			return fmt.Errorf("write returned %d for %d bytes", n, len(chunk))
+		}
+	}
+	if tc.kind == DocumentThinking {
+		return session.console.CloseThinking()
+	}
+	return session.console.CloseMarkdown()
+}
+
+func runPerfFallback(session *perfTerminalSession, tc perfFallbackConsoleCase) perfTerminalOutcome {
+	err := writePerfFallback(tc, session)
+	_, afterFrames, _, _ := session.console.FrameStats()
+	outcome := perfTerminalOutcome{
+		frames:      afterFrames - session.beforeFrames,
+		writes:      session.sink.calls,
+		outputBytes: session.sink.bytes,
+		consoleErr:  session.console.Err(),
+		teeErr:      session.sink.teeErr,
+	}
+	if tc.kind == DocumentThinking {
+		outcome.thinkingErr = err
+	} else {
+		outcome.textErr = err
+	}
+	return outcome
+}
+
+func perfFallbackRowsDigest(rows []string) [32]byte {
+	h := sha256.New()
+	for _, row := range rows {
+		h.Write([]byte(row))
+		h.Write([]byte{0})
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
+}
+
+func TestFallbackConsoleOutput(t *testing.T) {
+	for _, tc := range perfFallbackConsoleCases {
+		t.Run(tc.name, func(t *testing.T) {
+			digest := sha256.New()
+			session := newPerfFallbackSession(t, tc, digest)
+			digest.Reset()
+			outcome := runPerfFallback(session, tc)
+			if err := outcome.failed(); err != nil {
+				t.Fatal(err)
+			}
+			if outcome.frames <= 0 || outcome.writes <= 0 || outcome.outputBytes <= 0 {
+				t.Fatalf("empty output: frames=%d writes=%d bytes=%d", outcome.frames, outcome.writes, outcome.outputBytes)
+			}
+			if len(session.console.documentBlocks) != 1 {
+				t.Fatalf("document blocks = %d, want 1", len(session.console.documentBlocks))
+			}
+			block := session.console.documentBlocks[0]
+			if block.Kind != tc.kind || block.Streaming {
+				t.Fatalf("document block kind=%q streaming=%v, want %q settled", block.Kind, block.Streaming, tc.kind)
+			}
+			wantSource := strings.Join(tc.chunks, "")
+			if block.Text != wantSource {
+				t.Fatalf("document source len=%d want=%d first mismatch=%d", len(block.Text), len(wantSource), fallbackStringMismatch(block.Text, wantSource))
+			}
+			t.Logf("case=%s digest=%x writes=%d bytes=%d frames=%d", tc.name, digest.Sum(nil), outcome.writes, outcome.outputBytes, outcome.frames)
+		})
+	}
+	for _, tc := range append(perfFallbackWholeRenderControls, perfFallbackOneMiBInputs()...) {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := RenderMarkdown(tc.input, 80, true)
+			if len(rows) == 0 {
+				t.Fatal("whole render produced no rows")
+			}
+			t.Logf("case=%s rows=%d digest=%x", tc.name, len(rows), perfFallbackRowsDigest(rows))
+		})
+	}
+}
+
+func BenchmarkFallbackConsole(b *testing.B) {
+	for _, tc := range perfFallbackConsoleCases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.StopTimer()
+			b.ResetTimer()
+			b.ReportAllocs()
+			var frames, writes, outputBytes int
+			for i := 0; i < b.N; i++ {
+				session := newPerfFallbackSession(b, tc, nil)
+				b.StartTimer()
+				outcome := runPerfFallback(session, tc)
+				b.StopTimer()
+				if err := outcome.failed(); err != nil {
+					b.Fatal(err)
+				}
+				if outcome.frames <= 0 || outcome.writes <= 0 || outcome.outputBytes <= 0 {
+					b.Fatalf("empty output: frames=%d writes=%d bytes=%d", outcome.frames, outcome.writes, outcome.outputBytes)
+				}
+				frames += outcome.frames
+				writes += outcome.writes
+				outputBytes += outcome.outputBytes
+			}
+			n := float64(b.N)
+			b.ReportMetric(float64(frames)/n, "frames/op")
+			b.ReportMetric(float64(writes)/n, "writes/op")
+			b.ReportMetric(float64(outputBytes)/n, "output-bytes/op")
+		})
+	}
+	for _, tc := range perfFallbackWholeRenderControls {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			var rows []string
+			for b.Loop() {
+				rows = RenderMarkdown(tc.input, 80, true)
+			}
+			if len(rows) == 0 {
+				b.Fatal("whole render produced no rows")
+			}
 		})
 	}
 }

@@ -89,11 +89,9 @@ type perfSubmitFixture struct {
 	cfg       Config
 }
 
-func newPerfSubmitFixture(transport *perfhttp.Transport) (*perfSubmitFixture, error) {
-	store, err := session.New(session.OpenOptions{Cwd: "/tmp/ws", Persist: false})
-	if err != nil {
-		return nil, err
-	}
+func newPerfSubmitFixture(tb testing.TB, transport *perfhttp.Transport, turns int, autoCompact bool) (*perfSubmitFixture, error) {
+	tb.Helper()
+	store, _ := perfAgentBuildHistory(tb, turns)
 	reg := tools.NewRegistry("/tmp/ws")
 	client := provider.NewClient("https://example.invalid", "synthetic-submit-key", 0, 0)
 	client.HTTP = &http.Client{Transport: transport}
@@ -101,28 +99,92 @@ func newPerfSubmitFixture(transport *perfhttp.Transport) (*perfSubmitFixture, er
 	loop := New(store, reg, client, sink.record)
 	cfg := perfAgentConfig()
 	cfg.RetryAttempts = 0
-	cfg.AutoCompact = false
+	cfg.AutoCompact = autoCompact
+	if turns > 0 {
+		if _, err := store.Projection(); err != nil {
+			return nil, err
+		}
+		cfg.Model.ContextWindow = 1 << 20
+	}
 	return &perfSubmitFixture{store: store, loop: loop, transport: transport, sink: sink, cfg: cfg}, nil
 }
 
-func perfSubmitContainsString(value any, want string) bool {
-	switch typed := value.(type) {
-	case string:
-		return typed == want
-	case []any:
-		for _, item := range typed {
-			if perfSubmitContainsString(item, want) {
-				return true
-			}
+type perfSubmitWireBlock struct {
+	Type      string                `json:"type"`
+	Text      string                `json:"text"`
+	ID        string                `json:"id"`
+	ToolUseID string                `json:"tool_use_id"`
+	Content   []perfSubmitWireBlock `json:"content"`
+}
+
+type perfSubmitWireMessage struct {
+	Role    string                `json:"role"`
+	Content []perfSubmitWireBlock `json:"content"`
+}
+
+func perfSubmitVerifyMessages(messages []perfSubmitWireMessage, turns int) error {
+	if len(messages) != 4*turns+1 {
+		return fmt.Errorf("submit messages = %d, want %d", len(messages), 4*turns+1)
+	}
+	for turn := 0; turn < turns; turn++ {
+		base := 4 * turn
+		checks := []struct {
+			message      perfSubmitWireMessage
+			role         string
+			blockType    string
+			prefix       string
+			callID       string
+			toolUseID    string
+			nestedPrefix string
+		}{
+			{message: messages[base], role: "user", blockType: "text", prefix: perfAgentTurnPrefix(turn, "USER_REQUEST")},
+			{message: messages[base+1], role: "assistant", blockType: "tool_use", callID: perfAgentCallID(turn)},
+			{message: messages[base+2], role: "user", blockType: "tool_result", toolUseID: perfAgentCallID(turn), nestedPrefix: perfAgentTurnPrefix(turn, "TOOL_RESULT")},
+			{message: messages[base+3], role: "assistant", blockType: "text", prefix: perfAgentTurnPrefix(turn, "FINAL_ANSWER")},
 		}
-	case map[string]any:
-		for _, item := range typed {
-			if perfSubmitContainsString(item, want) {
-				return true
+		for offset, check := range checks {
+			if check.message.Role != check.role {
+				return fmt.Errorf("turn %d message %d role = %q, want %q", turn, offset, check.message.Role, check.role)
+			}
+			if len(check.message.Content) != 1 {
+				return fmt.Errorf("turn %d message %d blocks = %d, want 1", turn, offset, len(check.message.Content))
+			}
+			block := check.message.Content[0]
+			if block.Type != check.blockType {
+				return fmt.Errorf("turn %d message %d block type = %q, want %q", turn, offset, block.Type, check.blockType)
+			}
+			if check.prefix != "" && !strings.HasPrefix(block.Text, check.prefix) {
+				return fmt.Errorf("turn %d message %d text does not start with %q", turn, offset, check.prefix)
+			}
+			if check.callID != "" && block.ID != check.callID {
+				return fmt.Errorf("turn %d message %d tool id = %q, want %q", turn, offset, block.ID, check.callID)
+			}
+			if check.toolUseID != "" && block.ToolUseID != check.toolUseID {
+				return fmt.Errorf("turn %d message %d tool_use_id = %q, want %q", turn, offset, block.ToolUseID, check.toolUseID)
+			}
+			if check.nestedPrefix != "" {
+				if len(block.Content) != 1 || block.Content[0].Type != "text" || !strings.HasPrefix(block.Content[0].Text, check.nestedPrefix) {
+					return fmt.Errorf("turn %d message %d tool result does not start with %q", turn, offset, check.nestedPrefix)
+				}
 			}
 		}
 	}
-	return false
+	last := messages[len(messages)-1]
+	if last.Role != "user" || len(last.Content) != 1 || last.Content[0].Type != "text" || last.Content[0].Text != perfSubmitPrompt {
+		return errors.New("submit request final user text does not match the prompt")
+	}
+	promptCount := 0
+	for _, message := range messages {
+		for _, block := range message.Content {
+			if block.Type == "text" {
+				promptCount += strings.Count(block.Text, perfSubmitPrompt)
+			}
+		}
+	}
+	if promptCount != 1 {
+		return fmt.Errorf("submit request prompt count = %d, want 1", promptCount)
+	}
+	return nil
 }
 
 func perfSubmitAssistantText(message *session.AssistantMessage) string {
@@ -135,7 +197,7 @@ func perfSubmitAssistantText(message *session.AssistantMessage) string {
 	return text.String()
 }
 
-func perfSubmitVerifyRun(fx *perfSubmitFixture, rawRequest []byte) error {
+func perfSubmitVerifyRun(fx *perfSubmitFixture, rawRequest []byte, turns int) error {
 	if got := fx.transport.Requests(); got != 1 {
 		return fmt.Errorf("submit requests = %d, want 1", got)
 	}
@@ -146,12 +208,14 @@ func perfSubmitVerifyRun(fx *perfSubmitFixture, rawRequest []byte) error {
 		return errors.New("submit recorded no request bytes")
 	}
 	if len(rawRequest) > 0 {
-		var decoded any
-		if err := json.Unmarshal(rawRequest, &decoded); err != nil {
+		var body struct {
+			Messages []perfSubmitWireMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(rawRequest, &body); err != nil {
 			return fmt.Errorf("submit request is not JSON: %w", err)
 		}
-		if !perfSubmitContainsString(decoded, perfSubmitPrompt) {
-			return errors.New("submit request does not contain the new prompt")
+		if err := perfSubmitVerifyMessages(body.Messages, turns); err != nil {
+			return err
 		}
 	}
 	if fx.sink.overflow {
@@ -187,15 +251,16 @@ func perfSubmitVerifyRun(fx *perfSubmitFixture, rawRequest []byte) error {
 	if users != 1 {
 		return fmt.Errorf("stored prompt count = %d, want 1", users)
 	}
-	if assistants != 1 || finals != 1 {
-		return fmt.Errorf("stored answers = %d assistants %d, want one final answer", finals, assistants)
+	if want := 2*turns + 1; assistants != want || finals != 1 {
+		return fmt.Errorf("stored answers = %d assistants = %d, want %d assistants and one final answer", finals, assistants, want)
 	}
 	return nil
 }
 
-func perfProbeSubmit() error {
+func perfProbeSubmit(tb testing.TB, turns int, autoCompact bool) error {
+	tb.Helper()
 	transport := perfhttp.New(perfSubmitStream)
-	fx, err := newPerfSubmitFixture(transport)
+	fx, err := newPerfSubmitFixture(tb, transport, turns, autoCompact)
 	if err != nil {
 		return err
 	}
@@ -205,18 +270,21 @@ func perfProbeSubmit() error {
 	if submitErr != nil {
 		return fmt.Errorf("submit probe: %w", submitErr)
 	}
-	return perfSubmitVerifyRun(fx, rawRequest)
+	if len(rawRequest) == 0 {
+		return errors.New("submit probe captured no request")
+	}
+	return perfSubmitVerifyRun(fx, rawRequest, turns)
 }
 
 func TestPerfSubmitFixture(t *testing.T) {
-	if err := perfProbeSubmit(); err != nil {
+	if err := perfProbeSubmit(t, 0, false); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPerfSubmitPartialReadFailure(t *testing.T) {
 	transport := perfhttp.NewScripted([]string{perfSubmitPartialStream}, errors.New("synthetic read failure"))
-	fx, err := newPerfSubmitFixture(transport)
+	fx, err := newPerfSubmitFixture(t, transport, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,9 +331,10 @@ func TestPerfSubmitPartialReadFailure(t *testing.T) {
 	}
 }
 
-func BenchmarkPerfSubmit(b *testing.B) {
+func benchmarkSubmit(b *testing.B, turns int, autoCompact bool) {
+	b.Helper()
 	b.StopTimer()
-	if err := perfProbeSubmit(); err != nil {
+	if err := perfProbeSubmit(b, turns, autoCompact); err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
@@ -274,7 +343,7 @@ func BenchmarkPerfSubmit(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		b.StopTimer()
 		transport := perfhttp.New(perfSubmitStream)
-		fx, err := newPerfSubmitFixture(transport)
+		fx, err := newPerfSubmitFixture(b, transport, turns, autoCompact)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -284,10 +353,31 @@ func BenchmarkPerfSubmit(b *testing.B) {
 		if submitErr != nil {
 			b.Fatalf("submit: %v", submitErr)
 		}
-		if err := perfSubmitVerifyRun(fx, nil); err != nil {
+		if err := perfSubmitVerifyRun(fx, nil, turns); err != nil {
 			b.Fatalf("submit iteration %d: %v", i, err)
 		}
 		requestBytes += transport.BodyBytes()
 	}
 	b.ReportMetric(float64(requestBytes)/float64(b.N), "request-bytes/op")
+}
+
+func BenchmarkPerfSubmit(b *testing.B) {
+	benchmarkSubmit(b, 0, false)
+}
+
+func BenchmarkHistorySubmit(b *testing.B) {
+	cases := []struct {
+		name        string
+		turns       int
+		autoCompact bool
+	}{
+		{name: "4/on", turns: 4, autoCompact: true},
+		{name: "128/on", turns: 128, autoCompact: true},
+		{name: "128/off", turns: 128, autoCompact: false},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			benchmarkSubmit(b, tc.turns, tc.autoCompact)
+		})
+	}
 }
