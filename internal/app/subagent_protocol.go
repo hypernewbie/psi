@@ -2,14 +2,13 @@ package app
 
 import (
 	"bytes"
-	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
@@ -45,8 +44,8 @@ var (
 	errSubagentFrameTooLarge = errors.New("worker frame exceeds limit")
 )
 
-func subagentProtocolError(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", errSubagentProtocol, fmt.Sprintf(format, args...))
+func subagentProtocolError(message string) error {
+	return fmt.Errorf("%w: %s", errSubagentProtocol, message)
 }
 
 type subagentRole struct {
@@ -148,15 +147,6 @@ func validSubagentID(id string) bool {
 	return true
 }
 
-func validSubagentThinkingLevel(level string) bool {
-	for _, candidate := range provider.ValidLevels {
-		if candidate == level {
-			return true
-		}
-	}
-	return false
-}
-
 func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if start.Type != subagentFrameStart {
 		return provider.ModelMeta{}, errors.New("start frame type is invalid")
@@ -173,7 +163,7 @@ func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if !config.ValidLanguage(start.Language) {
 		return provider.ModelMeta{}, errors.New("language is invalid")
 	}
-	if start.DeadlineMs <= 0 || start.DeadlineMs > int64(subagentMaxDeadline/time.Millisecond) {
+	if start.DeadlineMs <= 0 || start.DeadlineMs > subagentMaxDeadline.Milliseconds() {
 		return provider.ModelMeta{}, errors.New("deadline must be positive and at most five minutes")
 	}
 	if !validSubagentID(start.Role.Name) {
@@ -196,31 +186,23 @@ func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 			return provider.ModelMeta{}, errors.New("context file kind is unsupported")
 		}
 	}
-	model, err := validateSubagentModelRoute(start.Model)
-	if err != nil {
-		return provider.ModelMeta{}, err
-	}
-	if !validSubagentThinkingLevel(start.Thinking) {
+	if !slices.Contains(provider.ValidLevels, start.Thinking) {
 		return provider.ModelMeta{}, errors.New("thinking level is invalid")
 	}
-	level := provider.ClampThinkingLevel(model, start.Thinking)
-	if _, err := provider.BuildRequest(provider.Request{Model: model, Thinking: level}); err != nil {
-		return provider.ModelMeta{}, fmt.Errorf("model request is invalid: %w", err)
-	}
-	return model, nil
+	return validateSubagentModelRoute(start.Model.Provider, start.Model.configModel(), config.ProviderMeta{}, start.Thinking)
 }
 
 func encodeSubagentFrame(frame any) ([]byte, error) {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(frame); err != nil {
-		return nil, fmt.Errorf("encode worker frame: %w", err)
+	// Reject invalid UTF-8 instead of replacing it. A missing tool policy must
+	// stay null, not turn into the explicit empty list required by the worker.
+	payload, err := jsonv2.Marshal(frame, jsonv2.FormatNilSliceAsNull(true))
+	if err != nil {
+		return nil, errors.New("cannot encode worker frame")
 	}
-	if buf.Len() > subagentMaxFrameBytes {
-		return nil, fmt.Errorf("%w: %d bytes", errSubagentFrameTooLarge, buf.Len())
+	if len(payload) >= subagentMaxFrameBytes {
+		return nil, fmt.Errorf("%w: %d bytes", errSubagentFrameTooLarge, len(payload)+1)
 	}
-	return buf.Bytes(), nil
+	return append(payload, '\n'), nil
 }
 
 // decodeStrictSubagentJSON validates one JSON document with duplicate member
@@ -236,11 +218,7 @@ func subagentPayload(line []byte) ([]byte, error) {
 	if len(line) > subagentMaxFrameBytes {
 		return nil, subagentProtocolError("frame exceeds limit")
 	}
-	payload := line[:len(line)-1]
-	if !utf8.Valid(payload) {
-		return nil, subagentProtocolError("frame is not valid UTF-8")
-	}
-	return payload, nil
+	return line[:len(line)-1], nil
 }
 
 // decodeSubagentStartLine validates one host-to-worker private JSONL frame.
@@ -255,7 +233,7 @@ func decodeSubagentStartLine(line []byte) (subagentStart, provider.ModelMeta, er
 	}
 	model, err := validateSubagentStart(start)
 	if err != nil {
-		return subagentStart{}, provider.ModelMeta{}, subagentProtocolError("invalid start frame: %s", err.Error())
+		return subagentStart{}, provider.ModelMeta{}, subagentProtocolError("invalid start frame: " + err.Error())
 	}
 	return start, model, nil
 }
@@ -269,7 +247,7 @@ func decodeSubagentChildFrame(line []byte) (subagentFrame, error) {
 	var envelope struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(payload, &envelope); err != nil {
+	if err := jsonv2.Unmarshal(payload, &envelope); err != nil {
 		return subagentFrame{}, subagentProtocolError("malformed worker frame")
 	}
 	switch envelope.Type {
@@ -365,66 +343,53 @@ func (f *subagentFrames) Write(p []byte) (int, error) {
 	if f.err != nil {
 		return 0, f.err
 	}
-	f.buf = append(f.buf, p...)
-	for {
-		index := bytes.IndexByte(f.buf, '\n')
-		if index < 0 {
-			break
+	written := 0
+	for len(p) > 0 {
+		// Search only new bytes, reserving space for the terminating newline.
+		remaining := subagentMaxFrameBytes - len(f.buf)
+		end := bytes.IndexByte(p[:min(len(p), remaining)], '\n')
+		if end < 0 {
+			if len(p) >= remaining {
+				return written, f.fail(subagentProtocolError("worker frame exceeds limit"))
+			}
+			f.buf = append(f.buf, p...)
+			return written + len(p), nil
 		}
-		line := f.buf[:index+1]
-		if len(line) > subagentMaxFrameBytes {
-			return 0, f.fail(subagentProtocolError("worker frame exceeds limit"))
+		line := p[:end+1]
+		if len(f.buf) > 0 {
+			line = append(f.buf, line...)
+			f.buf = nil
 		}
 		frame, err := decodeSubagentChildFrame(line)
 		if err != nil {
-			return 0, f.fail(err)
+			return written, f.fail(err)
 		}
 		if err := f.accept(frame); err != nil {
-			return 0, f.fail(err)
+			return written, f.fail(err)
 		}
-		remaining := copy(f.buf, f.buf[index+1:])
-		f.buf = f.buf[:remaining]
+		written += end + 1
+		p = p[end+1:]
 	}
-	if len(f.buf) > subagentMaxFrameBytes-1 {
-		return 0, f.fail(subagentProtocolError("worker frame exceeds limit"))
-	}
-	if len(f.buf) == 0 && cap(f.buf) > 64<<10 {
-		f.buf = nil
-	}
-	return len(p), nil
+	return written, nil
 }
 
 func (f *subagentFrames) accept(frame subagentFrame) error {
-	switch f.state {
-	case subagentAwaitReady:
-		if frame.Type != subagentFrameReady {
-			return subagentProtocolError("worker frame is out of order")
-		}
+	if frame.Type != subagentFrameReady && frame.ID != f.id {
+		return subagentProtocolError("worker frame ID does not match start")
+	}
+	switch {
+	case f.state == subagentAwaitReady && frame.Type == subagentFrameReady:
 		f.state = subagentAwaitAccepted
-	case subagentAwaitAccepted:
-		if frame.Type != subagentFrameAccepted {
-			return subagentProtocolError("worker frame is out of order")
-		}
-		if frame.ID != f.id {
-			return subagentProtocolError("worker frame ID does not match start")
-		}
+	case f.state == subagentAwaitAccepted && frame.Type == subagentFrameAccepted:
 		f.state = subagentActive
-	case subagentActive:
-		switch frame.Type {
-		case subagentFrameReport:
-			if frame.ID != f.id {
-				return subagentProtocolError("worker frame ID does not match start")
-			}
-		case subagentFrameFinal:
-			if frame.ID != f.id {
-				return subagentProtocolError("worker frame ID does not match start")
-			}
-			f.state = subagentFinalized
-		default:
-			return subagentProtocolError("worker frame is out of order")
-		}
-	default:
+	case f.state == subagentActive && frame.Type == subagentFrameReport:
+		// Reports leave the worker active.
+	case f.state == subagentActive && frame.Type == subagentFrameFinal:
+		f.state = subagentFinalized
+	case f.state == subagentFinalized:
 		return subagentProtocolError("worker frame follows final")
+	default:
+		return subagentProtocolError("worker frame is out of order")
 	}
 	select {
 	case f.out <- frame:
