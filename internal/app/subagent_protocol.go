@@ -24,8 +24,8 @@ const (
 	// the host supplied remaining deadline takes over.
 	subagentMaxDeadline = 5 * time.Minute
 	subagentFrameQueue  = 16
-	// subagentDrainTimeout bounds the trailing stdout/stderr drain after the
-	// worker exits.
+	// subagentDrainTimeout bounds the trailing stdout drain after the worker
+	// exits.
 	subagentDrainTimeout  = 5 * time.Second
 	subagentReadChunkSize = 32 << 10
 
@@ -157,57 +157,57 @@ func validSubagentThinkingLevel(level string) bool {
 	return false
 }
 
-func validateSubagentStart(start subagentStart) error {
+func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if start.Type != subagentFrameStart {
-		return errors.New("start frame type is invalid")
+		return provider.ModelMeta{}, errors.New("start frame type is invalid")
 	}
 	if start.Version != subagentProtocolVersion {
-		return errors.New("worker protocol version is incompatible")
+		return provider.ModelMeta{}, errors.New("worker protocol version is incompatible")
 	}
 	if !validSubagentID(start.ID) {
-		return errors.New("worker ID is invalid")
+		return provider.ModelMeta{}, errors.New("worker ID is invalid")
 	}
 	if strings.TrimSpace(start.Task) == "" {
-		return errors.New("task is empty")
+		return provider.ModelMeta{}, errors.New("task is empty")
 	}
 	if !config.ValidLanguage(start.Language) {
-		return errors.New("language is invalid")
+		return provider.ModelMeta{}, errors.New("language is invalid")
 	}
 	if start.DeadlineMs <= 0 || start.DeadlineMs > int64(subagentMaxDeadline/time.Millisecond) {
-		return errors.New("deadline must be positive and at most five minutes")
+		return provider.ModelMeta{}, errors.New("deadline must be positive and at most five minutes")
 	}
 	if !validSubagentID(start.Role.Name) {
-		return errors.New("role name is invalid")
+		return provider.ModelMeta{}, errors.New("role name is invalid")
 	}
 	if strings.TrimSpace(start.Role.Instructions) == "" {
-		return errors.New("role instructions are empty")
+		return provider.ModelMeta{}, errors.New("role instructions are empty")
 	}
 	if start.Policy.Tools == nil {
-		return errors.New("tool policy must be an explicit list")
+		return provider.ModelMeta{}, errors.New("tool policy must be an explicit list")
 	}
 	if len(start.Policy.Tools) != 0 {
-		return errors.New("worker tool grants are not supported")
+		return provider.ModelMeta{}, errors.New("worker tool grants are not supported")
 	}
 	for _, file := range start.Context {
 		if strings.TrimSpace(file.Path) == "" {
-			return errors.New("context file path is empty")
+			return provider.ModelMeta{}, errors.New("context file path is empty")
 		}
 		if file.Kind != "agents" && file.Kind != "agents-override" {
-			return errors.New("context file kind is unsupported")
+			return provider.ModelMeta{}, errors.New("context file kind is unsupported")
 		}
 	}
-	route, err := validateSubagentModelRoute(start.Model)
+	model, err := validateSubagentModelRoute(start.Model)
 	if err != nil {
-		return err
+		return provider.ModelMeta{}, err
 	}
 	if !validSubagentThinkingLevel(start.Thinking) {
-		return errors.New("thinking level is invalid")
+		return provider.ModelMeta{}, errors.New("thinking level is invalid")
 	}
-	level := provider.ClampThinkingLevel(route.model, start.Thinking)
-	if _, err := provider.BuildRequest(provider.Request{Model: route.model, Thinking: level}); err != nil {
-		return fmt.Errorf("model request is invalid: %w", err)
+	level := provider.ClampThinkingLevel(model, start.Thinking)
+	if _, err := provider.BuildRequest(provider.Request{Model: model, Thinking: level}); err != nil {
+		return provider.ModelMeta{}, fmt.Errorf("model request is invalid: %w", err)
 	}
-	return nil
+	return model, nil
 }
 
 func encodeSubagentFrame(frame any) ([]byte, error) {
@@ -244,28 +244,20 @@ func subagentPayload(line []byte) ([]byte, error) {
 }
 
 // decodeSubagentStartLine validates one host-to-worker private JSONL frame.
-func decodeSubagentStartLine(line []byte) (subagentStart, error) {
+func decodeSubagentStartLine(line []byte) (subagentStart, provider.ModelMeta, error) {
 	payload, err := subagentPayload(line)
 	if err != nil {
-		return subagentStart{}, err
-	}
-	var envelope struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(payload, &envelope); err != nil {
-		return subagentStart{}, subagentProtocolError("malformed input frame")
-	}
-	if envelope.Type != subagentFrameStart {
-		return subagentStart{}, subagentProtocolError("unexpected input frame type")
+		return subagentStart{}, provider.ModelMeta{}, err
 	}
 	var start subagentStart
 	if err := decodeStrictSubagentJSON(payload, &start); err != nil {
-		return subagentStart{}, subagentProtocolError("malformed start frame")
+		return subagentStart{}, provider.ModelMeta{}, subagentProtocolError("malformed start frame")
 	}
-	if err := validateSubagentStart(start); err != nil {
-		return subagentStart{}, subagentProtocolError("invalid start frame: %s", err.Error())
+	model, err := validateSubagentStart(start)
+	if err != nil {
+		return subagentStart{}, provider.ModelMeta{}, subagentProtocolError("invalid start frame: %s", err.Error())
 	}
-	return start, nil
+	return start, model, nil
 }
 
 // decodeSubagentChildFrame validates one worker-to-host private JSONL frame.

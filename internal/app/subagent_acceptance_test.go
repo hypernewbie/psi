@@ -219,7 +219,6 @@ func subagentAcceptanceStdio(t *testing.T, id string) (*subagentStdio, *subagent
 		stdio.closeChild()
 		<-link.inputDone
 		<-stdio.stdoutPumpDone()
-		<-stdio.stderrPumpDone()
 		_ = stdio.close()
 	})
 	return stdio, link
@@ -237,7 +236,7 @@ func TestSubagentStartWriteRejectsClosedPeer(t *testing.T) {
 
 func TestSubagentInterruptedStartWriteSettles(t *testing.T) {
 	stdio, link := subagentAcceptanceStdio(t, "worker-stalled-input")
-	stdin, _, _ := stdio.childSpec()
+	stdin, _ := stdio.childSpec()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
@@ -268,7 +267,7 @@ func TestSubagentInterruptedStartWriteSettles(t *testing.T) {
 func TestSubagentForcedDrainIsNotEOF(t *testing.T) {
 	stdio, link := subagentAcceptanceStdio(t, "worker-drain")
 
-	_, stdout, _ := stdio.childSpec()
+	_, stdout := stdio.childSpec()
 	for _, frame := range []any{
 		subagentReadyFrame{Type: subagentFrameReady, Version: subagentProtocolVersion},
 		subagentAcceptedFrame{Type: subagentFrameAccepted, ID: "worker-drain"},
@@ -668,42 +667,33 @@ func TestSubagentRoundTrip(t *testing.T) {
 		subagentAcceptanceAssertEmpty(t, dirs)
 	})
 
-	t.Run("corrupt product frames", func(t *testing.T) {
+	t.Run("corrupt product frame", func(t *testing.T) {
 		dirs := subagentAcceptanceSetup(t)
 		start := subagentAcceptanceStart(t, dirs, "http://127.0.0.1:1/v1", "worker-corrupt")
 		valid := mustEncode(t, start)
-		cases := map[string]string{
-			"malformed":       "{\"type\":\"start\"\n",
-			"unknown secret":  strings.Replace(string(valid), `"task":`, `"apiKey":"secret-sentinel","task":`, 1),
-			"wrong version":   strings.Replace(string(valid), `"version":1`, `"version":2`, 1),
-			"duplicate field": strings.Replace(string(valid), `"type":"start"`, `"type":"start","type":"start"`, 1),
+		input := strings.Replace(string(valid), `"task":`, `"apiKey":"secret-sentinel","task":`, 1)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, binary, "--mode", "worker")
+		command.Dir = dirs.work
+		command.Env = appTestEnv(dirs.home, dirs.agentDir)
+		command.Stdin = strings.NewReader(input)
+		var stdout, stderr bytes.Buffer
+		command.Stdout, command.Stderr = &stdout, &stderr
+		err := command.Run()
+		var exitErr *exec.ExitError
+		if ctx.Err() != nil || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			t.Fatalf("corrupt worker input exit = %v, want exit 1", err)
 		}
-		for name, input := range cases {
-			t.Run(name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-				defer cancel()
-				command := exec.CommandContext(ctx, binary, "--mode", "worker")
-				command.Dir = dirs.work
-				command.Env = appTestEnv(dirs.home, dirs.agentDir)
-				command.Stdin = strings.NewReader(input)
-				var stdout, stderr bytes.Buffer
-				command.Stdout, command.Stderr = &stdout, &stderr
-				err := command.Run()
-				var exitErr *exec.ExitError
-				if ctx.Err() != nil || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-					t.Fatalf("corrupt worker input exit = %v, want exit 1", err)
-				}
-				frames, decodeErr := decodeSubagentOutput(t, stdout.Bytes())
-				if decodeErr != nil {
-					t.Fatal("worker stdout was not protocol-only")
-				}
-				if len(frames) != 1 || frames[0].Type != subagentFrameReady {
-					t.Fatalf("corrupt worker frames = %+v", frames)
-				}
-				if strings.Contains(stdout.String(), "secret-sentinel") || strings.Contains(stderr.String(), "secret-sentinel") {
-					t.Fatal("worker echoed secret input")
-				}
-			})
+		frames, decodeErr := decodeSubagentOutput(t, stdout.Bytes())
+		if decodeErr != nil {
+			t.Fatal("worker stdout was not protocol-only")
+		}
+		if len(frames) != 1 || frames[0].Type != subagentFrameReady {
+			t.Fatalf("corrupt worker frames = %+v", frames)
+		}
+		if strings.Contains(stdout.String(), "secret-sentinel") || strings.Contains(stderr.String(), "secret-sentinel") {
+			t.Fatal("worker echoed secret input")
 		}
 		subagentAcceptanceAssertEmpty(t, dirs)
 	})

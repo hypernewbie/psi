@@ -13,11 +13,9 @@ import (
 type subagentStdio struct {
 	inputPipe  *managedproc.Pipe
 	outputPipe *managedproc.Pipe
-	stderrPipe *managedproc.Pipe
 
 	stdinChild  *os.File
 	stdoutChild *os.File
-	stderrChild *os.File
 
 	outputDone chan struct{}
 }
@@ -33,31 +31,21 @@ func openSubagentStdio() (*subagentStdio, error) {
 		_ = stdinChild.Close()
 		return nil, fmt.Errorf("open worker stdout pipe: %w", err)
 	}
-	errPipe, stderrChild, err := managedproc.NewReadPipe()
-	if err != nil {
-		_ = inPipe.Close()
-		_ = stdinChild.Close()
-		_ = outPipe.Close()
-		_ = stdoutChild.Close()
-		return nil, fmt.Errorf("open worker stderr pipe: %w", err)
-	}
 	return &subagentStdio{
 		inputPipe:   inPipe,
 		outputPipe:  outPipe,
-		stderrPipe:  errPipe,
 		stdinChild:  stdinChild,
 		stdoutChild: stdoutChild,
-		stderrChild: stderrChild,
 		outputDone:  make(chan struct{}),
 	}, nil
 }
 
-func (s *subagentStdio) childSpec() (io.Reader, io.Writer, io.Writer) {
-	return s.stdinChild, s.stdoutChild, s.stderrChild
+func (s *subagentStdio) childSpec() (*os.File, *os.File) {
+	return s.stdinChild, s.stdoutChild
 }
 
 func (s *subagentStdio) closeChild() {
-	for _, file := range []*os.File{s.stdinChild, s.stdoutChild, s.stderrChild} {
+	for _, file := range []*os.File{s.stdinChild, s.stdoutChild} {
 		if file != nil {
 			_ = file.Close()
 		}
@@ -66,9 +54,6 @@ func (s *subagentStdio) closeChild() {
 
 func (s *subagentStdio) startPumps(link *subagentLink) error {
 	if err := s.outputPipe.StartRead(link.decoder); err != nil {
-		return err
-	}
-	if err := s.stderrPipe.StartRead(io.Discard); err != nil {
 		return err
 	}
 	if err := s.inputPipe.StartWrite(&subagentStartSource{link: link}); err != nil {
@@ -90,18 +75,14 @@ func (s *subagentStdio) interruptOutput() {
 	if s.outputPipe != nil {
 		s.outputPipe.Stop()
 	}
-	if s.stderrPipe != nil {
-		s.stderrPipe.Stop()
-	}
 }
 
 func (s *subagentStdio) stdoutPumpDone() <-chan struct{} { return s.outputDone }
-func (s *subagentStdio) stderrPumpDone() <-chan struct{} { return s.stderrPipe.Done() }
 
 func (s *subagentStdio) close() error {
 	s.stopInput()
 	s.interruptOutput()
-	for _, pipe := range []*managedproc.Pipe{s.inputPipe, s.outputPipe, s.stderrPipe} {
+	for _, pipe := range []*managedproc.Pipe{s.inputPipe, s.outputPipe} {
 		if pipe != nil {
 			_ = pipe.Close()
 		}

@@ -15,11 +15,8 @@ type subagentStdio struct {
 	stdinR  *os.File
 	stdoutR *os.File
 	stdoutW *os.File
-	stderrR *os.File
-	stderrW *os.File
 
 	outputDone chan struct{}
-	errDone    chan struct{}
 }
 
 func openSubagentStdio() (*subagentStdio, error) {
@@ -39,29 +36,21 @@ func openSubagentStdio() (*subagentStdio, error) {
 		cleanup(stdinR, stdinW)
 		return nil, fmt.Errorf("open worker stdout: %w", err)
 	}
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		cleanup(stdinR, stdinW, stdoutR, stdoutW)
-		return nil, fmt.Errorf("open worker stderr: %w", err)
-	}
 	return &subagentStdio{
 		stdinW:     stdinW,
 		stdinR:     stdinR,
 		stdoutR:    stdoutR,
 		stdoutW:    stdoutW,
-		stderrR:    stderrR,
-		stderrW:    stderrW,
 		outputDone: make(chan struct{}),
-		errDone:    make(chan struct{}),
 	}, nil
 }
 
-func (s *subagentStdio) childSpec() (io.Reader, io.Writer, io.Writer) {
-	return s.stdinR, s.stdoutW, s.stderrW
+func (s *subagentStdio) childSpec() (*os.File, *os.File) {
+	return s.stdinR, s.stdoutW
 }
 
 func (s *subagentStdio) closeChild() {
-	for _, file := range []*os.File{s.stdinR, s.stdoutW, s.stderrW} {
+	for _, file := range []*os.File{s.stdinR, s.stdoutW} {
 		if file != nil {
 			_ = file.Close()
 		}
@@ -71,7 +60,6 @@ func (s *subagentStdio) closeChild() {
 func (s *subagentStdio) startPumps(link *subagentLink) error {
 	go s.writeInput(link)
 	go s.readStdout(link)
-	go s.drainStderr()
 	return nil
 }
 
@@ -122,27 +110,14 @@ func (s *subagentStdio) readStdout(link *subagentLink) {
 	link.decoder.finish(streamErr)
 }
 
-func (s *subagentStdio) drainStderr() {
-	defer close(s.errDone)
-	defer s.stderrR.Close()
-	buffer := make([]byte, subagentReadChunkSize)
-	for {
-		if _, err := s.stderrR.Read(buffer); err != nil {
-			return
-		}
-	}
-}
-
 func (s *subagentStdio) interruptOutput() {
 	_ = s.stdoutR.SetReadDeadline(time.Now())
-	_ = s.stderrR.SetReadDeadline(time.Now())
 }
 
 func (s *subagentStdio) stdoutPumpDone() <-chan struct{} { return s.outputDone }
-func (s *subagentStdio) stderrPumpDone() <-chan struct{} { return s.errDone }
 
 func (s *subagentStdio) close() error {
-	for _, file := range []*os.File{s.stdinW, s.stdinR, s.stdoutR, s.stdoutW, s.stderrR, s.stderrW} {
+	for _, file := range []*os.File{s.stdinW, s.stdinR, s.stdoutR, s.stdoutW} {
 		if file != nil {
 			_ = file.Close()
 		}

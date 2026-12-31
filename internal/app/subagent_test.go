@@ -90,13 +90,13 @@ func TestSubagentWorkerRejectionIgnoresProfile(t *testing.T) {
 
 func TestSubagentStartValidation(t *testing.T) {
 	valid := subagentTestStart("http://127.0.0.1:12345/v1", "worker-1", 1000)
-	if err := validateSubagentStart(valid); err != nil {
+	if _, err := validateSubagentStart(valid); err != nil {
 		t.Fatalf("valid start rejected: %v", err)
 	}
 	for _, base := range []string{"https://127.0.0.1:8443/v1", "http://[::1]:8080/v1"} {
 		candidate := valid
 		candidate.Model.BaseURL = base
-		if err := validateSubagentStart(candidate); err != nil {
+		if _, err := validateSubagentStart(candidate); err != nil {
 			t.Errorf("loopback URL %q rejected: %v", base, err)
 		}
 	}
@@ -140,7 +140,7 @@ func TestSubagentStartValidation(t *testing.T) {
 			candidate.Model = valid.Model
 			candidate.Context = append([]subagentContextFile(nil), valid.Context...)
 			tc.mutate(&candidate)
-			if err := validateSubagentStart(candidate); err == nil {
+			if _, err := validateSubagentStart(candidate); err == nil {
 				t.Fatalf("invalid start was accepted: %+v", candidate)
 			}
 		})
@@ -163,7 +163,7 @@ func TestSubagentStartRejectsUnknownSecretFields(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := decodeSubagentStartLine(append(payload, '\n')); err == nil {
+		if _, _, err := decodeSubagentStartLine(append(payload, '\n')); err == nil {
 			t.Errorf("start frame accepted unknown field %q", field)
 		}
 	}
@@ -221,35 +221,69 @@ func TestSubagentHostStartModelFrom(t *testing.T) {
 	}
 }
 
+func BenchmarkSubagentReadStart(b *testing.B) {
+	for _, fixture := range []struct {
+		name string
+		size int
+	}{
+		{"task", 0},
+		{"large context", 512 << 10},
+	} {
+		b.Run(fixture.name, func(b *testing.B) {
+			start := subagentTestStart("http://127.0.0.1:12345/v1", "worker-1", 1000)
+			start.Context[0].Content += strings.Repeat("x", fixture.size)
+			frame, err := encodeSubagentFrame(start)
+			if err != nil {
+				b.Fatal(err)
+			}
+			input := bytes.NewReader(frame)
+			reader := bufio.NewReaderSize(input, 64<<10)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(frame)))
+			for b.Loop() {
+				input.Reset(frame)
+				reader.Reset(input)
+				result := readSubagentStartResult(reader)
+				if result.err != nil || result.start.ID != start.ID || result.start.Context[0].Content != start.Context[0].Content {
+					b.Fatal("start frame did not round trip")
+				}
+			}
+		})
+	}
+}
+
 func TestSubagentProtocolDecoding(t *testing.T) {
 	start := subagentTestStart("http://127.0.0.1:12345/v1", "worker-1", 1000)
 	encoded, err := encodeSubagentFrame(start)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decodeSubagentStartLine(encoded); err != nil {
+	if _, _, err := decodeSubagentStartLine(encoded); err != nil {
 		t.Fatalf("valid start rejected: %v", err)
 	}
 	if !bytes.Contains(encoded, []byte(`"policy":{"tools":[]}`)) {
 		t.Fatalf("encoded start lacks explicit empty tool policy: %s", encoded)
 	}
 	raw := bytes.TrimSuffix(encoded, []byte("\n"))
-	if _, err := decodeSubagentStartLine(raw); err == nil {
+	if _, _, err := decodeSubagentStartLine(raw); err == nil {
 		t.Fatal("missing newline was accepted")
 	}
 	invalidUTF8 := bytes.Replace(encoded, []byte(`"task":"`), []byte("\"task\":\"\xff"), 1)
-	if _, err := decodeSubagentStartLine(invalidUTF8); !errors.Is(err, errSubagentProtocol) {
+	if _, _, err := decodeSubagentStartLine(invalidUTF8); !errors.Is(err, errSubagentProtocol) {
 		t.Fatalf("invalid UTF-8 error = %v, want protocol error", err)
 	}
 	startText := strings.TrimSuffix(string(encoded), "\n")
 	for name, line := range map[string]string{
+		"malformed JSON":    "{\"type\":\"start\"\n",
+		"wrong type":        strings.Replace(startText, `"type":"start"`, `"type":"report"`, 1) + "\n",
+		"wrong version":     strings.Replace(startText, `"version":1`, `"version":2`, 1) + "\n",
 		"duplicate key":     strings.Replace(startText, `"type":"start"`, `"type":"start","type":"start"`, 1) + "\n",
 		"null tool policy":  strings.Replace(startText, `"policy":{"tools":[]}`, `"policy":{"tools":null}`, 1) + "\n",
 		"invalid unicode":   strings.Replace(startText, `"task":"`, `"task":"\ud800`, 1) + "\n",
 		"trailing document": startText + " {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := decodeSubagentStartLine([]byte(line)); err == nil {
+			if _, _, err := decodeSubagentStartLine([]byte(line)); err == nil {
 				t.Fatal("corrupt start line was accepted")
 			}
 		})

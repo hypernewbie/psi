@@ -22,6 +22,7 @@ const subagentReportToolName = "agent_report"
 
 type subagentStartResult struct {
 	start      subagentStart
+	model      provider.ModelMeta
 	receivedAt time.Time
 	err        error
 }
@@ -162,10 +163,6 @@ func runSubagentWorker(transport *rpcTransport) error {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	stop.setCancel(cancel)
-	route, err := validateSubagentModelRoute(start.Model)
-	if err != nil {
-		return fmt.Errorf("prepare worker model: %w", err)
-	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("resolve worker directory: %w", err)
@@ -190,8 +187,8 @@ func runSubagentWorker(transport *rpcTransport) error {
 
 	loop := agent.New(store, tools.NewRegistry(cwd), client, nil)
 	cfg := agent.Config{
-		Model:    route.model,
-		Thinking: provider.ClampThinkingLevel(route.model, start.Thinking),
+		Model:    result.model,
+		Thinking: provider.ClampThinkingLevel(result.model, start.Thinking),
 		Tools:    []provider.ToolDef{subagentAgentReportDefinition(start.Language)},
 		System:   prompt,
 		Sections: sections,
@@ -258,11 +255,11 @@ func readSubagentStartResult(reader *bufio.Reader) subagentStartResult {
 		return subagentStartResult{err: err}
 	}
 	receivedAt := time.Now()
-	start, err := decodeSubagentStartLine(line)
+	start, model, err := decodeSubagentStartLine(line)
 	if err != nil {
 		return subagentStartResult{err: err}
 	}
-	return subagentStartResult{start: start, receivedAt: receivedAt}
+	return subagentStartResult{start: start, model: model, receivedAt: receivedAt}
 }
 
 func readSubagentLine(reader *bufio.Reader, limit int) ([]byte, error) {

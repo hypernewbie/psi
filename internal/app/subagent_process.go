@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -102,7 +103,7 @@ func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subage
 	if !filepath.IsAbs(spec.Dir) {
 		return nil, errors.New("worker directory must be an absolute path")
 	}
-	if err := validateSubagentStart(spec.Start); err != nil {
+	if _, err := validateSubagentStart(spec.Start); err != nil {
 		return nil, fmt.Errorf("invalid worker start: %w", err)
 	}
 	startBytes, err := encodeSubagentFrame(spec.Start)
@@ -112,11 +113,18 @@ func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subage
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Raw worker diagnostics are never retained. Give stderr a file rather
+	// than a pipe that the parent must drain and join.
+	stderr, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open worker stderr: %w", err)
+	}
 	stdio, err := openSubagentStdio()
 	if err != nil {
+		_ = stderr.Close()
 		return nil, err
 	}
-	stdin, stdout, stderr := stdio.childSpec()
+	stdin, stdout := stdio.childSpec()
 	process, err := managedproc.Start(ctx, managedproc.Spec{
 		Path: spec.Executable,
 		Args: []string{"--mode", "worker"},
@@ -130,6 +138,7 @@ func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subage
 		HideWindow: true,
 	})
 	stdio.closeChild()
+	_ = stderr.Close()
 	if err != nil {
 		_ = stdio.close()
 		return nil, fmt.Errorf("start worker: %w", err)
@@ -197,18 +206,12 @@ func (p *subagentProc) wait() subagentExit {
 		p.stdio.stopInput()
 		drain := time.NewTimer(subagentDrainTimeout)
 		defer drain.Stop()
-		drainC := drain.C
-		stdoutDone, stderrDone := p.stdio.stdoutPumpDone(), p.stdio.stderrPumpDone()
-		for stdoutDone != nil || stderrDone != nil {
-			select {
-			case <-stdoutDone:
-				stdoutDone = nil
-			case <-stderrDone:
-				stderrDone = nil
-			case <-drainC:
-				drainC = nil
-				p.stdio.interruptOutput()
-			}
+		stdoutDone := p.stdio.stdoutPumpDone()
+		select {
+		case <-stdoutDone:
+		case <-drain.C:
+			p.stdio.interruptOutput()
+			<-stdoutDone
 		}
 		<-p.link.inputDone
 		_ = p.stdio.close()

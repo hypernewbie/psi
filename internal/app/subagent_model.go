@@ -12,12 +12,6 @@ import (
 	"github.com/hypernewbie/psi/internal/provider"
 )
 
-// subagentRoute is the validated worker route. The provider model carries the
-// derived keyless permission; credentials and headers never travel.
-type subagentRoute struct {
-	model provider.ModelMeta
-}
-
 func (m subagentStartModel) configModel() config.ModelMeta {
 	return config.ModelMeta{
 		Compat:           m.Compat,
@@ -35,46 +29,41 @@ func (m subagentStartModel) configModel() config.ModelMeta {
 
 // validateSubagentModelRoute enforces the temporary MVP route: a custom
 // openai-completions model on a numeric loopback URL whose keyless policy is
-// approved by the same helper the host uses.
-func validateSubagentModelRoute(m subagentStartModel) (subagentRoute, error) {
+// approved by the same helper the host uses. The returned model carries the
+// derived keyless permission, but no credentials or headers.
+func validateSubagentModelRoute(m subagentStartModel) (provider.ModelMeta, error) {
 	if !validSubagentID(m.Provider) {
-		return subagentRoute{}, errors.New("model provider ID is invalid")
+		return provider.ModelMeta{}, errors.New("model provider ID is invalid")
 	}
 	if m.ID == "" || strings.TrimSpace(m.ID) != m.ID {
-		return subagentRoute{}, errors.New("model ID is invalid")
+		return provider.ModelMeta{}, errors.New("model ID is invalid")
 	}
 	if !m.Custom {
-		return subagentRoute{}, errors.New("worker model must be a custom provider model")
+		return provider.ModelMeta{}, errors.New("worker model must be a custom provider model")
 	}
 	if m.API != "openai-completions" {
-		return subagentRoute{}, errors.New("worker model API must be openai-completions")
+		return provider.ModelMeta{}, errors.New("worker model API must be openai-completions")
 	}
 	if m.ContextWindow <= 0 || m.MaxTokens <= 0 {
-		return subagentRoute{}, errors.New("worker model context window and max tokens must be positive")
+		return provider.ModelMeta{}, errors.New("worker model context window and max tokens must be positive")
 	}
 	if err := validateSubagentLoopbackURL(m.BaseURL); err != nil {
-		return subagentRoute{}, err
+		return provider.ModelMeta{}, err
 	}
 	meta := m.configModel()
 	input, allowMissing := apiKeyPolicy(m.Provider, meta, config.ProviderMeta{})
 	if !input.Strict || !allowMissing || input.Present || input.Value != "" {
-		return subagentRoute{}, errors.New("worker model route requires an approved keyless policy")
+		return provider.ModelMeta{}, errors.New("worker model route requires an approved keyless policy")
 	}
 	model := providerModel(m.Provider, meta)
 	model.AllowMissingAPIKey = allowMissing
-	return subagentRoute{model: model}, nil
+	return model, nil
 }
 
 // subagentStartModelFrom validates a configured host model for the temporary
 // keyless loopback worker scope. The returned metadata contains no
 // credentials, headers or other provider fields.
 func subagentStartModelFrom(providerID string, meta config.ModelMeta, configured config.ProviderMeta) (subagentStartModel, error) {
-	if !meta.Custom {
-		return subagentStartModel{}, errors.New("worker model must come from a custom provider")
-	}
-	if meta.API != "openai-completions" {
-		return subagentStartModel{}, errors.New("worker model API must be openai-completions")
-	}
 	if meta.AuthHeader || meta.APIKey != "" || len(meta.Headers) > 0 {
 		return subagentStartModel{}, errors.New("worker model must not declare credentials or headers")
 	}
