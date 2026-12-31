@@ -78,8 +78,7 @@ type CodexUsageAdditionalRateLimit struct {
 }
 
 func (detail *CodexUsageDetail) Usable() bool {
-	return detail != nil && (detail.PlanKnown || detail.RateLimit != nil && detail.RateLimit.Usable() ||
-		detail.Credits != nil && detail.Credits.Usable() || detail.SpendControl != nil && detail.SpendControl.Usable() ||
+	return detail != nil && (detail.PlanKnown || detail.RateLimit.Usable() || detail.Credits.Usable() || detail.SpendControl.Usable() ||
 		len(detail.AdditionalRateLimits) > 0 || detail.RateLimitReachedKnown)
 }
 
@@ -442,12 +441,8 @@ func parseCodexIntegerPercent(fields map[string]json.RawMessage, name string) *i
 }
 
 func parseCodexInt64(fields map[string]json.RawMessage, name string, minimum, maximum int64) *int64 {
-	raw, present := fields[name]
-	if !present || isCodexNull(raw) {
-		return nil
-	}
-	var value int64
-	if json.Unmarshal(raw, &value) != nil || value < minimum || value > maximum {
+	value, ok := usageInteger(fields[name])
+	if !ok || value < minimum || value > maximum {
 		return nil
 	}
 	return &value

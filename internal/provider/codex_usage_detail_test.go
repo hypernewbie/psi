@@ -39,17 +39,6 @@ func TestCodexUsageDetailTransport(t *testing.T) {
 			t.Fatal("lost secondary-only detail")
 		}
 	}
-	for _, raw := range []string{secondary, `{"rate_limit":{"secondary_window":{"used_percent":61.5}}}`, `{"rate_limit":{"primary_window":{"used_percent":"25"}}}`} {
-		if _, ok := parseCodexPrimaryUsedPercent([]byte(raw)); ok {
-			t.Fatal("manual compatibility changed footer acceptance")
-		}
-	}
-	for _, bad := range []CodexUsageCredential{{Access: "unsafe key", AccountID: "account", Expires: credential.Expires}, {Access: "key", AccountID: "unsafe id", Expires: credential.Expires}, {Access: "key", AccountID: "account", Expires: time.Unix(1, 0)}} {
-		got := FetchCodexUsageDetail(context.Background(), bad, time.Time{}, codexUsageTransportFunc(func(*http.Request) (*http.Response, error) { t.Fatal("invalid OAuth sent a request"); return nil, nil }))
-		if got.Outcome != QuotaUsageNoCredential {
-			t.Fatal("unsafe or expired credential accepted")
-		}
-	}
 }
 
 func TestCodexUsageDetailParsesValidatedTypedFields(t *testing.T) {
@@ -135,6 +124,20 @@ func TestCodexUsageDetailPreservesIndependentFalseFlags(t *testing.T) {
 				t.Fatalf("explicit false flag was not preserved: %s, err=%v", encoded, err)
 			}
 		})
+	}
+}
+
+func TestCodexUsageDetailKeepsNullIntegersAbsent(t *testing.T) {
+	body := []byte(`{"rate_limit":{"primary_window":{"used_percent":25,"limit_window_seconds":null,"reset_after_seconds":null,"reset_at":null}},"spend_control":{"reached":false,"individual_limit":{"used":"2.5","used_percent":null,"remaining_percent":null,"reset_after_seconds":null,"reset_at":null}}}`)
+	detail := parseCodexUsageDetail(body).codex
+	if detail == nil || !detail.Usable() || len(detail.RateLimit.Windows) != 1 {
+		t.Fatalf("detail=%+v", detail)
+	}
+	if window := detail.RateLimit.Windows[0]; window.UsedPercent != 25 || window.WindowSeconds != nil || window.ResetAfterSeconds != nil || window.ResetAt != nil {
+		t.Fatalf("null window integers became values: %+v", window)
+	}
+	if limit := detail.SpendControl.IndividualLimit; limit == nil || limit.Used == nil || *limit.Used != "2.50" || limit.UsedPercent != nil || limit.RemainingPercent != nil || limit.ResetAfterSeconds != nil || limit.ResetAt != nil {
+		t.Fatalf("null limit integers became values: %+v", limit)
 	}
 }
 

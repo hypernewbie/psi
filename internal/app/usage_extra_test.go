@@ -278,3 +278,32 @@ func TestUsageCodexCredentialRecheck(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageCodexCancellationDiscardsResult(t *testing.T) {
+	c, ok := usageCaptureForModels(&config.ModelsFile{}, t.TempDir(), "openai-codex")
+	if !ok {
+		t.Fatal("missing Codex capture")
+	}
+	writeAppFile(t, c.authPath, codexQuotaOAuthEntry("synthetic-access", time.Now().Add(time.Hour)))
+	calls := 0
+	c.detailTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return usageFixtureResponse(`{"rate_limit":{"secondary_window":{"used_percent":"61.5"}}}`), nil
+	})
+
+	// Cancellation before the lookup sends nothing.
+	before, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, reason := lookupUsage(before, c, time.Time{})
+	if calls != 0 || reason != usageReasonTimeout || got.Codex != nil {
+		t.Fatalf("canceled before lookup: calls=%d reason=%s", calls, reason)
+	}
+
+	// Cancellation after a usable response keeps the sent request but publishes nothing.
+	after, cancel := context.WithCancel(context.Background())
+	c.refresh = func(context.Context) (usageCapture, usageReason) { cancel(); return c, "" }
+	got, reason = lookupUsage(after, c, time.Time{})
+	if calls != 1 || reason != usageReasonTimeout || got.Codex != nil || got.Sample {
+		t.Fatalf("canceled after fetch: calls=%d reason=%s sample=%t", calls, reason, got.Sample)
+	}
+}

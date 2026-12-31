@@ -552,7 +552,7 @@ func usageReportFromResult(providerID string, result provider.QuotaUsageResult, 
 		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
 	}
 	if providerID == "openai-codex" {
-		if result.Codex != nil && result.Codex.Usable() {
+		if result.Codex.Usable() {
 			return usageReport{providerID: providerID, codex: result.Codex}
 		}
 		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
@@ -590,7 +590,7 @@ func lookupCodexUsage(ctx context.Context, capture usageCapture, notBefore time.
 	if ctx.Err() != nil {
 		return discardUsageResult(result, provider.QuotaUsageTemporarilyUnavailable), usageReasonTimeout
 	}
-	if result.Codex == nil || !result.Codex.Usable() {
+	if !result.Codex.Usable() {
 		return result, usageFailureReason(result, ctx)
 	}
 	if capture.refresh != nil {
