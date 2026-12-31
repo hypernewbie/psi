@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"math/rand"
 	"runtime"
 	"slices"
 	"strings"
@@ -39,6 +40,47 @@ func TestMarkdownStreamChunkIndependentAcrossMarkdownBoundaries(t *testing.T) {
 	}
 	if maxBuffered > maxMarkdownActiveSource {
 		t.Fatalf("active Markdown source retained %d bytes", maxBuffered)
+	}
+}
+
+func TestMarkdownStreamEveryByteSplit(t *testing.T) {
+	for _, source := range []string{
+		"1. first\n\n1. second\n",
+		"  9) first\n\n  123456789)\tsecond\n",
+		"- first\n\n- second\n",
+		"1. item\n\n2026.01 is a date\n",
+		"1. item\n\n    continuation\n\nOutside\n",
+		"> quoted\n\n> another quote\n",
+		"| a | b |\n|---|---|\n| 1 | 2 |\n",
+		"```go\nα\n```\n\n**done**",
+		"[link][id]\n\n[id]: https://example.test/",
+		"a\x1b]hidden\x1b\\b\r\ne\u0301👩‍👩‍👧\xff",
+	} {
+		want, _, whole := renderMarkdownChunks([]string{source}, 40)
+		clean := whole.TakeFinishedSource()
+		// Include cuts inside UTF-8, escape sequences and ambiguous block markers.
+		for cut := 1; cut < len(source); cut++ {
+			got, _, stream := renderMarkdownChunks([]string{source[:cut], source[cut:]}, 40)
+			if text := stream.TakeFinishedSource(); text != clean {
+				t.Fatalf("%q split at byte %d: source %q, want %q", source, cut, text, clean)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%q split at byte %d: rows %q, want %q", source, cut, got, want)
+			}
+		}
+	}
+}
+
+func TestMarkdownStreamWaitsOnlyForPossibleListMarkers(t *testing.T) {
+	for _, prefix := range []string{"-", "+", "*", "1.", "1)", "123456789"} {
+		stream := NewMarkdownStream(40, true)
+		if rows, _ := stream.Feed("- item\n\n" + prefix); len(rows) != 0 {
+			t.Fatalf("committed list before resolving %q: %q", prefix, rows)
+		}
+		// A digit instead of whitespace (or a tenth digit) rules out a marker.
+		if rows, _ := stream.Feed("0"); len(rows) == 0 {
+			t.Fatalf("still holding list after %q", prefix+"0")
+		}
 	}
 }
 
@@ -543,6 +585,36 @@ func TestFallbackRingParity(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestFallbackBufferMatchesQueue(t *testing.T) {
+	// Use a linear queue as the model. Vary both ends independently so a
+	// retirement can cross the physical seam left by an earlier append.
+	rng := rand.New(rand.NewSource(42))
+	var buffer fallbackBuffer
+	var queue []byte
+	for step := range 256 {
+		// Favor longer append/retire sequences over resets.
+		room := maxMarkdownActiveSource - len(queue)
+		switch {
+		case rng.Intn(32) == 0:
+			buffer.clear()
+			queue = nil
+		case room == 0 || (len(queue) > 0 && rng.Intn(2) == 0):
+			n := 1 + rng.Intn(len(queue))
+			buffer.retire(n)
+			queue = queue[n:]
+		default:
+			chunk := make([]byte, 1+rng.Intn(room))
+			rng.Read(chunk)
+			queue = append(queue, chunk...)
+			buffer.appendOwned(chunk)
+			clear(chunk)
+		}
+		if got := buffer.text(); got != string(queue) {
+			t.Fatalf("step %d: got %d bytes, want %d; first difference at %d", step, len(got), len(queue), fallbackStringMismatch(got, string(queue)))
+		}
+	}
 }
 
 func TestFallbackWipesRetiredBytes(t *testing.T) {

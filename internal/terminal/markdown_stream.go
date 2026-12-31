@@ -411,7 +411,7 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 			return
 		}
 		if marker, count, ok := markdownFenceStart(lineBytes); ok {
-			if m.candidateStart >= 0 && m.safeNormalBoundary(m.pending, m.candidateEnd, lineBytes) {
+			if m.candidateStart >= 0 && m.safeNormalBoundary(lineBytes, false) {
 				block := m.pending[:m.candidateStart]
 				rest := append([]byte(nil), m.pending[m.candidateEnd:]...)
 				m.commitBlock(block, stable)
@@ -445,7 +445,7 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 			return
 		}
 		if m.candidateStart >= 0 {
-			if m.safeNormalBoundary(m.pending, m.candidateEnd, lineBytes) {
+			if m.safeNormalBoundary(lineBytes, false) {
 				block := m.pending[:m.candidateStart]
 				rest := append([]byte(nil), m.pending[m.candidateEnd:]...)
 				m.commitBlock(block, stable)
@@ -467,7 +467,7 @@ func (m *MarkdownStream) commitPartialBoundary(stable *[]string) {
 		return
 	}
 	nextLine := m.pending[m.lineStart:]
-	if markdownBlank(nextLine) || !m.safeNormalBoundary(m.pending, m.candidateEnd, nextLine) {
+	if markdownBlank(nextLine) || !m.safeNormalBoundary(nextLine, true) {
 		return
 	}
 	block := m.pending[:m.candidateStart]
@@ -478,7 +478,7 @@ func (m *MarkdownStream) commitPartialBoundary(stable *[]string) {
 	m.resetBlockState()
 }
 
-func (m *MarkdownStream) safeNormalBoundary(_ []byte, _ int, nextLine []byte) bool {
+func (m *MarkdownStream) safeNormalBoundary(nextLine []byte, partial bool) bool {
 	if m.fenceByte != 0 || m.fallbackNoResume {
 		return false
 	}
@@ -486,7 +486,7 @@ func (m *MarkdownStream) safeNormalBoundary(_ []byte, _ int, nextLine []byte) bo
 		return false
 	}
 	if m.listBase >= 0 {
-		indent, marker := markdownListIndent(nextLine)
+		indent, marker := markdownListIndent(nextLine, partial)
 		if marker && indent >= m.listBase {
 			return false
 		}
@@ -663,7 +663,7 @@ func (m *MarkdownStream) fallbackSafeBoundary(nextLine string) bool {
 		return false
 	}
 	if m.listBase >= 0 {
-		indent, marker := markdownListIndent([]byte(nextLine))
+		indent, marker := markdownListIndent([]byte(nextLine), false)
 		if marker && indent >= m.listBase {
 			return false
 		}
@@ -1002,7 +1002,7 @@ func (m *MarkdownStream) resetBlockState() {
 }
 
 func (m *MarkdownStream) noteBlockShape(line string) {
-	if indent, ok := markdownListIndent([]byte(line)); ok && m.listBase < 0 {
+	if indent, ok := markdownListIndent([]byte(line), false); ok && m.listBase < 0 {
 		m.listBase = indent
 	}
 	if markdownQuoteLine([]byte(line)) {
@@ -1033,20 +1033,30 @@ func markdownLineIndent(line []byte) int {
 	return indent
 }
 
-func markdownListIndent(line []byte) (int, bool) {
+// On a partial line, count a possible marker as a match. A chunk ending
+// in "1" or "1." cannot yet justify closing the preceding list.
+func markdownListIndent(line []byte, partial bool) (int, bool) {
 	indent := markdownLineIndent(line)
 	if indent > 3 || indent >= len(line) {
 		return indent, false
 	}
 	i := indent
-	if line[i] == '-' || line[i] == '+' || line[i] == '*' {
-		return indent, i+1 < len(line) && (line[i+1] == ' ' || line[i+1] == '\t')
+	if line[i] != '-' && line[i] != '+' && line[i] != '*' {
+		// CommonMark permits one to nine digits before the delimiter.
+		for i < len(line) && i-indent < 9 && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i == len(line) {
+			return indent, partial
+		}
+		if i == indent || (line[i] != '.' && line[i] != ')') {
+			return indent, false
+		}
 	}
-	start := i
-	for i < len(line) && line[i] >= '0' && line[i] <= '9' && i-start < 9 {
-		i++
+	if i+1 == len(line) {
+		return indent, partial
 	}
-	return indent, i > start && i+1 < len(line) && (line[i] == '.' || line[i] == ')') && (line[i+1] == ' ' || line[i+1] == '\t')
+	return indent, line[i+1] == ' ' || line[i+1] == '\t'
 }
 
 func markdownQuoteLine(line []byte) bool {
