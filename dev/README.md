@@ -24,9 +24,13 @@ contributor guidance is not a `psi --docs` topic.
 
 ## CI stability and speed
 
-- **Keep routine tests deterministic.** Use explicit events or fakes instead of
-  sleeps. Keep host-sensitive checks in the [stress workflow](../.github/workflows/stress.yml),
-  not in per-push CI.
+- **Keep routine tests deterministic.** Wait for explicit events such as
+  channel signals, child-process handshakes, or EOF. Test timeout behavior with
+  a fake clock. Do not use sleeps, retries, or wall-clock deadlines to decide
+  whether a test passes. Use runner timeouts only to stop hung tests. Reject
+  new tests in review if host load alone can make them fail. Run host-sensitive
+  checks in the [stress workflow](../.github/workflows/stress.yml), not in
+  per-push CI.
 - **Look for hidden timers.** Can a scheduler pause change the result even if
   the test never calls `time.Sleep`? For shell tests with finite output, hold
   the idle clock fixed and wait for EOF. For tests of idle behavior, use events
