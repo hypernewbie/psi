@@ -44,6 +44,28 @@ func TestMarkdownStreamChunkIndependentAcrossMarkdownBoundaries(t *testing.T) {
 }
 
 func TestMarkdownStreamEveryByteSplit(t *testing.T) {
+	check := func(source, clean string) {
+		t.Helper()
+		// Use the whole-message renderer so a bug shared by all partitions
+		// cannot hide a lost block or restarted list.
+		want := renderMarkdownCore(clean, 40, true)
+		for cut := 1; cut <= len(source); cut++ {
+			chunks := []string{source[:cut]}
+			if cut < len(source) {
+				chunks = append(chunks, source[cut:])
+			}
+			got, buffered, stream := renderMarkdownChunks(chunks, 40)
+			if buffered > len(clean) {
+				t.Fatalf("%q split at byte %d: retained %d bytes for %d bytes of source", source, cut, buffered, len(clean))
+			}
+			if text := stream.TakeFinishedSource(); text != clean {
+				t.Fatalf("%q split at byte %d: source %q, want %q", source, cut, text, clean)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%q split at byte %d: rows %q, want %q", source, cut, got, want)
+			}
+		}
+	}
 	for _, source := range []string{
 		"1. first\n\n1. second\n",
 		"  9) first\n\n  123456789)\tsecond\n",
@@ -54,21 +76,10 @@ func TestMarkdownStreamEveryByteSplit(t *testing.T) {
 		"| a | b |\n|---|---|\n| 1 | 2 |\n",
 		"```go\nα\n```\n\n**done**",
 		"[link][id]\n\n[id]: https://example.test/",
-		"a\x1b]hidden\x1b\\b\r\ne\u0301👩‍👩‍👧\xff",
 	} {
-		want, _, whole := renderMarkdownChunks([]string{source}, 40)
-		clean := whole.TakeFinishedSource()
-		// Include cuts inside UTF-8, escape sequences and ambiguous block markers.
-		for cut := 1; cut < len(source); cut++ {
-			got, _, stream := renderMarkdownChunks([]string{source[:cut], source[cut:]}, 40)
-			if text := stream.TakeFinishedSource(); text != clean {
-				t.Fatalf("%q split at byte %d: source %q, want %q", source, cut, text, clean)
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("%q split at byte %d: rows %q, want %q", source, cut, got, want)
-			}
-		}
+		check(source, source)
 	}
+	check("a\x1b]hidden\x1b\\b\r\ne\u0301👩‍👩‍👧\xff", "ab\ne\u0301👩‍👩‍👧")
 }
 
 func TestMarkdownStreamWaitsOnlyForPossibleListMarkers(t *testing.T) {
@@ -78,8 +89,10 @@ func TestMarkdownStreamWaitsOnlyForPossibleListMarkers(t *testing.T) {
 			t.Fatalf("committed list before resolving %q: %q", prefix, rows)
 		}
 		// A digit instead of whitespace (or a tenth digit) rules out a marker.
-		if rows, _ := stream.Feed("0"); len(rows) == 0 {
-			t.Fatalf("still holding list after %q", prefix+"0")
+		rows, tail := stream.Feed("0")
+		wantTail := []string{"", MessageIndent + prefix + "0"}
+		if !slices.Equal(rows, []string{MessageIndent + "- item"}) || !slices.Equal(tail, wantTail) {
+			t.Fatalf("after %q: settled %q, preview %q", prefix+"0", rows, tail)
 		}
 	}
 }
@@ -88,6 +101,9 @@ func TestMarkdownStreamMatchesWholeMessageRendererBelowFallback(t *testing.T) {
 	cases := []string{
 		"A paragraph with **emphasis** and a link [docs](https://example.test).\n\nSecond paragraph.",
 		"## Heading\nText without a blank separator.\n\n- one\n- two\n\n  nested continuation\n\nOutside list.",
+		"1. first\n\n1.",
+		"1. first\n\n1.\n",
+		"1)\n\n1) second\n",
 		"> first paragraph\n>\n> second paragraph\n\nOutside quote.",
 		"```go\nfmt.Println(1)\n```\n\nAfter code.",
 		"A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph.",
@@ -102,15 +118,25 @@ func TestMarkdownStreamMatchesWholeMessageRendererBelowFallback(t *testing.T) {
 	}
 }
 
-func TestMarkdownStreamReferenceDefinitionsRemainMessageScoped(t *testing.T) {
-	source := "A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph."
-	want := RenderMarkdown(source, 60, true)
-	got, maxBuffered, _ := renderMarkdownChunks([]string{"A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph."}, 60)
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("reference definition lost across a block boundary\nwant:\n%s\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
+func TestMarkdownStreamWipesVacatedBlockBytes(t *testing.T) {
+	// The retained line is longer than the settled prefix, so the copy overlaps.
+	const prefix, digits = "1. a\n\n", "123456789"
+	stream := NewMarkdownStream(40, true)
+	// Reserve space for the newline so the alias observes the same storage.
+	stream.pending = make([]byte, 0, len(prefix+digits)+1)
+	stream.Feed(prefix + digits)
+	if string(stream.pending) != prefix+digits {
+		t.Fatal("settled before the digits could be classified")
 	}
-	if maxBuffered > maxMarkdownActiveSource {
-		t.Fatalf("active Markdown source retained %d bytes", maxBuffered)
+	storage := stream.pending[:cap(stream.pending)]
+	stream.Feed("\n") // Digits alone on a complete line are not a list marker.
+	if got := stream.CommittedSource(); got != prefix {
+		t.Fatalf("committed %q, want %q", got, prefix)
+	}
+	for i := len(digits + "\n"); i < len(storage); i++ {
+		if storage[i] != 0 {
+			t.Fatalf("vacated byte %d survived settlement", i)
+		}
 	}
 }
 
