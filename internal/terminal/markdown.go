@@ -913,37 +913,32 @@ func renderMarkdownBlock(node ast.Node, source []byte, width int, style mdStyle,
 }
 
 func renderCodeLines(node ast.Node, source []byte, width int, lang, codeIndent, indent string, base ThemeToken, soft bool) []StyledRow {
-	indentToken := base
 	label := "```" + lang
 	// Pi keeps the code block at the message margin and indents the code
 	// itself by the configured code block indent.
-	fencePrefix := mdIndent(indent, indentToken)
-	codePrefix := mdIndent(indent+codeIndent, indentToken)
-	rows := []StyledRow{markdownFenceRow(label, fencePrefix, width, indentToken)}
+	fencePrefix := mdIndent(indent, base)
+	codePrefix := mdIndent(indent+codeIndent, base)
+	rows := []StyledRow{markdownFenceRow(label, fencePrefix, width, base)}
 	lines := node.Lines()
-	lineCount := 0
-	for i := 0; lines != nil && i < lines.Len(); i++ {
-		lineCount++
-		segment := lines.At(i)
-		text := string(segment.Value(source))
-		text = strings.TrimSuffix(text, "\n")
-		text = strings.TrimSuffix(text, "\r")
-		spans := []StyledSpan{{Text: Sanitize(text), Token: TokenCodeBlock}}
-		if soft {
-			rows = append(rows, softWrapMarkdown(spans, codePrefix, codePrefix)...)
-		} else {
-			rows = append(rows, wrapMarkdown(spans, width, codePrefix, codePrefix)...)
+	if lines == nil || lines.Len() == 0 {
+		rows = append(rows, wrapCodeLine("", width, codePrefix, soft)...)
+	} else {
+		for i := range lines.Len() {
+			segment := lines.At(i)
+			text := strings.TrimSuffix(string(segment.Value(source)), "\n")
+			rows = append(rows, wrapCodeLine(strings.TrimSuffix(text, "\r"), width, codePrefix, soft)...)
 		}
 	}
-	if lineCount == 0 {
-		if soft {
-			rows = append(rows, softWrapMarkdown(nil, codePrefix, codePrefix)...)
-		} else {
-			rows = append(rows, wrapMarkdown(nil, width, codePrefix, codePrefix)...)
-		}
+	return append(rows, markdownFenceRow("```", fencePrefix, width, base))
+}
+
+// Streamed code and parsed blocks share the same line and prefix rules.
+func wrapCodeLine(text string, width int, prefix []StyledSpan, soft bool) []StyledRow {
+	spans := []StyledSpan{{Text: text, Token: TokenCodeBlock}}
+	if soft {
+		return softWrapMarkdown(spans, prefix, prefix)
 	}
-	rows = append(rows, markdownFenceRow("```", fencePrefix, width, indentToken))
-	return rows
+	return wrapMarkdown(spans, width, prefix, prefix)
 }
 
 // markdownFenceRow renders one code fence line inside the message margin.

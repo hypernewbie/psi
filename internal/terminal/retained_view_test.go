@@ -11,6 +11,7 @@ import (
 )
 
 func TestLivePropertyComposition(t *testing.T) {
+	enableTestColor(t)
 	warm, warmVT, warmWire := newTestConsole(80, 24)
 	cold, coldVT, coldWire := newTestConsole(80, 24)
 	warm.writer = NewWriter(io.MultiWriter(vtFeed{warmVT}, warmWire))
@@ -74,24 +75,24 @@ func TestLivePropertyComposition(t *testing.T) {
 		{"resize", resize(62, 19)},
 		{"next edit", func(c *Console, _ *testutil.VTModel) { c.Editor.Insert("NEXT_EDIT"); c.Draw() }},
 	} {
-		t.Run(step.name, func(t *testing.T) {
-			warmWire.Reset()
-			coldWire.Reset()
-			// Forget only the composition cache. The cold control keeps its
-			// published tail and independent writer snapshot.
-			cold.viewCache = editorViewCache{}
-			step.run(warm, warmVT)
-			step.run(cold, coldVT)
-			if warm.Err() != nil || cold.Err() != nil || !bytes.Equal(warmWire.Bytes(), coldWire.Bytes()) {
-				t.Fatalf("wire differs (warm=%d bytes, cold=%d bytes)", warmWire.Len(), coldWire.Len())
-			}
-			if !slices.Equal(warm.visibleTail, cold.visibleTail) || !slices.Equal(warm.writer.prevTailCellWidth, cold.writer.prevTailCellWidth) ||
-				warmVT.CursorRow != coldVT.CursorRow || warmVT.CursorCol != coldVT.CursorCol || warmVT.Text() != coldVT.Text() || !slices.Equal(warmVT.Scrollback, coldVT.Scrollback) {
-				t.Fatal("cache changed the tail, cell widths, cursor or terminal state")
-			}
-			if !warm.presentation.Quota.Deadline.IsZero() && !warm.viewCache.footerKey.snapshot.Quota.Deadline.IsZero() {
-				t.Fatal("a time-dependent footer entered the retained cache")
-			}
-		})
+		// Each transition depends on all prior steps, even under -run.
+		t.Log(step.name)
+		warmWire.Reset()
+		coldWire.Reset()
+		// Forget only the composition cache. The cold control keeps its
+		// published tail and independent writer snapshot.
+		cold.viewCache = editorViewCache{}
+		step.run(warm, warmVT)
+		step.run(cold, coldVT)
+		if warm.Err() != nil || cold.Err() != nil || !bytes.Equal(warmWire.Bytes(), coldWire.Bytes()) {
+			t.Fatalf("wire differs (warm=%d bytes, cold=%d bytes)", warmWire.Len(), coldWire.Len())
+		}
+		if !slices.Equal(warm.visibleTail, cold.visibleTail) || !slices.Equal(warm.writer.prevTailCellWidth, cold.writer.prevTailCellWidth) ||
+			warmVT.CursorRow != coldVT.CursorRow || warmVT.CursorCol != coldVT.CursorCol || warmVT.Text() != coldVT.Text() || !slices.Equal(warmVT.Scrollback, coldVT.Scrollback) {
+			t.Fatal("cache changed the tail, cell widths, cursor or terminal state")
+		}
+		if !warm.presentation.Quota.Deadline.IsZero() && !warm.viewCache.footerKey.snapshot.Quota.Deadline.IsZero() {
+			t.Fatal("a time-dependent footer entered the retained cache")
+		}
 	}
 }

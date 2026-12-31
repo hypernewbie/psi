@@ -4,23 +4,36 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"testing"
 
-	"github.com/hypernewbie/psi/internal/testutil"
+	"github.com/charmbracelet/x/vt"
 )
 
 func TestLiveMarker(t *testing.T) {
+	t.Run("styled", func(t *testing.T) {
+		enableTestColor(t)
+		checkLiveMarker(t)
+	})
+	t.Run("plain", func(t *testing.T) {
+		t.Setenv("NO_COLOR", "1")
+		checkLiveMarker(t)
+	})
+}
+
+func checkLiveMarker(t *testing.T) {
 	const width, height = 80, 24
 	const marker = "LASTMARK"
 	source := strings.Repeat("word ", 150) + marker
 	for _, soft := range []bool{false, true} {
 		for _, answer := range []bool{false, true} {
 			t.Run(fmt.Sprintf("soft=%t/answer=%t", soft, answer), func(t *testing.T) {
-				c, vt, _ := newTestConsole(width, height)
+				c, screen, _ := newTestConsole(width, height)
+				got, want := vt.NewEmulator(width, height), vt.NewEmulator(width, height)
+				defer got.Close()
+				defer want.Close()
 				var wire bytes.Buffer
-				c.writer = NewWriter(io.MultiWriter(vtFeed{vt}, &wire))
+				c.writer = NewWriter(io.MultiWriter(vtFeed{screen}, got, &wire))
 				display := DefaultDisplaySettings()
 				display.SoftWrap = soft
 				c.SetPresentation(PresentationSnapshot{Display: display})
@@ -30,13 +43,12 @@ func TestLiveMarker(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if !strings.Contains(vt.Text(), marker) {
-					t.Fatalf("latest reasoning not visible: %q", vt.Text())
+				if !strings.Contains(screen.Text(), marker) {
+					t.Fatalf("latest reasoning not visible: %q", screen.Text())
 				}
-				if strings.Contains(strings.Join(vt.Scrollback, "\n"), "word") {
+				if strings.Contains(strings.Join(screen.Scrollback, "\n"), "word") {
 					t.Fatal("provisional reasoning entered history")
 				}
-				wire.Reset()
 				if answer {
 					if _, err := c.MarkdownWrite([]byte("final answer")); err != nil {
 						t.Fatal(err)
@@ -45,16 +57,14 @@ func TestLiveMarker(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantRows := renderMarkdownCoreWithStyle(source, width, false, display, thinkingStyle())
-				if !strings.Contains(wire.String(), rowsAppend(wantRows)+"\r\n") {
-					t.Fatal("close did not append the full styled reference with its gap")
+				// Promotion can settle a preview without retransmitting it. Compare
+				// the styled transcript through the gap, not the final write.
+				if _, err := want.WriteString(rowsAppend(wantRows) + "\r\n"); err != nil {
+					t.Fatal(err)
 				}
-				ref := testutil.NewVTModel(width, height)
-				ref.Feed([]byte(rowsAppend(wantRows) + "\r\n"))
-				want := append(slices.Clone(ref.Scrollback), strings.Split(ref.Text(), "\n")...)
-				got := append(slices.Clone(vt.Scrollback), strings.Split(vt.Text(), "\n")...)
-				last := slices.IndexFunc(want, func(row string) bool { return strings.Contains(row, marker) })
-				if last < 0 || len(got) <= last || !slices.Equal(got[:last+1], want[:last+1]) || strings.Count(strings.Join(got, "\n"), marker) != 1 {
-					t.Fatalf("reasoning differs from reference VT: got %q, want %q", got, want)
+				requireLiveRows(t, got, want, want.ScrollbackLen()+want.CursorPosition().Y)
+				if text := thinkingVisible(screen); strings.Count(text, marker) != 1 {
+					t.Fatalf("missing or duplicated marker: %q", text)
 				}
 				if strings.Contains(wire.String(), "\x1b[2J") || strings.Contains(wire.String(), "\x1b[3J") {
 					t.Fatal("ordinary settlement cleared the viewport or history")

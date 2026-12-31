@@ -94,12 +94,14 @@ func TestMarkdownStreamRetiresOnlyVerifiedBoundaries(t *testing.T) {
 		"```foo`bar\nx\n```",
 		"text\n#x\n\nend",
 		"1. first\n\n1. item",
+		"  1. first\n\n1. second\n",
 		"1. first\n\n1.\n",
 		"1. first\n\n1",
 		"two\twords\n\nnext",
 		"[a](/b)\n\nnext",
 		"<https://example.test>\n\nnext",
 		"`[id]`\n\nnext",
+		"A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph.",
 		"[id]\n\nmiddle\n\n[id]: /late\n",
 		"[id]: /first\n\n[id]\n\n[id]: /second\n",
 		"[ref][id]\n\n[id]: /abc\n\n[id]",
@@ -141,18 +143,6 @@ func TestLivePropertySettlement(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestMarkdownStreamReferenceDefinitionsRemainMessageScoped(t *testing.T) {
-	source := "A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph."
-	want := RenderMarkdown(source, 60, true)
-	got, maxBuffered, _ := renderMarkdownChunks([]string{"A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph."}, 60)
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("reference definition lost across a block boundary\nwant:\n%s\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
-	}
-	if maxBuffered > maxMarkdownActiveSource {
-		t.Fatalf("active Markdown source retained %d bytes", maxBuffered)
 	}
 }
 
@@ -296,10 +286,10 @@ func TestLivePropertyDecode(t *testing.T) {
 		for i := range raw {
 			raw[i] = byte(source.Intn(256))
 		}
-		for _, input := range []struct{ raw, known string }{{decorated.String(), clean}, {string(raw), ""}} {
+		for _, input := range []struct{ name, raw, known string }{{"controls", decorated.String(), clean}, {"bytes", string(raw), ""}} {
 			check(t, input.raw, input.known, []int{len(input.raw)})
 			for _, scheduleSeed := range []int64{17, 257} {
-				t.Run(fmt.Sprintf("%d/%d", sourceSeed, scheduleSeed), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s/%d/%d", input.name, sourceSeed, scheduleSeed), func(t *testing.T) {
 					schedule := rand.New(rand.NewSource(scheduleSeed))
 					var cuts []int
 					for offset := 0; offset < len(input.raw); {
@@ -806,8 +796,9 @@ func TestStreamWindowFallback(t *testing.T) {
 		}
 		for _, width := range []int{80, 81} {
 			m.SetWidth(width)
+			want := m.DisplayTail()
 			for _, height := range []int{1, 9, 24} {
-				got, want := m.previewWindow(height), m.DisplayTail()
+				got := m.previewWindow(height)
 				if !slices.Equal(got, want[max(0, len(want)-height):]) {
 					t.Fatalf("step %d at %dx%d: fallback window differs", i, width, height)
 				}

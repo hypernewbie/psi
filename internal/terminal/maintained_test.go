@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -39,21 +40,33 @@ func requireSameLiveTerminal(t *testing.T, got, want *vt.Emulator) {
 		got.CursorPosition() != want.CursorPosition() || got.CursorHidden() != want.CursorHidden() {
 		t.Fatalf("terminal state differs: cursor %v/%v hidden %t/%t scrollback %d/%d", got.CursorPosition(), want.CursorPosition(), got.CursorHidden(), want.CursorHidden(), got.ScrollbackLen(), want.ScrollbackLen())
 	}
-	for y := -want.ScrollbackLen(); y < want.Height(); y++ {
+	requireLiveRows(t, got, want, want.ScrollbackLen()+want.Height())
+}
+
+func requireLiveRows(t *testing.T, got, want *vt.Emulator, rows int) {
+	t.Helper()
+	for y := range rows {
 		for x := range want.Width() {
-			a, b := got.CellAt(x, y), want.CellAt(x, y)
-			if y < 0 {
-				a = got.ScrollbackCellAt(x, y+want.ScrollbackLen())
-				b = want.ScrollbackCellAt(x, y+want.ScrollbackLen())
-			}
-			if a != b && (a == nil || !a.Equal(b)) {
+			a, b := liveCell(got, x, y), liveCell(want, x, y)
+			if !a.Equal(b) {
 				t.Fatalf("styled cell (%d,%d) differs: %#v != %#v", x, y, a, b)
 			}
 		}
 	}
 }
 
+func enableTestColor(t *testing.T) {
+	t.Helper()
+	// Setenv restores the original environment at cleanup. Even an empty
+	// NO_COLOR disables styles, so remove it for the styled comparisons.
+	t.Setenv("NO_COLOR", "")
+	if err := os.Unsetenv("NO_COLOR"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLiveFence(t *testing.T) {
+	enableTestColor(t)
 	for _, soft := range []bool{false, true} {
 		t.Run(fmt.Sprintf("soft=%t", soft), func(t *testing.T) {
 			var models [2]*vt.Emulator
@@ -118,7 +131,24 @@ func TestLiveFence(t *testing.T) {
 	}
 }
 
+// liveCell indexes the transcript from the start of scrollback, including
+// unused screen padding below the footer as empty cells.
+func liveCell(model *vt.Emulator, x, y int) *uv.Cell {
+	history := model.ScrollbackLen()
+	var cell *uv.Cell
+	if y < history {
+		cell = model.ScrollbackCellAt(x, y)
+	} else if y-history < model.Height() {
+		cell = model.CellAt(x, y-history)
+	}
+	if cell == nil {
+		return &uv.EmptyCell
+	}
+	return cell
+}
+
 func TestLivePropertyRetainedRedraw(t *testing.T) {
+	enableTestColor(t)
 	for _, soft := range []bool{false, true} {
 		t.Run(fmt.Sprintf("soft=%t", soft), func(t *testing.T) {
 			var consoles [2]*Console
@@ -162,30 +192,7 @@ func TestLivePropertyRetainedRedraw(t *testing.T) {
 				if ca.X != cb.X || ca.Y+ah != cb.Y+bh || a.CursorHidden() || b.CursorHidden() {
 					t.Fatalf("cursor differs relative to document: %v + %d, %v + %d", ca, ah, cb, bh)
 				}
-				cell := func(model *vt.Emulator, x, y int) *uv.Cell {
-					history := model.ScrollbackLen()
-					if y < history {
-						return model.ScrollbackCellAt(x, y)
-					}
-					if y-history < model.Height() {
-						return model.CellAt(x, y-history)
-					}
-					return nil
-				}
-				for y := range max(ah, bh) + a.Height() {
-					for x := range a.Width() {
-						ac, bc := cell(a, x, y), cell(b, x, y)
-						if ac == nil {
-							ac = &uv.EmptyCell
-						}
-						if bc == nil {
-							bc = &uv.EmptyCell
-						}
-						if !ac.Equal(bc) {
-							t.Fatalf("styled document cell (%d,%d) differs: %#v != %#v", x, y, ac, bc)
-						}
-					}
-				}
+				requireLiveRows(t, a, b, max(ah, bh)+a.Height())
 			}
 			check()
 			for _, c := range consoles {
@@ -288,11 +295,12 @@ func TestLivePropertyEmission(t *testing.T) {
 		for _, scheduleSeed := range []int64{17, 257} {
 			t.Run(fmt.Sprintf("%d/%d", sourceSeed, scheduleSeed), func(t *testing.T) {
 				source := rand.New(rand.NewSource(sourceSeed))
-				schedule := rand.New(rand.NewSource(scheduleSeed))
 				text := fmt.Sprintf("item-%02d", source.Intn(100))
 				count := 2 + source.Intn(2)
 				for _, whole := range []bool{false, true} {
 					for _, change := range []string{"match", "restyle", "clip"} {
+						// Replaying a single subtest must inject the same fault as the full run.
+						schedule := rand.New(rand.NewSource(scheduleSeed))
 						// Keep identical repeated rows in the preview. A comparison
 						// must use their position and style, not a text search.
 						leading := "\x1b[32m" + text + "\x1b[0m"

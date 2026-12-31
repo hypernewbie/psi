@@ -112,26 +112,14 @@ func TestActualAppSteeringWhileRunning(t *testing.T) {
 	// Admission is proven by all four pending rows; only then release the run.
 	release()
 	waitScreenState(q, "five settled turns", func(screen *testutil.VTModel) bool {
-		return strings.Contains(screen.Text(), "AFTER_SKILL_FOLLOWUP") && semanticEditorReady(screen) && !screen.Modes["?2026"] && !strings.Contains(screen.Text(), "Working")
+		return settledEditor(screen) && strings.Contains(screen.Text(), "AFTER_SKILL_FOLLOWUP")
 	})
-	rows := append(append([]string{}, q.screen.Scrollback...), strings.Split(q.screen.Text(), "\n")...)
-	joined := strings.Join(rows, "\n")
-	last := -1
-	for _, mark := range []string{"**FIRST_REPLY", "› STEER_ME", "AFTER_STEER**", "› steer-args", "AFTER_SKILL_STEER", "› FOLLOW_ME", "AFTER_FOLLOWUP", "› follow-args", "AFTER_SKILL_FOLLOWUP"} {
-		pos := strings.Index(joined, mark)
-		if pos <= last || strings.Count(joined, mark) != 1 {
-			t.Fatalf("delivered turn lost, duplicated or reordered %q: %q", mark, rows)
-		}
-		last = pos
-	}
-	for _, want := range []string{
-		"[skill] qsteer (ctrl+o to expand)", "› steer-args",
-		"[skill] qfollow (ctrl+o to expand)", "› follow-args",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("delivered skill group missing %q: %q", want, rows)
-		}
-	}
+	checkTranscriptOrder(t, transcriptText(q.screen),
+		"**FIRST_REPLY", "› STEER_ME", "AFTER_STEER**",
+		"[skill] qsteer (ctrl+o to expand)", "› steer-args", "AFTER_SKILL_STEER",
+		"› FOLLOW_ME", "AFTER_FOLLOWUP",
+		"[skill] qfollow (ctrl+o to expand)", "› follow-args", "AFTER_SKILL_FOLLOWUP",
+	)
 	if strings.Contains(q.screen.Text(), "Steering:") || strings.Contains(q.screen.Text(), "Follow-up:") {
 		t.Fatalf("delivered queued rows were not cleared: %q", q.screen.Text())
 	}

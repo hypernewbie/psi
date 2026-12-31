@@ -123,15 +123,12 @@ func TestActualAppAutoRetriesDroppedStreamLikePi(t *testing.T) {
 	reviewRetrySettings(t, agentDir, server.URL, 300)
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--no-session")
 	q.prompt()
-	visible := func(screen *testutil.VTModel) string {
-		return strings.Join(screen.Scrollback, "\n") + "\n" + screen.Text()
-	}
 	waitRecovered := func(count int) {
 		t.Helper()
 		waitScreenState(q, fmt.Sprintf("%d settled recoveries", count), func(screen *testutil.VTModel) bool {
-			return strings.Count(visible(screen), "RECOVERED_AFTER_DROP") == count && semanticEditorReady(screen) && !screen.Modes["?2026"] && !strings.Contains(screen.Text(), "Working")
+			return settledEditor(screen) && strings.Count(transcriptText(screen), "RECOVERED_AFTER_DROP") == count
 		})
-		text := visible(q.screen)
+		text := transcriptText(q.screen)
 		if strings.Count(text, "PARTIAL_BEFORE_DROP") != 1 || strings.Index(text, "PARTIAL_BEFORE_DROP") > strings.Index(text, "RECOVERED_AFTER_DROP") {
 			t.Fatalf("partial reply missing, duplicated or reordered: %q", text)
 		}
