@@ -4,7 +4,6 @@ package tools
 
 import (
 	"bytes"
-	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,32 +73,6 @@ func TestUnixShellDrain(t *testing.T) {
 		}
 		if got := spool.String(); got != "AB" || idle {
 			t.Fatalf("captured %q, idle=%t; want AB, idle=false", got, idle)
-		}
-	})
-
-	t.Run("quiet_writer", func(t *testing.T) {
-		output, writer, err := openShellOutput()
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Keep the inherited write end open through Wait. The pump must
-		// stop even though it cannot get EOF from the writer.
-		defer writer.Close()
-		defer output.Stop()
-		if err := output.StartPump(io.Discard); err != nil {
-			t.Fatal(err)
-		}
-
-		now := time.Unix(0, 0)
-		capture := &tailCapture{output: output, now: func() time.Time { return now }}
-		capture.touch()
-		now = now.Add(idleDrainGrace + time.Nanosecond)
-		if idle, err := capture.idle(); err != nil || !idle {
-			t.Fatalf("quiet pipe: idle=%t, err=%v; want idle", idle, err)
-		}
-		output.Stop()
-		if err := output.Wait(); err != nil {
-			t.Fatal(err)
 		}
 	})
 

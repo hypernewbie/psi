@@ -2,18 +2,61 @@
 
 package tools
 
-// Post-exit cancellation depends on Unix process-group kills. Windows
-// stops the leader only (see proc_windows.go).
-
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
+func TestReviewEscapedQuietPipeCannotHoldReader(t *testing.T) {
+	dir := t.TempDir()
+	gate := filepath.Join(dir, "release")
+	if err := unix.Mkfifo(gate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Open a reader first so opening the writer never needs to wait for
+	// the shell. Close the writer after Run returns to release the child.
+	reader, err := os.OpenFile(gate, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	writer, err := os.OpenFile(gate, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+
+	now := time.Unix(0, 0)
+	tool := &BashTool{Cwd: dir, ShellPath: "bash", now: func() time.Time {
+		// With no output, successive samples expire the post-exit grace.
+		now = now.Add(idleDrainGrace + time.Nanosecond)
+		return now
+	}}
+	// Open the gate before forking so the child can always read EOF on
+	// cleanup. Bash monitor mode puts the child in a separate process group
+	// so terminating the leader's group cannot close the inherited stdout.
+	run := tool.Run(t.Context(), `
+set -m || exit 1
+exec 3<release || exit 1
+read -r _ <&3 &
+exit 7
+`, 0, nil)
+	if run.InfraErr != nil || run.Cancelled || run.TimedOut || run.ExitCode == nil || *run.ExitCode != 7 {
+		t.Fatalf("quiet inherited pipe changed the leader status: %+v", run)
+	}
+	if run.Output != "" {
+		t.Fatalf("quiet pipe fixture emitted output: %q", run.Output)
+	}
+}
+
+// Windows stops the leader only, not its process group (see proc_windows.go).
 func TestReviewCancellationAfterLeaderExit(t *testing.T) {
 	dir := t.TempDir()
 	pidPath := filepath.Join(dir, "leader.pid")
