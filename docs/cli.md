@@ -6,6 +6,13 @@ fixed read-only usage command, and MCP server management is available as
 `psi mcp add/remove`. Run `psi --help` for the exact flags of the installed
 binary.
 
+`--mode worker` is an internal mode used only by a parent Psi process to run
+one isolated worker over a private JSON Lines protocol on standard input and
+output. It accepts no other options, positional arguments, or nonempty `--`
+tail. It does not open a terminal, persistent session, profile, MCP
+connection, or skill catalog, and it does not accept credentials. Do not invoke
+it directly.
+
 ```sh
 psi [options] [messages...]
 ```

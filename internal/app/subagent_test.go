@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -39,6 +40,51 @@ func subagentTestStart(baseURL, id string, deadlineMs int64) subagentStart {
 		},
 		Policy:  subagentPolicy{Tools: []string{}},
 		Context: []subagentContextFile{{Path: "/project/AGENTS.md", Content: "context file marker", Kind: "agents"}},
+	}
+}
+
+func TestParseSubagentWorkerMode(t *testing.T) {
+	for _, args := range [][]string{
+		{"--mode", "worker"},
+		{"--mode=worker"},
+		{"--mode", "worker", "--"},
+		{"--mode", "worker", "--mode", "worker"},
+	} {
+		o, _, err := Parse(args)
+		if err != nil || o.Mode != "worker" || len(o.Messages) != 0 {
+			t.Fatalf("Parse(%q) = %+v, %v", args, o, err)
+		}
+	}
+	if _, _, err := Parse([]string{"--mode", "worker", "--model", "synthetic"}); err == nil || displayCLIError("zh", err).Error() != "--mode worker 只接受 --mode，不接受 --model" {
+		t.Fatalf("localized worker flag error = %v", err)
+	}
+	if _, _, err := Parse([]string{"--mode", "worker", "synthetic"}); err == nil || displayCLIError("zh", err).Error() != "--mode worker 不接受位置参数或非空的 -- 后续参数" {
+		t.Fatalf("localized worker positional error = %v", err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--mode", "worker", "prompt"}, "--mode worker accepts no positional arguments or nonempty -- tail"},
+		{[]string{"--mode", "worker", "--", "--prompt"}, "--mode worker accepts no positional arguments or nonempty -- tail"},
+		{[]string{"--mode", "worker", "--model", "synthetic"}, "--mode worker accepts only --mode, not --model"},
+		{[]string{"--mode", "worker", "--no-mcp"}, "--mode worker accepts only --mode, not --no-mcp"},
+		{[]string{"--mode", "worker", "--language", "zh"}, "--mode worker accepts only --mode, not --language"},
+	} {
+		_, _, err := Parse(tc.args)
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("Parse(%q) = %v, want %q", tc.args, err, tc.want)
+		}
+	}
+}
+
+func TestSubagentWorkerRejectionIgnoresProfile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PSI_CODING_AGENT_DIR", dir)
+	writeAppFile(t, filepath.Join(dir, "settings.json"), `{"language":"zh"}`)
+	err := Run([]string{"-ns", "--mode=worker"}, "test")
+	if err == nil || err.Error() != "--mode worker accepts only --mode, not --ns" {
+		t.Fatalf("worker rejection used profile settings: %v", err)
 	}
 }
 
@@ -365,6 +411,48 @@ func mustEncode(t *testing.T, frame any) []byte {
 	return data
 }
 
+func subagentCompletionSSE(content string) string {
+	chunk, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": content}, "finish_reason": "stop"}},
+	})
+	return "data: " + string(chunk) + "\n\ndata: [DONE]\n\n"
+}
+
+func subagentFinishReasonSSE(reason string) string {
+	chunk, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": reason}},
+	})
+	return "data: " + string(chunk) + "\n\ndata: [DONE]\n\n"
+}
+
+func subagentToolCallSSE(t *testing.T, id, name string, args map[string]any) string {
+	t.Helper()
+	arguments, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return subagentToolCallRawSSE(t, id, name, string(arguments))
+}
+
+func subagentToolCallRawSSE(t *testing.T, id, name, arguments string) string {
+	t.Helper()
+	start, err := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{
+			"index": 0, "id": id, "type": "function", "function": map[string]any{"name": name, "arguments": arguments},
+		}}}, "finish_reason": nil}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish, err := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "data: " + string(start) + "\n\ndata: " + string(finish) + "\n\ndata: [DONE]\n\n"
+}
+
 func decodeSubagentOutput(t *testing.T, out []byte) ([]subagentFrame, error) {
 	t.Helper()
 	var frames []subagentFrame
@@ -553,6 +641,40 @@ func TestSubagentWorkerTrailingInput(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestSubagentStartWriteTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		link := newSubagentLink("worker-unresponsive")
+		frame := []byte("start\n")
+		started := time.Now()
+		err := link.writeStart(t.Context(), frame)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != rpcFrameTimeout {
+			t.Fatalf("stalled start write = %v after %v", err, time.Since(started))
+		}
+	})
+}
+
+func TestSubagentWorkerLaunchValidation(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := subagentTestStart("http://127.0.0.1:1/v1", "worker-invalid", 1000)
+	for _, spec := range []subagentLaunchSpec{
+		{Executable: "relative-worker", Dir: t.TempDir(), Start: start},
+		{Executable: exe, Dir: "relative-work", Start: start},
+		{Executable: exe, Dir: t.TempDir(), Start: subagentStart{Type: subagentFrameStart}},
+	} {
+		if proc, err := launchSubagentWorker(t.Context(), spec); err == nil || proc != nil {
+			t.Errorf("invalid launch spec accepted: %+v", spec)
+		}
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if proc, err := launchSubagentWorker(canceled, subagentLaunchSpec{Executable: exe, Dir: t.TempDir(), Start: start}); !errors.Is(err, context.Canceled) || proc != nil {
+		t.Errorf("canceled launch = %v, %v", proc, err)
 	}
 }
 
