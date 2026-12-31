@@ -170,24 +170,28 @@ func TestSkillQueuesKeepProvenanceAndPriority(t *testing.T) {
 	}
 }
 
-// A provenance failure after the durable user append must not queue that user
-// again or report delivery.
+// Post-settlement continuation must stop on a provenance failure without
+// requeueing the durable prompt group or calling the provider.
 func TestSkillFollowUpProvenanceFailureKeepsDurableUserOnce(t *testing.T) {
-	store, reg, _, _, _ := testSetup(t)
+	store, reg, fake, _, _ := testSetup(t)
 	var events []event.Event
-	loop := New(store, reg, nil, func(e event.Event) { events = append(events, e) })
-	block := skillInvocationText("doer", "SKILL_BODY", "run-it")
-	later := skillInvocationText("later", "LATER_BODY", "later-args")
-	loop.FollowUpWithProvenance(block, "/skill:doer run-it", "skill")
-	loop.FollowUpWithProvenance(later, "/skill:later later-args", "skill")
+	loop := New(store, reg, fake, func(e event.Event) { events = append(events, e) })
+	const prompt = "/skill:doer run-it"
+	const later = "/skill:later later-args"
+	block := skillInvocationText("doer", "SKILL_BODY", "")
+	loop.SetQueueModes("all", "all")
+	loop.FollowUpContent(UserInput{Content: prompt, Display: prompt, Invocation: prompt, Source: "skill", SkillBlocks: []string{block}})
+	loop.FollowUpContent(UserInput{Content: later, Display: later, Invocation: later, Source: "skill", SkillBlocks: []string{skillInvocationText("later", "LATER_BODY", "")}})
 	injected := errors.New("injected provenance failure")
 	store.FailWritesAfterForTest(1, injected)
-	delivered, err := loop.deliverFollowUp()
-	if delivered || !errors.Is(err, injected) {
-		t.Fatalf("delivery = %v, %v; want the injected failure", delivered, err)
+	if err := loop.ContinuePending(t.Context(), Config{Model: modelMeta(), Tools: toolDefs()}); !errors.Is(err, injected) {
+		t.Fatalf("ContinuePending error = %v, want the injected failure", err)
+	}
+	if fake.CallCount() != 0 {
+		t.Fatalf("provider calls = %d, want none", fake.CallCount())
 	}
 	if pending := loop.PendingFollowUp(); len(pending) != 1 || pending[0] != later {
-		t.Fatalf("remainder = %q, want only the later whole block", pending)
+		t.Fatalf("remainder = %q, want only the later authored prompt", pending)
 	}
 	if cleared := loop.ClearFollowUp(); len(cleared) != 1 || cleared[0] != "/skill:later later-args" {
 		t.Fatalf("remainder recovery = %q, want the later invocation", cleared)
@@ -195,8 +199,8 @@ func TestSkillFollowUpProvenanceFailureKeepsDurableUserOnce(t *testing.T) {
 	users, provenance := 0, 0
 	for _, entry := range store.Entries() {
 		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.User != nil {
-			if entry.Message.Message.User.Content != block {
-				t.Fatalf("stored user = %q", entry.Message.Message.User.Content)
+			if user := entry.Message.Message.User; user.Content != prompt || len(user.SkillBlocks) != 1 || user.SkillBlocks[0] != block {
+				t.Fatalf("stored user group = %+v", user)
 			}
 			users++
 		}
@@ -221,6 +225,7 @@ func TestSkillFollowUpAppendFailureKeepsWholeBatch(t *testing.T) {
 	second := skillInvocationText("second", "SECOND_BODY", "")
 	loop.FollowUpWithProvenance(first, "/skill:first", "skill")
 	loop.FollowUpWithProvenance(second, "/skill:second", "skill")
+	loop.SetQueueModes("", queueModeAll)
 	injected := errors.New("injected user append failure")
 	store.FailWritesAfterForTest(0, injected)
 	delivered, err := loop.deliverFollowUp()
@@ -238,31 +243,6 @@ func TestSkillFollowUpAppendFailureKeepsWholeBatch(t *testing.T) {
 	}
 	if delivered := deliveredSkillTexts(events); len(delivered) != 0 {
 		t.Fatalf("failed delivery reported %q", delivered)
-	}
-}
-
-// ContinuePending is the real post-settlement entry point: a provenance
-// failure must stop before any provider request.
-func TestSkillFollowUpProvenanceFailureStopsContinuation(t *testing.T) {
-	store, reg, fake, _, _ := testSetup(t)
-	var events []event.Event
-	loop := New(store, reg, fake, func(e event.Event) { events = append(events, e) })
-	fake.Responses = []*provider.Response{{Text: "must not run", StopReason: "stop"}}
-	block := skillInvocationText("doer", "SKILL_BODY", "run-it")
-	loop.FollowUpWithProvenance(block, "/skill:doer run-it", "skill")
-	injected := errors.New("injected provenance failure")
-	store.FailWritesAfterForTest(1, injected)
-	if err := loop.ContinuePending(context.Background(), Config{Model: modelMeta(), Tools: toolDefs()}); !errors.Is(err, injected) {
-		t.Fatalf("ContinuePending error = %v, want the injected failure", err)
-	}
-	if fake.CallCount() != 0 {
-		t.Fatalf("provider calls = %d, want none", fake.CallCount())
-	}
-	if delivered := deliveredSkillTexts(events); len(delivered) != 0 {
-		t.Fatalf("failed continuation reported %q", delivered)
-	}
-	if pending := loop.PendingFollowUp(); len(pending) != 0 {
-		t.Fatalf("durable user was queued again: %q", pending)
 	}
 }
 

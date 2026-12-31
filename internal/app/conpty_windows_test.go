@@ -316,7 +316,11 @@ func TestActualWindowsConPTYInteraction(t *testing.T) {
 	}
 	write("\x03")
 	waitFor("cleared draft", func(text string) bool { return !strings.Contains(text, draftText) })
-	write("resize-stream\r")
+	write(conptySkillPrompt + "\r")
+	waitFor("collapsed inline skill", func(text string) bool {
+		prompt, skill := strings.Index(text, conptySkillPrompt), strings.Index(text, "[skill] demo")
+		return prompt >= 0 && skill > prompt && !strings.Contains(text, "DEMO_BODY")
+	})
 	waitFor("stream start", func(text string) bool { return strings.Contains(text, "STREAM_SENTINEL") })
 	select {
 	case <-streamStarted:
@@ -347,6 +351,12 @@ func TestActualWindowsConPTYInteraction(t *testing.T) {
 	close(releaseStream)
 	waitFor("stream completion", func(text string) bool { return strings.Contains(text, "STREAM_FINISHED") })
 	waitFor("editor after stream", func(_ string) bool { return conptyEditorReady(screen) })
+	write("\x0f")
+	waitFor("expanded inline skill", func(text string) bool { return strings.Contains(text, "DEMO_BODY") })
+	write("\x0f")
+	waitFor("collapsed inline skill again", func(text string) bool {
+		return strings.Contains(text, "[skill] demo") && !strings.Contains(text, "DEMO_BODY")
+	})
 	write("resize-tool\r")
 	select {
 	case <-toolStarted:
@@ -449,10 +459,24 @@ func TestActualWindowsConPTYInteraction(t *testing.T) {
 		t.Fatal(err)
 	}
 	var shells []*session.BashExecutionMessage
+	skillPrompts := 0
 	for _, entry := range entries {
-		if entry.Message != nil && entry.Message.Message.BashExecution != nil {
-			shells = append(shells, entry.Message.Message.BashExecution)
+		if entry.Message == nil {
+			continue
 		}
+		message := entry.Message.Message
+		if message.BashExecution != nil {
+			shells = append(shells, message.BashExecution)
+		}
+		if user := message.User; user != nil && (user.Content == conptySkillPrompt || len(user.SkillBlocks) > 0) {
+			skillPrompts++
+			if user.Content != conptySkillPrompt || len(user.SkillBlocks) != 1 || !strings.Contains(user.SkillBlocks[0], "DEMO_BODY") {
+				t.Fatalf("saved prompt group = %+v", user)
+			}
+		}
+	}
+	if skillPrompts != 1 {
+		t.Fatalf("saved %d skill prompts, want one", skillPrompts)
 	}
 	if len(shells) != 3 {
 		t.Fatalf("saved shell executions = %d, want 3", len(shells))

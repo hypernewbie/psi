@@ -329,11 +329,11 @@ func FormatForPrompt(skills []Skill, language string) string {
 		return ""
 	}
 	selector, loader, relativePaths := "The following skills provide specialized instructions for specific tasks.",
-		"Use the read tool to load a skill's file when the task matches its description.",
+		"When the task matches a skill description, use its instructions from the supplied <skill> block. If there is no block for that skill, use the read tool to load its file.",
 		"When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands."
 	if language == "zh" {
 		selector = "以下技能为特定任务提供专用指令。"
-		loader = "当任务符合某项技能的描述时，使用 read 工具加载该技能的文件。"
+		loader = "当任务符合某项技能的描述时，使用已提供的 <skill> 块中的指令。若没有该技能的指令块，使用 read 工具加载其文件。"
 		relativePaths = "技能文件引用相对路径时，以技能目录（SKILL.md 所在目录，即该文件路径的 dirname）为基准解析，并在工具命令中使用解析后的绝对路径。"
 	}
 	var sb strings.Builder

@@ -129,16 +129,17 @@ func TestAdvertiseExcludesExplicit(t *testing.T) {
 	for _, tt := range []struct {
 		language string
 		wrapper  string
+		loader   string
 	}{
-		{language: "en", wrapper: "The following skills provide specialized instructions for specific tasks."},
-		{language: "zh", wrapper: "以下技能为特定任务提供专用指令。"},
+		{language: "en", wrapper: "The following skills provide specialized instructions for specific tasks.", loader: "If there is no block for that skill, use the read tool"},
+		{language: "zh", wrapper: "以下技能为特定任务提供专用指令。", loader: "若没有该技能的指令块，使用 read 工具"},
 	} {
 		prompt := FormatForPrompt(skills, tt.language)
 		if !contains(prompt, "auto") || contains(prompt, "manual") {
 			t.Errorf("%s: explicit-only skill must be excluded from advertisement: %q", tt.language, prompt)
 		}
-		if !contains(prompt, tt.wrapper) {
-			t.Errorf("%s: wrapper missing: %q", tt.language, prompt)
+		if !contains(prompt, tt.wrapper) || !contains(prompt, tt.loader) {
+			t.Errorf("%s: wrapper or instruction to reuse the supplied block is missing: %q", tt.language, prompt)
 		}
 		if !contains(prompt, `auto &lt;skill&gt; &amp; &quot;quoted&quot;`) || !contains(prompt, `<location>/a/SKILL.md</location>`) {
 			t.Errorf("%s: escaped metadata changed: %q", tt.language, prompt)

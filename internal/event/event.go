@@ -76,6 +76,9 @@ type Event struct {
 	RetryClass   string
 	Err          error
 
+	// SkillBlocks holds the saved instruction snapshots on queue delivery.
+	SkillBlocks []string
+
 	SessionID     string
 	Generation    int64
 	RunID         string

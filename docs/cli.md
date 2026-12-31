@@ -196,10 +196,12 @@ setting, `applies` is false while the active model takes no tier, in which
 case the setting is kept but not sent. Clients receive `fast_mode_downgraded`
 with `message` only when direct OpenAI Responses reports `default` for a Fast
 request. The Codex response does not reliably identify the tier used.
-`prompt` expands a `/skill:<name> [args]` message before any user event, queue,
-store, or provider side effect. An unknown, unreadable, or oversized skill
-returns an error response instead of submitting the unexpanded command.
-It has no terminal UI, theme, or picker.
+`prompt` supports [skill references](skills.md) in the message text. User
+message events carry the authored text only. The provider receives the text
+followed by any loaded skill instructions. When a skill is unavailable, a
+successful `started` or `queued` response includes a `data.warnings` array of
+strings next to `data.disposition`. A prompt without warnings omits the array.
+RPC mode has no terminal UI, theme, or picker.
 
 Print mode (`--print/-p`), Pi's JSON event mode, HTML export, and `@file`
 arguments are not supported.
@@ -396,7 +398,8 @@ psi --no-skills --no-context-files
 - `--theme <path>` loads an extra theme file or directory. Repeatable.
 - `--use-theme <name>` selects the initial theme.
 - `--no-themes` disables configured and discovered themes.
-- `-ns`, `--no-skills` disables skill discovery.
+- `-ns`, `--no-skills` disables skill discovery. Positional prompts otherwise
+  load [skill references](skills.md) when each prompt starts, not at startup.
 - `-nc`, `--no-context-files` disables instruction discovery entirely:
   `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, and
   `APPEND_SYSTEM.md`, including the agent-directory copies.

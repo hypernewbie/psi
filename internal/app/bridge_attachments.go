@@ -10,6 +10,7 @@ import (
 	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/attachments"
 	"github.com/hypernewbie/psi/internal/pibridge"
+	"github.com/hypernewbie/psi/internal/skills"
 )
 
 // attachPrepareBudget bounds one preparation. Phi waits 20 s for the ack, so
@@ -17,8 +18,8 @@ import (
 // until the worker returns.
 const attachPrepareBudget = 10 * time.Second
 
-// bridgeAttachPrep is the attachment state of the one preparation slot. The
-// worker owns prepared/err; the app loop owns timedOut.
+// bridgeAttach holds the attachment state of the one preparation slot. The
+// worker owns input, warnings and err; the app loop owns timedOut.
 type bridgeAttach struct {
 	expect   pibridge.AttachmentExpect
 	root     *attachments.Root
@@ -26,7 +27,8 @@ type bridgeAttach struct {
 	timeout  <-chan struct{}
 	timedOut bool
 	bytes    uint64
-	prepared attachments.Prepared
+	input    agent.UserInput
+	warnings []string
 	err      error
 }
 
@@ -126,9 +128,17 @@ func (h *bridgeHandler) startAttachment(req pibridge.Request, runBusy bool) {
 	h.prep = prep
 	h.r.syncBridge()
 	work := prep.attach
+	catalog := h.r.skills // The loop replaces the catalog on reload, never mutates it.
 	go func() {
 		defer close(prep.done)
-		work.prepared, work.err = work.root.Prepare(ctx, expect.Text, expect.Refs)
+		prepared, err := work.root.Prepare(ctx, expect.Text, expect.Refs)
+		if err != nil {
+			work.err = err
+			return
+		}
+		work.input, work.warnings = prepareSkillAnnotations(ctx, catalog, expect.Text, agent.UserInput{
+			Content: prepared.Content, Display: prepared.Display, ImageBytes: prepared.ImageBytes,
+		})
 	}()
 }
 
@@ -210,12 +220,20 @@ func (h *bridgeHandler) finishAttach(prep *bridgePrep, runBusy bool) {
 	if attach == nil {
 		return
 	}
-	attach.cancel()
-	attach.timeout = nil
+	defer attach.cancel()
 	if attach.timedOut {
 		// The refusal was already sent; never read worker fields or ack twice.
 		h.r.syncBridge()
 		return
+	}
+	// Finished work can race the timeout notification. Do not dispatch it
+	// after the deadline or after the request's stream has been cancelled.
+	select {
+	case <-attach.timeout:
+		prep.request.ReplyAttachment(pibridge.AttachmentRefused, "unavailable")
+		h.r.syncBridge()
+		return
+	default:
 	}
 	if attach.err != nil {
 		prep.request.ReplyAttachment(pibridge.AttachmentRefused, attachFailure(attach.err))
@@ -258,11 +276,6 @@ func (h *bridgeHandler) finishAttach(prep *bridgePrep, runBusy bool) {
 		h.r.syncBridge()
 		return
 	}
-	input := agent.UserInput{
-		Content:    attach.prepared.Content,
-		Display:    attach.prepared.Display,
-		ImageBytes: attach.prepared.ImageBytes,
-	}
 	if runBusy {
 		// A running turn accepts the prompt as a steer message, so it reaches
 		// the next model request without starting a second run.
@@ -272,17 +285,17 @@ func (h *bridgeHandler) finishAttach(prep *bridgePrep, runBusy bool) {
 			h.r.syncBridge()
 			return
 		}
-		loop.SteerContent(input)
+		loop.SteerContent(attach.input)
 		h.r.bumpContextRev()
-		prep.request.ReplyAttachment(pibridge.AttachmentDispatched, "")
-		h.r.syncBridge()
-		return
-	}
-	admitted, safeReason := h.startInput(input, "", false)
-	if !admitted {
+	} else if admitted, safeReason := h.startInput(attach.input, "", false); !admitted {
 		prep.request.ReplyAttachment(pibridge.AttachmentRefused, safeReason)
 		h.r.syncBridge()
 		return
+	}
+	if h.warn != nil {
+		for _, warning := range attach.warnings {
+			h.warn(warning)
+		}
 	}
 	// DISPATCHED reports admission, never model receipt.
 	prep.request.ReplyAttachment(pibridge.AttachmentDispatched, "")
@@ -311,5 +324,5 @@ func attachFailure(err error) string {
 // command. Leading Unicode whitespace is ignored, matching command parsing.
 func attachmentCommand(text string) bool {
 	trimmed := strings.TrimLeftFunc(text, unicode.IsSpace)
-	return strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "!")
+	return strings.HasPrefix(trimmed, "!") || (strings.HasPrefix(trimmed, "/") && !skills.LeadingAnnotation(trimmed))
 }

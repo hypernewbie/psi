@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -385,6 +386,8 @@ type rpcBlockingProvider struct {
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
+	// Read after agent_settled, once the worker has finished all requests.
+	requests []provider.Request
 }
 
 func newRPCBlockingProvider() *rpcBlockingProvider {
@@ -392,6 +395,7 @@ func newRPCBlockingProvider() *rpcBlockingProvider {
 }
 
 func (b *rpcBlockingProvider) Send(ctx context.Context, req provider.Request, onDelta func(provider.Delta)) (*provider.Response, error) {
+	b.requests = append(b.requests, req)
 	b.once.Do(func() { close(b.entered) })
 	select {
 	case <-b.release:
@@ -779,122 +783,138 @@ func rpcStoredUserTexts(store *session.Store) []string {
 	return out
 }
 
+func assertRPCSkillUserEvents(t *testing.T, log *rpcLog, prompts ...string) {
+	t.Helper()
+	var got, want []string
+	for _, obj := range log.objects(t) {
+		msg, _ := obj["message"].(map[string]any)
+		if msg["role"] == "user" {
+			typ, _ := obj["type"].(string)
+			text, _ := msg["content"].(string)
+			got = append(got, typ+":"+text)
+		}
+	}
+	for _, prompt := range prompts {
+		want = append(want, "message_start:"+prompt, "message_end:"+prompt)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("RPC user events = %q, want %q", got, want)
+	}
+}
+
+func assertRPCTextUsers(t *testing.T, request provider.Request, want ...string) {
+	t.Helper()
+	var users []string
+	for _, msg := range request.Messages {
+		if msg.Role != "user" {
+			continue
+		}
+		if len(msg.Content) != 1 || msg.Content[0].Type != "text" {
+			t.Fatalf("expected one text block per logical user message: %+v", msg)
+		}
+		users = append(users, msg.Content[0].Text)
+	}
+	if !slices.Equal(users, want) {
+		t.Fatalf("provider users = %q, want %q", users, want)
+	}
+}
+
 func TestRPCSkill(t *testing.T) {
-	t.Run("known skill sends the exact block", func(t *testing.T) {
+	t.Run("known and missing skills keep the prompt", func(t *testing.T) {
 		skill := rpcSkill(t, "doer", "SKILL_BODY")
 		fake := &provider.Fake{Responses: []*provider.Response{{Text: "done", StopReason: "stop"}}, TextDeltas: [][]string{{"done"}}}
 		s, store, log := newRPCTestRunner(t, fake, []skills.Skill{skill})
 		log.notify = make(chan struct{}, 1)
-		resp := s.handle(rpcCommand{ID: strptr("s1"), Type: "prompt", Message: "/skill:doer run-it"})
+		const message = "before (/skill:doer), /skill:missing"
+		resp := s.handle(rpcCommand{ID: strptr("s1"), Type: "prompt", Message: message})
 		if resp == nil || !resp.Success || resp.Data.(map[string]any)["disposition"] != "started" {
 			t.Fatalf("prompt response = %+v", resp)
+		}
+		warnings, _ := resp.Data.(map[string]any)["warnings"].([]string)
+		if len(warnings) != 1 || warnings[0] != `Skill "missing" unavailable; skipped.` {
+			t.Fatalf("prompt warnings = %q", warnings)
 		}
 		log.waitObjects(t, "agent_settled", func(objs []map[string]any) bool {
 			return len(objs) > 0 && objs[len(objs)-1]["type"] == "agent_settled"
 		})
 		want := "<skill name=\"doer\" location=\"" + skill.FilePath + "\">\n" +
-			"References are relative to " + skill.BaseDir + ".\n\nSKILL_BODY\n</skill>\n\nrun-it"
+			"References are relative to " + skill.BaseDir + ".\n\nSKILL_BODY\n</skill>"
 		requests := fake.Requests()
 		if len(requests) != 1 {
 			t.Fatalf("provider calls = %d", len(requests))
 		}
-		if got := rpcLastUserText(t, requests[0]); got != want {
-			t.Fatalf("provider content = %q, want %q", got, want)
-		}
-		stored := rpcStoredUserTexts(store)
-		if len(stored) != 1 || stored[0] != want {
+		assertRPCTextUsers(t, requests[0], message, want)
+		if stored := rpcStoredUserTexts(store); !slices.Equal(stored, []string{message}) {
 			t.Fatalf("stored user texts = %q", stored)
 		}
+		for _, api := range []string{"anthropic-messages", "openai-completions"} {
+			request := requests[0]
+			request.Model.API, request.Model.Custom = api, true
+			built, err := provider.BuildRequest(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := json.Marshal(built["messages"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if prompt, block := bytes.Index(wire, []byte(message)), bytes.Index(wire, []byte("SKILL_BODY")); prompt < 0 || block <= prompt || bytes.Contains(wire, []byte("unavailable; skipped")) {
+				t.Fatalf("%s wire order changed or included a warning: %s", api, wire)
+			}
+		}
+		assertRPCSkillUserEvents(t, log, message)
 	})
 
-	t.Run("ordinary prompt is unchanged", func(t *testing.T) {
-		fake := &provider.Fake{Responses: []*provider.Response{{Text: "done", StopReason: "stop"}}, TextDeltas: [][]string{{"done"}}}
-		s, store, log := newRPCTestRunner(t, fake, []skills.Skill{rpcSkill(t, "doer", "SKILL_BODY")})
+	t.Run("queued prompt warns and delivers one authored pair", func(t *testing.T) {
+		block := newRPCBlockingProvider()
+		release := sync.OnceFunc(func() { close(block.release) })
+		defer release()
+		skill := rpcSkill(t, "doer", "QUEUED_BODY")
+		s, store, log := newRPCTestRunner(t, block, []skills.Skill{skill})
 		log.notify = make(chan struct{}, 1)
-		resp := s.handle(rpcCommand{ID: strptr("o1"), Type: "prompt", Message: "ordinary hello"})
-		if resp == nil || !resp.Success {
-			t.Fatalf("prompt response = %+v", resp)
+		first := s.handle(rpcCommand{Type: "prompt", Message: "first"})
+		if first == nil || !first.Success || first.Data.(map[string]any)["warnings"] != nil {
+			t.Fatalf("plain first prompt = %+v, want success without warnings", first)
 		}
-		log.waitObjects(t, "agent_settled", func(objs []map[string]any) bool {
-			return len(objs) > 0 && objs[len(objs)-1]["type"] == "agent_settled"
-		})
-		if got := rpcLastUserText(t, fake.Requests()[0]); got != "ordinary hello" {
-			t.Fatalf("provider content = %q", got)
+		select {
+		case <-block.entered:
+		case <-time.After(8 * time.Second):
+			t.Fatal("provider did not enter the first request")
 		}
-		if stored := rpcStoredUserTexts(store); len(stored) != 1 || stored[0] != "ordinary hello" {
-			t.Fatalf("stored user texts = %q", stored)
+		const prompt = "queued /skill:doer /skill:missing"
+		queued := s.handle(rpcCommand{Type: "prompt", Message: prompt, StreamingBehavior: "followUp"})
+		if queued == nil || !queued.Success || queued.Data.(map[string]any)["disposition"] != "queued" {
+			t.Fatalf("queued prompt = %+v", queued)
 		}
+		warnings, _ := queued.Data.(map[string]any)["warnings"].([]string)
+		if !slices.Equal(warnings, []string{`Skill "missing" unavailable; skipped.`}) {
+			t.Fatalf("queue warnings = %q", warnings)
+		}
+		assertRPCSkillUserEvents(t, log, "first")
+		release()
+		log.waitFor(t, "agent_settled", isType("agent_settled"))
+		assertRPCSkillUserEvents(t, log, "first", prompt)
+		if users := rpcStoredUserTexts(store); !slices.Equal(users, []string{"first", prompt}) {
+			t.Fatalf("saved user prompts = %q", users)
+		}
+		if len(block.requests) != 2 {
+			t.Fatalf("provider calls = %d, want first turn and follow-up", len(block.requests))
+		}
+		want := "<skill name=\"doer\" location=\"" + skill.FilePath + "\">\n" +
+			"References are relative to " + skill.BaseDir + ".\n\nQUEUED_BODY\n</skill>"
+		assertRPCTextUsers(t, block.requests[0], "first")
+		assertRPCTextUsers(t, block.requests[1], "first", prompt, want)
 	})
 
-	refusals := []struct {
-		name  string
-		build func(t *testing.T) ([]skills.Skill, string)
-		cause string
-	}{
-		{
-			name: "empty name",
-			build: func(t *testing.T) ([]skills.Skill, string) {
-				return nil, "/skill:"
-			},
-			cause: "not found",
-		},
-		{
-			name: "unknown name",
-			build: func(t *testing.T) ([]skills.Skill, string) {
-				return []skills.Skill{rpcSkill(t, "doer", "BODY")}, "/skill:missing"
-			},
-			cause: "not found",
-		},
-		{
-			name: "deleted file",
-			build: func(t *testing.T) ([]skills.Skill, string) {
-				skill := rpcSkill(t, "doer", "BODY")
-				if err := os.Remove(skill.FilePath); err != nil {
-					t.Fatal(err)
-				}
-				return []skills.Skill{skill}, "/skill:doer"
-			},
-			cause: "unreadable",
-		},
-		{
-			name: "oversized file",
-			build: func(t *testing.T) ([]skills.Skill, string) {
-				return []skills.Skill{rpcSkill(t, "doer", strings.Repeat("x", 256*1024+1))}, "/skill:doer"
-			},
-			cause: "exceeds 256 KiB",
-		},
-	}
-	for _, tc := range refusals {
-		t.Run("refused: "+tc.name, func(t *testing.T) {
-			list, message := tc.build(t)
-			fake := &provider.Fake{}
-			s, store, log := newRPCTestRunner(t, fake, list)
-			log.notify = make(chan struct{}, 1)
-			before := len(store.Entries())
-			pending := s.pendingCount()
-			resp := s.handle(rpcCommand{ID: strptr("r1"), Type: "prompt", Message: message})
-			if resp == nil || resp.Success || resp.Command != "prompt" || resp.ID == nil || *resp.ID != "r1" {
-				t.Fatalf("refusal response = %+v", resp)
-			}
-			if !strings.Contains(resp.Error, tc.cause) {
-				t.Fatalf("error = %q, want cause %q", resp.Error, tc.cause)
-			}
-			if len(store.Entries()) != before || s.pendingCount() != pending {
-				t.Fatal("refused expansion changed the store or queue count")
-			}
-			if len(s.loop.PendingSteering()) != 0 || len(s.loop.PendingFollowUp()) != 0 {
-				t.Fatal("refused expansion queued a message")
-			}
-			if fake.CallCount() != 0 {
-				t.Fatalf("provider calls = %d, want none", fake.CallCount())
-			}
-			for _, obj := range log.objects(t) {
-				if obj["type"] == "message_start" {
-					t.Fatalf("refused expansion emitted a user message: %v", obj)
-				}
-			}
-		})
-	}
+	t.Run("empty prompt is refused", func(t *testing.T) {
+		fake := &provider.Fake{}
+		s, store, log := newRPCTestRunner(t, fake, nil)
+		resp := s.handle(rpcCommand{ID: strptr("r1"), Type: "prompt", Message: " \t"})
+		if resp == nil || resp.Success || resp.Error != "empty submission rejected" || fake.CallCount() != 0 || len(rpcStoredUserTexts(store)) != 0 {
+			t.Fatalf("empty prompt response = %+v", resp)
+		}
+		assertRPCSkillUserEvents(t, log)
+	})
 
 	t.Run("refused while busy", func(t *testing.T) {
 		fake := &provider.Fake{}
@@ -910,7 +930,7 @@ func TestRPCSkill(t *testing.T) {
 		}()
 		before := len(store.Entries())
 		resp := s.handle(rpcCommand{ID: strptr("b1"), Type: "prompt", Message: "/skill:missing", StreamingBehavior: "steer"})
-		if resp == nil || resp.Success || !strings.Contains(resp.Error, "not found") {
+		if resp == nil || resp.Success || !strings.Contains(resp.Error, "starting or settling") {
 			t.Fatalf("busy refusal = %+v", resp)
 		}
 		if len(store.Entries()) != before || len(s.loop.PendingSteering()) != 0 || len(s.loop.PendingFollowUp()) != 0 {

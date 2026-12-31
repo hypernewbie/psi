@@ -106,6 +106,7 @@ type bridgeHandler struct {
 	// Attachment admission state. attachHigh rejects replayed ids; the one
 	// live operation is the shared preparation slot above.
 	attachHigh uint64
+	warn       func(string) // Show a warning on the host transcript, not on the wire.
 }
 
 // bridgeCompact is one accepted, unanswered compaction.
