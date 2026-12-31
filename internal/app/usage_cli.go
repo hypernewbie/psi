@@ -236,8 +236,8 @@ func codexUsageRows(detail *provider.CodexUsageDetail) []usageRow {
 				add("Credits unlimited: no")
 			}
 		}
-		if credits.Balance != nil {
-			add("Credits: " + *credits.Balance)
+		if credits.Balance != "" {
+			add("Credits: " + credits.Balance)
 		}
 	}
 	if control := detail.SpendControl; control != nil {
@@ -245,17 +245,17 @@ func codexUsageRows(detail *provider.CodexUsageDetail) []usageRow {
 			add("Spend control: " + usageReachedLabel(*control.Reached))
 		}
 		if limit := control.IndividualLimit; limit != nil {
-			if limit.Limit != nil {
-				add("Individual limit: " + *limit.Limit)
+			if limit.Limit != "" {
+				add("Individual limit: " + limit.Limit)
 			}
-			if limit.Used != nil {
-				add("Individual limit used: " + *limit.Used)
+			if limit.Used != "" {
+				add("Individual limit used: " + limit.Used)
 			}
 			if limit.UsedPercent != nil {
 				add(fmt.Sprintf("Individual limit used: %d%%", *limit.UsedPercent))
 			}
-			if limit.Remaining != nil {
-				add("Individual limit remaining: " + *limit.Remaining)
+			if limit.Remaining != "" {
+				add("Individual limit remaining: " + limit.Remaining)
 			}
 			if limit.RemainingPercent != nil {
 				add(fmt.Sprintf("Individual limit remaining: %d%%", *limit.RemainingPercent))
@@ -266,7 +266,7 @@ func codexUsageRows(detail *provider.CodexUsageDetail) []usageRow {
 		}
 	}
 	for i, extra := range detail.AdditionalRateLimits {
-		rows = append(rows, codexRateRows(fmt.Sprintf("Additional limit %d", i+1), extra.RateLimit)...)
+		rows = append(rows, codexRateRows(fmt.Sprintf("Additional limit %d", i+1), extra)...)
 	}
 	if detail.RateLimitReachedType != "" {
 		add(codexReachedTypePhrase(detail.RateLimitReachedType))
@@ -408,9 +408,9 @@ type usageCLICodexWindow struct {
 }
 
 type usageCLICodexCredits struct {
-	HasCredits *bool   `json:"hasCredits,omitempty"`
-	Unlimited  *bool   `json:"unlimited,omitempty"`
-	Balance    *string `json:"balance,omitempty"`
+	HasCredits *bool  `json:"hasCredits,omitempty"`
+	Unlimited  *bool  `json:"unlimited,omitempty"`
+	Balance    string `json:"balance,omitempty"`
 }
 
 type usageCLICodexSpendControl struct {
@@ -419,13 +419,13 @@ type usageCLICodexSpendControl struct {
 }
 
 type usageCLICodexIndividualLimit struct {
-	Limit             *string `json:"limit,omitempty"`
-	Used              *string `json:"used,omitempty"`
-	Remaining         *string `json:"remaining,omitempty"`
-	UsedPercent       *int    `json:"usedPercent,omitempty"`
-	RemainingPercent  *int    `json:"remainingPercent,omitempty"`
-	ResetAfterSeconds *int64  `json:"resetAfterSeconds,omitempty"`
-	ResetAt           string  `json:"resetAt,omitempty"`
+	Limit             string `json:"limit,omitempty"`
+	Used              string `json:"used,omitempty"`
+	Remaining         string `json:"remaining,omitempty"`
+	UsedPercent       *int64 `json:"usedPercent,omitempty"`
+	RemainingPercent  *int64 `json:"remainingPercent,omitempty"`
+	ResetAfterSeconds *int64 `json:"resetAfterSeconds,omitempty"`
+	ResetAt           string `json:"resetAt,omitempty"`
 }
 
 type usageCLICodexAdditionalRateLimit struct {
@@ -475,7 +475,7 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 			providerResult.SpendControl = usageCLIJSONCodexSpendControl(report.codex.SpendControl)
 			for _, additional := range report.codex.AdditionalRateLimits {
 				providerResult.AdditionalRateLimits = append(providerResult.AdditionalRateLimits, usageCLICodexAdditionalRateLimit{
-					RateLimit: usageCLIJSONCodexRateLimit(additional.RateLimit),
+					RateLimit: usageCLIJSONCodexRateLimit(additional),
 				})
 			}
 			providerResult.RateLimitReachedType = report.codex.RateLimitReachedType

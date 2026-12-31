@@ -45,7 +45,7 @@ func TestCodexUsageDetailParsesValidatedTypedFields(t *testing.T) {
 	body := []byte(`{"plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_after_seconds":0,"reset_at":1800000000},"secondary_window":{"used_percent":99.5,"limit_window_seconds":604800,"reset_after_seconds":100,"reset_at":253402300799}},"credits":{"has_credits":false,"unlimited":false,"balance":"0"},"spend_control":{"reached":false,"individual_limit":{"limit":"20","used":"0.00","remaining":"20.00","used_percent":0,"remaining_percent":100,"reset_after_seconds":0,"reset_at":1800000000,"source":"private-source-canary"}},"additional_rate_limits":[{"limit_name":"private-label-canary","metered_feature":"private-feature-canary","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":25}}}],"rate_limit_reached_type":{"type":"rate_limit_reached"}}`)
 	sample := parseCodexUsageDetail(body)
 	detail := sample.codex
-	if detail == nil || !detail.Usable() || sample.ok || sample.values[0] != 0 || detail.Plan != "plus" || !detail.PlanKnown {
+	if detail == nil || !detail.Usable() || sample.ok || sample.values[0] != 0 || detail.Plan != "plus" {
 		t.Fatalf("sample=%+v detail=%+v", sample, detail)
 	}
 	rate := detail.RateLimit
@@ -59,7 +59,7 @@ func TestCodexUsageDetailParsesValidatedTypedFields(t *testing.T) {
 	if secondary.Name != "secondary" || secondary.UsedPercent != 99.5 || secondary.WindowSeconds == nil || *secondary.WindowSeconds != 604800 || secondary.ResetAfterSeconds == nil || *secondary.ResetAfterSeconds != 100 || secondary.ResetAt == nil || !secondary.ResetAt.Equal(time.Unix(codexMaxResetUnixSeconds, 0).UTC()) {
 		t.Fatalf("secondary=%+v", secondary)
 	}
-	if detail.Credits == nil || detail.Credits.HasCredits == nil || *detail.Credits.HasCredits || detail.Credits.Unlimited == nil || *detail.Credits.Unlimited || detail.Credits.Balance == nil || *detail.Credits.Balance != "0.00" {
+	if detail.Credits == nil || detail.Credits.HasCredits == nil || *detail.Credits.HasCredits || detail.Credits.Unlimited == nil || *detail.Credits.Unlimited || detail.Credits.Balance != "0.00" {
 		t.Fatalf("credits=%+v", detail.Credits)
 	}
 	control := detail.SpendControl
@@ -67,11 +67,12 @@ func TestCodexUsageDetailParsesValidatedTypedFields(t *testing.T) {
 		t.Fatalf("spend control=%+v", control)
 	}
 	limit := control.IndividualLimit
-	if limit.Limit == nil || *limit.Limit != "20.00" || limit.Used == nil || *limit.Used != "0.00" || limit.Remaining == nil || *limit.Remaining != "20.00" || limit.UsedPercent == nil || *limit.UsedPercent != 0 || limit.RemainingPercent == nil || *limit.RemainingPercent != 100 || limit.ResetAfterSeconds == nil || *limit.ResetAfterSeconds != 0 || limit.ResetAt == nil || !limit.ResetAt.Equal(time.Unix(1800000000, 0).UTC()) {
+	if limit.Limit != "20.00" || limit.Used != "0.00" || limit.Remaining != "20.00" ||
+		limit.UsedPercent == nil || *limit.UsedPercent != 0 || limit.RemainingPercent == nil || *limit.RemainingPercent != 100 || limit.ResetAfterSeconds == nil || *limit.ResetAfterSeconds != 0 || limit.ResetAt == nil || !limit.ResetAt.Equal(time.Unix(1800000000, 0).UTC()) {
 		t.Fatalf("individual limit=%+v", limit)
 	}
-	if len(detail.AdditionalRateLimits) != 1 || detail.AdditionalRateLimits[0].RateLimit == nil || !detail.AdditionalRateLimits[0].RateLimit.Usable() || detail.RateLimitReachedType != "rate_limit_reached" || !detail.RateLimitReachedKnown {
-		t.Fatalf("additional/reached=%+v/%q/%t", detail.AdditionalRateLimits, detail.RateLimitReachedType, detail.RateLimitReachedKnown)
+	if len(detail.AdditionalRateLimits) != 1 || !detail.AdditionalRateLimits[0].Usable() || detail.RateLimitReachedType != "rate_limit_reached" {
+		t.Fatalf("additional/reached=%+v/%q", detail.AdditionalRateLimits, detail.RateLimitReachedType)
 	}
 	encoded, err := json.Marshal(detail)
 	if err != nil || strings.Contains(string(encoded), "private-") {
@@ -83,25 +84,26 @@ func TestCodexUsageDetailKeepsValidSiblingsAndDropsUnknownValues(t *testing.T) {
 	body := []byte(`{"plan_type":"private-plan-canary","rate_limit":{"allowed":false,"limit_reached":"invalid","primary_window":{"used_percent":null,"Used_Percent":50,"limit_window_seconds":18000},"secondary_window":{"used_percent":55,"limit_window_seconds":0,"reset_after_seconds":-1,"reset_at":253402300800}},"credits":{"has_credits":null,"unlimited":false,"balance":"not-money","approx_local_messages":[{"private-array-canary":true}]},"spend_control":{"reached":false,"individual_limit":{"limit":"bad-money","used":"2.5","remaining":null,"used_percent":-1,"remaining_percent":0,"reset_after_seconds":0,"reset_at":0,"source":"private-source-canary"}},"additional_rate_limits":[null,1,{},{"rate_limit":null},{"limit_name":"private-label-canary","rate_limit":{"allowed":"invalid","primary_window":{"used_percent":"5e1"}}},{"rate_limit":{"allowed":false,"primary_window":{"used_percent":25}}}],"rate_limit_reached_type":{"type":"private-reason-canary"}}`)
 	sample := parseCodexUsageDetail(body)
 	detail := sample.codex
-	if detail == nil || !detail.Usable() || detail.Plan != "unknown" || detail.PlanKnown || detail.RateLimit == nil || detail.RateLimit.Allowed == nil || *detail.RateLimit.Allowed || detail.RateLimit.LimitReached != nil || len(detail.RateLimit.Windows) != 1 {
+	if detail == nil || !detail.Usable() || detail.Plan != "unknown" || detail.RateLimit == nil || detail.RateLimit.Allowed == nil || *detail.RateLimit.Allowed || detail.RateLimit.LimitReached != nil || len(detail.RateLimit.Windows) != 1 {
 		t.Fatalf("detail=%+v", detail)
 	}
 	window := detail.RateLimit.Windows[0]
 	if window.Name != "secondary" || window.UsedPercent != 55 || window.WindowSeconds != nil || window.ResetAfterSeconds != nil || window.ResetAt != nil {
 		t.Fatalf("malformed optional window fields survived: %+v", window)
 	}
-	if detail.Credits == nil || detail.Credits.Unlimited == nil || *detail.Credits.Unlimited || detail.Credits.HasCredits != nil || detail.Credits.Balance != nil {
+	if detail.Credits == nil || detail.Credits.Unlimited == nil || *detail.Credits.Unlimited || detail.Credits.HasCredits != nil || detail.Credits.Balance != "" {
 		t.Fatalf("credits=%+v", detail.Credits)
 	}
 	if detail.SpendControl == nil {
 		t.Fatal("malformed fields hid valid spend control")
 	}
 	limit := detail.SpendControl.IndividualLimit
-	if detail.SpendControl.Reached == nil || *detail.SpendControl.Reached || limit == nil || limit.Limit != nil || limit.Used == nil || *limit.Used != "2.50" || limit.UsedPercent != nil || limit.RemainingPercent == nil || *limit.RemainingPercent != 0 || limit.ResetAfterSeconds == nil || *limit.ResetAfterSeconds != 0 || limit.ResetAt != nil {
+	if detail.SpendControl.Reached == nil || *detail.SpendControl.Reached || limit == nil || limit.Limit != "" || limit.Used != "2.50" || limit.Remaining != "" ||
+		limit.UsedPercent != nil || limit.RemainingPercent == nil || *limit.RemainingPercent != 0 || limit.ResetAfterSeconds == nil || *limit.ResetAfterSeconds != 0 || limit.ResetAt != nil {
 		t.Fatalf("individual limit=%+v", detail.SpendControl)
 	}
-	if len(detail.AdditionalRateLimits) != 1 || detail.AdditionalRateLimits[0].RateLimit == nil || detail.AdditionalRateLimits[0].RateLimit.Allowed == nil || *detail.AdditionalRateLimits[0].RateLimit.Allowed || detail.RateLimitReachedType != "unknown" || detail.RateLimitReachedKnown {
-		t.Fatalf("additional/reached=%+v/%q/%t", detail.AdditionalRateLimits, detail.RateLimitReachedType, detail.RateLimitReachedKnown)
+	if len(detail.AdditionalRateLimits) != 1 || detail.AdditionalRateLimits[0] == nil || detail.AdditionalRateLimits[0].Allowed == nil || *detail.AdditionalRateLimits[0].Allowed || detail.RateLimitReachedType != "unknown" {
+		t.Fatalf("additional/reached=%+v/%q", detail.AdditionalRateLimits, detail.RateLimitReachedType)
 	}
 	encoded, err := json.Marshal(detail)
 	if err != nil || strings.Contains(string(encoded), "private-") || strings.Contains(string(encoded), "approx_local_messages") {
@@ -118,7 +120,7 @@ func TestCodexUsageDetailKeepsNullIntegersAbsent(t *testing.T) {
 	if window := detail.RateLimit.Windows[0]; window.UsedPercent != 25 || window.WindowSeconds != nil || window.ResetAfterSeconds != nil || window.ResetAt != nil {
 		t.Fatalf("null window integers became values: %+v", window)
 	}
-	if limit := detail.SpendControl.IndividualLimit; limit == nil || limit.Used == nil || *limit.Used != "2.50" || limit.UsedPercent != nil || limit.RemainingPercent != nil || limit.ResetAfterSeconds != nil || limit.ResetAt != nil {
+	if limit := detail.SpendControl.IndividualLimit; limit == nil || limit.Used != "2.50" || limit.UsedPercent != nil || limit.RemainingPercent != nil || limit.ResetAfterSeconds != nil || limit.ResetAt != nil {
 		t.Fatalf("null limit integers became values: %+v", limit)
 	}
 }

@@ -46,6 +46,8 @@ var codexUsageCases = []struct {
 			"Additional limit 1: allowed", "Limit not reached", "Primary  75% left",
 			"Workspace member credits depleted",
 		}},
+	{"plan only", `{"plan_type":"plus"}`, `{"name":"OpenAI Codex","status":"ok","plan":"plus"}`, []string{"Plan: plus"}},
+	{"reason only", `{"rate_limit_reached_type":{"type":"rate_limit_reached"}}`, `{"name":"OpenAI Codex","status":"ok","rateLimitReachedType":"rate_limit_reached"}`, []string{"Rate limit reached"}},
 	{"blocked", `{"rate_limit":{"allowed":false}}`, `{"name":"OpenAI Codex","status":"ok","rateLimit":{"allowed":false}}`, []string{"Rate limit: blocked"}},
 	{"limit not reached", `{"rate_limit":{"limit_reached":false}}`, `{"name":"OpenAI Codex","status":"ok","rateLimit":{"limitReached":false}}`, []string{"Limit not reached"}},
 	{"no credits", `{"credits":{"has_credits":false}}`, `{"name":"OpenAI Codex","status":"ok","credits":{"hasCredits":false}}`, []string{"Credits: none"}},

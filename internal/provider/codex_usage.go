@@ -21,14 +21,12 @@ const (
 
 // CodexUsageDetail contains validated quota fields from the manual Codex path.
 type CodexUsageDetail struct {
-	Plan                  string
-	PlanKnown             bool
-	RateLimit             *CodexUsageRateLimit
-	Credits               *CodexUsageCredits
-	SpendControl          *CodexUsageSpendControl
-	AdditionalRateLimits  []CodexUsageAdditionalRateLimit
-	RateLimitReachedType  string
-	RateLimitReachedKnown bool
+	Plan                 string
+	RateLimit            *CodexUsageRateLimit
+	Credits              *CodexUsageCredits
+	SpendControl         *CodexUsageSpendControl
+	AdditionalRateLimits []*CodexUsageRateLimit
+	RateLimitReachedType string
 }
 
 // CodexUsageRateLimit contains only validated flags and windows.
@@ -52,7 +50,7 @@ type CodexUsageWindow struct {
 type CodexUsageCredits struct {
 	HasCredits *bool
 	Unlimited  *bool
-	Balance    *string
+	Balance    string // Empty means absent, not zero.
 }
 
 // CodexUsageSpendControl holds the reached flag and optional individual limit.
@@ -63,23 +61,24 @@ type CodexUsageSpendControl struct {
 
 // CodexUsageIndividualLimit holds validated money, percentages, and resets.
 type CodexUsageIndividualLimit struct {
-	Limit             *string
-	Used              *string
-	Remaining         *string
-	UsedPercent       *int
-	RemainingPercent  *int
+	Limit             string
+	Used              string
+	Remaining         string
+	UsedPercent       *int64
+	RemainingPercent  *int64
 	ResetAfterSeconds *int64
 	ResetAt           *time.Time
 }
 
-// CodexUsageAdditionalRateLimit holds one independently validated extra limit.
-type CodexUsageAdditionalRateLimit struct {
-	RateLimit *CodexUsageRateLimit
-}
-
 func (detail *CodexUsageDetail) Usable() bool {
-	return detail != nil && (detail.PlanKnown || detail.RateLimit.Usable() || detail.Credits.Usable() || detail.SpendControl.Usable() ||
-		len(detail.AdditionalRateLimits) > 0 || detail.RateLimitReachedKnown)
+	if detail == nil {
+		return false
+	}
+	// Unknown enums can accompany a reading but cannot establish one.
+	return (detail.Plan != "" && detail.Plan != "unknown") ||
+		(detail.RateLimitReachedType != "" && detail.RateLimitReachedType != "unknown") ||
+		detail.RateLimit.Usable() || detail.Credits.Usable() || detail.SpendControl.Usable() ||
+		len(detail.AdditionalRateLimits) > 0
 }
 
 func (rateLimit *CodexUsageRateLimit) Usable() bool {
@@ -87,7 +86,7 @@ func (rateLimit *CodexUsageRateLimit) Usable() bool {
 }
 
 func (credits *CodexUsageCredits) Usable() bool {
-	return credits != nil && (credits.HasCredits != nil || credits.Unlimited != nil || credits.Balance != nil)
+	return credits != nil && (credits.HasCredits != nil || credits.Unlimited != nil || credits.Balance != "")
 }
 
 func (control *CodexUsageSpendControl) Usable() bool {
@@ -215,8 +214,7 @@ func parseCodexUsageDetail(data []byte) quotaSample {
 	if raw, present := envelope["plan_type"]; present {
 		var plan string
 		if !isCodexNull(raw) && json.Unmarshal(raw, &plan) == nil {
-			detail.PlanKnown = isKnownCodexPlan(plan)
-			if !detail.PlanKnown {
+			if !isKnownCodexPlan(plan) {
 				plan = "unknown"
 			}
 			detail.Plan = plan
@@ -235,7 +233,7 @@ func parseCodexUsageDetail(data []byte) quotaSample {
 		detail.AdditionalRateLimits = parseCodexAdditionalRateLimits(raw)
 	}
 	if raw, present := envelope["rate_limit_reached_type"]; present {
-		detail.RateLimitReachedType, detail.RateLimitReachedKnown = parseCodexReachedType(raw)
+		detail.RateLimitReachedType = parseCodexReachedType(raw)
 	}
 	if !detail.Usable() {
 		return quotaSample{}
@@ -303,9 +301,7 @@ func parseCodexUsageCredits(raw json.RawMessage) *CodexUsageCredits {
 	credits := &CodexUsageCredits{
 		HasCredits: parseCodexOptionalBool(fields, "has_credits"),
 		Unlimited:  parseCodexOptionalBool(fields, "unlimited"),
-	}
-	if balance := formatUsageMoney(usageDecimalToken(fields["balance"])); balance != "" {
-		credits.Balance = &balance
+		Balance:    formatUsageMoney(usageDecimalToken(fields["balance"])),
 	}
 	if !credits.Usable() {
 		return nil
@@ -339,8 +335,8 @@ func parseCodexUsageIndividualLimit(raw json.RawMessage) *CodexUsageIndividualLi
 		Limit:            parseCodexMoney(fields, "limit"),
 		Used:             parseCodexMoney(fields, "used"),
 		Remaining:        parseCodexMoney(fields, "remaining"),
-		UsedPercent:      parseCodexIntegerPercent(fields, "used_percent"),
-		RemainingPercent: parseCodexIntegerPercent(fields, "remaining_percent"),
+		UsedPercent:      parseCodexInt64(fields, "used_percent", 0, 100),
+		RemainingPercent: parseCodexInt64(fields, "remaining_percent", 0, 100),
 	}
 	limit.ResetAfterSeconds, limit.ResetAt = parseCodexReset(fields)
 	if !limit.Usable() {
@@ -350,11 +346,11 @@ func parseCodexUsageIndividualLimit(raw json.RawMessage) *CodexUsageIndividualLi
 }
 
 func (limit *CodexUsageIndividualLimit) Usable() bool {
-	return limit != nil && (limit.Limit != nil || limit.Used != nil || limit.Remaining != nil ||
+	return limit != nil && (limit.Limit != "" || limit.Used != "" || limit.Remaining != "" ||
 		limit.UsedPercent != nil || limit.RemainingPercent != nil || limit.ResetAfterSeconds != nil || limit.ResetAt != nil)
 }
 
-func parseCodexAdditionalRateLimits(raw json.RawMessage) []CodexUsageAdditionalRateLimit {
+func parseCodexAdditionalRateLimits(raw json.RawMessage) []*CodexUsageRateLimit {
 	if isCodexNull(raw) {
 		return nil
 	}
@@ -363,35 +359,35 @@ func parseCodexAdditionalRateLimits(raw json.RawMessage) []CodexUsageAdditionalR
 	if json.Unmarshal(raw, &entries) != nil {
 		return nil
 	}
-	var limits []CodexUsageAdditionalRateLimit
+	var limits []*CodexUsageRateLimit
 	for _, entry := range entries {
 		fields := usageObject(entry)
 		rateLimit := parseCodexUsageRateLimit(fields["rate_limit"])
 		releaseRawEntries(fields)
 		if rateLimit.Usable() {
-			limits = append(limits, CodexUsageAdditionalRateLimit{RateLimit: rateLimit})
+			limits = append(limits, rateLimit)
 		}
 	}
 	return limits
 }
 
-func parseCodexReachedType(raw json.RawMessage) (string, bool) {
+func parseCodexReachedType(raw json.RawMessage) string {
 	if isCodexNull(raw) {
-		return "", false
+		return ""
 	}
 	fields := usageObject(raw)
 	defer releaseRawEntries(fields)
 	var value string
 	rawType, present := fields["type"]
 	if !present || isCodexNull(rawType) || json.Unmarshal(rawType, &value) != nil {
-		return "", false
+		return ""
 	}
 	switch value {
 	case "rate_limit_reached", "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
 		"workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached":
-		return value, true
+		return value
 	default:
-		return "unknown", false
+		return "unknown"
 	}
 }
 
@@ -407,29 +403,17 @@ func parseCodexOptionalBool(fields map[string]json.RawMessage, name string) *boo
 	return &value
 }
 
-func parseCodexMoney(fields map[string]json.RawMessage, name string) *string {
+// Unlike credit balances, individual spend amounts must be JSON strings.
+func parseCodexMoney(fields map[string]json.RawMessage, name string) string {
 	raw, present := fields[name]
 	if !present || isCodexNull(raw) {
-		return nil
+		return ""
 	}
 	var value string
 	if json.Unmarshal(raw, &value) != nil {
-		return nil
+		return ""
 	}
-	value = formatUsageMoney(value)
-	if value == "" {
-		return nil
-	}
-	return &value
-}
-
-func parseCodexIntegerPercent(fields map[string]json.RawMessage, name string) *int {
-	value := parseCodexInt64(fields, name, 0, 100)
-	if value == nil {
-		return nil
-	}
-	converted := int(*value)
-	return &converted
+	return formatUsageMoney(value)
 }
 
 func parseCodexInt64(fields map[string]json.RawMessage, name string, minimum, maximum int64) *int64 {
