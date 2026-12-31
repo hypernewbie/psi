@@ -512,6 +512,11 @@ func parseSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func
 		if eventName == "" {
 			eventName = p.Type
 		}
+		// A single read can buffer the rest of the response. After cancellation
+		// keep reported usage, but do not dispatch more content or accept a stop.
+		if err := ctx.Err(); err != nil && eventName != "message_start" && eventName != "message_delta" {
+			return err
+		}
 		switch eventName {
 		case "message_start":
 			if started {
@@ -651,6 +656,11 @@ func parseSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func
 				line = append(line, part...)
 			}
 		}
+		// An empty read on cancellation or disconnect is not the blank
+		// line that ends an event. Only clean EOF can finish a pending event.
+		if err != nil && err != io.EOF {
+			return resp, err
+		}
 		t := strings.TrimRight(string(line), "\r\n")
 		switch {
 		case t == "":
@@ -662,10 +672,7 @@ func parseSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func
 		case strings.HasPrefix(t, "data:"):
 			data = append(data, strings.TrimPrefix(t[5:], " "))
 		}
-		if err != nil {
-			if err != io.EOF {
-				return resp, err
-			}
+		if err == io.EOF {
 			if len(data) > 0 {
 				if e := emit(); e != nil {
 					return resp, e

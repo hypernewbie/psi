@@ -1,7 +1,9 @@
 package terminal
 
 import (
+	"bytes"
 	"fmt"
+	"math/rand"
 	"runtime"
 	"slices"
 	"strings"
@@ -60,15 +62,93 @@ func TestMarkdownStreamMatchesWholeMessageRendererBelowFallback(t *testing.T) {
 	}
 }
 
-func TestMarkdownStreamReferenceDefinitionsRemainMessageScoped(t *testing.T) {
-	source := "A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph."
-	want := RenderMarkdown(source, 60, true)
-	got, maxBuffered, _ := renderMarkdownChunks([]string{"A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph."}, 60)
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("reference definition lost across a block boundary\nwant:\n%s\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
+// Compare settled rows, not the replaceable preview. The whole parser is the
+// reference, independent of the retirement rules and the delivery schedule.
+func checkMarkdownSettlement(t *testing.T, src string, chunks []string, width int, display DisplaySettings) {
+	t.Helper()
+	m := NewMarkdownStream(width, false)
+	m.SetDisplay(display)
+	want := renderMarkdownCoreWithStyle(Sanitize(src), width, false, display, mdStyle{token: TokenText})
+	var got []string
+	for _, chunk := range chunks {
+		got = append(got, m.feedStable(chunk)...)
+		if len(got) > len(want) || !slices.Equal(got, want[:len(got)]) {
+			t.Fatalf("unstable settlement after %q (%q): got %q, want prefix of %q", chunk, src, got, want)
+		}
 	}
-	if maxBuffered > maxMarkdownActiveSource {
-		t.Fatalf("active Markdown source retained %d bytes", maxBuffered)
+	got = append(got, m.Finish()...)
+	if !slices.Equal(got, want) || m.TakeFinishedSource() != Sanitize(src) || m.BufferedBytes() != 0 {
+		t.Fatalf("final settlement of %q: got %q, want %q", src, got, want)
+	}
+	next := m.feedStable("**independent**")
+	next = append(next, m.Finish()...)
+	if want := renderMarkdownCoreWithStyle("**independent**", width, false, display, mdStyle{token: TokenText}); !slices.Equal(next, want) {
+		t.Fatalf("second reply: got %q, want %q", next, want)
+	}
+}
+
+func TestMarkdownStreamRetiresOnlyVerifiedBoundaries(t *testing.T) {
+	for _, src := range []string{
+		"|t|u|\n\n~~~|**\nx\t\n\nx\t ~\n\n|</div> x\t",
+		"~~~go\na\tb\n> ~~~\nstill code\n~~~",
+		"```foo`bar\nx\n```",
+		// A non-breaking space is paragraph content unless the entire reply is whitespace.
+		"\u00a0\n~~~\ncode\n~~~",
+		"start\n\n\u00a0\n\nend",
+		"start\n\n\u00a0",
+		"\t\u00a0\n\n",
+		"text\n#x\n\nend",
+		"1. first\n\n1. item",
+		"  1. first\n\n1. second\n",
+		"1. first\n\n1.\n",
+		"1. first\n\n1",
+		"two\twords\n\nnext",
+		"[a](/b)\n\nnext",
+		"<https://example.test>\n\nnext",
+		"`[id]`\n\nnext",
+		"A [guide] reference.\n\n[guide]: https://example.test/docs\n\nNext paragraph.",
+		"[id]\n\nmiddle\n\n[id]: /late\n",
+		"[id]: /first\n\n[id]\n\n[id]: /second\n",
+		"[ref][id]\n\n[id]: /abc\n\n[id]",
+		"- item\n\n|a|b|\n|---|---|\n|x|y|",
+		"text\n---\n\nend",
+	} {
+		t.Run(src, func(t *testing.T) {
+			for _, soft := range []bool{true, false} {
+				display := DefaultDisplaySettings()
+				display.SoftWrap = soft
+				for _, step := range []int{1, 3, len(src)} {
+					checkMarkdownSettlement(t, src, fallbackParityChunks(src, step), 33, display)
+				}
+			}
+		})
+	}
+}
+
+func TestLivePropertySettlement(t *testing.T) {
+	for _, fork := range []struct {
+		prefix      string
+		completions []string
+	}{
+		{"1. first\n\n1", []string{"", ".", ". item", " thing"}},
+		{"\u00a0\n\n", []string{"\u00a0", "end"}},
+		{"text\n#", []string{"", "x", " heading"}},
+		{"text\n-", []string{"", "--\n", " item\n"}},
+		{"a|b\n-", []string{"", "--|---\nx|y", " item"}},
+		{"~~~go\ncode\n~~", []string{"", "~", "~not-close\n~~~"}},
+		{"[id]\n\nother", []string{"", "\n\n[id]: /link", "\n\n[id]: /link\n\n[id]: /later"}},
+		{"para\n\n**strong", []string{"", "**", "\n\nnext"}},
+	} {
+		for _, suffix := range fork.completions {
+			t.Run(fmt.Sprintf("%q+%q", fork.prefix, suffix), func(t *testing.T) {
+				for _, soft := range []bool{false, true} {
+					display := DefaultDisplaySettings()
+					display.SoftWrap = soft
+					prefix := fallbackParityChunks(fork.prefix, 1)
+					checkMarkdownSettlement(t, fork.prefix+suffix, append(prefix, suffix), 33, display)
+				}
+			})
+		}
 	}
 }
 
@@ -116,6 +196,16 @@ func TestMarkdownStreamEmptyFenceMatchesRenderer(t *testing.T) {
 	}
 }
 
+func TestMarkdownStreamTildeFenceKeepsLeadingBacktickInInfo(t *testing.T) {
+	const source = "~~~`abc\nx\n~~~\n"
+	for split := 1; split <= len(source); split++ {
+		got, _, _ := renderMarkdownChunks([]string{source[:split], source[split:]}, 40)
+		if len(got) != 3 || got[0] != "  ````abc" {
+			t.Fatalf("split %d lost the info string: %q", split, got)
+		}
+	}
+}
+
 func TestMarkdownStreamOversizedCodeLineStaysBoundedAndChunkIndependent(t *testing.T) {
 	line := strings.Repeat("x", maxMarkdownActiveSource+4096)
 	source := "```go\n" + line + "\n```\n\nAfter."
@@ -149,6 +239,73 @@ func TestMarkdownStreamMalformedAndSplitEscapeInputIsSafe(t *testing.T) {
 	}
 	if !strings.Contains(joined, "Visible") || !strings.Contains(joined, "text") || !strings.Contains(joined, "Next") {
 		t.Fatalf("sanitizer discarded visible text: %q", joined)
+	}
+}
+
+func TestLivePropertyDecode(t *testing.T) {
+	check := func(t *testing.T, raw, known string, cuts []int) {
+		t.Helper()
+		var filter Sanitizer
+		var decoded strings.Builder
+		var wire bytes.Buffer
+		stream := NewStreamer(&wire, true)
+		start := 0
+		for _, end := range cuts {
+			delta := raw[start:end]
+			decoded.WriteString(filter.Feed(delta))
+			stream.Delta(delta)
+			stream.Flush()
+			stream.Delta("")
+			stream.Flush()
+			start = end
+		}
+		want := Sanitize(raw)
+		if decoded.String() != want || known != "" && want != known || strings.Contains(want, "CONTROL_PAYLOAD") || !utf8.ValidString(want) {
+			t.Fatalf("decode raw=%q cuts=%v: got %q, one-shot %q, known %q", raw, cuts, decoded.String(), want, known)
+		}
+		stream.Close()
+		stream.Close()
+		if want != "" && !strings.HasSuffix(want, "\n") {
+			want += "\n"
+		}
+		stream.Delta("NEXT_RUN")
+		stream.Close()
+		if stream.err != nil || wire.String() != want+"NEXT_RUN\n" {
+			t.Fatalf("stream raw=%q cuts=%v: got %q, want %q (err %v)", raw, cuts, wire.String(), want+"NEXT_RUN\n", stream.err)
+		}
+	}
+	for _, raw := range []string{"a\x1b[1mb\r\nc", "a\x1b]CONTROL_PAYLOAD\ab", "x\x1b]CONTROL_PAYLOAD", "A\xff界\xf0\x9f", "\x1b[12;"} {
+		for cut := 0; cut <= len(raw); cut++ {
+			check(t, raw, "", []int{cut, len(raw)})
+		}
+	}
+	for _, sourceSeed := range []int64{4107, 92031} {
+		source := rand.New(rand.NewSource(sourceSeed))
+		const clean = "Hello 界🌍\nworld"
+		var decorated strings.Builder
+		for _, r := range clean {
+			controls := []string{"", "\x1b[1m", "\x1b]CONTROL_PAYLOAD\x1b\\"}
+			decorated.WriteString(controls[source.Intn(len(controls))])
+			decorated.WriteRune(r)
+		}
+		raw := make([]byte, 96)
+		for i := range raw {
+			raw[i] = byte(source.Intn(256))
+		}
+		for _, input := range []struct{ name, raw, known string }{{"controls", decorated.String(), clean}, {"bytes", string(raw), ""}} {
+			check(t, input.raw, input.known, []int{len(input.raw)})
+			for _, scheduleSeed := range []int64{17, 257} {
+				t.Run(fmt.Sprintf("%s/%d/%d", input.name, sourceSeed, scheduleSeed), func(t *testing.T) {
+					schedule := rand.New(rand.NewSource(scheduleSeed))
+					var cuts []int
+					for offset := 0; offset < len(input.raw); {
+						offset = min(len(input.raw), offset+5+schedule.Intn(12))
+						cuts = append(cuts, offset)
+					}
+					check(t, input.raw, input.known, cuts)
+				})
+			}
+		}
 	}
 }
 
@@ -545,6 +702,61 @@ func TestFallbackRingParity(t *testing.T) {
 	})
 }
 
+func TestLivePropertyFallback(t *testing.T) {
+	allZero := func(s []byte) bool {
+		for _, b := range s {
+			if b != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	for _, seed := range []int64{4107, 92031} {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			rng := rand.New(rand.NewSource(seed))
+			var ring fallbackBuffer
+			var queue, received, retired []byte
+			for step := 0; step < 192; step++ {
+				switch rng.Intn(7) {
+				case 0:
+					first, second := ring.parts()
+					retired = append(retired, first...)
+					retired = append(retired, second...)
+					ring.clear()
+					queue = queue[:0]
+					if !allZero(first) || !allZero(second) {
+						t.Fatalf("step %d: clear left bytes in the used spans", step)
+					}
+				case 1, 2:
+					n := rng.Intn(len(queue) + 1)
+					first, second := ring.parts()
+					retired = append(retired, queue[:n]...)
+					queue = queue[n:]
+					ring.retire(n)
+					take := min(n, len(first))
+					if !allZero(first[:take]) || !allZero(second[:n-take]) {
+						t.Fatalf("step %d: retire left bytes in the oldest spans", step)
+					}
+				default:
+					input := make([]byte, min(1+rng.Intn(1024), maxMarkdownActiveSource-len(queue)))
+					_, _ = rng.Read(input)
+					queue = append(queue, input...)
+					received = append(received, input...)
+					ring.appendOwned(input)
+					clear(input)
+				}
+				first, second := ring.parts()
+				if len(first)+len(second) != len(queue) || !bytes.Equal(first, queue[:len(first)]) || !bytes.Equal(second, queue[len(first):]) {
+					t.Fatalf("step %d: ring does not match the linear queue", step)
+				}
+			}
+			if !bytes.Equal(append(retired, queue...), received) {
+				t.Fatal("retired and remaining bytes do not reconstruct input")
+			}
+		})
+	}
+}
+
 func TestFallbackWipesRetiredBytes(t *testing.T) {
 	stream := NewMarkdownStream(80, true)
 	stream.Feed(strings.Repeat("a", maxMarkdownActiveSource) + "b")
@@ -575,6 +787,33 @@ func TestFallbackWipesRetiredBytes(t *testing.T) {
 				t.Fatalf("fallback byte %d survived Finish", i)
 			}
 		}
+	}
+}
+
+func TestStreamWindowFallback(t *testing.T) {
+	m := NewMarkdownStream(80, true)
+	for i, part := range []string{strings.Repeat("x", maxMarkdownActiveSource), "first", strings.Repeat("y", 4096), "🔥", "\tmore"} {
+		m.feedStable(part)
+		if i == 0 {
+			continue // Exact fit: fallback starts at the next byte.
+		}
+		if !m.fallback || m.fallbackLine.variable != (i >= 3) {
+			t.Fatalf("step %d: unexpected fallback or variable-width state", i)
+		}
+		for _, width := range []int{80, 81} {
+			m.SetWidth(width)
+			want := m.DisplayTail()
+			for _, height := range []int{1, 9, 24} {
+				got := m.previewWindow(height)
+				if !slices.Equal(got, want[max(0, len(want)-height):]) {
+					t.Fatalf("step %d at %dx%d: fallback window differs", i, width, height)
+				}
+			}
+		}
+	}
+	m.feedStable("\n" + strings.Repeat("z", maxMarkdownActiveSource+1))
+	if !m.fallback || m.fallbackLine.variable {
+		t.Fatal("non-ASCII classification survived the end of the source line")
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func TestActualAppShowsZAIUsageLimitLikePiAfterPartialOutput(t *testing.T) {
@@ -99,13 +101,22 @@ func TestActualAppAutoRetriesDroppedStreamLikePi(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		if calls.Add(1) > 1 {
-			fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"retry\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"RECOVERED_AFTER_DROP\"}}\n\nevent: content_block_stop\ndata: {\"index\":0}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {}\n\n")
+		switch calls.Add(1) {
+		case 2, 3:
+			fmt.Fprint(w, anthropicPTYText("**RECOVERED_AFTER_DROP**"))
+			return
+		case 1:
+			// Drop the first response after the accepted text below.
+		default:
+			t.Error("unexpected retry request")
+			http.Error(w, "unexpected retry request", http.StatusBadRequest)
 			return
 		}
-		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"drop\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"PARTIAL_BEFORE_DROP\"}}\n\n")
+		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"drop\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"~~~go\\nPARTIAL_BEFORE_DROP\"}}\n\n")
+		// Drop the connection after a data line but before its event separator.
+		fmt.Fprintln(w, `event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"UNFRAMED"}}`)
 		w.(http.Flusher).Flush()
-		// Close the connection before message_stop, like a reset stream.
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 			conn.Close()
 		}
@@ -114,9 +125,24 @@ func TestActualAppAutoRetriesDroppedStreamLikePi(t *testing.T) {
 	reviewRetrySettings(t, agentDir, server.URL, 300)
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--no-session")
 	q.prompt()
+	waitRecovered := func(count int) {
+		t.Helper()
+		waitScreenState(q, fmt.Sprintf("%d settled recoveries", count), func(screen *testutil.VTModel) bool {
+			return settledEditor(screen) && strings.Count(transcriptText(screen), "RECOVERED_AFTER_DROP") == count
+		})
+		text := transcriptText(q.screen)
+		if strings.Contains(text, "UNFRAMED") {
+			t.Fatalf("unfinished event reached the transcript: %q", text)
+		}
+		if strings.Contains(text, "**RECOVERED_AFTER_DROP**") {
+			t.Fatalf("the interrupted fence swallowed the next answer: %q", text)
+		}
+		if strings.Count(text, "PARTIAL_BEFORE_DROP") != 1 || strings.Index(text, "PARTIAL_BEFORE_DROP") > strings.Index(text, "RECOVERED_AFTER_DROP") {
+			t.Fatalf("partial reply missing, duplicated or reordered: %q", text)
+		}
+	}
 	q.write("drop and retry\r")
-	q.wait("RECOVERED_AFTER_DROP")
-	q.prompt()
+	waitRecovered(1)
 	raw := q.raw.String()
 	if calls.Load() != 2 {
 		t.Fatalf("dropped stream calls=%d, want the failed request and one retry: %s", calls.Load(), raw)
@@ -130,8 +156,7 @@ func TestActualAppAutoRetriesDroppedStreamLikePi(t *testing.T) {
 	}
 	// The next prompt still works.
 	q.write("after retry\r")
-	q.wait("RECOVERED_AFTER_DROP")
-	q.prompt()
+	waitRecovered(2)
 	if calls.Load() != 3 {
 		t.Fatalf("prompt after the retry calls=%d, want one more request", calls.Load())
 	}

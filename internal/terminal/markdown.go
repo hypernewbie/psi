@@ -12,6 +12,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	east "github.com/yuin/goldmark/extension/ast"
+	gmparser "github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 
 	"github.com/hypernewbie/psi/internal/skills"
@@ -240,9 +241,14 @@ func renderMarkdownCoreWithStyle(source string, width int, noColor bool, display
 	if len(palette) > 0 {
 		selected = palette[0]
 	}
+	return serializeMarkdownRows(rows, selected, noColor)
+}
+
+func serializeMarkdownRows(rows []StyledRow, palette *pitheme.Theme, noColor bool) []string {
 	out := make([]string, 0, len(rows))
+	noColor = colorDisabled(PresentationSnapshot{NoColor: noColor})
 	for _, row := range rows {
-		out = append(out, row.SerializeWithTheme(selected, colorDisabled(PresentationSnapshot{NoColor: noColor})))
+		out = append(out, row.SerializeWithTheme(palette, noColor))
 	}
 	return out
 }
@@ -268,13 +274,23 @@ func renderMarkdownRowsWithIndent(source string, width int, style mdStyle, displ
 	if strings.TrimSpace(source) == "" {
 		return nil
 	}
+	doc, input := parseMarkdown(source)
+	return renderParsedMarkdownRows(doc, input, width, style, display, indent)
+}
+
+func renderParsedMarkdownRows(doc ast.Node, input []byte, width int, style mdStyle, display DisplaySettings, indent string) []StyledRow {
 	width = max(1, width-1) // keep the final cell clear of terminal autowrap
-	input := []byte(markdownNormalizeTableDelimiters(normalizeMarkdownTabs(source)))
-	parser := markdownParserPool.Get().(goldmark.Markdown)
-	doc := parser.Parser().Parse(gmtext.NewReader(input))
-	markdownParserPool.Put(parser)
 	display = display.normalized()
 	return renderMarkdownBlocks(doc, input, width, style, indent, display.CodeBlockIndent, display.SoftWrap)
+}
+
+// parseMarkdown returns the normalized bytes that the tree refers to.
+func parseMarkdown(source string, options ...gmparser.ParseOption) (ast.Node, []byte) {
+	input := []byte(markdownNormalizeTableDelimiters(normalizeMarkdownTabs(source)))
+	parser := markdownParserPool.Get().(goldmark.Markdown)
+	doc := parser.Parser().Parse(gmtext.NewReader(input), options...)
+	markdownParserPool.Put(parser)
+	return doc, input
 }
 
 type mdStyle struct {
@@ -322,11 +338,12 @@ type mdTextBuffer struct {
 	width      int
 }
 
-func mdGraphemeWidth(gr *uniseg.Graphemes, cluster string) int {
-	if strings.HasSuffix(cluster, "\u20e3") && len(cluster) > 0 && strings.ContainsRune("#*0123456789", rune(cluster[0])) {
+func mdGraphemeWidth(cluster string, width int) int {
+	// U+20E3 COMBINING ENCLOSING KEYCAP makes the ASCII base occupy two cells.
+	if len(cluster) > 0 && isKeycapBase(cluster[0]) && strings.HasSuffix(cluster, "\u20e3") {
 		return 2
 	}
-	return gr.Width()
+	return width
 }
 
 func sameMarkdownStyle(a, b StyledSpan) bool {
@@ -663,7 +680,7 @@ func wrapMarkdownWithOptions(spans []StyledSpan, width int, firstPrefix, continu
 			gr := uniseg.NewGraphemes(string(text))
 			for gr.Next() {
 				cluster := gr.Str()
-				cells := mdGraphemeWidth(gr, cluster)
+				cells := mdGraphemeWidth(cluster, gr.Width())
 				if cells > width {
 					cluster, cells = "?", 1
 				}
@@ -717,10 +734,10 @@ func wrapMarkdownWithOptions(spans []StyledSpan, width int, firstPrefix, continu
 					spaces.write(" ", style, 1)
 					continue
 				}
-				spaces.write(cluster, style, mdGraphemeWidth(gr, cluster))
+				spaces.write(cluster, style, mdGraphemeWidth(cluster, gr.Width()))
 				continue
 			}
-			word.write(cluster, style, mdGraphemeWidth(gr, cluster))
+			word.write(cluster, style, mdGraphemeWidth(cluster, gr.Width()))
 		}
 	}
 	commitWord()
@@ -896,37 +913,32 @@ func renderMarkdownBlock(node ast.Node, source []byte, width int, style mdStyle,
 }
 
 func renderCodeLines(node ast.Node, source []byte, width int, lang, codeIndent, indent string, base ThemeToken, soft bool) []StyledRow {
-	indentToken := base
 	label := "```" + lang
 	// Pi keeps the code block at the message margin and indents the code
 	// itself by the configured code block indent.
-	fencePrefix := mdIndent(indent, indentToken)
-	codePrefix := mdIndent(indent+codeIndent, indentToken)
-	rows := []StyledRow{markdownFenceRow(label, fencePrefix, width, indentToken)}
+	fencePrefix := mdIndent(indent, base)
+	codePrefix := mdIndent(indent+codeIndent, base)
+	rows := []StyledRow{markdownFenceRow(label, fencePrefix, width, base)}
 	lines := node.Lines()
-	lineCount := 0
-	for i := 0; lines != nil && i < lines.Len(); i++ {
-		lineCount++
-		segment := lines.At(i)
-		text := string(segment.Value(source))
-		text = strings.TrimSuffix(text, "\n")
-		text = strings.TrimSuffix(text, "\r")
-		spans := []StyledSpan{{Text: Sanitize(text), Token: TokenCodeBlock}}
-		if soft {
-			rows = append(rows, softWrapMarkdown(spans, codePrefix, codePrefix)...)
-		} else {
-			rows = append(rows, wrapMarkdown(spans, width, codePrefix, codePrefix)...)
+	if lines == nil || lines.Len() == 0 {
+		rows = append(rows, wrapCodeLine("", width, codePrefix, soft)...)
+	} else {
+		for i := range lines.Len() {
+			segment := lines.At(i)
+			text := strings.TrimSuffix(string(segment.Value(source)), "\n")
+			rows = append(rows, wrapCodeLine(strings.TrimSuffix(text, "\r"), width, codePrefix, soft)...)
 		}
 	}
-	if lineCount == 0 {
-		if soft {
-			rows = append(rows, softWrapMarkdown(nil, codePrefix, codePrefix)...)
-		} else {
-			rows = append(rows, wrapMarkdown(nil, width, codePrefix, codePrefix)...)
-		}
+	return append(rows, markdownFenceRow("```", fencePrefix, width, base))
+}
+
+// Streamed code and parsed blocks share the same line and prefix rules.
+func wrapCodeLine(text string, width int, prefix []StyledSpan, soft bool) []StyledRow {
+	spans := []StyledSpan{{Text: text, Token: TokenCodeBlock}}
+	if soft {
+		return softWrapMarkdown(spans, prefix, prefix)
 	}
-	rows = append(rows, markdownFenceRow("```", fencePrefix, width, indentToken))
-	return rows
+	return wrapMarkdown(spans, width, prefix, prefix)
 }
 
 // markdownFenceRow renders one code fence line inside the message margin.

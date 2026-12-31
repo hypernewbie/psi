@@ -5,6 +5,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/yuin/goldmark/ast"
+	gmparser "github.com/yuin/goldmark/parser"
+
 	"github.com/hypernewbie/psi/internal/secretmem"
 	pitheme "github.com/hypernewbie/psi/internal/theme"
 )
@@ -20,9 +23,10 @@ const fallbackPrefixLimit = 256
 // slice uses head as the oldest live byte and wraps appends without moving
 // live spans.
 type fallbackBuffer struct {
-	data []byte
-	head int
-	size int
+	data     []byte
+	head     int
+	size     int
+	variable bool // widths are not uniform for the current line
 }
 
 // MarkdownStream commits complete, stable blocks and keeps only the unresolved
@@ -35,7 +39,11 @@ type MarkdownStream struct {
 	display DisplaySettings
 	style   mdStyle
 	filter  Sanitizer
+	layout  *literalLayout
 
+	// sourceSplit is the start of the verified pending suffix of source.
+	// It is not used in fallback, where retirement uses the ring's spans.
+	sourceSplit      int
 	pending          []byte
 	activePreviewLen int
 	blockGeneration  uint64
@@ -43,40 +51,43 @@ type MarkdownStream struct {
 	lineStart        int
 	fenceByte        byte
 	fenceLen         int
-	fenceLanguage    string
 	fenceHasLine     bool
-	listBase         int
+	inList           bool
 	inQuote          bool
 	indentedCode     bool
 	candidateStart   int
 	candidateEnd     int
+	nextInspection   int
 
 	fallback          bool
 	fallbackLine      fallbackBuffer
 	fallbackLineStart []byte
+	fallbackRetired   bool // the ring no longer contains the entire source line
 	fallbackCandidate bool
 	fallbackNoResume  bool
 
-	pendingCR      bool
-	needsSeparator bool
-	seenOutput     bool
-	tailRows       []string
-	tailCells      int
-	emittedRows    int
-	emittedPlain   []string
-	needsRedraw    bool
-	source         strings.Builder
-	finishedSource string
-	finishedOutput bool
+	pendingCR        bool
+	needsSeparator   bool
+	gapRequiresBlank bool
+	hasContent       bool // non-whitespace Markdown source or literal fallback
+	seenOutput       bool
+	tailRows         []string
+	tailCells        int
+	source           strings.Builder
+	finishedSource   string
+	finishedOutput   bool
 }
 
 func NewMarkdownStream(width int, noColor bool) *MarkdownStream {
-	return &MarkdownStream{width: max(1, width), noColor: noColor, display: DefaultDisplaySettings(), style: mdStyle{token: TokenText}, listBase: -1, candidateStart: -1}
+	return &MarkdownStream{width: max(1, width), noColor: noColor, display: DefaultDisplaySettings(), style: mdStyle{token: TokenText}, candidateStart: -1}
 }
 
 // SetStyle sets the base text style of the rendered blocks.
 func (m *MarkdownStream) SetStyle(style mdStyle) {
-	m.style = style
+	if m.style != style {
+		m.layout = nil
+		m.style = style
+	}
 }
 
 // feedStable ingests one chunk and returns settled rows without updating the
@@ -87,9 +98,46 @@ func (m *MarkdownStream) feedStable(chunk string) []string {
 	m.finishedOutput = false
 	var stable []string
 	text := m.normalizeNewlines(m.filter.Feed(chunk))
+	hadPending := len(m.pending) > 0 && !m.fallback
+	generation := m.blockGeneration
 	m.source.WriteString(text)
 	m.consume([]byte(text), &stable)
+	if !m.fallback {
+		source := m.Source()
+		start := len(source) - len(m.pending)
+		// Consumption appends to pending until it replaces the active block.
+		// Only replacement or retirement can invalidate a verified offset.
+		if !hadPending || generation != m.blockGeneration || start != m.sourceSplit {
+			m.verifySourceSplit(source, start)
+		}
+	}
 	return stable
+}
+
+func (m *MarkdownStream) verifySourceSplit(source string, start int) {
+	m.sourceSplit = -1
+	if start >= 0 && source[start:] == string(m.pending) {
+		m.sourceSplit = start
+	}
+}
+
+// rebuildSettled reflows only the settled rows of a live stream. The ledger
+// is already normalized. Preserve input fragments the sanitizer and newline
+// decoder are still holding for the next delta.
+func (m *MarkdownStream) rebuildSettled(width int) []string {
+	pendingCR := m.pendingCR
+	m.reset()
+	m.pendingCR = pendingCR
+	m.width = max(1, width)
+	source := m.Source()
+	var rows []string
+	for _, batch := range Batches(source, maxMarkdownActiveSource) {
+		m.consume([]byte(batch), &rows)
+	}
+	if !m.fallback {
+		m.verifySourceSplit(source, len(source)-len(m.pending))
+	}
+	return rows
 }
 
 // Feed returns stable rows and a borrowed active-tail slice. The tail remains
@@ -110,38 +158,32 @@ func (m *MarkdownStream) Finish() []string {
 		m.source.WriteByte('\n')
 		m.consume([]byte{'\n'}, &rows)
 	}
-	m.filter.pendingUTF8 = ""
-	m.filter.state = 0
+	m.filter = Sanitizer{}
 	if m.fallback {
-		if m.fallbackLine.size > 0 {
-			m.appendRawFallbackLine(m.fallbackLine.text(), &rows)
+		line := m.fallbackLine.text()
+		if line != "" {
+			m.appendRawFallbackLine(line, &rows)
+		}
+		// Only a formatted opener needs a synthetic close. A real closer
+		// without a final LF was already emitted as literal fallback text.
+		if m.fenceByte != 0 && m.fenceHasLine && (m.fallbackRetired || !isMarkdownFenceClose([]byte(line), m.fenceByte, m.fenceLen)) {
+			m.commitFenceEnd(&rows)
 		}
 	} else if m.fenceByte != 0 {
 		if len(m.pending) > 0 && !isMarkdownFenceClose(m.pending, m.fenceByte, m.fenceLen) {
 			m.commitCodeLine(m.pending, &rows)
 		}
 		m.commitFenceEnd(&rows)
-	} else if len(m.pending) > 0 {
-		if m.needsSeparator {
-			rows = append(rows, "")
-			m.needsSeparator = false
-		}
-		rows = append(rows, renderMarkdownCoreWithStyle(string(m.pending), m.width, m.noColor, m.display, m.style, m.palette)...)
-		m.seenOutput = m.seenOutput || len(rows) > 0
-	}
-	if m.fallback && m.fenceByte != 0 {
-		m.commitFenceEnd(&rows)
+	} else if m.hasContent && len(m.pending) > 0 {
+		m.commitBlock(m.pending, &rows)
 	}
 	m.finishedSource = m.source.String()
 	m.source.Reset()
 	m.finishedOutput = m.seenOutput
-	rows = m.skipEmitted(rows)
 	m.reset()
 	return rows
 }
 
-// SetWidth re-renders only the bounded active source region. Stable scrollback
-// rows are left to the terminal's native resize/reflow behavior.
 func (m *MarkdownStream) SetTheme(palette *pitheme.Theme) {
 	if m.palette == palette {
 		return
@@ -159,10 +201,11 @@ func (m *MarkdownStream) SetDisplay(display DisplaySettings) {
 	m.renderTail()
 }
 
+// SetWidth reflows the plain preview, not settled history.
 func (m *MarkdownStream) SetWidth(width int) []string {
 	m.width = max(1, width)
 	m.renderTail()
-	return append([]string(nil), m.tailRows...)
+	return m.Tail()
 }
 
 func (m *MarkdownStream) BufferedBytes() int {
@@ -184,7 +227,13 @@ func (m *MarkdownStream) TakeFinishedSource() string {
 // CommittedSource returns the prefix already moved out of the active tail.
 func (m *MarkdownStream) CommittedSource() string {
 	source := m.source.String()
-	first, second := m.previewParts()
+	if !m.fallback {
+		if m.sourceSplit >= 0 {
+			return source[:m.sourceSplit]
+		}
+		return source
+	}
+	first, second := m.fallbackLine.parts()
 	activeLen := len(first) + len(second)
 	if activeLen == 0 || activeLen > len(source) {
 		return source
@@ -203,14 +252,6 @@ func (m *MarkdownStream) Tail() []string { return append([]string(nil), m.tailRo
 // Feed itself only appends a plain active preview, so tiny provider deltas do
 // not repeatedly parse the growing block.
 func (m *MarkdownStream) DisplayTail() []string {
-	rows := m.displayRows()
-	if m.emittedRows >= len(rows) {
-		return nil
-	}
-	return append([]string(nil), rows[m.emittedRows:]...)
-}
-
-func (m *MarkdownStream) displayRows() []string {
 	first, second := m.previewParts()
 	if len(first)+len(second) == 0 {
 		return nil
@@ -225,7 +266,7 @@ func (m *MarkdownStream) displayRows() []string {
 	case m.fallback:
 		rows = wrapAssistantFragment(Sanitize(joinPreviewSpans(first, second)), m.width)
 	case m.fenceByte != 0:
-		rows = renderCodeRows(first, m.width, m.noColor, m.palette, display)
+		rows = m.renderCodeRows(first, display)
 	default:
 		rows = renderMarkdownCoreWithStyle(joinPreviewSpans(first, second), m.width, m.noColor, display, m.style, m.palette)
 	}
@@ -233,85 +274,6 @@ func (m *MarkdownStream) displayRows() []string {
 		rows = append([]string{""}, rows...)
 	}
 	return rows
-}
-
-// SplitRows returns the rows to commit and the live tail in one render.
-// redraw reports that later source changed rows already displayed.
-func (m *MarkdownStream) SplitRows(keep int) (committed, tail []string, redraw bool) {
-	if keep < 0 {
-		return nil, nil, false
-	}
-	rows := m.displayRows()
-	if m.needsRedraw || m.emittedChanged(rows) {
-		return nil, nil, true
-	}
-	if m.canCommitRows() && len(rows) > m.emittedRows+keep {
-		end := len(rows) - keep
-		if end > m.emittedRows {
-			committed = append([]string(nil), rows[m.emittedRows:end]...)
-			m.setEmitted(rows, end)
-		}
-	}
-	if m.emittedRows >= len(rows) {
-		return committed, nil, false
-	}
-	return committed, append([]string(nil), rows[m.emittedRows:]...), false
-}
-
-// MarkDisplayed records that the full active block was rendered by a document
-// redraw, so the next tail contains only rows that are not on screen.
-func (m *MarkdownStream) MarkDisplayed() {
-	rows := m.displayRows()
-	m.setEmitted(rows, len(rows))
-	m.needsRedraw = false
-}
-
-func (m *MarkdownStream) setEmitted(rows []string, n int) {
-	m.emittedRows = 0
-	clear(m.emittedPlain)
-	m.emittedPlain = m.emittedPlain[:0]
-	m.appendEmitted(rows[:n])
-}
-
-func (m *MarkdownStream) appendEmitted(rows []string) {
-	m.emittedRows += len(rows)
-	for _, row := range rows {
-		m.emittedPlain = append(m.emittedPlain, Sanitize(row))
-	}
-}
-
-func (m *MarkdownStream) emittedChanged(rows []string) bool {
-	if len(rows) < m.emittedRows || len(m.emittedPlain) != m.emittedRows {
-		return m.emittedRows > 0
-	}
-	for i := 0; i < m.emittedRows; i++ {
-		if Sanitize(rows[i]) != m.emittedPlain[i] {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *MarkdownStream) skipEmitted(rows []string) []string {
-	if m.emittedRows <= 0 {
-		return rows
-	}
-	n := min(m.emittedRows, len(rows))
-	m.emittedRows -= n
-	if m.emittedRows > len(rows)-n {
-		m.emittedRows = 0
-	}
-	return rows[n:]
-}
-
-// shortcut: inline spans and tables stay active until close; upgrade only if
-// committed rows can be revised safely.
-func (m *MarkdownStream) canCommitRows() bool {
-	if m.fallback || m.fenceByte != 0 || m.fallbackNoResume {
-		return false
-	}
-	source := string(m.pending)
-	return !strings.ContainsAny(source, "|*_`[]<\\")
 }
 
 func (m *MarkdownStream) normalizeNewlines(text string) string {
@@ -353,38 +315,33 @@ func (m *MarkdownStream) consume(text []byte, stable *[]string) {
 			text = m.consumeFallback(text, stable)
 			continue
 		}
+		// A new batch is not a source boundary. Only a decisive byte after
+		// the verified separator can retire an unambiguous block early.
+		if m.candidateStart >= 0 && m.candidateEnd == len(m.pending) && text[0] != '\n' && m.safeNormalBoundary(text[:1], false) {
+			m.retireBlock(stable)
+		}
 		newline := bytes.IndexByte(text, '\n')
-		if newline < 0 {
-			room := maxMarkdownActiveSource - len(m.pending)
-			if len(text) <= room {
-				m.pending = append(m.pending, text...)
-				m.commitPartialBoundary(stable)
-				return
-			}
-			if room > 0 {
-				m.pending = append(m.pending, text[:room]...)
-				text = text[room:]
-			}
-			m.enterFallback(stable)
-			continue
+		lineSize := len(text)
+		if newline >= 0 {
+			lineSize = newline + 1
 		}
-		lineBytes := text[:newline+1]
+		// Suppress whitespace-only replies, not individual paragraphs. A
+		// non-breaking space, for example, is content in CommonMark.
+		if !m.hasContent {
+			m.hasContent = len(bytes.TrimSpace(text[:lineSize])) > 0
+		}
 		room := maxMarkdownActiveSource - len(m.pending)
-		if len(lineBytes) > room {
-			lineTail := lineBytes[max(0, room):]
-			rest := text[newline+1:]
-			if room > 0 {
-				m.pending = append(m.pending, lineBytes[:room]...)
-			}
+		if lineSize > room {
+			m.pending = append(m.pending, text[:room]...)
+			text = text[room:]
 			m.enterFallback(stable)
-			text = make([]byte, 0, len(lineTail)+len(rest))
-			text = append(text, lineTail...)
-			text = append(text, rest...)
 			continue
 		}
-		m.pending = append(m.pending, lineBytes...)
-		text = text[newline+1:]
-		m.processNormalLine(stable)
+		m.pending = append(m.pending, text[:lineSize]...)
+		text = text[lineSize:]
+		if newline >= 0 {
+			m.processNormalLine(stable)
+		}
 	}
 }
 
@@ -395,7 +352,6 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 		}
 		start, end := m.lineStart, len(m.pending)
 		lineBytes := m.pending[start : end-1]
-		line := string(lineBytes)
 		m.lineStart = end
 
 		if m.fenceByte != 0 {
@@ -411,33 +367,32 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 			return
 		}
 		if marker, count, ok := markdownFenceStart(lineBytes); ok {
-			if m.candidateStart >= 0 && m.safeNormalBoundary(m.pending, m.candidateEnd, lineBytes) {
-				block := m.pending[:m.candidateStart]
-				rest := append([]byte(nil), m.pending[m.candidateEnd:]...)
-				m.commitBlock(block, stable)
-				m.clearPending()
-				m.pending = append(m.pending, rest...)
-				m.resetBlockState()
-				m.processNormalLine(stable)
-				return
+			standalone := lineBytes[0] == marker && !bytes.ContainsRune(lineBytes, '\t') &&
+				(marker != '`' || !bytes.ContainsRune(lineBytes[count:], '`'))
+			if standalone && m.candidateStart >= 0 && m.safeNormalBoundary(lineBytes, true) {
+				m.retireBlock(stable)
+				continue
 			}
-			if len(bytes.TrimSpace(m.pending[:start])) > 0 {
-				// The fence belongs to an unfinished block, for example a list
-				// item. Keep the block together so the Markdown renderer can
-				// nest the fence inside it.
-				m.noteBlockShape(line)
+			if !standalone || len(bytes.TrimLeft(m.pending[:start], " \t\n")) > 0 {
+				// Goldmark must see the full block for nested, ambiguous, or
+				// invalid openers. The old separator no longer reaches the tail.
+				m.candidateStart, m.candidateEnd = -1, -1
+				m.fallbackNoResume = true
+				m.noteBlockShape(lineBytes)
 				return
 			}
 			m.fenceByte, m.fenceLen = marker, count
 			m.fenceHasLine = false
-			if info := markdownFenceInfoText(lineBytes); info != "" {
-				m.fenceLanguage = info
-			}
-			m.commitFenceStart(stable)
+			m.commitFenceStart(strings.TrimSpace(string(lineBytes[count:])), stable)
 			m.clearPending()
 			return
 		}
 		if markdownBlank(lineBytes) {
+			if m.hasContent && m.candidateStart < 0 && start >= m.nextInspection && markdownCanInspectLeaf(m.pending[:start]) && m.settleThroughLeaf(m.pending[:start], stable) {
+				m.clearPending()
+				m.resetBlockState()
+				return
+			}
 			if m.candidateStart < 0 {
 				m.candidateStart = start
 			}
@@ -445,56 +400,51 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 			return
 		}
 		if m.candidateStart >= 0 {
-			if m.safeNormalBoundary(m.pending, m.candidateEnd, lineBytes) {
-				block := m.pending[:m.candidateStart]
-				rest := append([]byte(nil), m.pending[m.candidateEnd:]...)
-				m.commitBlock(block, stable)
-				m.clearPending()
-				m.pending = append(m.pending, rest...)
-				m.resetBlockState()
-				m.processNormalLine(stable)
-				return
+			if m.safeNormalBoundary(lineBytes, true) {
+				m.retireBlock(stable)
+				continue
 			}
 			m.candidateStart, m.candidateEnd = -1, -1
 		}
-		m.noteBlockShape(line)
+		m.noteBlockShape(lineBytes)
 		return
 	}
 }
 
-func (m *MarkdownStream) commitPartialBoundary(stable *[]string) {
-	if m.candidateStart < 0 || m.lineStart >= len(m.pending) {
-		return
+func (m *MarkdownStream) retireBlock(stable *[]string) {
+	m.commitBlock(m.pending[:m.candidateStart], stable)
+	if m.candidateEnd == len(m.pending) {
+		m.clearPending()
+	} else {
+		n := copy(m.pending, m.pending[m.candidateEnd:])
+		secretmem.Wipe(m.pending[n:])
+		m.pending = m.pending[:n]
+		m.lineStart = 0
+		m.blockGeneration++
+		m.layout = nil
 	}
-	nextLine := m.pending[m.lineStart:]
-	if markdownBlank(nextLine) || !m.safeNormalBoundary(m.pending, m.candidateEnd, nextLine) {
-		return
-	}
-	block := m.pending[:m.candidateStart]
-	rest := append([]byte(nil), m.pending[m.candidateEnd:]...)
-	m.commitBlock(block, stable)
-	m.clearPending()
-	m.pending = append(m.pending, rest...)
 	m.resetBlockState()
 }
 
-func (m *MarkdownStream) safeNormalBoundary(_ []byte, _ int, nextLine []byte) bool {
-	if m.fenceByte != 0 || m.fallbackNoResume {
+func (m *MarkdownStream) safeNormalBoundary(nextLine []byte, complete bool) bool {
+	if !m.canStartBlock(nextLine) {
 		return false
 	}
-	if m.indentedCode && markdownContentIndent(nextLine) >= 4 {
+	// A single UTF-8 lead byte cannot prove that a whitespace-only
+	// prefix belongs to a nonempty reply. Wait for the complete line.
+	if !m.hasContent && m.candidateStart > 0 && nextLine[0] >= utf8.RuneSelf {
 		return false
 	}
-	if m.listBase >= 0 {
-		indent, marker := markdownListIndent(nextLine)
-		if marker && indent >= m.listBase {
-			return false
-		}
-		if markdownLineIndent(nextLine) > m.listBase {
+	prior := m.pending[:m.candidateStart]
+	if bytes.ContainsAny(prior, "[]<>\t") {
+		return false
+	}
+	if m.inList || m.inQuote || m.indentedCode || bytes.ContainsRune(prior, '|') {
+		if !complete || bytes.ContainsAny(nextLine, "|\t") {
 			return false
 		}
 	}
-	if m.inQuote && markdownQuoteLine(nextLine) {
+	if bytes.Contains(prior, []byte("```")) || bytes.Contains(prior, []byte("~~~")) {
 		return false
 	}
 	// Ambiguous containers are kept active above. A blank line is therefore a
@@ -502,74 +452,120 @@ func (m *MarkdownStream) safeNormalBoundary(_ []byte, _ int, nextLine []byte) bo
 	return true
 }
 
-func (m *MarkdownStream) commitFenceStart(stable *[]string) {
+func (m *MarkdownStream) commitFenceStart(language string, stable *[]string) {
+	m.gapRequiresBlank = false
 	if m.needsSeparator {
 		*stable = append(*stable, "")
 		m.needsSeparator = false
 	}
-	label := "```" + SanitizeStatusRow(m.fenceLanguage)
-	row := markdownFenceRow(label, mdIndent(m.display.transcriptIndent(), TokenText), max(1, m.width-1), TokenText)
+	m.commitFenceRow("```"+SanitizeStatusRow(language), stable)
+}
+
+func (m *MarkdownStream) commitFenceRow(label string, stable *[]string) {
+	row := markdownFenceRow(label, mdIndent(m.display.transcriptIndent(), m.style.token), max(1, m.width-1), m.style.token)
 	*stable = append(*stable, row.SerializeWithTheme(m.palette, colorDisabled(PresentationSnapshot{NoColor: m.noColor})))
 	m.seenOutput = true
 }
 
 func (m *MarkdownStream) commitCodeLine(line []byte, stable *[]string) {
-	// The next partial line can match the old preview and mask its settlement.
-	m.needsRedraw = m.needsRedraw || m.emittedRows > 0
 	m.fenceHasLine = true
-	*stable = append(*stable, renderCodeRows(line, m.width, m.noColor, m.palette, m.display)...)
+	*stable = append(*stable, m.renderCodeRows(line, m.display)...)
 	m.seenOutput = true
 }
 
-func renderCodeRows(line []byte, width int, noColor bool, palette *pitheme.Theme, display DisplaySettings) []string {
-	text := strings.TrimSuffix(string(line), "\r")
-	spans := []StyledSpan{{Text: Sanitize(text), Token: TokenCodeBlock}}
-	display = display.normalized()
-	prefix := mdIndent(display.transcriptIndent()+display.CodeBlockIndent, TokenText)
-	var rows []StyledRow
-	if display.SoftWrap {
-		rows = softWrapMarkdown(spans, prefix, prefix)
-	} else {
-		rows = wrapMarkdown(spans, max(1, width-1), prefix, prefix)
-	}
-	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, row.SerializeWithTheme(palette, colorDisabled(PresentationSnapshot{NoColor: noColor})))
-	}
-	return out
+func (m *MarkdownStream) renderCodeRows(line []byte, display DisplaySettings) []string {
+	text := normalizeMarkdownTabs(strings.TrimSuffix(string(line), "\r"))
+	prefix := mdIndent(display.transcriptIndent()+display.CodeBlockIndent, m.style.token)
+	rows := wrapCodeLine(text, max(1, m.width-1), prefix, display.SoftWrap)
+	return serializeMarkdownRows(rows, m.palette, m.noColor)
 }
 
 func (m *MarkdownStream) commitFenceEnd(stable *[]string) {
 	if !m.fenceHasLine {
 		m.commitCodeLine(nil, stable)
 	}
-	row := markdownFenceRow("```", mdIndent(m.display.transcriptIndent(), TokenText), max(1, m.width-1), TokenText)
-	*stable = append(*stable, row.SerializeWithTheme(m.palette, colorDisabled(PresentationSnapshot{NoColor: m.noColor})))
-	m.seenOutput = true
+	m.commitFenceRow("```", stable)
+}
+
+// Inspection facts belong to one parse, not the pooled parser.
+type markdownReferenceProbe struct {
+	gmparser.Context
+	missing, defined bool
+}
+
+func (p *markdownReferenceProbe) Reference(label string) (gmparser.Reference, bool) {
+	ref, ok := p.Context.Reference(label)
+	p.missing = p.missing || !ok
+	return ref, ok
+}
+
+func (p *markdownReferenceProbe) AddReference(ref gmparser.Reference) {
+	p.Context.AddReference(ref)
+	p.defined = true
+}
+
+func markdownCanInspectLeaf(source []byte) bool {
+	if bytes.ContainsAny(source, "[]<>\t") {
+		return true
+	}
+	if !bytes.ContainsRune(source, '|') {
+		return false
+	}
+	// If the last line contains a pipe, the table can still be the final
+	// block. Wait for the normal boundary check or a later leaf.
+	last := bytes.TrimSuffix(source, []byte{'\n'})
+	last = last[bytes.LastIndexByte(last, '\n')+1:]
+	return !bytes.ContainsRune(last, '|')
+}
+
+// A real blank after a top-level leaf can release the preceding blocks too.
+// An open container (such as a loose list) cannot prove closure this way.
+func (m *MarkdownStream) settleThroughLeaf(source []byte, stable *[]string) bool {
+	probe := &markdownReferenceProbe{Context: gmparser.NewContext()}
+	doc, input := parseMarkdown(string(source), gmparser.WithContext(probe))
+	if probe.defined || probe.missing {
+		m.fallbackNoResume = true
+		m.nextInspection = maxMarkdownActiveSource + 1
+		return false
+	}
+	switch doc.LastChild().(type) {
+	case *ast.Paragraph, *ast.Heading:
+	default:
+		// Bound repeated inspections inside an open block.
+		m.nextInspection = 2 * len(source)
+		return false
+	}
+	m.commitParsedBlock(doc, input, stable)
+	return true
 }
 
 func (m *MarkdownStream) commitBlock(source []byte, stable *[]string) {
-	if strings.TrimSpace(string(source)) == "" {
+	if len(bytes.TrimLeft(source, " \t\n")) == 0 {
 		return
 	}
-	rows := renderMarkdownCoreWithStyle(string(source), m.width, m.noColor, m.display, m.style, m.palette)
+	doc, input := parseMarkdown(string(source))
+	m.commitParsedBlock(doc, input, stable)
+}
+
+func (m *MarkdownStream) commitParsedBlock(doc ast.Node, input []byte, stable *[]string) {
+	rows := renderParsedMarkdownRows(doc, input, m.width, m.style, m.display, m.display.transcriptIndent())
 	if len(rows) == 0 {
 		return
 	}
-	if m.needsSeparator {
-		rows = append([]string{""}, rows...)
+	// A transformed table can lose the preceding blank flag.
+	if m.needsSeparator && (!m.gapRequiresBlank || doc.FirstChild().HasBlankPreviousLines()) {
+		*stable = append(*stable, "")
 	}
-	// A whole block may settle before SplitRows sees the changed rendering.
-	m.needsRedraw = m.needsRedraw || m.emittedChanged(rows)
-	rows = m.skipEmitted(rows)
-	*stable = append(*stable, rows...)
-	m.emittedRows = 0
-	m.emittedPlain = nil
+	*stable = append(*stable, serializeMarkdownRows(rows, m.palette, m.noColor)...)
+	m.gapRequiresBlank = !markdownAddsSpacingAfter(doc.LastChild(), nil)
 	m.needsSeparator = true
 	m.seenOutput = true
 }
 
 func (m *MarkdownStream) enterFallback(stable *[]string) {
+	// Fallback renders even a line of spaces literally. A block that
+	// resumes afterwards is never the entire reply.
+	m.hasContent = true
 	m.fallback = true
 	if m.needsSeparator && len(m.pending) > 0 {
 		*stable = append(*stable, "")
@@ -586,8 +582,13 @@ func (m *MarkdownStream) enterFallback(stable *[]string) {
 			complete = complete[n+1:]
 		}
 	}
-	m.fallbackCandidate = m.candidateStart >= 0
-	m.fallbackNoResume = m.fallbackNoResume || markdownHasReferenceCandidate(m.pending)
+	m.fallbackCandidate = m.candidateStart >= 0 && m.candidateEnd == m.lineStart
+	if m.fenceByte != 0 {
+		// The oversized code line supplies the body of this rendered fence.
+		m.fenceHasLine = true
+	} else {
+		m.fallbackNoResume = m.fallbackNoResume || markdownHasReferenceCandidate(m.pending)
+	}
 	m.clearFallbackLine()
 	partial := m.pending[m.lineStart:]
 	m.fallbackLine.appendOwned(partial)
@@ -605,73 +606,73 @@ func (m *MarkdownStream) consumeFallback(text []byte, stable *[]string) []byte {
 		}
 		m.appendFallbackBytes(text[:newline], stable)
 		line := m.fallbackLine.text()
-		classLine := line
-		if len(m.fallbackLineStart) > 0 {
-			classLine = string(m.fallbackLineStart)
-		}
 		text = text[newline+1:]
-		if m.fallbackCandidate && m.fallbackSafeBoundary(classLine) {
+		if !m.fallbackRetired && m.fallbackCandidate && m.canStartBlock([]byte(line)) {
 			m.fallback = false
 			m.fallbackCandidate = false
-			m.fallbackNoResume = false
-			m.needsSeparator = false // the fallback already emitted the source blank line
+			m.needsSeparator = false // fallback already emitted the blank line
 			m.clearFallbackLine()
 			m.resetBlockState()
-			m.consume([]byte(line+"\n"), stable)
-			if len(text) > 0 {
-				m.consume(text, stable)
-			}
-			return nil
+			m.pending = appendOwnedBytes(m.pending, []byte(line))
+			m.pending = appendOwnedBytes(m.pending, []byte{'\n'})
+			m.processNormalLine(stable)
+			return text
 		}
-		m.appendRawFallbackLine(line, stable)
-		m.clearFallbackLine()
+		retired := m.fallbackRetired
+		if !retired || line != "" {
+			m.appendRawFallbackLine(line, stable)
+		}
 		if m.fenceByte != 0 {
-			if isMarkdownFenceClose([]byte(classLine), m.fenceByte, m.fenceLen) {
+			closed := !retired && isMarkdownFenceClose([]byte(line), m.fenceByte, m.fenceLen)
+			m.clearFallbackLine()
+			if closed && !m.fallbackNoResume {
 				m.fallback = false
 				m.needsSeparator = true
 				m.fallbackCandidate = false
-				m.fallbackNoResume = false
 				m.resetBlockState()
-				if len(text) > 0 {
-					m.consume(text, stable)
-				}
-				return nil
+				return text
+			}
+			if closed {
+				m.fenceByte, m.fenceLen = 0, 0
 			}
 			continue
 		}
-		if markdownBlank([]byte(classLine)) {
-			m.fallbackCandidate = true
-			continue
+		// Only the complete line can prove a blank or start a tracked
+		// fence. A retired prefix can only rule out resumption.
+		m.fallbackCandidate = !retired && markdownBlank([]byte(line))
+		if retired {
+			prefix := normalizeMarkdownTabs(string(m.fallbackLineStart))
+			m.noteBlockShape([]byte(prefix))
+			_, _, fence := markdownFenceStart([]byte(prefix))
+			m.fallbackNoResume = m.fallbackNoResume || fence || strings.ContainsAny(line, "[<>")
+		} else if !m.fallbackCandidate {
+			shape := []byte(normalizeMarkdownTabs(line))
+			m.noteBlockShape(shape)
+			if marker, count, ok := markdownFenceStart(shape); ok {
+				if shape[0] == marker && (marker != '`' || !bytes.ContainsRune(shape[count:], '`')) {
+					m.fenceByte, m.fenceLen = marker, count
+				} else {
+					m.fallbackNoResume = true
+				}
+			}
 		}
-		m.fallbackCandidate = false
-		m.noteBlockShape(classLine)
-		if marker, count, ok := markdownFenceStart([]byte(classLine)); ok {
-			m.fenceByte, m.fenceLen = marker, count
-		}
-		if markdownHasReferenceCandidate([]byte(classLine)) || markdownRawHTMLStart([]byte(classLine)) {
-			m.fallbackNoResume = true
-		}
+		m.clearFallbackLine()
 	}
 	return nil
 }
 
-func (m *MarkdownStream) fallbackSafeBoundary(nextLine string) bool {
-	if m.fallbackNoResume || m.fenceByte != 0 {
+func (m *MarkdownStream) canStartBlock(nextLine []byte) bool {
+	if m.fallbackNoResume || m.fenceByte != 0 || len(nextLine) == 0 || nextLine[0] == ' ' || nextLine[0] == '\t' {
 		return false
 	}
-	if m.indentedCode && markdownContentIndent([]byte(nextLine)) >= 4 {
+	if m.indentedCode && markdownContentIndent(nextLine) >= 4 {
 		return false
 	}
-	if m.listBase >= 0 {
-		indent, marker := markdownListIndent([]byte(nextLine))
-		if marker && indent >= m.listBase {
-			return false
-		}
-		if markdownLineIndent([]byte(nextLine)) > m.listBase {
-			return false
-		}
+	// A marker at column zero can continue a list that started indented.
+	if m.inList && markdownListMarker(nextLine) {
+		return false
 	}
-	return !(m.inQuote && markdownQuoteLine([]byte(nextLine)))
+	return !(m.inQuote && markdownQuoteLine(nextLine))
 }
 
 // parts borrows the live bytes in logical order as at most two spans.
@@ -712,6 +713,7 @@ func (b *fallbackBuffer) clear() {
 	}
 	b.head = 0
 	b.size = 0
+	b.variable = false
 	if len(b.data) < maxMarkdownActiveSource {
 		b.data = b.data[:0]
 	}
@@ -720,6 +722,14 @@ func (b *fallbackBuffer) clear() {
 func (b *fallbackBuffer) appendOwned(src []byte) {
 	if len(src) == 0 {
 		return
+	}
+	if !b.variable {
+		for _, c := range src {
+			if !printableASCII(c) {
+				b.variable = true
+				break
+			}
+		}
 	}
 	newSize := b.size + len(src)
 	if newSize > maxMarkdownActiveSource {
@@ -760,7 +770,10 @@ func (b *fallbackBuffer) retire(n int) {
 		return
 	}
 	if n >= b.size {
+		variable := b.variable
 		b.clear()
+		// Retiring the last stored rune does not end the source line.
+		b.variable = variable
 		return
 	}
 	b.ensureWindow()
@@ -793,6 +806,10 @@ func (m *MarkdownStream) flushOversizedFallbackLine(stable *[]string) {
 	for m.fallbackLine.size+len(m.fallbackLineStart) > maxMarkdownActiveSource {
 		row, n := m.nextFallbackRow()
 		m.appendRawFallbackLine(row, stable)
+		m.fallbackRetired = true
+		if m.fenceByte == 0 && strings.ContainsAny(row, "[<>") {
+			m.fallbackNoResume = true
+		}
 		m.fallbackLine.retire(n)
 		m.blockGeneration++
 	}
@@ -840,6 +857,17 @@ func printableASCII(b byte) bool {
 // fallbackRowEnd keeps the existing oversized-grapheme policy on a complete
 // view; it advances by one decoded rune, never by an assumed byte bound.
 func fallbackRowEnd(view []byte, end int) int {
+	if end == len(view) {
+		// The ring can end mid-rune. The next append owns the rest of
+		// that rune; never send the incomplete suffix to the sanitizer.
+		start := end - 1
+		for start > 0 && !utf8.RuneStart(view[start]) {
+			start--
+		}
+		if !utf8.FullRune(view[start:]) {
+			end = start
+		}
+	}
 	if end <= 0 || end > len(view) {
 		_, size := utf8.DecodeRune(view)
 		if size <= 0 {
@@ -851,7 +879,6 @@ func fallbackRowEnd(view []byte, end int) int {
 }
 
 func (m *MarkdownStream) appendRawFallbackLine(line string, stable *[]string) {
-	m.needsRedraw = m.needsRedraw || m.emittedRows > 0
 	if m.needsSeparator {
 		*stable = append(*stable, "")
 		m.needsSeparator = false
@@ -965,17 +992,18 @@ func (m *MarkdownStream) reset() {
 	m.fallbackNoResume = false
 	m.pendingCR = false
 	m.needsSeparator = false
+	m.gapRequiresBlank = false
+	m.hasContent = false
 	m.seenOutput = false
 	m.activePreviewLen = 0
-	m.emittedRows = 0
-	m.emittedPlain = nil
-	m.needsRedraw = false
+	m.sourceSplit = 0
 	m.blockGeneration++
 	m.tailGeneration = m.blockGeneration
 	m.resetBlockState()
 }
 
 func (m *MarkdownStream) clearPending() {
+	m.layout = nil
 	if len(m.pending) > 0 {
 		m.blockGeneration++
 	}
@@ -989,29 +1017,27 @@ func (m *MarkdownStream) clearFallbackLine() {
 		m.blockGeneration++
 	}
 	m.fallbackLine.clear()
+	m.fallbackRetired = false
 	secretmem.Wipe(m.fallbackLineStart)
 	m.fallbackLineStart = m.fallbackLineStart[:0]
 }
 
 func (m *MarkdownStream) resetBlockState() {
-	m.fenceByte, m.fenceLen, m.fenceLanguage = 0, 0, ""
+	m.fenceByte, m.fenceLen = 0, 0
 	m.fenceHasLine = false
-	m.listBase, m.inQuote, m.indentedCode = -1, false, false
+	m.inList, m.inQuote, m.indentedCode = false, false, false
 	m.candidateStart, m.candidateEnd = -1, -1
+	m.nextInspection = 0
 	m.fallbackNoResume = false
 }
 
-func (m *MarkdownStream) noteBlockShape(line string) {
-	if indent, ok := markdownListIndent([]byte(line)); ok && m.listBase < 0 {
-		m.listBase = indent
-	}
-	if markdownQuoteLine([]byte(line)) {
-		m.inQuote = true
-	}
-	if m.listBase < 0 && markdownContentIndent([]byte(line)) >= 4 {
+func (m *MarkdownStream) noteBlockShape(line []byte) {
+	m.inList = m.inList || markdownListMarker(line)
+	m.inQuote = m.inQuote || markdownQuoteLine(line)
+	if !m.inList && markdownContentIndent(line) >= 4 {
 		m.indentedCode = true
 	}
-	if markdownHasReferenceCandidate([]byte(line)) || markdownRawHTMLStart([]byte(line)) {
+	if markdownHasReferenceCandidate(line) || markdownRawHTMLStart(line) {
 		m.fallbackNoResume = true
 	}
 }
@@ -1033,20 +1059,21 @@ func markdownLineIndent(line []byte) int {
 	return indent
 }
 
-func markdownListIndent(line []byte) (int, bool) {
+func markdownListMarker(line []byte) bool {
 	indent := markdownLineIndent(line)
 	if indent > 3 || indent >= len(line) {
-		return indent, false
+		return false
 	}
 	i := indent
 	if line[i] == '-' || line[i] == '+' || line[i] == '*' {
-		return indent, i+1 < len(line) && (line[i+1] == ' ' || line[i+1] == '\t')
+		return i+1 == len(line) || line[i+1] == ' ' || line[i+1] == '\t'
 	}
 	start := i
 	for i < len(line) && line[i] >= '0' && line[i] <= '9' && i-start < 9 {
 		i++
 	}
-	return indent, i > start && i+1 < len(line) && (line[i] == '.' || line[i] == ')') && (line[i+1] == ' ' || line[i+1] == '\t')
+	return i > start && i < len(line) && (line[i] == '.' || line[i] == ')') &&
+		(i+1 == len(line) || line[i+1] == ' ' || line[i+1] == '\t')
 }
 
 func markdownQuoteLine(line []byte) bool {
@@ -1095,9 +1122,6 @@ func markdownFenceStart(line []byte) (byte, int, bool) {
 		return 0, 0, false
 	}
 	line = trimmed
-	if len(line) < 3 || (line[0] != '`' && line[0] != '~') {
-		return 0, 0, false
-	}
 	marker := line[0]
 	count := 0
 	for count < len(line) && line[count] == marker {
@@ -1106,36 +1130,14 @@ func markdownFenceStart(line []byte) (byte, int, bool) {
 	return marker, count, count >= 3
 }
 
-// markdownFenceInfoText returns the info string that follows a fence marker.
-// The marker may be indented, for example inside a list item.
-func markdownFenceInfoText(line []byte) string {
-	trimmed := bytes.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 {
-		return ""
-	}
-	count := 0
-	for count < len(trimmed) && (trimmed[count] == '`' || trimmed[count] == '~') {
-		count++
-	}
-	if count < 3 {
-		return ""
-	}
-	return strings.TrimSpace(string(trimmed[count:]))
-}
-
 func isMarkdownFenceClose(line []byte, marker byte, minimum int) bool {
-	line = markdownFenceContent(line)
-	if line == nil {
-		return false
-	}
+	// Streamed openers are at column zero. A quoted closer is code content.
+	line = []byte(normalizeMarkdownTabs(string(line)))
 	trimmed := bytes.TrimLeft(line, " ")
 	if len(line)-len(trimmed) > 3 || len(trimmed) == 0 || trimmed[0] != marker {
 		return false
 	}
 	line = trimmed
-	if len(line) == 0 || line[0] != marker {
-		return false
-	}
 	count := 0
 	for count < len(line) && line[count] == marker {
 		count++

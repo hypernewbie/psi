@@ -1248,6 +1248,38 @@ func TestActualAppPTYWorkflow(t *testing.T) {
 	}
 }
 
+func TestREPLFrameDelayForPendingOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name                                            string
+		text, reasoning, dirty, shell, active, activity bool
+		want                                            time.Duration
+	}{
+		{name: "reasoning alone", reasoning: true, want: time.Second / 30},
+		{name: "text alone", text: true, want: time.Second / 30},
+		{name: "reasoning while working", reasoning: true, active: true, activity: true, want: time.Second / 30},
+		{name: "text while working", text: true, active: true, activity: true, want: time.Second / 30},
+		{name: "activity only", active: true, activity: true, want: 80 * time.Millisecond},
+		{name: "clean idle"},
+		{name: "silent operation", active: true},
+		{name: "shell output", shell: true, active: true, want: 80 * time.Millisecond},
+		{name: "dirty console", dirty: true, active: true, activity: true, want: time.Second / 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, reasoning := terminal.NewStreamer(io.Discard, true), terminal.NewStreamer(io.Discard, true)
+			if tc.text {
+				text.Delta("answer")
+			}
+			if tc.reasoning {
+				reasoning.Delta("reasoning")
+			}
+			got := replFrameDelay(text.Pending() || reasoning.Pending(), tc.dirty, tc.shell, tc.active, tc.activity)
+			if got != tc.want {
+				t.Fatalf("frame delay %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // semanticEditorReady synchronizes on a visible cursor between editor borders,
 // not an implementation-specific prompt prefix or cursor escape.
 func semanticEditorReady(screen *testutil.VTModel) bool {

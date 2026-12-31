@@ -218,20 +218,13 @@ func previewFinishPair(t *testing.T, label string, pub, priv *MarkdownStream) {
 	}
 }
 
-func previewSplitPair(t *testing.T, label string, pub, priv *MarkdownStream, keep int) bool {
+func previewWindowPair(t *testing.T, label string, pub, priv *MarkdownStream, height int) {
 	t.Helper()
-	pubCommitted, pubTail, pubRedraw := pub.SplitRows(keep)
-	privCommitted, privTail, privRedraw := priv.SplitRows(keep)
-	if !slices.Equal(pubCommitted, privCommitted) || !slices.Equal(pubTail, privTail) || pubRedraw != privRedraw {
-		t.Fatalf("%s SplitRows differs\npublic:  committed=%q tail=%q redraw=%t\nprivate: committed=%q tail=%q redraw=%t",
-			label, pubCommitted, pubTail, pubRedraw, privCommitted, privTail, privRedraw)
+	want := pub.DisplayTail()
+	want = want[max(0, len(want)-height):]
+	if got := priv.previewWindow(height); !slices.Equal(got, want) {
+		t.Fatalf("%s preview window differs\nprivate: %q\npublic suffix: %q", label, got, want)
 	}
-	if pubRedraw {
-		pub.MarkDisplayed()
-		priv.MarkDisplayed()
-		comparePreviewDisplayed(t, label+" after MarkDisplayed", pub, priv)
-	}
-	return pubRedraw
 }
 
 func TestConsolePreviewParity(t *testing.T) {
@@ -308,41 +301,38 @@ func TestConsolePreviewParity(t *testing.T) {
 			}
 
 			previewFeedPair(t, "reasoning-1", pub, priv, strings.Repeat("reasoning words ", 18))
-			sawRedraw := previewSplitPair(t, "reasoning-1", pub, priv, 2)
+			previewWindowPair(t, "reasoning-1", pub, priv, 2)
 
 			pub.SetWidth(changedWidth)
 			priv.SetWidth(changedWidth)
 			comparePreviewDisplayed(t, "after width", pub, priv)
-			sawRedraw = previewSplitPair(t, "after width", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "after width", pub, priv, 2)
 
 			pub.SetTheme(newTheme)
 			priv.SetTheme(newTheme)
 			comparePreviewDisplayed(t, "after theme", pub, priv)
-			sawRedraw = previewSplitPair(t, "after theme", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "after theme", pub, priv, 2)
 
 			previewFeedPair(t, "reasoning-markup-1", pub, priv, "**bold ")
-			sawRedraw = previewSplitPair(t, "reasoning-markup-1", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "reasoning-markup-1", pub, priv, 2)
 			previewFeedPair(t, "reasoning-markup-2", pub, priv, "words**\n\n")
-			sawRedraw = previewSplitPair(t, "reasoning-markup-2", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "reasoning-markup-2", pub, priv, 2)
 
 			unicodeText := "界🌍 café\n\n"
 			cut := strings.Index(unicodeText, "界") + 1
 			previewFeedPair(t, "reasoning-unicode-1", pub, priv, unicodeText[:cut])
-			sawRedraw = previewSplitPair(t, "reasoning-unicode-1", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "reasoning-unicode-1", pub, priv, 2)
 			previewFeedPair(t, "reasoning-unicode-2", pub, priv, unicodeText[cut:])
-			sawRedraw = previewSplitPair(t, "reasoning-unicode-2", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "reasoning-unicode-2", pub, priv, 2)
 
 			previewFeedPair(t, "reasoning-fence-1", pub, priv, "``")
-			sawRedraw = previewSplitPair(t, "reasoning-fence-1", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "reasoning-fence-1", pub, priv, 2)
 			previewFeedPair(t, "reasoning-fence-2", pub, priv, "`go\nfmt.Println(\"ok\")\n``")
-			sawRedraw = previewSplitPair(t, "reasoning-fence-2", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "reasoning-fence-2", pub, priv, 2)
 			previewFeedPair(t, "reasoning-fence-3", pub, priv, "`\n\nAfter reasoning.\n\n")
-			sawRedraw = previewSplitPair(t, "reasoning-fence-3", pub, priv, 2) || sawRedraw
+			previewWindowPair(t, "reasoning-fence-3", pub, priv, 2)
 
 			previewFinishPair(t, "reasoning message", pub, priv)
-			if !sawRedraw {
-				t.Fatal("reasoning SplitRows never reported a redraw")
-			}
 		})
 	}
 }

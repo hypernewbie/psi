@@ -41,10 +41,6 @@ type Input struct {
 // All drawing occurs in the application's event-loop goroutine through one Writer.
 const maxActiveFragmentBytes = 64 * 1024
 
-// liveThinkingTailRows keeps only a small rendered tail in the composed
-// fragment. Older rows are appended to native scrollback as they complete.
-const liveThinkingTailRows = 4
-
 // ExitHintText is the confirmation shown above the editor after the user
 // submits a bare quit or exit keyword. A second keyword confirms.
 const ExitHintText = "Type quit or exit again to exit."
@@ -91,7 +87,6 @@ type Console struct {
 	streamFragment      []byte
 	streamRows          []string
 	markdownStream      *MarkdownStream
-	markdownWidth       int
 	completionItems     []string
 	completionRows      []string
 	completionSelected  int
@@ -108,7 +103,6 @@ type Console struct {
 	exitHint            string
 	thinking            bool
 	thinkingStream      *MarkdownStream
-	thinkingWidth       int
 	thinkingRows        []string
 	thinkingLive        bool
 	thinkingLabelShown  bool
@@ -128,13 +122,15 @@ type Console struct {
 	fullDocumentRedraw    bool
 	streamDocumentIndex   int
 	streamDocumentLive    bool
+	viewCache             editorViewCache
+
 	// streamGapText holds the blank row the live assistant block owes the
 	// block before it until the stream shows visible text, so an empty reply
 	// opens no gap. streamHeldGap and streamHeldStatus are the pending flags
 	// the block consumed, restored when the reply ends without output.
-	streamGapText                                     string
-	streamHeldGap, streamHeldStatus, streamGapVisible bool
-	lastDraw                                          time.Time
+	streamGapText                   string
+	streamHeldGap, streamHeldStatus bool
+	lastDraw                        time.Time
 	// Completion sources (no exec/scan/provider).
 	Commands               []string
 	Skills                 []string
@@ -530,21 +526,13 @@ func (c *Console) SetPresentation(snapshot PresentationSnapshot) {
 		c.markdownStream.noColor = snapshot.NoColor
 		c.markdownStream.SetTheme(snapshot.Theme)
 		c.markdownStream.SetDisplay(snapshot.Display)
-		c.streamRows = c.markdownStream.DisplayTail()
+		c.refreshAssistantPreview(c.size())
 	}
 	if c.thinkingStream != nil {
 		c.thinkingStream.noColor = snapshot.NoColor
 		c.thinkingStream.SetTheme(snapshot.Theme)
 		c.thinkingStream.SetDisplay(snapshot.Display)
-		c.thinkingStream.SetStyle(thinkingStyle())
-		if snapshot.Display.HideThinking {
-			c.thinkingRows = nil
-			// The redraw renders the ledger block as the label; a later delta
-			// must not append a second one for the same run.
-			c.thinkingLabelShown = true
-		} else {
-			c.thinkingRows = c.thinkingStream.DisplayTail()
-		}
+		c.refreshThinkingPreview(c.size())
 	}
 	if len(c.completionItems) > 0 {
 		c.renderCompletionRows()
@@ -1245,38 +1233,55 @@ func (c *Console) MarkdownWrite(p []byte) (int, error) {
 	if err := c.CloseThinking(); err != nil {
 		return 0, err
 	}
+	width, height := c.size()
 	if c.markdownStream == nil {
-		c.markdownWidth = c.currentWidth()
-		c.markdownStream = NewMarkdownStream(c.markdownWidth, c.presentation.NoColor)
+		c.markdownStream = NewMarkdownStream(width, c.presentation.NoColor)
 		c.markdownStream.SetTheme(c.presentation.Theme)
 		c.markdownStream.SetDisplay(c.presentation.Display)
 	}
-	appendTextPrefix := ""
 	if !c.streamDocumentLive {
-		wasGap, wasStatus := c.documentGapPending, c.documentStatusPending
-		streamPrefix := c.recordDocumentBlock(DocumentBlock{Kind: DocumentAssistant, Streaming: true})
+		c.streamHeldGap, c.streamHeldStatus = c.documentGapPending, c.documentStatusPending
+		c.streamGapText = c.recordDocumentBlock(DocumentBlock{Kind: DocumentAssistant, Streaming: true})
 		c.streamDocumentIndex = len(c.documentBlocks) - 1
 		c.streamDocumentLive = true
-		c.streamGapText, c.streamHeldGap, c.streamHeldStatus, c.streamGapVisible = streamPrefix, wasGap, wasStatus, false
 	}
 	stable := c.markdownStream.feedStable(string(p))
 	c.documentBlocks[c.streamDocumentIndex].Text = c.markdownStream.CommittedSource()
-	c.streamRows = c.markdownStream.DisplayTail()
+	c.refreshAssistantPreview(width, height)
 	// The blank row belongs to the visible text: whitespace-only rows keep
 	// holding it, and a reply that never shows text opens no gap.
-	for _, row := range stable {
-		if strings.TrimSpace(Sanitize(row)) != "" {
-			c.streamGapVisible = true
+	appendText := rowsAppend(stable)
+	if c.streamGapText != "" {
+		for _, row := range stable {
+			if strings.TrimSpace(Sanitize(row)) != "" {
+				appendText = c.streamGapText + appendText
+				c.streamGapText = ""
+				break
+			}
 		}
 	}
-	if c.streamGapVisible {
-		appendTextPrefix = c.takeStreamGap()
-	}
-	appendText := appendTextPrefix + rowsAppend(stable)
 	if err := c.emitComposed(appendText); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+func (c *Console) refreshAssistantPreview(width, height int) {
+	if c.markdownStream.width != width {
+		c.markdownStream.SetWidth(width)
+	}
+	c.streamRows = c.markdownStream.previewWindow(height)
+}
+
+func (c *Console) refreshThinkingPreview(width, height int) {
+	if c.thinkingStream.width != width {
+		c.thinkingStream.SetWidth(width)
+	}
+	if c.presentation.Display.HideThinking || !c.thinkingLive {
+		c.thinkingRows = nil
+		return
+	}
+	c.thinkingRows = c.thinkingStream.previewWindow(height)
 }
 
 // ThinkingWrite streams reasoning source into the transcript. The source is
@@ -1290,8 +1295,7 @@ func (c *Console) ThinkingWrite(p []byte) (int, error) {
 		return 0, c.err
 	}
 	if c.thinkingStream == nil {
-		c.thinkingWidth = c.currentWidth()
-		c.thinkingStream = NewMarkdownStream(c.thinkingWidth, c.presentation.NoColor)
+		c.thinkingStream = NewMarkdownStream(c.currentWidth(), c.presentation.NoColor)
 		c.thinkingStream.SetTheme(c.presentation.Theme)
 		c.thinkingStream.SetDisplay(c.presentation.Display)
 		c.thinkingStream.SetStyle(thinkingStyle())
@@ -1323,13 +1327,8 @@ func (c *Console) ThinkingWrite(p []byte) (int, error) {
 			appendText += rowsAppend(FormatThinkingLabel(c.currentWidth(), c.presentation.NoColor, c.presentation.Display, c.presentation.Theme))
 		}
 	} else {
-		committed, tail, redraw := c.thinkingStream.SplitRows(liveThinkingTailRows)
-		if redraw {
-			c.fullDocumentRedraw = true
-		}
-		c.thinkingRows = tail
+		c.refreshThinkingPreview(c.size())
 		appendText += rowsAppend(stable)
-		appendText += rowsAppend(committed)
 	}
 	if err := c.emitComposed(appendText); err != nil {
 		return 0, err
@@ -1342,10 +1341,6 @@ func (c *Console) ThinkingWrite(p []byte) (int, error) {
 func (c *Console) CloseThinking() error {
 	if c.thinkingStream == nil {
 		return c.err
-	}
-	if !c.presentation.Display.HideThinking && c.thinkingStream.emittedRows > 0 && c.thinkingStream.fenceByte != 0 {
-		// Finishing a fence can replace its displayed preview or add an empty line.
-		c.fullDocumentRedraw = true
 	}
 	rows := c.thinkingStream.Finish()
 	hadOutput := c.thinkingStream.HasOutput()
@@ -1370,14 +1365,6 @@ func (c *Console) CloseThinking() error {
 	return c.emitComposed(rowsAppend(rows) + "\r\n")
 }
 
-// takeStreamGap releases the blank row held for the live reply once the reply
-// shows visible text.
-func (c *Console) takeStreamGap() string {
-	gap := c.streamGapText
-	c.streamGapText = ""
-	return gap
-}
-
 // CloseMarkdown settles the current assistant message at a tool or run boundary.
 func (c *Console) CloseMarkdown() error {
 	if c.markdownStream == nil {
@@ -1390,7 +1377,12 @@ func (c *Console) CloseMarkdown() error {
 		block.Text = c.markdownStream.TakeFinishedSource()
 		block.Streaming = false
 		if !hadOutput {
-			c.documentBlocks = append(c.documentBlocks[:c.streamDocumentIndex], c.documentBlocks[c.streamDocumentIndex+1:]...)
+			start := c.streamDocumentIndex
+			if c.streamGapText != "" {
+				// recordDocumentBlock inserted the held gap immediately before the reply.
+				start--
+			}
+			c.documentBlocks = slices.Delete(c.documentBlocks, start, c.streamDocumentIndex+1)
 		}
 	}
 	clear(c.streamRows)
@@ -1405,22 +1397,44 @@ func (c *Console) CloseMarkdown() error {
 		if c.streamGapText != "" {
 			c.documentGapPending, c.documentStatusPending = c.streamHeldGap, c.streamHeldStatus
 		}
-		c.streamGapText, c.streamHeldGap, c.streamHeldStatus, c.streamGapVisible = "", false, false, false
+		c.streamGapText = ""
 		return c.emitComposed("")
 	}
 	gap := c.streamGapText
-	c.streamGapText, c.streamHeldGap, c.streamHeldStatus, c.streamGapVisible = "", false, false, false
+	c.streamGapText = ""
 	return c.emitComposed(gap + rowsAppend(rows) + "\r\n")
 }
 
-// markThinkingDisplayed records the rows already rendered by a full document
-// redraw. The next live frame then appends only rows that are not on screen.
-func (c *Console) markThinkingDisplayed() {
-	if c.thinkingStream == nil || !c.thinkingLive || c.presentation.Display.HideThinking {
-		return
-	}
-	c.thinkingStream.MarkDisplayed()
-	c.thinkingRows = c.thinkingStream.DisplayTail()
+// redrawDocument reflows live blocks without finishing them. The same stream
+// state supplies the settled replacement and the separately composed preview.
+func (c *Console) redrawDocument(width, height int) []string {
+	return formatDocument(c.documentBlocks, width, c.presentation, func(index int) ([]string, bool) {
+		switch {
+		case c.streamGapText != "" && index == c.streamDocumentIndex-1:
+			// A pending gap belongs to the preview until the reply settles.
+			return nil, true
+		case c.streamDocumentLive && index == c.streamDocumentIndex:
+			rows := c.markdownStream.rebuildSettled(width)
+			c.documentBlocks[index].Text = c.markdownStream.CommittedSource()
+			c.refreshAssistantPreview(width, height)
+			return rows, true
+		case c.thinkingLive && index == c.thinkingBlockIndex:
+			rows := c.thinkingStream.rebuildSettled(width)
+			c.refreshThinkingPreview(width, height)
+			if c.presentation.Display.HideThinking {
+				return FormatThinkingLabel(width, c.presentation.NoColor, c.presentation.Display, c.presentation.Theme), true
+			}
+			return rows, true
+		default:
+			return nil, false
+		}
+	})
+}
+
+func (c *Console) documentRedrawn() {
+	// The collapsed label is already in the new document.
+	c.thinkingLabelShown = c.thinkingLive && c.presentation.Display.HideThinking
+	c.fullDocumentRedraw = false
 }
 
 func (c *Console) BeginFrame() { c.frameDepth++ }
@@ -1457,11 +1471,10 @@ func (c *Console) emitComposed(appendText string) error {
 		}
 		c.lastDraw = time.Now()
 		if c.fullDocumentRedraw {
-			err := c.emit(Frame{FullRedraw: true, DocumentRows: FormatDocument(c.documentBlocks, width, c.presentation),
+			err := c.emit(Frame{FullRedraw: true, DocumentRows: c.redrawDocument(width, height),
 				Width: width, Height: height})
 			if err == nil {
-				c.markThinkingDisplayed()
-				c.fullDocumentRedraw = false
+				c.documentRedrawn()
 				c.lastW, c.lastH = width, height
 				c.appliedSize.setApplied(width, height)
 			}
@@ -1486,22 +1499,26 @@ func (c *Console) emitComposed(appendText string) error {
 	if c.lastW != width && len(c.completionItems) > 0 {
 		c.renderCompletionRows()
 	}
-	if c.markdownStream != nil && c.markdownWidth != width {
-		c.markdownWidth = width
-		c.markdownStream.SetWidth(width)
-		c.streamRows = c.markdownStream.DisplayTail()
-	}
-	if c.thinkingStream != nil && c.thinkingWidth != width {
-		c.thinkingWidth = width
-		c.thinkingStream.SetWidth(width)
-		if !c.presentation.Display.HideThinking {
-			c.thinkingRows = c.thinkingStream.DisplayTail()
+	fullRedraw := c.fullDocumentRedraw
+	var documentRows []string
+	if fullRedraw {
+		appendText = ""
+		documentRows = c.redrawDocument(width, height)
+	} else {
+		if c.markdownStream != nil && (c.markdownStream.width != width || c.lastH != height) {
+			c.refreshAssistantPreview(width, height)
+		}
+		if c.thinkingStream != nil && (c.thinkingStream.width != width || c.lastH != height) {
+			c.refreshThinkingPreview(width, height)
 		}
 	}
 	var fragmentRows []string
 	hasStream := false
 	if c.markdownStream != nil && len(c.streamRows) > 0 {
 		fragmentRows = c.streamRows
+		if c.streamGapText != "" && len(fragmentRows) < height {
+			fragmentRows = append([]string{""}, fragmentRows...)
+		}
 		hasStream = true
 	}
 	if len(c.loopRows) > 0 {
@@ -1510,7 +1527,7 @@ func (c *Console) emitComposed(appendText string) error {
 	if len(c.steeringRows) > 0 {
 		fragmentRows = append(append([]string(nil), c.steeringRows...), fragmentRows...)
 	}
-	if len(c.thinkingRows) > 0 && !c.fullDocumentRedraw {
+	if len(c.thinkingRows) > 0 {
 		fragmentRows = append(append([]string(nil), c.thinkingRows...), fragmentRows...)
 	}
 	if c.thinking {
@@ -1523,6 +1540,7 @@ func (c *Console) emitComposed(appendText string) error {
 		fragmentRows = append(append([]string(nil), fragmentRows...), c.toolRow)
 	}
 	var view EditorView
+	retainedView := false
 	editor := c.activeEditor()
 	buf, pos := editor.DisplayBuffer(), editor.DisplayPos()
 	switch {
@@ -1543,25 +1561,14 @@ func (c *Console) emitComposed(appendText string) error {
 		if hintRows := c.renderExitHintRows(width, height); len(hintRows) > 0 {
 			fragmentRows = append(append([]string(nil), fragmentRows...), hintRows...)
 		}
-		view = ComposeConsoleViewComponents(width, height, buf, pos, c.presentation, c.activity, fragmentRows, c.completionRows)
-	}
-	if len(c.thinkingRows) > 0 && !c.fullDocumentRedraw && c.thinkingStream.canCommitRows() {
-		// The layout can have less space than the usual four-row tail. Commit
-		// its clipped prefix rather than silently folding those reasoning rows.
-		clipped := min(len(c.thinkingRows), max(0, len(fragmentRows)-view.fragmentRows))
-		c.thinkingStream.appendEmitted(c.thinkingRows[:clipped])
-		appendText += rowsAppend(c.thinkingRows[:clipped])
-		c.thinkingRows = c.thinkingRows[clipped:]
+		retainedView = c.secret == nil && len(buf) == 0 && len(c.completionRows) == 0
+		if retainedView {
+			view = c.viewCache.compose(width, height, buf, pos, c.presentation, c.activity, fragmentRows, nil)
+		} else {
+			view = ComposeConsoleViewComponents(width, height, buf, pos, c.presentation, c.activity, fragmentRows, c.completionRows)
+		}
 	}
 	hideCursor := (c.activity != "" && c.secret == nil) || (c.picker != nil && c.picker.mode == PickerChoice)
-	fullRedraw := c.fullDocumentRedraw
-	if fullRedraw {
-		appendText = ""
-	}
-	var documentRows []string
-	if fullRedraw {
-		documentRows = FormatDocument(c.documentBlocks, width, c.presentation)
-	}
 	f := Frame{Append: appendText, FullRedraw: fullRedraw,
 		DocumentRows: documentRows,
 		Tail:         view.Rows, TailCellWidth: view.CellWidth,
@@ -1571,19 +1578,20 @@ func (c *Console) emitComposed(appendText string) error {
 	err := c.emit(f)
 	if err == nil {
 		if fullRedraw {
-			c.markThinkingDisplayed()
+			c.documentRedrawn()
 		}
-		c.fullDocumentRedraw = false
 		c.lastW, c.lastH = width, height
 		c.appliedSize.setApplied(width, height)
 		if c.picker != nil {
 			c.picker.drawn = true
 		}
+		c.hidden = hideCursor
+		c.visibleTail = view.Rows
+		if retainedView {
+			c.viewCache.next = 1 - c.viewCache.next
+		}
+		c.lastDraft, c.lastCursor = string(editor.DisplayBuffer()), editor.DisplayPos()
 	}
-	c.hidden = hideCursor
-	c.visibleTail = view.Rows
-	visibleDraft := string(editor.DisplayBuffer())
-	c.lastDraft, c.lastCursor = visibleDraft, editor.DisplayPos()
 	return err
 }
 
