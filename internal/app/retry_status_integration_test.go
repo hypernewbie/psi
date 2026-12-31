@@ -103,7 +103,7 @@ func TestActualAppAutoRetriesDroppedStreamLikePi(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		switch calls.Add(1) {
 		case 2, 3:
-			fmt.Fprint(w, anthropicPTYText("RECOVERED_AFTER_DROP"))
+			fmt.Fprint(w, anthropicPTYText("**RECOVERED_AFTER_DROP**"))
 			return
 		case 1:
 			// Drop the first response after the accepted text below.
@@ -112,9 +112,11 @@ func TestActualAppAutoRetriesDroppedStreamLikePi(t *testing.T) {
 			http.Error(w, "unexpected retry request", http.StatusBadRequest)
 			return
 		}
-		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"drop\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"PARTIAL_BEFORE_DROP\"}}\n\n")
+		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"drop\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"~~~go\\nPARTIAL_BEFORE_DROP\"}}\n\n")
+		// Drop the connection after a data line but before its event separator.
+		fmt.Fprintln(w, `event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"UNFRAMED"}}`)
 		w.(http.Flusher).Flush()
-		// Close the connection before message_stop, like a reset stream.
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 			conn.Close()
 		}
@@ -129,6 +131,12 @@ func TestActualAppAutoRetriesDroppedStreamLikePi(t *testing.T) {
 			return settledEditor(screen) && strings.Count(transcriptText(screen), "RECOVERED_AFTER_DROP") == count
 		})
 		text := transcriptText(q.screen)
+		if strings.Contains(text, "UNFRAMED") {
+			t.Fatalf("unfinished event reached the transcript: %q", text)
+		}
+		if strings.Contains(text, "**RECOVERED_AFTER_DROP**") {
+			t.Fatalf("the interrupted fence swallowed the next answer: %q", text)
+		}
 		if strings.Count(text, "PARTIAL_BEFORE_DROP") != 1 || strings.Index(text, "PARTIAL_BEFORE_DROP") > strings.Index(text, "RECOVERED_AFTER_DROP") {
 			t.Fatalf("partial reply missing, duplicated or reordered: %q", text)
 		}

@@ -147,6 +147,66 @@ func liveCell(model *vt.Emulator, x, y int) *uv.Cell {
 	return cell
 }
 
+func TestLivePropertyInterruptedMarkdown(t *testing.T) {
+	enableTestColor(t)
+	const width, height = 60, 24
+	const next = "Plain **bold** *italic* `code` [ref]"
+	for _, prefix := range []string{
+		"**strong", "*emphasis", "~~strike", "`inline", "[link](url",
+		"[ref]: /old\n\ntext", "> quote", "1. item", "a|b\n---|---\nx|",
+		"~~~go\npartial", "first\n\n**late", "text\x1b]unfinished",
+	} {
+		for _, thinking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("thinking=%t/%q", thinking, prefix), func(t *testing.T) {
+				got, want := vt.NewEmulator(width, height), vt.NewEmulator(width, height)
+				defer got.Close()
+				defer want.Close()
+				c, _, _ := newTestConsole(width, height)
+				c.writer = NewWriter(got)
+				display := DefaultDisplaySettings()
+				c.SetPresentation(PresentationSnapshot{Display: display})
+				reason := NewStreamer(ThinkingOutput{Console: c}, false)
+				answer := NewStreamer(StreamOutput{Console: c}, false)
+				active, style := answer, mdStyle{token: TokenText}
+				if thinking {
+					active, style = reason, thinkingStyle()
+				}
+				active.Delta(prefix)
+				active.Flush()
+				// Escape and retry close both streams. Reuse the same objects,
+				// but render the reference messages independently of each other.
+				reason.Close()
+				answer.Close()
+				writeReference := func(source string, style mdStyle) {
+					t.Helper()
+					rows := renderMarkdownCoreWithStyle(source, width, false, display, style)
+					if _, err := want.WriteString(rowsAppend(rows) + "\r\n"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeReference(Sanitize(prefix)+"\n", style)
+				checkNext := func(stream *Streamer, style mdStyle) {
+					t.Helper()
+					writeReference(next, style)
+					stream.Delta(next)
+					stream.Flush()
+					// The trailing gap appears only after settlement.
+					requireLiveRows(t, got, want, want.CursorPosition().Y-1)
+					stream.Close()
+					requireLiveRows(t, got, want, want.CursorPosition().Y)
+				}
+				if thinking {
+					checkNext(reason, thinkingStyle())
+				}
+				checkNext(answer, mdStyle{token: TokenText})
+				if reason.err != nil || answer.err != nil || c.Err() != nil {
+					t.Fatalf("reason=%v answer=%v console=%v", reason.err, answer.err, c.Err())
+				}
+			})
+		}
+	}
+}
+
 func TestLivePropertyRetainedRedraw(t *testing.T) {
 	enableTestColor(t)
 	for _, soft := range []bool{false, true} {

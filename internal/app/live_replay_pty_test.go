@@ -133,6 +133,24 @@ func (v *replayVT) check(q *reviewPTY, markers []string, attributes map[string]u
 	}
 }
 
+func checkSavedAnswers(t *testing.T, path, work string, want ...string) {
+	t.Helper()
+	loaded, err := session.OpenFile(path, work, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers []string
+	complete, err := loaded.Timeline(false, 0, func(it session.TranscriptItem) bool {
+		if it.Kind == session.KindAssistant {
+			answers = append(answers, it.Text)
+		}
+		return true
+	})
+	if err != nil || !complete || !slices.Equal(answers, want) {
+		t.Fatalf("persisted answers %q, want %q (complete=%t err=%v)", answers, want, complete, err)
+	}
+}
+
 func TestActualLiveReplay(t *testing.T) {
 	if *reviewBinary == "" {
 		t.Skip("requires -psi-test-binary")
@@ -334,20 +352,7 @@ func checkActualLiveReplay(t *testing.T, scenario string) {
 		firstCapture = checkCaptures(t, work, true, heaps)
 		t.Log("first replay process has a readable trace and both idle heap captures")
 	}
-	loaded, err := session.OpenFile(store.File(), work, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var answers []string
-	complete, err := loaded.Timeline(false, 0, func(it session.TranscriptItem) bool {
-		if it.Kind == session.KindAssistant {
-			answers = append(answers, it.Text)
-		}
-		return true
-	})
-	if err != nil || !complete || len(answers) != 1 || answers[0] != savedAnswer {
-		t.Fatalf("persisted partial or complete answer differs: %q (complete=%t err=%v)", answers, complete, err)
-	}
+	checkSavedAnswers(t, store.File(), work, savedAnswer)
 	reopenStart := time.Now()
 	replay := startReviewPTY(t, home, work, agentDir, args...)
 	waitScreenState(replay, "reopened transcript", readyWithAnswer)

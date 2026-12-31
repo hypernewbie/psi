@@ -69,6 +69,7 @@ type MarkdownStream struct {
 	pendingCR        bool
 	needsSeparator   bool
 	gapRequiresBlank bool
+	hasContent       bool // non-whitespace Markdown source or literal fallback
 	seenOutput       bool
 	tailRows         []string
 	tailCells        int
@@ -173,7 +174,7 @@ func (m *MarkdownStream) Finish() []string {
 			m.commitCodeLine(m.pending, &rows)
 		}
 		m.commitFenceEnd(&rows)
-	} else if len(m.pending) > 0 {
+	} else if m.hasContent && len(m.pending) > 0 {
 		m.commitBlock(m.pending, &rows)
 	}
 	m.finishedSource = m.source.String()
@@ -324,6 +325,11 @@ func (m *MarkdownStream) consume(text []byte, stable *[]string) {
 		if newline >= 0 {
 			lineSize = newline + 1
 		}
+		// Suppress whitespace-only replies, not individual paragraphs. A
+		// non-breaking space, for example, is content in CommonMark.
+		if !m.hasContent {
+			m.hasContent = len(bytes.TrimSpace(text[:lineSize])) > 0
+		}
 		room := maxMarkdownActiveSource - len(m.pending)
 		if lineSize > room {
 			m.pending = append(m.pending, text[:room]...)
@@ -367,7 +373,7 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 				m.retireBlock(stable)
 				continue
 			}
-			if !standalone || len(bytes.TrimSpace(m.pending[:start])) > 0 {
+			if !standalone || len(bytes.TrimLeft(m.pending[:start], " \t\n")) > 0 {
 				// Goldmark must see the full block for nested, ambiguous, or
 				// invalid openers. The old separator no longer reaches the tail.
 				m.candidateStart, m.candidateEnd = -1, -1
@@ -382,7 +388,7 @@ func (m *MarkdownStream) processNormalLine(stable *[]string) {
 			return
 		}
 		if markdownBlank(lineBytes) {
-			if m.candidateStart < 0 && start >= m.nextInspection && markdownCanInspectLeaf(m.pending[:start]) && m.settleThroughLeaf(m.pending[:start], stable) {
+			if m.hasContent && m.candidateStart < 0 && start >= m.nextInspection && markdownCanInspectLeaf(m.pending[:start]) && m.settleThroughLeaf(m.pending[:start], stable) {
 				m.clearPending()
 				m.resetBlockState()
 				return
@@ -422,6 +428,11 @@ func (m *MarkdownStream) retireBlock(stable *[]string) {
 
 func (m *MarkdownStream) safeNormalBoundary(nextLine []byte, complete bool) bool {
 	if !m.canStartBlock(nextLine) {
+		return false
+	}
+	// A single UTF-8 lead byte cannot prove that a whitespace-only
+	// prefix belongs to a nonempty reply. Wait for the complete line.
+	if !m.hasContent && m.candidateStart > 0 && nextLine[0] >= utf8.RuneSelf {
 		return false
 	}
 	prior := m.pending[:m.candidateStart]
@@ -529,7 +540,7 @@ func (m *MarkdownStream) settleThroughLeaf(source []byte, stable *[]string) bool
 }
 
 func (m *MarkdownStream) commitBlock(source []byte, stable *[]string) {
-	if len(bytes.TrimSpace(source)) == 0 {
+	if len(bytes.TrimLeft(source, " \t\n")) == 0 {
 		return
 	}
 	doc, input := parseMarkdown(string(source))
@@ -552,6 +563,9 @@ func (m *MarkdownStream) commitParsedBlock(doc ast.Node, input []byte, stable *[
 }
 
 func (m *MarkdownStream) enterFallback(stable *[]string) {
+	// Fallback renders even a line of spaces literally. A block that
+	// resumes afterwards is never the entire reply.
+	m.hasContent = true
 	m.fallback = true
 	if m.needsSeparator && len(m.pending) > 0 {
 		*stable = append(*stable, "")
@@ -979,6 +993,7 @@ func (m *MarkdownStream) reset() {
 	m.pendingCR = false
 	m.needsSeparator = false
 	m.gapRequiresBlank = false
+	m.hasContent = false
 	m.seenOutput = false
 	m.activePreviewLen = 0
 	m.sourceSplit = 0

@@ -645,28 +645,29 @@ func TestStartupHeaderUsesPiCompactHints(t *testing.T) {
 func TestActualCancelInsidePartialFenceKeepsTextAndNextPrompt(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
+	const partial = "```go\nfunc main() {\n  println(\"partial\")\n"
+	const next = "**AFTER_ESCAPE**"
+	var requests atomic.Int32
 	release := make(chan struct{})
-	released := false
-	defer func() {
-		if !released {
-			close(release)
-		}
-	}()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) > 1 {
+			fmt.Fprint(w, anthropicPTYText(next))
+			return
+		}
 		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"synthetic\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
 		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-		fmt.Fprint(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"```go\\nfunc main() {\\n  println(\\\"partial\\\")\\n\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%q}}\n\n", partial)
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
 		select {
 		case <-release:
 		case <-r.Context().Done():
-			return
 		}
 	}))
 	defer server.Close()
+	defer close(release) // Unblock the handler before Close waits, even if the test fails before Escape.
 	reviewSettings(t, agentDir, server.URL)
 	store, err := session.New(session.OpenOptions{Cwd: work, SessionDir: filepath.Join(home, "sessions"), AgentDir: agentDir, Persist: true})
 	if err != nil {
@@ -692,17 +693,19 @@ func TestActualCancelInsidePartialFenceKeepsTextAndNextPrompt(t *testing.T) {
 	if strings.Contains(screen, "\x1b[") {
 		t.Fatalf("cancelled run leaked a style escape into the screen: %q", screen)
 	}
-	// The next prompt stays usable.
+	// A leaked fence would render the next answer's emphasis markers literally.
+	q.write("next answer\r")
+	waitScreenState(q, "settled answer after Escape", func(screen *testutil.VTModel) bool {
+		return settledEditor(screen) && strings.Contains(screen.Text(), "AFTER_ESCAPE")
+	})
+	text := transcriptText(q.screen)
+	checkTranscriptOrder(t, text, "func main()", "AFTER_ESCAPE")
+	if requests.Load() != 2 || strings.Contains(text, next) {
+		t.Fatalf("expected a fresh Markdown answer after Escape, requests=%d: %q", requests.Load(), text)
+	}
 	q.write("/quit\r")
 	q.finish()
-	released = true
-	after, err := os.ReadFile(store.File())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(after), "partial fence") {
-		t.Fatalf("cancelled run did not persist the partial exchange: %s", after)
-	}
+	checkSavedAnswers(t, store.File(), work, partial, next)
 }
 
 // Pi keeps the active tool row above the editor, and the settled line
