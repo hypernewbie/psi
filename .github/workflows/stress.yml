@@ -12,6 +12,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  live-markdown:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: "go.mod"
+          cache-dependency-path: go.sum
+      - name: Markdown corpus, fallback and fuzz seeds
+        run: go test -tags localperf -count=1 -v -run '^TestLive(Corpus|Fallback)$|^FuzzLiveMarkdown$' ./internal/terminal
+      - name: Bounded Markdown fuzzing
+        run: >-
+          go test -tags localperf -run '^$' -fuzz '^FuzzLiveMarkdown$'
+          -fuzztime=2000x -fuzzminimizetime=100x -parallel=1 ./internal/terminal
+
   profiles:
     # Windows has no cgo, so the tagged profiles are Unix-only.
     strategy:
