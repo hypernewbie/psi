@@ -54,8 +54,10 @@ func buildPathByID(byID map[string]*Entry, entries []*Entry, leafID string) ([]*
 	return path, nil
 }
 
-// walkParents fills an empty set from leaf to root. Membership alone needs
-// no visitor. Discard partial results if the parent chain is invalid.
+// walkParents visits entries from leaf to root. A non-nil seen set records
+// membership; a nil seen set only validates the chain and bounds visits by
+// the unique indexed IDs. Membership alone needs no visitor. Callers must
+// discard partial results when the parent chain is invalid.
 func walkParents(byID map[string]*Entry, entries []*Entry, leafID string, seen map[string]bool, visit func(*Entry)) error {
 	var leaf *Entry
 	if leafID != "" {
@@ -70,12 +72,20 @@ func walkParents(byID map[string]*Entry, entries []*Entry, leafID string, seen m
 		return nil
 	}
 	cur := leaf
+	visited := 0
 	for cur != nil {
 		id := cur.ID()
-		if seen[id] {
-			return fmt.Errorf("parent cycle at entry %q", id)
+		if seen == nil {
+			if visited >= len(byID) {
+				return fmt.Errorf("parent cycle at entry %q", id)
+			}
+			visited++
+		} else {
+			if seen[id] {
+				return fmt.Errorf("parent cycle at entry %q", id)
+			}
+			seen[id] = true
 		}
-		seen[id] = true
 		if visit != nil {
 			visit(cur)
 		}
@@ -408,7 +418,7 @@ func replaceContent(m AgentMessage, raw json.RawMessage) (AgentMessage, bool) {
 // ConvertToLLM maps agent messages (including historical custom types) to
 // LLM-compatible messages. Mirrors convertToLlm in messages.ts.
 func ConvertToLLM(msgs []AgentMessage) []AgentMessage {
-	var out []AgentMessage
+	out := make([]AgentMessage, 0, len(msgs))
 	for _, m := range msgs {
 		switch m.Role {
 		case "bashExecution":
@@ -465,6 +475,9 @@ func ConvertToLLM(msgs []AgentMessage) []AgentMessage {
 			// Keep behavior strict: drop with no silent instruction injection.
 			continue
 		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

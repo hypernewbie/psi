@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -142,8 +141,7 @@ type mistralStreamPart struct {
 func parseMistralSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func(Delta), req Request) (*Response, error) {
 	sr := newStreamReader(ctx, r, idle)
 	defer sr.close()
-	scanner := bufio.NewScanner(io.LimitReader(sr, maxStreamBytes+1))
-	scanner.Buffer(make([]byte, 64*1024), maxStreamBytes+1)
+	scanner := newSSEScanner(sr)
 	response := &Response{Model: req.Model.ID, ThinkingLevel: req.Thinking}
 	var parts []*mistralStreamPart
 	tools := map[string]*completionToolState{}

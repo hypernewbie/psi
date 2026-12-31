@@ -3,8 +3,10 @@ package terminal
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/hypernewbie/psi/internal/testutil"
 )
@@ -337,5 +339,288 @@ func BenchmarkMarkdownStreamSingleCharacterDeltas(b *testing.B) {
 				stream.Finish()
 			}
 		})
+	}
+}
+
+func fallbackParityChunks(text string, size int) []string {
+	var chunks []string
+	for len(text) > 0 {
+		n := min(size, len(text))
+		chunks = append(chunks, text[:n])
+		text = text[n:]
+	}
+	return chunks
+}
+
+func fallbackStringMismatch(got, want string) int {
+	n := min(len(got), len(want))
+	for i := 0; i < n; i++ {
+		if got[i] != want[i] {
+			return i
+		}
+	}
+	if len(got) != len(want) {
+		return n
+	}
+	return -1
+}
+
+func fallbackRowMismatch(got, want []string) int {
+	n := min(len(got), len(want))
+	for i := 0; i < n; i++ {
+		if got[i] != want[i] {
+			return i
+		}
+	}
+	if len(got) != len(want) {
+		return n
+	}
+	return -1
+}
+
+func checkFallbackChunkParity(t *testing.T, raw, wantSource string, chunks []string) []string {
+	t.Helper()
+	chunked, chunkedMax, chunkedStream := renderMarkdownChunks(chunks, 80)
+	whole, wholeMax, wholeStream := renderMarkdownChunks([]string{raw}, 80)
+	if chunkedMax > maxMarkdownActiveSource || wholeMax > maxMarkdownActiveSource {
+		t.Fatalf("active source exceeded: chunked=%d whole=%d limit=%d", chunkedMax, wholeMax, maxMarkdownActiveSource)
+	}
+	if !slices.Equal(chunked, whole) {
+		t.Fatalf("chunked rows differ from single feed: chunked=%d whole=%d first difference=%d", len(chunked), len(whole), fallbackRowMismatch(chunked, whole))
+	}
+	if got := chunkedStream.TakeFinishedSource(); got != wantSource {
+		t.Fatalf("chunked finished source len=%d want=%d first mismatch=%d", len(got), len(wantSource), fallbackStringMismatch(got, wantSource))
+	}
+	if got := wholeStream.TakeFinishedSource(); got != wantSource {
+		t.Fatalf("single-feed finished source len=%d want=%d first mismatch=%d", len(got), len(wantSource), fallbackStringMismatch(got, wantSource))
+	}
+	return chunked
+}
+
+func TestFallbackRingParity(t *testing.T) {
+	t.Run("boundaries", func(t *testing.T) {
+		for _, size := range []int{65_535, 65_536, 65_537} {
+			t.Run(fmt.Sprintf("%d", size), func(t *testing.T) {
+				// Only an oversized block should show literal Markdown markers.
+				const marker = "**bold** "
+				source := marker + strings.Repeat("a", size-len(marker))
+				rows := checkFallbackChunkParity(t, source, source, []string{source[:size-1], source[size-1:]})
+				want := "bold"
+				if size > 65_536 {
+					want = marker
+				}
+				if len(rows) == 0 || !strings.HasPrefix(rows[0], MessageIndent+want) {
+					t.Fatalf("%d-byte input: want first row to start with %q after indentation", size, want)
+				}
+			})
+		}
+	})
+
+	t.Run("multiple-wraps", func(t *testing.T) {
+		source := strings.Repeat("abcdefghij", 21_000)
+		rows := checkFallbackChunkParity(t, source, source, fallbackParityChunks(source, 65_536))
+		want := wrapAssistantFragment(source, 80)
+		if !slices.Equal(rows, want) {
+			t.Fatalf("wrapped rows differ from contiguous formatter: got=%d want=%d first difference=%d", len(rows), len(want), fallbackRowMismatch(rows, want))
+		}
+	})
+
+	t.Run("settlement", func(t *testing.T) {
+		a := strings.Repeat("a", 65_537)
+		chunks := []string{a, "\tX\x1b]", "hidden\aY\xff\r", "\nZ"}
+		raw := strings.Join(chunks, "")
+		wantSource := a + "\tXY\nZ"
+		rows := checkFallbackChunkParity(t, raw, wantSource, chunks)
+		if strings.Contains(strings.Join(rows, "\n"), "hidden") {
+			t.Fatal("settlement rows contain the OSC payload")
+		}
+		for i, row := range rows {
+			if !utf8.ValidString(row) {
+				t.Fatalf("settlement row %d is not valid UTF-8", i)
+			}
+			for _, r := range row {
+				if r < 0x20 || r == 0x7f {
+					t.Fatalf("settlement row %d contains a control byte", i)
+				}
+			}
+		}
+	})
+
+	t.Run("intermediate", func(t *testing.T) {
+		sourceText := strings.Repeat("abcdefghijklmnopqrstuvwxyz", 4_000)
+		// The one-byte feed extends the wrapped preview without retiring a
+		// row. Larger feeds exercise rebuilding it after retirement.
+		chunks := []string{sourceText[:34_000], sourceText[34_000:68_000], sourceText[68_000:68_001], sourceText[68_001:]}
+		stream := NewMarkdownStream(80, true)
+		var source, committed strings.Builder
+		sawFallback := false
+		for i, chunk := range chunks {
+			stable, preview := stream.Feed(chunk)
+			source.WriteString(chunk)
+			if got := stream.Source(); got != source.String() {
+				t.Fatalf("chunk %d Source len=%d want=%d first mismatch=%d", i, len(got), source.Len(), fallbackStringMismatch(got, source.String()))
+			}
+			for _, row := range stable {
+				if !strings.HasPrefix(row, MessageIndent) {
+					t.Fatalf("chunk %d stable row missing MessageIndent (len=%d)", i, len(row))
+				}
+				committed.WriteString(row[len(MessageIndent):])
+			}
+			committedSource := stream.CommittedSource()
+			if committedSource != committed.String() {
+				t.Fatalf("chunk %d CommittedSource len=%d want=%d first mismatch=%d", i, len(committedSource), committed.Len(), fallbackStringMismatch(committedSource, committed.String()))
+			}
+			if buffered := stream.BufferedBytes(); buffered > maxMarkdownActiveSource {
+				t.Fatalf("chunk %d BufferedBytes=%d exceeds limit %d", i, buffered, maxMarkdownActiveSource)
+			}
+			if stream.fallback {
+				sawFallback = true
+				displayed := stream.DisplayTail()
+				if !slices.Equal(preview, displayed) {
+					t.Fatalf("chunk %d preview differs from display at row %d", i, fallbackRowMismatch(preview, displayed))
+				}
+				var tail strings.Builder
+				for _, row := range displayed {
+					if !strings.HasPrefix(row, MessageIndent) {
+						t.Fatalf("chunk %d tail row missing MessageIndent (len=%d)", i, len(row))
+					}
+					tail.WriteString(row[len(MessageIndent):])
+				}
+				remaining := source.String()[len(committedSource):]
+				if tail.String() != remaining {
+					t.Fatalf("chunk %d DisplayTail len=%d want=%d first mismatch=%d", i, tail.Len(), len(remaining), fallbackStringMismatch(tail.String(), remaining))
+				}
+			}
+		}
+		if !sawFallback {
+			t.Fatal("intermediate input never entered fallback")
+		}
+		for _, row := range stream.Finish() {
+			if !strings.HasPrefix(row, MessageIndent) {
+				t.Fatalf("finish row missing MessageIndent (len=%d)", len(row))
+			}
+			committed.WriteString(row[len(MessageIndent):])
+		}
+		if got := stream.TakeFinishedSource(); got != sourceText {
+			t.Fatalf("finished source len=%d want=%d first mismatch=%d", len(got), len(sourceText), fallbackStringMismatch(got, sourceText))
+		}
+		if buffered := stream.BufferedBytes(); buffered != 0 {
+			t.Fatalf("BufferedBytes after Finish = %d, want 0", buffered)
+		}
+		if committed.String() != sourceText {
+			t.Fatalf("stable rows cover len=%d want=%d first mismatch=%d", committed.Len(), len(sourceText), fallbackStringMismatch(committed.String(), sourceText))
+		}
+		nextStable, _ := stream.Feed("next")
+		nextRows := append(nextStable, stream.Finish()...)
+		if got := stream.TakeFinishedSource(); got != "next" {
+			t.Fatalf("next finished source len=%d want=4 first mismatch=%d", len(got), fallbackStringMismatch(got, "next"))
+		}
+		if want := []string{MessageIndent + "next"}; !slices.Equal(nextRows, want) {
+			t.Fatalf("next rows = %d, want %d", len(nextRows), len(want))
+		}
+	})
+
+	t.Run("physical-wrap", func(t *testing.T) {
+		markers := []struct {
+			name   string
+			marker string
+		}{
+			{"emoji", "\U0001F600"},
+			{"joined-emoji", "\U0001F469\u200d\U0001F469\u200d\U0001F467"},
+			{"combining", "e\u0301"},
+		}
+		for _, tc := range markers {
+			t.Run(tc.name, func(t *testing.T) {
+				// Split the feed inside the marker at the second physical wrap.
+				// The single feed crosses the same seam with an intact marker.
+				const seam = 2 * 65_536
+				source := strings.Repeat("a", seam-2) + tc.marker + strings.Repeat("b", 65_536)
+				want := wrapAssistantFragment(source, 80)
+				rows := checkFallbackChunkParity(t, source, source, []string{source[:seam], source[seam:]})
+				if !slices.Equal(rows, want) {
+					t.Fatalf("wrapped rows differ from contiguous formatter: got=%d want=%d first difference=%d", len(rows), len(want), fallbackRowMismatch(rows, want))
+				}
+			})
+		}
+	})
+}
+
+func TestFallbackWipesRetiredBytes(t *testing.T) {
+	stream := NewMarkdownStream(80, true)
+	stream.Feed(strings.Repeat("a", maxMarkdownActiveSource) + "b")
+	// Keep aliases so resetting the slices alone cannot satisfy the check.
+	line, prefix := stream.fallbackLine.data, stream.fallbackLineStart
+	if len(line) == 0 || len(prefix) == 0 {
+		t.Fatal("expected a wrapped fallback line and classification prefix")
+	}
+	// The final b reuses the first retired byte. The rest of the retired
+	// prefix must already be clear, without wiping any live text.
+	retired := len(stream.CommittedSource())
+	if retired <= 1 || retired >= len(line) || line[0] != 'b' {
+		t.Fatalf("expected a partial retirement and wrap; committed=%d", retired)
+	}
+	for i := 1; i < len(line); i++ {
+		var want byte
+		if i >= retired {
+			want = 'a'
+		}
+		if line[i] != want {
+			t.Fatalf("incorrect wipe boundary at byte %d", i)
+		}
+	}
+	stream.Finish()
+	for _, storage := range [][]byte{line, prefix} {
+		for i, b := range storage {
+			if b != 0 {
+				t.Fatalf("fallback byte %d survived Finish", i)
+			}
+		}
+	}
+}
+
+func TestFallbackPreviewAfterSlide(t *testing.T) {
+	stream := NewMarkdownStream(80, true)
+	a := strings.Repeat("a", 65_537)
+	stable, _ := stream.Feed(a)
+	var emitted strings.Builder
+	for _, row := range stable {
+		if !strings.HasPrefix(row, MessageIndent) {
+			t.Fatalf("first feed row missing MessageIndent (len=%d)", len(row))
+		}
+		emitted.WriteString(row[len(MessageIndent):])
+	}
+	firstTail := stream.Tail()
+
+	b := strings.Repeat("b", 77)
+	stable, _ = stream.Feed(b)
+	// Retiring exactly as many bytes as arrived keeps the preview length
+	// unchanged. This is the case where length alone missed the slide.
+	if len(stable) != 1 || stable[0] != MessageIndent+a[:len(b)] {
+		t.Fatalf("second feed: want one %d-byte row of old text, got %d rows", len(b), len(stable))
+	}
+	emitted.WriteString(stable[0][len(MessageIndent):])
+	secondTail := stream.Tail()
+	fresh := stream.SetWidth(80)
+
+	var remaining strings.Builder
+	for _, row := range fresh {
+		if !strings.HasPrefix(row, MessageIndent) {
+			t.Fatalf("fresh row missing MessageIndent (len=%d)", len(row))
+		}
+		remaining.WriteString(row[len(MessageIndent):])
+	}
+	source := a + b
+	if !strings.HasPrefix(a, emitted.String()) {
+		t.Fatal("stable rows differ from the original prefix")
+	}
+	wantRemaining := source[emitted.Len():]
+	if remaining.String() != wantRemaining {
+		t.Fatalf("fresh rows len=%d want=%d first mismatch=%d", remaining.Len(), len(wantRemaining), fallbackStringMismatch(remaining.String(), wantRemaining))
+	}
+	if !strings.HasSuffix(remaining.String(), b) {
+		t.Fatalf("fresh rows do not end in all %d b bytes (len=%d)", len(b), remaining.Len())
+	}
+	if !slices.Equal(secondTail, fresh) {
+		t.Fatalf("saved tail differs from fresh rows: tail=%d fresh=%d first difference=%d unchanged=%v", len(secondTail), len(fresh), fallbackRowMismatch(secondTail, fresh), slices.Equal(secondTail, firstTail))
 	}
 }

@@ -134,7 +134,7 @@ func FormatThinkingBlock(source string, width int, noColor bool, display Display
 	if len(palette) > 0 {
 		stream.SetTheme(palette[0])
 	}
-	stable, _ := stream.Feed(source)
+	stable := stream.feedStable(source)
 	rows := append(stable, stream.Finish()...)
 	if len(rows) > 0 {
 		rows = append(rows, "")

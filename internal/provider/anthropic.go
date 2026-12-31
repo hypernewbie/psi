@@ -441,6 +441,15 @@ func (s *streamReader) Read(p []byte) (int, error) {
 
 const maxStreamBytes = 32 * 1024 * 1024
 
+// newSSEScanner limits input to maxStreamBytes+1. The extra byte lets callers
+// observe an oversized stream and reject it after their byte checks. A nil
+// initial buffer lets bufio.Scanner grow lazily for large lines.
+func newSSEScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(io.LimitReader(r, maxStreamBytes+1))
+	scanner.Buffer(nil, maxStreamBytes+1)
+	return scanner
+}
+
 func parseSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func(Delta), req Request) (*Response, error) {
 	sr := newStreamReader(ctx, r, idle)
 	defer sr.close()
