@@ -40,6 +40,17 @@ type perfProviderFixture struct {
 	send      func(context.Context, func(Delta)) (*Response, error)
 }
 
+func perfCompletionsClient(transport *perfhttp.Transport, retries int) (*CompletionsClient, Request) {
+	client := NewCompletionsClient("https://example.invalid/v1", "synthetic-completions-key", retries, 0)
+	client.HTTP = &http.Client{Transport: transport}
+	return client, Request{
+		Model:    completionsTestModel("deepseek", "synthetic-completions-model"),
+		System:   "synthetic system prompt",
+		Thinking: "off",
+		Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: perfCompletionsPrompt}}}},
+	}
+}
+
 func perfProviderFixtures() []perfProviderFixture {
 	anthropicTransport := perfhttp.New(betaTestStream)
 	anthropicClient := NewClient("https://example.invalid/anthropic", "synthetic-anthropic-key", 0, 0)
@@ -52,14 +63,7 @@ func perfProviderFixtures() []perfProviderFixture {
 	}
 
 	completionsTransport := perfhttp.New(completionsTextStream(perfCompletionsAnswer))
-	completionsClient := NewCompletionsClient("https://example.invalid/v1", "synthetic-completions-key", 0, 0)
-	completionsClient.HTTP = &http.Client{Transport: completionsTransport}
-	completionsReq := Request{
-		Model:    completionsTestModel("deepseek", "synthetic-completions-model"),
-		System:   "synthetic system prompt",
-		Thinking: "off",
-		Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: perfCompletionsPrompt}}}},
-	}
+	completionsClient, completionsReq := perfCompletionsClient(completionsTransport, 0)
 
 	responsesTransport := perfhttp.New(perfResponsesStream(perfResponsesAnswer))
 	responsesClient := NewResponsesClient("https://example.invalid/v1", "synthetic-responses-key", 0, 0)
@@ -338,6 +342,114 @@ func TestPerfProviderFixtures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func perfSplitSSEFragments(t *testing.T, raw, splitText string) []string {
+	t.Helper()
+	textAt := strings.Index(raw, splitText)
+	if textAt < 0 {
+		t.Fatalf("fragmented SSE source does not contain %q", splitText)
+	}
+	lineEnd := strings.Index(raw, "\r\n")
+	if lineEnd < 0 {
+		t.Fatal("fragmented SSE source has no CRLF line ending")
+	}
+	runeCut := textAt + 1
+	if runeCut >= textAt+len(splitText) {
+		t.Fatalf("fragment cut %d is not inside %q", runeCut, splitText)
+	}
+	crlfCut := lineEnd + 1
+	if runeCut >= crlfCut || crlfCut >= len(raw) {
+		t.Fatalf("invalid SSE fragment cut points rune=%d crlf=%d len=%d", runeCut, crlfCut, len(raw))
+	}
+	return []string{raw[:runeCut], raw[runeCut:crlfCut], raw[crlfCut:]}
+}
+
+func TestPerfCompletionsFragmentedStream(t *testing.T) {
+	text := strings.Repeat("a", 64*1024) + "界"
+	send := func(t *testing.T, transport *perfhttp.Transport, cancelOnText bool) (*Response, error) {
+		t.Helper()
+		client, req := perfCompletionsClient(transport, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var streamed []string
+		response, err := client.Send(ctx, req, func(delta Delta) {
+			if delta.Kind == DeltaText {
+				streamed = append(streamed, delta.Text)
+				if cancelOnText {
+					cancel()
+				}
+			}
+		})
+		if len(streamed) != 1 || streamed[0] != text {
+			t.Fatalf("DeltaText count = %d, want one exact text", len(streamed))
+		}
+		if got := transport.Requests(); got != 1 {
+			t.Fatalf("requests = %d, want 1", got)
+		}
+		if got := transport.Method(); got != http.MethodPost {
+			t.Fatalf("method = %q, want POST", got)
+		}
+		return response, err
+	}
+	checkInterrupted := func(t *testing.T, response *Response, err error) {
+		t.Helper()
+		var interrupted *StreamInterrupt
+		if !errors.As(err, &interrupted) {
+			t.Fatalf("error = %T %v, want *StreamInterrupt", err, err)
+		}
+		for _, partial := range []*Response{response, interrupted.Partial} {
+			if partial == nil || partial.Text != text || len(partial.ToolCalls) != 0 {
+				t.Fatal("want exact partial text and no executable tools")
+			}
+			for _, block := range partial.Content {
+				if block.Type == "toolCall" {
+					t.Fatal("partial response exposed executable tool call")
+				}
+			}
+		}
+	}
+	nonterminalTextEvent := `data: {"choices":[{"index":0,"delta":{"content":` + quotePerfJSON(text) + `},"finish_reason":null}]}` + "\r\n\r\n"
+
+	t.Run("success", func(t *testing.T) {
+		raw := strings.ReplaceAll(completionsTextStream(text), "\n", "\r\n")
+		transport := perfhttp.NewScripted(perfSplitSSEFragments(t, raw, "界"), nil)
+		response, err := send(t, transport, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response == nil || response.Text != text || response.StopReason != "stop" {
+			t.Fatal("want exact text and stop reason")
+		}
+	})
+
+	t.Run("read failure", func(t *testing.T) {
+		const marker = "PERF_UNFINISHED_ARGUMENT_MARKER_7e2a"
+		argumentJSON := `{"path":"` + marker
+		toolEvent := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-x","function":{"name":"read","arguments":` + quotePerfJSON(argumentJSON) + `}}]},"finish_reason":null}]}` + "\r\n\r\n"
+		raw := nonterminalTextEvent + toolEvent
+		transport := perfhttp.NewScripted(perfSplitSSEFragments(t, raw, "界"), errors.New("synthetic read failure"))
+		response, err := send(t, transport, false)
+		checkInterrupted(t, response, err)
+		// Malformed events and missing finish reasons also produce a
+		// StreamInterrupt. Require the injected read failure, not just its
+		// wrapper, and no unfinished arguments in the message.
+		if err.Error() != "OpenAI Completions stream interrupted: synthetic read failure" {
+			t.Fatal("expected only the stream interruption and injected read failure")
+		}
+	})
+
+	t.Run("cancellation", func(t *testing.T) {
+		const marker = "PERF_CANCELLED_SECOND_TEXT_91fd"
+		secondEvent := `data: {"choices":[{"index":0,"delta":{"content":` + quotePerfJSON(marker) + `},"finish_reason":null}]}` + "\r\n\r\n"
+		chunks := append(perfSplitSSEFragments(t, nonterminalTextEvent, "界"), secondEvent)
+		transport := perfhttp.NewScripted(chunks, nil)
+		response, err := send(t, transport, true)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", err)
+		}
+		checkInterrupted(t, response, err)
+	})
 }
 
 const perfAnthropicPartialStream = "event: message_start\n" +

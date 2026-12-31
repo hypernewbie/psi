@@ -246,3 +246,91 @@ func TestCleanFinalReplyOverNativeThresholdCompacts(t *testing.T) {
 		t.Fatalf("no threshold compaction after final reply: %+v", events)
 	}
 }
+
+func TestFilteredContextKeepsNilMessages(t *testing.T) {
+	// Each conversion has nonempty input but no chat messages to send.
+	excluded := session.AgentMessage{Role: "bashExecution", BashExecution: &session.BashExecutionMessage{
+		Role: "bashExecution", Command: "echo local", ExcludeFromContext: boolPtr(true),
+	}}
+	if session.ConvertToLLM([]session.AgentMessage{excluded}) != nil {
+		t.Fatal("excluded shell record should leave a nil LLM message list")
+	}
+	system := session.AgentMessage{Role: "system", System: &session.SystemMessage{Role: "system", Content: "rules"}}
+	cfg := Config{Model: provider.ModelMeta{API: "anthropic-messages"}}
+	req, err := (&Loop{}).buildRequest(session.ConvertToLLM([]session.AgentMessage{system}), nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.System != "rules" || req.Messages != nil {
+		t.Fatal("system-only request should preserve the prompt and leave Messages nil")
+	}
+}
+
+func TestInactiveNativeThresholdKeepsFinalReply(t *testing.T) {
+	cases := []struct {
+		name        string
+		autoCompact bool
+		window      int
+	}{
+		{name: "auto compact off", autoCompact: false, window: 100_000},
+		{name: "zero context window", autoCompact: true, window: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, reg, _, _, _ := testSetup(t)
+			defer store.Unlock()
+			_, batch := seedEvictionHistory(t, store)
+			batch("old")
+			batch("protected")
+			var events []event.Event
+			calls := 0
+			fake := reviewProvider(func(_ context.Context, req provider.Request, _ func(provider.Delta)) (*provider.Response, error) {
+				calls++
+				if strings.Contains(req.System, "context summarization assistant") {
+					return &provider.Response{Text: "checkpoint", StopReason: "stop"}, nil
+				}
+				return &provider.Response{Text: "final", StopReason: "stop",
+					Usage: provider.Usage{Input: 95_000, Output: 20, TotalTokens: 95_020}}, nil
+			})
+			loop := New(store, reg, fake, func(e event.Event) { events = append(events, e) })
+			cfg := evictionConfig()
+			cfg.Model.ContextWindow = tc.window
+			cfg.AutoCompact = tc.autoCompact
+			cfg.ReserveTokens = 16_384
+			cfg.ACPolicy = nil
+			breakdownAppend(t, store, toSessionAssistant(&provider.Response{
+				Text: "prior measured answer", StopReason: "stop",
+				Usage: provider.Usage{Input: 95_000, Output: 20, TotalTokens: 95_020},
+			}, cfg))
+			beforeCompactions := store.CompactionCount()
+			if err := loop.Submit(t.Context(), "finish", cfg); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 {
+				t.Fatalf("calls=%d; want one final answer call", calls)
+			}
+			if got := store.CompactionCount(); got != beforeCompactions {
+				t.Fatalf("compaction count = %d; want unchanged %d", got, beforeCompactions)
+			}
+			for _, e := range events {
+				if e.Type == event.CompactionStart || e.Type == event.CompactionEnd {
+					t.Fatalf("unexpected compaction event: %+v", e)
+				}
+			}
+			projection, err := store.Projection()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(projection.Flat) == 0 {
+				t.Fatal("projection has no messages")
+			}
+			last := projection.Flat[len(projection.Flat)-1]
+			if got := assistantText(last); got != "final" {
+				t.Fatalf("last assistant text = %q; want final", got)
+			}
+			if last.Assistant == nil || last.Assistant.StopReason != "stop" {
+				t.Fatalf("last assistant stop reason = %+v; want stop", last.Assistant)
+			}
+		})
+	}
+}

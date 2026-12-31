@@ -1311,29 +1311,63 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 
 func (b *limitedBuffer) String() string { return b.buf.String() }
 
-// ringBuffer retains only the most recent limit bytes.
+// ringBuffer retains only the most recent limit bytes. Write borrows p only
+// for the call. String returns an owned copy because callers read it after
+// releasing the stderr lock; that copy stays owned by the caller and is not
+// wiped here.
 type ringBuffer struct {
 	data  []byte
 	limit int
+	head  int // Index of the oldest retained byte; zero until an overwrite wraps.
 }
 
 func (r *ringBuffer) Write(p []byte) (int, error) {
 	if r.limit <= 0 {
 		return len(p), nil
 	}
+	old := r.data
 	if len(p) >= r.limit {
 		r.data = append(r.data[:0], p[len(p)-r.limit:]...)
+		r.wipeReplaced(old)
+		r.head = 0
 		return len(p), nil
 	}
-	if len(r.data)+len(p) > r.limit {
-		drop := len(r.data) + len(p) - r.limit
-		r.data = append(r.data[:0], r.data[drop:]...)
+
+	// Grow lazily until the retained data reaches the limit.
+	fill := min(len(p), r.limit-len(r.data))
+	r.data = append(r.data, p[:fill]...)
+	r.wipeReplaced(old)
+	rest := p[fill:]
+	if len(rest) > 0 {
+		// Overwrite the oldest bytes in place, wrapping at the limit rather
+		// than at the backing array capacity.
+		first := copy(r.data[r.head:], rest)
+		copy(r.data, rest[first:])
+		r.head = (r.head + len(rest)) % r.limit
 	}
-	r.data = append(r.data, p...)
 	return len(p), nil
 }
 
-func (r *ringBuffer) String() string { return string(r.data) }
+// wipeReplaced clears a retired backing allocation after append copied the
+// retained bytes into a new one. A shared backing array still holds live data
+// and must not be wiped.
+func (r *ringBuffer) wipeReplaced(old []byte) {
+	if cap(old) == 0 || (len(r.data) > 0 && &old[:cap(old)][0] == &r.data[0]) {
+		return
+	}
+	secretmem.Wipe(old[:cap(old)])
+}
+
+func (r *ringBuffer) String() string {
+	if r.head == 0 {
+		return string(r.data)
+	}
+	var b strings.Builder
+	b.Grow(len(r.data))
+	b.Write(r.data[r.head:])
+	b.Write(r.data[:r.head])
+	return b.String()
+}
 
 // SortedNames returns server names in stable order.
 func (c *Config) SortedNames() []string {

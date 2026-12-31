@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -138,8 +137,7 @@ type googleSSEChunk struct {
 func parseGoogleSSE(r io.Reader, idle time.Duration, ctx context.Context, onDelta func(Delta), req Request) (*Response, error) {
 	reader := newStreamReader(ctx, r, idle)
 	defer reader.close()
-	scanner := bufio.NewScanner(io.LimitReader(reader, maxStreamBytes+1))
-	scanner.Buffer(make([]byte, 64*1024), maxStreamBytes+1)
+	scanner := newSSEScanner(reader)
 	response := &Response{Model: req.Model.ID}
 	var textBuffer googleTextAccumulator
 	var data []string
