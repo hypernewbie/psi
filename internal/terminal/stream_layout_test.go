@@ -59,7 +59,22 @@ func TestStreamWindowMatchesFullTail(t *testing.T) {
 	}
 }
 
+func TestThinkingFenceMatchesThemedMarkdown(t *testing.T) {
+	enableTestColor(t)
+	const source = "~~~go\nbody\n~~~\n"
+	m := NewMarkdownStream(40, false)
+	m.SetTheme(liveLayoutTheme(t))
+	m.SetStyle(thinkingStyle())
+	rows := m.feedStable(source)
+	rows = append(rows, m.Finish()...)
+	want := renderMarkdownCoreWithStyle(source, 40, false, m.display, thinkingStyle(), m.palette)
+	if !slices.Equal(rows, want) {
+		t.Fatalf("themed reasoning fence: got %q, want %q", rows, want)
+	}
+}
+
 func TestLiveLateStrong(t *testing.T) {
+	enableTestColor(t)
 	m := NewMarkdownStream(26, false)
 	m.feedStable("**Plain until the closing")
 	before := slices.Clone(checkPreviewSuffix(t, m, 4, m.DisplayTail()))

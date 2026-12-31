@@ -82,13 +82,10 @@ data: {}
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
 	q.waitScreen("synthetic-model")
 	q.write("hello\r")
-	view := func(screen *testutil.VTModel) string {
-		return strings.Join(screen.Scrollback, "\n") + "\n" + screen.Text()
-	}
 	waitScreenState(q, "unresolved reasoning preview", func(screen *testutil.VTModel) bool {
 		return !screen.Modes["?2026"] && strings.Contains(screen.Text(), "WEIGHOPTIONSMORE")
 	})
-	live := view(q.screen)
+	live := transcriptText(q.screen)
 	for i := 1; i <= 60; i++ {
 		needle := fmt.Sprintf("reason %02d", i)
 		if got := strings.Count(live, needle); got != 1 {
@@ -103,7 +100,7 @@ data: {}
 	// Toggle while the run is still live: only the reasoning has arrived.
 	q.write("\x14")
 	waitScreenState(q, "hidden reasoning label", func(screen *testutil.VTModel) bool {
-		text := view(screen)
+		text := transcriptText(screen)
 		return !screen.Modes["?2026"] && strings.Count(text, "Thinking...") == 1 && !strings.Contains(text, "reason 01") && !strings.Contains(text, "unresolved") && !strings.Contains(text, "WEIGHOPTIONSMORE")
 	})
 	allowText()
@@ -126,9 +123,9 @@ data: {}
 	// The toggle works again and restores the reasoning.
 	q.write("\x14")
 	waitScreenState(q, "restored settled reasoning", func(screen *testutil.VTModel) bool {
-		return !screen.Modes["?2026"] && strings.Contains(view(screen), "WEIGHOPTIONSMORE") && strings.Contains(screen.Text(), "Thinking blocks: visible")
+		return !screen.Modes["?2026"] && strings.Contains(transcriptText(screen), "WEIGHOPTIONSMORE") && strings.Contains(screen.Text(), "Thinking blocks: visible")
 	})
-	restored := view(q.screen)
+	restored := transcriptText(q.screen)
 	last := -1
 	for i := 1; i <= 90; i++ {
 		needle := fmt.Sprintf("reason %02d", i)

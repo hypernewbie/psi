@@ -51,11 +51,18 @@ func (v *replayVT) sync(q *reviewPTY) {
 	v.offset = q.raw.Len()
 }
 
-func replayText(screen *testutil.VTModel) string {
-	return strings.Join(append(append([]string(nil), screen.Scrollback...), strings.Split(screen.Text(), "\n")...), "\n")
+func transcriptText(screen *testutil.VTModel) string {
+	if len(screen.Scrollback) == 0 {
+		return screen.Text()
+	}
+	return strings.Join(screen.Scrollback, "\n") + "\n" + screen.Text()
 }
 
-func checkReplayOrder(t *testing.T, text string, markers []string) {
+func settledEditor(screen *testutil.VTModel) bool {
+	return !screen.Modes["?2026"] && semanticEditorReady(screen) && !strings.Contains(screen.Text(), "Working")
+}
+
+func checkTranscriptOrder(t *testing.T, text string, markers ...string) {
 	t.Helper()
 	row := -1
 	for _, marker := range markers {
@@ -100,9 +107,9 @@ func (v *replayVT) check(q *reviewPTY, markers []string, attributes map[string]u
 			}
 		}
 	}
-	styled, plain := strings.Join(lines, "\n"), replayText(q.screen)
-	checkReplayOrder(q.t, plain, markers)
-	checkReplayOrder(q.t, styled, markers)
+	styled, plain := strings.Join(lines, "\n"), transcriptText(q.screen)
+	checkTranscriptOrder(q.t, plain, markers...)
+	checkTranscriptOrder(q.t, styled, markers...)
 	plainRows := strings.Split(plain, "\n")
 	first, last := markers[0], markers[len(markers)-1]
 	plainStart, plainEnd := thinkingLineIndex(plain, first), thinkingLineIndex(plain, last)
@@ -211,7 +218,10 @@ func checkActualLiveReplay(t *testing.T, scenario string) {
 			start(0, `{"type":"text","text":""}`)
 			delta(0, "text_delta", "text", code)
 			flush()
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-allowStop: // Release the handler if the test fails before Esc.
+			}
 		case "reasoning tool boundary":
 			if request == 1 {
 				start(0, `{"type":"thinking","thinking":""}`)
@@ -257,24 +267,28 @@ func checkActualLiveReplay(t *testing.T, scenario string) {
 	}
 	started := time.Now()
 	q.write("replay fixture\r")
+	waitPreview := func(marker string) {
+		t.Helper()
+		waitScreenState(q, marker, func(s *testutil.VTModel) bool {
+			return !s.Modes["?2026"] && strings.Contains(s.Text(), marker)
+		})
+	}
 	var last, savedAnswer string
 	wantCalls := int32(1)
 	switch scenario {
 	case "reasoning and late emphasis":
 		t.Logf("seed=%d reasoning=%q text=%q source offsets after the four deltas=[%d,%d,%d,%d]", seed, reasoning.String(), partial+"**\n\n"+final, reasoning.Len(), reasoning.Len()+len(partial), reasoning.Len()+len(partial)+4, reasoning.Len()+len(partial)+4+len(final))
-		q.waitScreen(partial)
+		waitPreview(partial)
 		t.Logf("first visible output after %v", time.Since(started))
 		styled.check(q, append(marks, partial), map[string]uint8{marks[0]: uv.AttrItalic}, false)
 		q.pending = ""
 		styled.emulator.Resize(48, 40)
 		webCardResize(t, q, 48, 40)
 		q.wait(resizeClear)
-		waitScreenState(q, "partial answer after resize", func(s *testutil.VTModel) bool {
-			return !s.Modes["?2026"] && strings.Contains(s.Text(), partial)
-		})
+		waitPreview(partial)
 		styled.check(q, append(marks, partial), map[string]uint8{marks[0]: uv.AttrItalic}, false)
 		releaseTail()
-		q.waitScreen(final)
+		waitPreview(final)
 		last = final
 		t.Logf("last scheduled preview after %v", time.Since(started))
 		marks = append(marks, "REPLAY_EMPHASIS", last)
@@ -284,7 +298,7 @@ func checkActualLiveReplay(t *testing.T, scenario string) {
 		savedAnswer = partial + "**\n\n" + last
 	case "cancelled fence":
 		last = "REPLAY_PARTIAL"
-		q.waitScreen(last)
+		waitPreview(last)
 		q.write("\x1b")
 		q.wait("interrupted")
 		marks = []string{"func main() {", last}
@@ -295,12 +309,10 @@ func checkActualLiveReplay(t *testing.T, scenario string) {
 		savedAnswer = last
 		wantCalls = 2
 	}
-	readyWith := func(marker string) func(*testutil.VTModel) bool {
-		return func(s *testutil.VTModel) bool {
-			return !s.Modes["?2026"] && semanticEditorReady(s) && strings.Contains(replayText(s), marker) && !strings.Contains(s.Text(), "Working")
-		}
+	readyWithAnswer := func(s *testutil.VTModel) bool {
+		return settledEditor(s) && strings.Contains(transcriptText(s), last)
 	}
-	waitScreenState(q, "settled transcript and ready editor", readyWith(last))
+	waitScreenState(q, "settled transcript and ready editor", readyWithAnswer)
 	t.Logf("settled after %v", time.Since(started))
 	styled.check(q, marks, attrs, true)
 	checkEdit := func(q *reviewPTY, screen *replayVT) {
@@ -338,7 +350,7 @@ func checkActualLiveReplay(t *testing.T, scenario string) {
 	}
 	reopenStart := time.Now()
 	replay := startReviewPTY(t, home, work, agentDir, args...)
-	waitScreenState(replay, "reopened transcript", readyWith(last))
+	waitScreenState(replay, "reopened transcript", readyWithAnswer)
 	t.Logf("reopened after %v", time.Since(reopenStart))
 	reopened := newReplayVT(t)
 	reopened.check(replay, marks, attrs, true)
@@ -346,14 +358,14 @@ func checkActualLiveReplay(t *testing.T, scenario string) {
 		replay.write("\x14")
 		replay.wait("Thinking blocks: hidden")
 		waitScreenState(replay, "hidden replay", func(s *testutil.VTModel) bool {
-			text := replayText(s)
+			text := transcriptText(s)
 			return !s.Modes["?2026"] && strings.Contains(text, last) && strings.Count(text, "Thinking...") == 1 && !strings.Contains(text, "REPLAY_REASON_")
 		})
 		reopened.check(replay, []string{"Thinking...", "REPLAY_EMPHASIS", last}, map[string]uint8{"REPLAY_EMPHASIS": uv.AttrBold}, true)
 		replay.write("\x14")
 		replay.wait("Thinking blocks: visible")
 		waitScreenState(replay, "revealed replay", func(s *testutil.VTModel) bool {
-			text := replayText(s)
+			text := transcriptText(s)
 			return !s.Modes["?2026"] && strings.Contains(text, last) && strings.Contains(text, marks[0])
 		})
 		reopened.check(replay, marks, attrs, true)

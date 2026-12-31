@@ -303,11 +303,32 @@ func TestLiveFallback(t *testing.T) {
 						}
 					}
 				}
+				// An interrupted fence still gets a closing row. The literal
+				// fallback already supplied its body, so it is not an empty fence.
+				fence := core("~~~\nx\n~~~")
+				openAndBody := append([]string{fence[0]}, wrapAssistantFragment(largeLine, width)...)
+				for _, ending := range []string{"\n~~~", "\n~~~\n", "", "\n"} {
+					closeRow := fence[len(fence)-1]
+					if strings.Contains(ending, "~~~") {
+						closeRow = MessageIndent + "~~~" // A real closer stays literal in fallback.
+					}
+					wantFence := append(openAndBody, closeRow)
+					rows := trialLiveSettlement(t, "~~~\n"+largeLine+ending, width, soft, 257, nil)
+					if !slices.Equal(rows, wantFence) {
+						t.Errorf("oversized fence ending %q: first difference at row %d, got %d rows, want %d", ending, fallbackRowMismatch(rows, wantFence), len(rows), len(wantFence))
+					}
+				}
+				// A fence opened in literal mode is only tracked to prevent early resumption.
+				literal := trialLiveSettlement(t, largeLine+"\n~~~\nbody", width, soft, 257, nil)
+				if len(literal) == 0 || literal[len(literal)-1] != MessageIndent+"body" {
+					t.Error("literal opener acquired a synthetic close")
+				}
 				nearCap := "**a** " + strings.Repeat("x", 65_527) + "\n\nbb\n"
 				for _, step := range []int{len(nearCap), capBytes, capBytes - 1, 257} {
 					trialLiveSettlement(t, nearCap, width, soft, step, core(nearCap))
 				}
 				for _, source := range []string{
+					"  1. " + largeLine + "\n\n1. **MARK**\n\n**NEXT**\n",
 					largeLine + "\n\n" + strings.Repeat("b", 308) + "**MARK**" + strings.Repeat("c", capBytes-316) + "\n\n**NEXT**\n",
 					largeLine + "\n" + strings.Repeat(" ", 256) + "x\n**MARK**\n\n**NEXT**\n",
 					"~~~\n" + largeLine + "\n~~~" + strings.Repeat(" ", 256) + "x\n\n**MARK**\n~~~\n\n**NEXT**\n",

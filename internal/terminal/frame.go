@@ -144,7 +144,7 @@ func (w *Writer) Emit(f Frame) error {
 		return w.emitFullDocument(f)
 	}
 	if !w.invalidTail && f.Append == "" && f.Width == w.prevWidth && f.Height == w.prevHeight &&
-		equalRows(w.prevTail, f.Tail) && f.CursorRow == w.prevCursorRow && f.CursorCol == w.prevCursorCol && !f.HideCursor && !f.ShowCursor {
+		slices.Equal(w.prevTail, f.Tail) && f.CursorRow == w.prevCursorRow && f.CursorCol == w.prevCursorCol && !f.HideCursor && !f.ShowCursor {
 		if !slices.Equal(w.prevTailCellWidth, f.TailCellWidth) {
 			w.prevTailCellWidth = slices.Clone(f.TailCellWidth)
 		}
@@ -269,7 +269,7 @@ func (w *Writer) Emit(f Frame) error {
 			targetCursorRow = f.Height - 1
 		}
 		// Always use the target column, not a signed column delta.
-		if w.invalidTail || !equalRows(old, f.Tail) {
+		if w.invalidTail || !slices.Equal(old, f.Tail) {
 			// Keep the initial prompt positioning explicit as well.
 			if row != targetCursorRow {
 				move(targetCursorRow, 0)
@@ -509,16 +509,4 @@ func frameTailWidth(f Frame, row int) int {
 		return f.TailCellWidth[row]
 	}
 	return CellWidth(Sanitize(f.Tail[row]))
-}
-
-func equalRows(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

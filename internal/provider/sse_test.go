@@ -6,9 +6,9 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 )
 
@@ -97,53 +97,40 @@ data: {"index":0,"delta":{"type":"text_delta","text":"UNFINISHED`
 	}
 }
 
-type stalledSSEBody struct {
-	prefix          *strings.Reader
-	entered, closed chan struct{}
-	closeOnce       sync.Once
-}
-
-func (r *stalledSSEBody) Read(p []byte) (int, error) {
-	if r.prefix.Len() != 0 {
-		return r.prefix.Read(p)
-	}
-	close(r.entered)
-	<-r.closed
-	return 0, io.ErrClosedPipe
-}
-
-func (r *stalledSSEBody) Close() error {
-	r.closeOnce.Do(func() { close(r.closed) })
-	return nil
-}
-
 func TestParseSSECancellationClosesStalledReader(t *testing.T) {
 	prefix := "event: message_start\ndata: {\"message\":{\"id\":\"fixture\"}}\n\n" +
 		"event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\"}}\n\n" +
 		"event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"accepted\"}}\n\n"
-	body := &stalledSSEBody{prefix: strings.NewReader(prefix), entered: make(chan struct{}), closed: make(chan struct{})}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	var got []string
-	go func() {
-		_, err := parseSSE(body, 0, ctx, TextOnly(func(text string) { got = append(got, text) }), Request{})
-		done <- err
-	}()
-	select {
-	case <-body.entered:
-	case err := <-done:
-		t.Fatalf("parser returned before the stalled read: %v", err)
-	}
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) || !slices.Equal(got, []string{"accepted"}) {
-		t.Fatalf("cancelled response got %q, err=%v", got, err)
-	}
-	select {
-	case <-body.closed:
-	default:
-		t.Fatal("reader remained open after cancellation")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		body, sender := io.Pipe()
+		defer sender.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var got []string
+		var parseErr error
+		var done bool
+		go func() {
+			_, parseErr = parseSSE(body, 0, ctx, TextOnly(func(text string) { got = append(got, text) }), Request{})
+			done = true
+		}()
+		if _, err := io.WriteString(sender, prefix); err != nil {
+			t.Fatal(err)
+		}
+		// With the sender still open, the parser must have consumed the
+		// prefix and blocked on its next read before we cancel.
+		synctest.Wait()
+		if done || !slices.Equal(got, []string{"accepted"}) {
+			t.Fatalf("expected a stalled read after the accepted delta, got %q", got)
+		}
+		cancel()
+		synctest.Wait()
+		if !done {
+			t.Fatal("cancellation did not release the blocked read")
+		}
+		if !errors.Is(parseErr, context.Canceled) || !slices.Equal(got, []string{"accepted"}) {
+			t.Fatalf("cancelled response got %q, err=%v", got, parseErr)
+		}
+	})
 }
 
 func TestParseSSEToolCalls(t *testing.T) {

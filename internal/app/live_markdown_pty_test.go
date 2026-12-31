@@ -31,7 +31,6 @@ func TestActualLiveMarkdown(t *testing.T) {
 			allowNewline, allowClose := make(chan struct{}), make(chan struct{})
 			releaseNewline := sync.OnceFunc(func() { close(allowNewline) })
 			releaseClose := sync.OnceFunc(func() { close(allowClose) })
-			newlineFlushed := make(chan struct{})
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if requests.Add(1) != 1 || r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
@@ -54,7 +53,6 @@ func TestActualLiveMarkdown(t *testing.T) {
 					return
 				}
 				delta(tc.continuation)
-				close(newlineFlushed)
 				select {
 				case <-allowClose:
 				case <-r.Context().Done():
@@ -79,32 +77,22 @@ func TestActualLiveMarkdown(t *testing.T) {
 			q.waitScreen(tc.preview)
 			t.Logf("%s prefix visible before continuation", tc.name)
 			releaseNewline()
-			select {
-			case <-newlineFlushed:
-			case <-t.Context().Done():
-				t.Fatal("fixture cancelled before the newline flush")
-			}
+			// Only prose changes visible text. The console test isolates the
+			// newline frame; a provider flush cannot acknowledge a PTY draw.
 			if tc.name == "prose" {
 				q.waitScreen(tc.complete)
 			}
 			releaseClose()
 			waitScreenState(q, "settled reply and editor", func(screen *testutil.VTModel) bool {
-				return ready(screen) && strings.Contains(screen.Text(), tc.marker) && !strings.Contains(screen.Text(), "Working")
+				return settledEditor(screen) && strings.Contains(screen.Text(), tc.marker)
 			})
-			check := func() {
-				t.Helper()
-				text := strings.Join(q.screen.Scrollback, "\n") + "\n" + q.screen.Text()
-				if strings.Count(text, tc.complete) != 1 || strings.Count(text, tc.marker) != 1 || strings.Index(text, tc.complete) > strings.Index(text, tc.marker) {
-					t.Fatalf("reply and final marker did not settle once in order: %q", text)
-				}
-			}
-			check()
+			checkTranscriptOrder(t, transcriptText(q.screen), tc.complete, tc.marker)
 			const draft = "DRAFT_AFTER_REPLY"
 			q.write(draft)
 			waitScreenState(q, "next draft", func(screen *testutil.VTModel) bool {
 				return ready(screen) && strings.Contains(screen.Text(), draft)
 			})
-			check()
+			checkTranscriptOrder(t, transcriptText(q.screen), tc.complete, tc.marker)
 			t.Logf("%s and final marker remain exactly once after next edit", tc.name)
 			q.write("\x15")
 			waitScreenState(q, "cleared draft", func(screen *testutil.VTModel) bool {
@@ -159,12 +147,9 @@ func checkLiveReasoningPause(t *testing.T) {
 	q.waitScreen("VISIBLE_BEFORE_ANSWER")
 	allowAnswer()
 	waitScreenState(q, "settled reasoning and answer", func(screen *testutil.VTModel) bool {
-		return strings.Contains(screen.Text(), "ANSWER_DONE") && semanticEditorReady(screen) && !screen.Modes["?2026"] && !strings.Contains(screen.Text(), "Working")
+		return settledEditor(screen) && strings.Contains(screen.Text(), "ANSWER_DONE")
 	})
-	text := strings.Join(q.screen.Scrollback, "\n") + "\n" + q.screen.Text()
-	if strings.Count(text, "VISIBLE_BEFORE_ANSWER") != 1 || strings.Count(text, "ANSWER_DONE") != 1 || strings.Index(text, "VISIBLE_BEFORE_ANSWER") > strings.Index(text, "ANSWER_DONE") {
-		t.Fatalf("reasoning and answer did not settle in order: %q", text)
-	}
+	checkTranscriptOrder(t, transcriptText(q.screen), "VISIBLE_BEFORE_ANSWER", "ANSWER_DONE")
 	q.write("/quit\r")
 	q.finish()
 }
@@ -191,12 +176,11 @@ func checkLiveResponseStarts(t *testing.T) {
 	waitScreenState(q, "initial editor", semanticEditorReady)
 	q.write("/loop 2 check\r")
 	waitScreenState(q, "second loop answer and ready editor", func(screen *testutil.VTModel) bool {
-		return strings.Contains(screen.Text(), "SECOND") && semanticEditorReady(screen) && !screen.Modes["?2026"] && !strings.Contains(screen.Text(), "Working")
+		return settledEditor(screen) && strings.Contains(screen.Text(), "SECOND")
 	})
-	text := strings.Join(q.screen.Scrollback, "\n") + "\n" + q.screen.Text()
-	first, second := strings.Index(text, "**FIRST"), strings.Index(text, "SECOND**")
-	if first < 0 || second <= first || !strings.Contains(text[first:second], "\n") || strings.Count(text, "**FIRST") != 1 || strings.Count(text, "SECOND**") != 1 || calls.Load() != 2 {
-		t.Fatalf("two responses did not settle on separate rows: requests=%d transcript=%q", calls.Load(), text)
+	checkTranscriptOrder(t, transcriptText(q.screen), "**FIRST", "SECOND**")
+	if calls.Load() != 2 {
+		t.Fatalf("two-step loop made %d requests, want 2", calls.Load())
 	}
 	q.write("/quit\r")
 	q.finish()

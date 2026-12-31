@@ -15,18 +15,26 @@ func TestLivePropertyReplay(t *testing.T) {
 	type item struct {
 		kind, text string
 	}
-	for _, seed := range []int64{4107, 92031} {
-		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+	for _, tc := range []struct {
+		seed   int64
+		repeat bool
+	}{{4107, true}, {92031, false}} {
+		t.Run(fmt.Sprint(tc.seed), func(t *testing.T) {
 			dir := t.TempDir()
 			store, err := session.New(session.OpenOptions{Cwd: dir, SessionDir: dir, Persist: true})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rng := rand.New(rand.NewSource(seed))
+			rng := rand.New(rand.NewSource(tc.seed))
 			user := fmt.Sprintf("question %d", rng.Intn(100))
 			reason := fmt.Sprintf("reason %d", rng.Intn(100))
+			// Repeated blocks detect deduplication; distinct blocks detect reordering.
+			second := reason
+			if !tc.repeat {
+				second = "reconsider " + reason
+			}
 			answer := fmt.Sprintf("  answer %d\n   continuation", rng.Intn(100))
-			want := []item{{"user", user}, {"thinking", reason + "\n\n" + reason}, {"tool", "read: done"}, {"thinking", reason}, {"assistant", answer}}
+			want := []item{{"user", user}, {"thinking", reason + "\n\n" + second}, {"tool", "read: done"}, {"thinking", reason}, {"assistant", answer}}
 			thinking := func(text string) session.ContentBlock {
 				return session.ContentBlock{Type: "thinking", Thinking: &session.ThinkingContent{Type: "thinking", Thinking: text}}
 			}
@@ -39,7 +47,7 @@ func TestLivePropertyReplay(t *testing.T) {
 			result := session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{Role: "toolResult", ToolCallID: "synthetic-call", ToolName: "read"}}
 			text := session.ContentBlock{Type: "text", Text: &session.TextContent{Type: "text", Text: answer}}
 			for _, message := range []session.AgentMessage{
-				agentMessageUser(user), assistant("toolUse", thinking(" \n"+reason+" "), thinking("\n\t  "), thinking(reason+"\n"), call),
+				agentMessageUser(user), assistant("toolUse", thinking(" \n"+reason+" "), thinking("\n\t  "), thinking(second+"\n"), call),
 				result, assistant("stop", thinking(" "+reason), text),
 			} {
 				if _, err := store.AppendMessage(message); err != nil {
