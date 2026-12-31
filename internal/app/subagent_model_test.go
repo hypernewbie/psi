@@ -52,22 +52,28 @@ func TestSubagentKeylessCompletions(t *testing.T) {
 	}
 }
 
-func TestSubagentRejectsRedirect(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if requests.Add(1) != 1 {
-			t.Error("worker followed a redirect or retried the request")
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
-	}))
-	t.Cleanup(server.Close)
-	client, model := subagentTestClient(t, server.URL)
-	_, err := client.Send(t.Context(), provider.Request{Model: model}, nil)
-	var failure *provider.ProviderError
-	if !errors.As(err, &failure) || failure.Status != http.StatusTemporaryRedirect || requests.Load() != 1 {
-		t.Fatalf("expected the original redirect response, got %v", err)
+func TestSubagentNoRedirectOrRetry(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) != 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if status == http.StatusTemporaryRedirect {
+					w.Header().Set("Location", "/elsewhere")
+				}
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(server.Close)
+			client, model := subagentTestClient(t, server.URL)
+			_, err := client.Send(t.Context(), provider.Request{Model: model}, nil)
+			var failure *provider.ProviderError
+			if !errors.As(err, &failure) || failure.Status != status || requests.Load() != 1 {
+				t.Fatalf("expected one request and status %d, got %d requests and %v", status, requests.Load(), err)
+			}
+		})
 	}
 }
 
@@ -104,6 +110,9 @@ func TestSubagentModelRoute(t *testing.T) {
 	request, err := provider.BuildRequest(provider.Request{Model: model, Thinking: "off"})
 	if err != nil || request["reasoning_effort"] != effort || request["store"] != false {
 		t.Fatalf("worker request lost the configured effort or store option: %v", err)
+	}
+	if _, err := validateSubagentModelRoute("deepseek", base, config.ProviderMeta{}, "off"); err == nil {
+		t.Error("accepted a built-in provider marked as custom")
 	}
 	if _, err := validateSubagentModelRoute("bad id", base, config.ProviderMeta{}, "off"); err == nil {
 		t.Error("accepted an invalid provider ID")
