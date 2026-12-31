@@ -216,7 +216,7 @@ func validCandidateArtifacts(artifacts []candidateArtifact) bool {
 		if !validTarget {
 			return false
 		}
-		if len(artifact.Digest) != 64 || !isLowerHex(artifact.Digest) || artifact.Bytes <= 0 {
+		if len(artifact.Digest) != 64 || !lowerHexPattern.MatchString(artifact.Digest) || artifact.Bytes <= 0 {
 			return false
 		}
 	}
@@ -346,16 +346,7 @@ func sameUnitSet(left, right []string) bool {
 }
 
 func isGitRevision(value string) bool {
-	if len(value) != 40 && len(value) != 64 {
-		return false
-	}
-	for index := 0; index < len(value); index++ {
-		c := value[index]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return (len(value) == 40 || len(value) == 64) && lowerHexPattern.MatchString(value)
 }
 
 // decodeReport parses a report strictly: unknown fields, trailing data,

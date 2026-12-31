@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 )
 
@@ -79,27 +80,11 @@ func GetOrCreateUserDeviceID(ctx context.Context, userSettingsPath string) (stri
 	return id, nil
 }
 
-// validDeviceID accepts Pi's UUID shape: 36 characters of hexadecimal
-// digits and hyphens, case-insensitively. Pi imposes no version
-// restriction on a stored ID, so neither does this check.
+// Stored device IDs can use any UUID version, not just the v4 we generate.
+var deviceIDPattern = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
+
 func validDeviceID(id string) bool {
-	if len(id) != 36 {
-		return false
-	}
-	for i := 0; i < 36; i++ {
-		c := id[i]
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if c != '-' {
-				return false
-			}
-			continue
-		}
-		if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' {
-			continue
-		}
-		return false
-	}
-	return true
+	return deviceIDPattern.MatchString(id)
 }
 
 // randomDeviceID generates a cryptographically random UUIDv4. Byte 6 keeps

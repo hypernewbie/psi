@@ -526,6 +526,16 @@ func TestAnthropicFallbacksAndProviderAdmissions(t *testing.T) {
 	}
 }
 
+func TestClaudeLatestAliasAdaptiveThinking(t *testing.T) {
+	for _, id := range []string{"~anthropic/claude-latest", "~anthropic/claude-sonnet-latest"} {
+		model := catalogModel{ID: id, API: "anthropic-messages"}
+		applyClaudeFamilyRules(&model)
+		if model.Compat["forceAdaptiveThinking"] != true {
+			t.Errorf("expected adaptive thinking for %q", id)
+		}
+	}
+}
+
 func TestClaudeMidConversationEffortPreservesHaikuOff(t *testing.T) {
 	for _, id := range []string{"claude-haiku-5-5", "claude-haiku-5.5-20261001"} {
 		t.Run(id, func(t *testing.T) {

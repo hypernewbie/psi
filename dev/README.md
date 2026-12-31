@@ -11,6 +11,13 @@ Open the skill file directly or use `/skill:add-slash-command` when project
 skills are allowed. The skill is not advertised in the model prompt. This
 contributor guidance is not a `psi --docs` topic.
 
+## String validation
+
+Prefer a short, anchored regular expression over a character loop when it makes
+an identifier or format rule easier to read. Compile fixed patterns once with
+`regexp.MustCompile` at package scope. Keep a parser or loop when it gives
+clearer errors or must process input incrementally.
+
 ## Performance and resource use
 
 1. **Keep the binary small.** Get user approval before adding any external

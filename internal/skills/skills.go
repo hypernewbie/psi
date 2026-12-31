@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -295,16 +296,15 @@ func loadFile(path string) (*Skill, []Diagnostic) {
 	return &Skill{Name: strings.Clone(name), Description: strings.Clone(desc), FilePath: path, BaseDir: filepath.Dir(path), Disable: disable}, nil
 }
 
+var invalidNameChar = regexp.MustCompile(`[^a-z0-9-]`)
+
 func validateName(name string) []string {
 	var errs []string
 	if len(name) > 64 {
 		errs = append(errs, "name exceeds 64 characters")
 	}
-	for _, c := range name {
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-			errs = append(errs, "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)")
-			break
-		}
+	if invalidNameChar.MatchString(name) {
+		errs = append(errs, "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)")
 	}
 	if strings.HasPrefix(name, "-") || strings.HasSuffix(name, "-") {
 		errs = append(errs, "name must not start or end with a hyphen")
