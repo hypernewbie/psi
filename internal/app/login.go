@@ -18,9 +18,10 @@ import (
 )
 
 type loginPrompt struct {
-	providerID   string
-	providerName string
-	wasOffline   bool
+	providerID     string
+	providerName   string
+	wasOffline     bool
+	releaseAccount func()
 }
 
 func loginProviderIDs() []string {
@@ -163,11 +164,14 @@ func (r *runtime) loginCommand(arg string, console *terminal.Console) error {
 	if spec.Auth != providerregistry.AuthAPIKey {
 		return fmt.Errorf("unknown provider %q; supported: %s", providerID, strings.Join(loginProviderIDs(), ", "))
 	}
-	r.startLogin(providerID, spec.Name, console)
-	return nil
+	return r.startLogin(providerID, spec.Name, console)
 }
 
-func (r *runtime) startLogin(providerID, providerName string, console *terminal.Console) {
+func (r *runtime) startLogin(providerID, providerName string, console *terminal.Console) error {
+	releaseAccount, err := r.researchers.beginAccountChange(providerID)
+	if err != nil {
+		return err
+	}
 	r.selector = nil
 	r.selectorDraft, r.selectorCursor, r.selectorRestoreOnSuccess = "", 0, false
 	r.settingsPicker = nil
@@ -175,9 +179,10 @@ func (r *runtime) startLogin(providerID, providerName string, console *terminal.
 	console.Editor.Clear()
 	console.BeginSecret()
 	console.Status("API key for " + providerName + " · Enter save · Esc cancel")
-	r.login = &loginPrompt{providerID: providerID, providerName: providerName, wasOffline: r.authErr != nil}
+	r.login = &loginPrompt{providerID: providerID, providerName: providerName, wasOffline: r.authErr != nil, releaseAccount: releaseAccount}
 	r.state = StateSelecting
 	r.draw(console)
+	return nil
 }
 
 func (r *runtime) restoreAuthState() {
@@ -198,6 +203,7 @@ func (r *runtime) cancelLogin(console *terminal.Console) {
 	}
 	console.DiscardSecret()
 	console.Status("")
+	r.login.releaseAccount()
 	r.login = nil
 	r.restoreAuthState()
 	r.draw(console)
@@ -213,6 +219,7 @@ func (r *runtime) finishLogin(console *terminal.Console, out io.Writer) {
 	if prompt == nil {
 		return
 	}
+	defer prompt.releaseAccount()
 	key := console.EndSecret()
 	console.Status("")
 	r.login = nil
@@ -325,6 +332,13 @@ func (r *runtime) finishLogout(selected provider.StoredCredential, console *term
 	console.Editor.Clear()
 	r.restoreAuthState()
 
+	releaseAccount, err := r.researchers.beginAccountChange(selected.ProviderID)
+	if err != nil {
+		printLogoutNotice(out, terminal.NoticeWarning, err.Error())
+		r.draw(console)
+		return
+	}
+	defer releaseAccount()
 	spec, ok := providerregistry.Lookup(selected.ProviderID)
 	if !ok {
 		printStatusText(out, fmt.Sprintf("Failed to remove stored credential for %s: unsupported provider", selected.ProviderID))

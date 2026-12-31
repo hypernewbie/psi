@@ -14,23 +14,23 @@ import (
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/session"
-	"github.com/hypernewbie/psi/internal/skills"
 	"github.com/hypernewbie/psi/internal/terminal"
 	"github.com/hypernewbie/psi/internal/webaccess"
 )
 
-// activateSession loads the console-free core of startup: tool defaults, the
+// activateSessionWithStore loads the console-free core of startup: tool defaults, the
 // model catalog, instructions, skills, the assembled prompt, overrides, and
 // the opened session. Pickers stay with the caller: console and lifecycle are
 // only touched by the interactive resume selector.
-func activateSessionWithStore(o Options, cwd, agentDir string, st *config.Settings, consent bool, console *terminal.Console, lifecycle *terminalLifecycle, prepared *session.Store, web *webaccess.Client) (models *config.ModelsFile, sk []skills.Skill, diagnostics []skills.Diagnostic, prompt string, sections []config.PromptSection, ov config.StartupOverrides, store *session.Store, err error) {
+func activateSessionWithStore(o Options, cwd, agentDir string, st *config.Settings, consent bool, console *terminal.Console, lifecycle *terminalLifecycle, prepared *session.Store, web *webaccess.Client) (Options, *config.ModelsFile, preparedPromptResources, *session.Store, error) {
+	var err error
 	if o.NoTools {
 		st.DefaultTools = []string{}
 	} else {
 		if o.Tools != "" {
 			st.DefaultTools, err = config.ResolveTools(strings.Split(o.Tools, ","), st.DefaultTools)
 			if err != nil {
-				return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, err
+				return Options{}, nil, preparedPromptResources{}, nil, err
 			}
 		}
 		if o.ExcludeTools != "" {
@@ -44,35 +44,33 @@ func activateSessionWithStore(o Options, cwd, agentDir string, st *config.Settin
 			if len(excluded) > 0 {
 				st.DefaultTools, err = config.ResolveTools(excluded, st.DefaultTools)
 				if err != nil {
-					return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, err
+					return Options{}, nil, preparedPromptResources{}, nil, err
 				}
 			}
 		}
 	}
-	models, err = config.LoadModels(filepath.Join(agentDir, "models.json"))
+	models, err := config.LoadModels(filepath.Join(agentDir, "models.json"))
 	if err != nil {
-		return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, err
+		return Options{}, nil, preparedPromptResources{}, nil, err
 	}
-	// A provider from models.json resolves after the file loads.
+	// Use the resolved provider for both session selection and the runtime.
 	o, err = resolveConfiguredModelOption(o, models)
 	if err != nil {
-		return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, displayCLIError(effectivePromptLanguage(o, *st), err)
+		return Options{}, nil, preparedPromptResources{}, nil, displayCLIError(effectivePromptLanguage(o, *st), err)
 	}
 	resources, err := preparePromptResources(o, cwd, agentDir, *st, promptToolNames(st.DefaultTools, web), consent)
 	if err != nil {
-		return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, err
+		return Options{}, nil, preparedPromptResources{}, nil, err
 	}
-	sk, diagnostics, prompt, sections = resources.skills, resources.diagnostics, resources.prompt, resources.sections
-	ov = config.ResolveStartup(o.Provider, o.Model, o.Thinking, o.SessionDir, o.NoSession, "", "", "", *st, os.Getenv("PI_CODING_AGENT_SESSION_DIR"))
-	if prepared != nil {
-		store = prepared
-	} else {
+	store := prepared
+	if store == nil {
+		ov := config.ResolveStartup(o.Provider, o.Model, o.Thinking, o.SessionDir, o.NoSession, "", "", "", *st, os.Getenv("PI_CODING_AGENT_SESSION_DIR"))
 		store, err = openSession(o, cwd, agentDir, *st, ov, console, lifecycle)
+		if err != nil {
+			return Options{}, nil, preparedPromptResources{}, nil, err
+		}
 	}
-	if err != nil {
-		return nil, nil, nil, "", nil, config.StartupOverrides{}, nil, err
-	}
-	return models, sk, diagnostics, prompt, sections, ov, store, nil
+	return o, models, resources, store, nil
 }
 
 // ErrRPCInterrupted preserves the CLI's signal exit status after RPC cleanup.
@@ -134,22 +132,16 @@ func runRPC(o Options, version string) error {
 	for _, line := range webDiagnosticsLines(language, webDiagnostics) {
 		fmt.Fprintln(os.Stderr, line)
 	}
-	models, sk, _, prompt, sections, _, store, err := activateSessionWithStore(o, cwd, agentDir, &st, consent, nil, nil, preparedStore, web)
+	o, models, resources, store, err := activateSessionWithStore(o, cwd, agentDir, &st, consent, nil, nil, preparedStore, web)
 	if err != nil {
 		return err
-	}
-	// The runtime keeps the resolved options, so a restored session uses the
-	// same provider as the startup selection.
-	o, err = resolveConfiguredModelOption(o, models)
-	if err != nil {
-		return displayCLIError(language, err)
 	}
 	if err := store.TryLock(); err != nil {
 		return err
 	}
 	r := &runtime{
 		store: store, version: version, options: o, settings: st, web: web,
-		models: models, skills: sk, prompt: prompt, sections: sections, agentDir: agentDir,
+		models: models, skills: resources.skills, prompt: resources.prompt, sections: resources.sections, agentDir: agentDir,
 		projectTrust: trust,
 	}
 	cleanup := func() {

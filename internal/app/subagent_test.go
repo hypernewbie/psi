@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +19,7 @@ import (
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
-func subagentTestStart(baseURL, id string, deadlineMs int64) subagentStart {
+func subagentTestStart(id string, deadlineMs int64) subagentStart {
 	return subagentStart{
 		Type:       subagentFrameStart,
 		Version:    subagentProtocolVersion,
@@ -34,10 +33,8 @@ func subagentTestStart(baseURL, id string, deadlineMs int64) subagentStart {
 			Provider:      "local-openai",
 			ID:            "qwen2.5-coder",
 			API:           "openai-completions",
-			BaseURL:       baseURL,
 			ContextWindow: 32000,
 			MaxTokens:     4096,
-			Custom:        true,
 		},
 		Policy:  subagentPolicy{Tools: []string{}},
 		Context: []subagentContextFile{{Path: "/project/AGENTS.md", Content: "context file marker", Kind: "agents"}},
@@ -90,49 +87,40 @@ func TestSubagentWorkerRejectionIgnoresProfile(t *testing.T) {
 }
 
 func TestSubagentStartValidation(t *testing.T) {
-	valid := subagentTestStart("http://127.0.0.1:12345/v1", "worker-1", 1000)
-	for _, base := range []string{"https://127.0.0.1:8443/v1", "http://[::1]:8080/v1", "http://127.0.0.1/v1%23local"} {
+	valid := subagentTestStart("worker-1", 1000)
+	for _, id := range []string{strings.Repeat("a", 128), "a._-"} {
 		candidate := valid
-		candidate.Model.BaseURL = base
+		candidate.ID = id
+		candidate.Policy.Tools = []string{"read"}
 		if _, err := validateSubagentStart(candidate); err != nil {
-			t.Errorf("loopback URL %q rejected: %v", base, err)
+			t.Errorf("valid ID and read grant rejected: %v", err)
 		}
 	}
 	cases := []struct {
 		name   string
 		mutate func(*subagentStart)
 	}{
-		{"version", func(s *subagentStart) { s.Version = 2 }},
+		{"version", func(s *subagentStart) { s.Version = subagentProtocolVersion - 1 }},
 		{"invalid ID", func(s *subagentStart) { s.ID = "-worker" }},
+		{"overlong ID", func(s *subagentStart) { s.ID = strings.Repeat("a", 129) }},
+		{"initial dot", func(s *subagentStart) { s.ID = ".worker" }},
+		{"initial underscore", func(s *subagentStart) { s.ID = "_worker" }},
 		{"empty task", func(s *subagentStart) { s.Task = " \t" }},
 		{"language", func(s *subagentStart) { s.Language = "fr" }},
 		{"zero deadline", func(s *subagentStart) { s.DeadlineMs = 0 }},
 		{"excess deadline", func(s *subagentStart) { s.DeadlineMs = subagentMaxDeadline.Milliseconds() + 1 }},
 		{"role name", func(s *subagentStart) { s.Role.Name = "bad role" }},
 		{"empty role", func(s *subagentStart) { s.Role.Instructions = "" }},
-		{"tool grant", func(s *subagentStart) { s.Policy.Tools = []string{"read"} }},
+		{"tool grant", func(s *subagentStart) { s.Policy.Tools = []string{"write"} }},
+		{"duplicate grant", func(s *subagentStart) { s.Policy.Tools = []string{"read", "read"} }},
 		{"missing tool policy", func(s *subagentStart) { s.Policy.Tools = nil }},
 		{"context kind", func(s *subagentStart) { s.Context[0].Kind = "system" }},
 		{"empty context path", func(s *subagentStart) { s.Context[0].Path = " " }},
-		{"builtin model", func(s *subagentStart) { s.Model.Custom = false }},
-		{"model API", func(s *subagentStart) { s.Model.API = "anthropic-messages" }},
+		{"model API", func(s *subagentStart) { s.Model.API = "unknown" }},
 		{"context window", func(s *subagentStart) { s.Model.ContextWindow = 0 }},
 		{"max tokens", func(s *subagentStart) { s.Model.MaxTokens = 0 }},
 		{"provider ID", func(s *subagentStart) { s.Model.Provider = "bad id" }},
 		{"model ID", func(s *subagentStart) { s.Model.ID = " qwen" }},
-		{"non-loopback IP", func(s *subagentStart) { s.Model.BaseURL = "http://192.0.2.1:1234/v1" }},
-		{"hostname", func(s *subagentStart) { s.Model.BaseURL = "http://localhost:1234/v1" }},
-		{"loopback prefix in hostname", func(s *subagentStart) { s.Model.BaseURL = "http://127.0.0.1.example.test:1234/v1" }},
-		{"zero port", func(s *subagentStart) { s.Model.BaseURL = "http://127.0.0.1:0/v1" }},
-		{"bad port", func(s *subagentStart) { s.Model.BaseURL = "http://127.0.0.1:99999/v1" }},
-		{"userinfo", func(s *subagentStart) { s.Model.BaseURL = "http://user:pass@127.0.0.1/v1" }},
-		{"query", func(s *subagentStart) { s.Model.BaseURL = "http://127.0.0.1/v1?secret=1" }},
-		{"empty query", func(s *subagentStart) { s.Model.BaseURL = "http://127.0.0.1/v1?" }},
-		{"fragment", func(s *subagentStart) { s.Model.BaseURL = "http://127.0.0.1/v1#fragment" }},
-		{"empty fragment", func(s *subagentStart) { s.Model.BaseURL = "http://127.0.0.1/v1#" }},
-		{"empty port", func(s *subagentStart) { s.Model.BaseURL = "http://127.0.0.1:/v1" }},
-		{"scheme", func(s *subagentStart) { s.Model.BaseURL = "ftp://127.0.0.1/v1" }},
-		{"opaque", func(s *subagentStart) { s.Model.BaseURL = "http:127.0.0.1/v1" }},
 		{"thinking", func(s *subagentStart) { s.Thinking = "turbo" }},
 	}
 	for _, tc := range cases {
@@ -148,88 +136,27 @@ func TestSubagentStartValidation(t *testing.T) {
 }
 
 func TestSubagentModelMetadata(t *testing.T) {
-	start := subagentTestStart("http://127.0.0.1:12345/v1", "worker-1", 1000)
-	effort := "none"
-	meta := start.Model.configModel()
-	meta.Reasoning = true
-	meta.ThinkingLevelMap = map[string]*string{"off": &effort}
-	meta.Compat = config.ModelCompat{"supportsStore": json.RawMessage(`true`), "sendSessionAffinityHeaders": json.RawMessage(`false`)}
-	exported, err := subagentStartModelFrom(start.Model.Provider, meta, config.ProviderMeta{})
-	if err != nil {
-		t.Fatal(err)
+	start := subagentTestStart("worker-1", 1000)
+	model := provider.ModelMeta{
+		Provider: "synthetic", API: "openai-responses", ID: "model-v1",
+		ContextWindow: 4096, MaxTokens: 512, BaseURL: "https://model.example.test/v1", Custom: true,
+		AllowMissingAPIKey: true,
 	}
-	start.Model = exported
-	decoded, model, err := decodeSubagentStartLine(mustEncode(t, start))
-	if err != nil {
-		t.Fatal(err)
+	start.Model = subagentStartModelFrom(model)
+	encoded := mustEncode(t, start)
+	if bytes.Contains(encoded, []byte(model.BaseURL)) || bytes.Contains(encoded, []byte("Custom")) {
+		t.Fatal("worker received route configuration")
 	}
-	request, err := provider.BuildRequest(provider.Request{Model: model, Thinking: decoded.Thinking})
-	if err != nil || request["reasoning_effort"] != effort || request["store"] != false {
-		t.Fatalf("worker request lost the configured effort or store option: %v", err)
+	_, workerModel, err := decodeSubagentStartLine(encoded)
+	if err != nil || workerModel.API != model.API || workerModel.Provider != model.Provider || workerModel.ID != model.ID ||
+		workerModel.ContextWindow != model.ContextWindow || workerModel.MaxTokens != model.MaxTokens || workerModel.BaseURL != "" || workerModel.AllowMissingAPIKey {
+		t.Fatalf("unexpected worker capabilities: %+v (%v)", workerModel, err)
 	}
-	for _, tc := range []struct {
-		name   string
-		mutate func(*subagentStartModel)
-	}{
-		{"unknown level", func(m *subagentStartModel) { m.ThinkingLevelMap = map[string]*string{"apiKey": &effort} }},
-		{"unknown option", func(m *subagentStartModel) { m.Compat = config.ModelCompat{"headers": json.RawMessage(`{}`)} }},
-		{"invalid option value", func(m *subagentStartModel) {
-			m.Compat = config.ModelCompat{"maxTokensField": json.RawMessage(`"synthetic-sentinel"`)}
-		}},
-		{"nested option", func(m *subagentStartModel) {
-			m.Compat = config.ModelCompat{"sendSessionAffinityHeaders": json.RawMessage(`{"apiKey":"synthetic"}`)}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			candidate := start
-			tc.mutate(&candidate.Model)
-			_, hostErr := subagentStartModelFrom(candidate.Model.Provider, candidate.Model.configModel(), config.ProviderMeta{})
-			_, _, workerErr := decodeSubagentStartLine(mustEncode(t, candidate))
-			if hostErr == nil || !errors.Is(workerErr, errSubagentProtocol) {
-				t.Fatal("expected host rejection and worker protocol error")
-			}
-			if strings.Contains(hostErr.Error(), "synthetic-sentinel") || strings.Contains(workerErr.Error(), "synthetic-sentinel") {
-				t.Fatal("model validation error echoed rejected option value")
-			}
-		})
-	}
-}
-
-func TestSubagentHostStartModelFrom(t *testing.T) {
-	baseMeta := config.ModelMeta{ID: "m", API: "openai-completions", BaseURL: "http://127.0.0.1:12345/v1", ContextWindow: 1000, MaxTokens: 100, Custom: true}
-	baseProvider := config.ProviderMeta{API: baseMeta.API, BaseURL: baseMeta.BaseURL}
-	model, err := subagentStartModelFrom("local-openai", baseMeta, baseProvider)
-	if err != nil {
-		t.Fatalf("valid host model rejected: %v", err)
-	}
-	if model.Provider != "local-openai" || model.ID != baseMeta.ID || model.API != baseMeta.API || !model.Custom || model.BaseURL != baseMeta.BaseURL {
-		t.Fatalf("host model metadata = %+v", model)
-	}
-	cases := []struct {
-		name   string
-		mutate func(*config.ModelMeta, *config.ProviderMeta)
-	}{
-		{"model key", func(m *config.ModelMeta, _ *config.ProviderMeta) { m.APIKey = "synthetic-secret" }},
-		{"model auth header", func(m *config.ModelMeta, _ *config.ProviderMeta) { m.AuthHeader = true }},
-		{"model headers", func(m *config.ModelMeta, _ *config.ProviderMeta) {
-			m.Headers = map[string]string{"X-Test": "synthetic"}
-		}},
-		{"provider key", func(_ *config.ModelMeta, p *config.ProviderMeta) { p.APIKey = "synthetic-secret" }},
-		{"provider blank key", func(_ *config.ModelMeta, p *config.ProviderMeta) { p.APIKeyPresent = true }},
-		{"provider auth header", func(_ *config.ModelMeta, p *config.ProviderMeta) { p.AuthHeader = true }},
-		{"provider headers", func(_ *config.ModelMeta, p *config.ProviderMeta) {
-			p.Headers = map[string]string{"X-Test": "synthetic"}
-		}},
-		{"remote", func(m *config.ModelMeta, _ *config.ProviderMeta) { m.BaseURL = "https://example.com/v1" }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			meta, provider := baseMeta, baseProvider
-			tc.mutate(&meta, &provider)
-			if _, err := subagentStartModelFrom("local-openai", meta, provider); err == nil {
-				t.Fatal("unsupported host model was accepted")
-			}
-		})
+	for _, field := range []string{`"baseUrl":"https://model.example.test/v1"`, `"apiKey":"synthetic-secret"`, `"headers":{}`, `"custom":true`} {
+		line := strings.Replace(string(encoded), `"model":{`, `"model":{`+field+`,`, 1)
+		if _, _, err := decodeSubagentStartLine([]byte(line)); !errors.Is(err, errSubagentProtocol) {
+			t.Fatal("worker accepted route information in the capability frame")
+		}
 	}
 }
 
@@ -242,7 +169,7 @@ func BenchmarkSubagentReadStart(b *testing.B) {
 		{"large context", 512 << 10},
 	} {
 		b.Run(fixture.name, func(b *testing.B) {
-			start := subagentTestStart("http://127.0.0.1:12345/v1", "worker-1", 1000)
+			start := subagentTestStart("worker-1", 1000)
 			start.Context[0].Content += strings.Repeat("x", fixture.size)
 			frame, err := encodeSubagentFrame(start)
 			if err != nil {
@@ -274,7 +201,7 @@ func TestSubagentEncodeRejectsInvalidText(t *testing.T) {
 }
 
 func BenchmarkSubagentEncodeFrame(b *testing.B) {
-	start := subagentTestStart("http://127.0.0.1:12345/v1", "worker-1", 1000)
+	start := subagentTestStart("worker-1", 1000)
 	for _, tc := range []struct {
 		name  string
 		frame any
@@ -297,7 +224,7 @@ func BenchmarkSubagentEncodeFrame(b *testing.B) {
 }
 
 func TestSubagentProtocolDecoding(t *testing.T) {
-	start := subagentTestStart("http://127.0.0.1:12345/v1", "worker-1", 1000)
+	start := subagentTestStart("worker-1", 1000)
 	encoded := mustEncode(t, start)
 	decoded, _, err := decodeSubagentStartLine(encoded)
 	if err != nil || decoded.Policy.Tools == nil || len(decoded.Policy.Tools) != 0 {
@@ -318,7 +245,6 @@ func TestSubagentProtocolDecoding(t *testing.T) {
 		{"invalid unicode", strings.Replace(line, start.Task, `\ud800`, 1)},
 		{"trailing document", raw + " {}\n"},
 		{"parent history", strings.Replace(line, `{`, `{"parentHistory":[],`, 1)},
-		{"model credential", strings.Replace(line, `"model":{`, `"model":{"apiKey":"synthetic",`, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, _, err := decodeSubagentStartLine([]byte(tc.input)); !errors.Is(err, errSubagentProtocol) {
@@ -357,7 +283,7 @@ func TestSubagentChildFrames(t *testing.T) {
 		name  string
 		write [][]byte
 	}{
-		{"wrong ready version", [][]byte{mustEncode(t, subagentReadyFrame{Type: subagentFrameReady, Version: 2})}},
+		{"wrong ready version", [][]byte{mustEncode(t, subagentReadyFrame{Type: subagentFrameReady, Version: subagentProtocolVersion - 1})}},
 		{"ready out of order", [][]byte{accepted}},
 		{"wrong accepted ID", [][]byte{ready, mustEncode(t, subagentAcceptedFrame{Type: subagentFrameAccepted, ID: "worker-2"})}},
 		{"report before accepted", [][]byte{ready, report}},
@@ -445,6 +371,39 @@ func TestSubagentChildFrames(t *testing.T) {
 			t.Fatalf("oversize encode error = %v", err)
 		}
 	})
+}
+
+func TestSubagentInferenceSequence(t *testing.T) {
+	const id = "researcher-sequence"
+	for _, call := range []uint64{1, 3} {
+		decoder := newSubagentFrames(id)
+		request := subagentInferenceRequest{
+			Type: subagentFrameInference, ID: id, Call: 1,
+			Messages: []provider.Message{{Role: "user", Content: []provider.Block{{Type: "text", Text: "question"}}}},
+		}
+		for _, frame := range []any{
+			subagentReadyFrame{Type: subagentFrameReady, Version: subagentProtocolVersion},
+			subagentAcceptedFrame{Type: subagentFrameAccepted, ID: id}, request,
+		} {
+			if _, err := decoder.Write(mustEncode(t, frame)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		request.Call = call
+		if _, err := decoder.Write(mustEncode(t, request)); !errors.Is(err, errSubagentProtocol) {
+			t.Fatalf("invalid call %d returned %v", call, err)
+		}
+		decoder.finish(nil)
+		var calls []uint64
+		for frame := range decoder.out {
+			if frame.Request != nil {
+				calls = append(calls, frame.Request.Call)
+			}
+		}
+		if len(calls) != 1 || calls[0] != 1 {
+			t.Fatalf("out-of-order call reached the dispatcher: %v", calls)
+		}
+	}
 }
 
 func TestSubagentChildFrameLimit(t *testing.T) {
@@ -542,10 +501,21 @@ func subagentToolCallSSE(t *testing.T, id, name string, args map[string]any) str
 
 func subagentToolCallRawSSE(t *testing.T, id, name, arguments string) string {
 	t.Helper()
+	return subagentToolBatchRawSSE(t, subagentTestCall{id, name, arguments})
+}
+
+type subagentTestCall struct{ id, name, arguments string }
+
+func subagentToolBatchRawSSE(t *testing.T, calls ...subagentTestCall) string {
+	t.Helper()
+	blocks := make([]any, 0, len(calls))
+	for index, call := range calls {
+		blocks = append(blocks, map[string]any{
+			"index": index, "id": call.id, "type": "function", "function": map[string]any{"name": call.name, "arguments": call.arguments},
+		})
+	}
 	start, err := json.Marshal(map[string]any{
-		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{
-			"index": 0, "id": id, "type": "function", "function": map[string]any{"name": name, "arguments": arguments},
-		}}}, "finish_reason": nil}},
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": blocks}, "finish_reason": nil}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -627,7 +597,7 @@ func TestSubagentWorkerDeadline(t *testing.T) {
 		in, parent := io.Pipe()
 		defer parent.Close()
 		var out subagentDelayedAcceptance
-		start := subagentTestStart("http://127.0.0.1:1/v1", "worker-expiry", 1000)
+		start := subagentTestStart("worker-expiry", 1000)
 		encoded := mustEncode(t, start)
 		go func() { _, _ = parent.Write(encoded) }()
 		err := runSubagentWorker(&rpcTransport{in: in, out: &out, interruptIn: func() { _ = in.Close() }})
@@ -684,7 +654,7 @@ type subagentUnsupportedDeadlineWriter struct{ bytes.Buffer }
 func (*subagentUnsupportedDeadlineWriter) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
 
 func TestSubagentWorkerCorruptInput(t *testing.T) {
-	valid := subagentTestStart("http://127.0.0.1:1/v1", "worker-corrupt", 1000)
+	valid := subagentTestStart("worker-corrupt", 1000)
 	validLine := string(mustEncode(t, valid))
 	cases := []struct {
 		name, input, want string
@@ -707,39 +677,45 @@ func TestSubagentWorkerCorruptInput(t *testing.T) {
 }
 
 func TestSubagentWorkerTrailingInput(t *testing.T) {
-	for _, registerFirst := range []bool{true, false} {
-		name := "stop before cancellation registration"
-		if registerFirst {
-			name = "stop after cancellation registration"
-		}
-		t.Run(name, func(t *testing.T) {
+	start := subagentTestStart("worker-trailing", 1000)
+	// The worker has not started an inference call, so even a valid reply
+	// for this run is unsolicited.
+	reply := subagentInferenceReply{Type: subagentFrameReply, ID: start.ID, Call: 1, Failure: true}
+	for _, tc := range []struct {
+		name       string
+		frame      any
+		registered bool
+	}{
+		{"unsolicited reply before cancellation registration", reply, false},
+		{"unsolicited reply after cancellation registration", reply, true},
+		{"second start", start, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				in, parent := io.Pipe()
 				defer parent.Close()
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				stop := &subagentWorkerStop{}
-				if registerFirst {
+				if tc.registered {
 					stop.setCancel(cancel)
 				}
-				start := subagentTestStart("http://127.0.0.1:1/v1", "worker-trailing", 1000)
 				gotStart := make(chan subagentStartResult, 1)
-				go readSubagentInput(in, gotStart, stop)
+				go readSubagentInput(ctx, in, gotStart, stop, &subagentPipeProvider{reply: make(chan subagentInferenceReply)}, &subagentCorrectionInbox{})
 				if _, err := parent.Write(mustEncode(t, start)); err != nil {
 					t.Fatal(err)
 				}
 				if result := <-gotStart; result.err != nil || result.start.ID != start.ID {
 					t.Fatalf("worker rejected valid start: %v", result.err)
 				}
-				// Keep the pipe open and leave the second line incomplete.
-				if _, err := io.WriteString(parent, "{"); err != nil {
+				if _, err := parent.Write(mustEncode(t, tc.frame)); err != nil {
 					t.Fatal(err)
 				}
 				synctest.Wait()
-				if status, reason := stop.state(); status != subagentStatusFailed || !strings.Contains(reason, "unexpected input after start") {
-					t.Fatalf("trailing byte settled as %q: %q", status, reason)
+				if status, reason := stop.state(); status != subagentStatusFailed || !strings.Contains(reason, "invalid or interrupted parent input") {
+					t.Fatalf("trailing input settled as %q: %q", status, reason)
 				}
-				if !registerFirst {
+				if !tc.registered {
 					stop.setCancel(cancel)
 				}
 				if !errors.Is(ctx.Err(), context.Canceled) {
@@ -750,14 +726,14 @@ func TestSubagentWorkerTrailingInput(t *testing.T) {
 	}
 }
 
-func TestSubagentStartWriteTimeout(t *testing.T) {
+func TestSubagentFrameWriteTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		link := newSubagentLink("worker-unresponsive")
 		frame := []byte("start\n")
 		started := time.Now()
-		err := link.writeStart(t.Context(), frame)
+		_, err := link.writeFrame(t.Context(), frame)
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != rpcFrameTimeout {
-			t.Fatalf("stalled start write = %v after %v", err, time.Since(started))
+			t.Fatalf("stalled frame write = %v after %v", err, time.Since(started))
 		}
 	})
 }
@@ -767,7 +743,7 @@ func TestSubagentWorkerLaunchValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := subagentTestStart("http://127.0.0.1:1/v1", "worker-invalid", 1000)
+	start := subagentTestStart("worker-invalid", 1000)
 	for _, spec := range []subagentLaunchSpec{
 		{Executable: "relative-worker", Dir: t.TempDir(), Start: start},
 		{Executable: exe, Dir: "relative-work", Start: start},
@@ -824,20 +800,8 @@ type errWriter struct{}
 
 func (errWriter) Write([]byte) (int, error) { return 0, errors.New("synthetic write failure") }
 
-func TestSubagentClientDisablesProxy(t *testing.T) {
-	client, err := newSubagentCompletionsClient("http://127.0.0.1:1/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.CloseIdle()
-	transport, ok := client.HTTP.Transport.(*http.Transport)
-	if !ok || transport == http.DefaultTransport || transport.Proxy != nil {
-		t.Fatal("worker client must have its own transport with no proxy")
-	}
-}
-
 func TestSubagentWorkerSections(t *testing.T) {
-	start := subagentTestStart("http://127.0.0.1:1/v1", "worker-prompt", 1000)
+	start := subagentTestStart("worker-prompt", 1000)
 	start.Language = config.LanguageChinese
 	sections := subagentWorkerSections("/workspace/project", start)
 	var names []string

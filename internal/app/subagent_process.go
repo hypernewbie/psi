@@ -13,6 +13,8 @@ import (
 	"github.com/hypernewbie/psi/internal/managedproc"
 )
 
+var errSubagentCleanupUnconfirmed = errors.New("researcher exit or cleanup could not be confirmed")
+
 // subagentLaunchSpec describes one private worker process launch.
 type subagentLaunchSpec struct {
 	Executable string
@@ -23,46 +25,70 @@ type subagentLaunchSpec struct {
 type subagentLink struct {
 	decoder *subagentFrames
 
-	// The launcher sends exactly one start frame, after ready. The pipe
-	// writer keeps stdin open after delivery so the worker can detect EOF.
-	start          chan []byte
-	startWritten   chan struct{}
+	// One pump writes frames in order, from start until input closes.
+	input          chan subagentInputWrite
 	inputClosed    chan struct{}
 	closeInputOnce sync.Once
 	inputDone      chan struct{}
 	inputErr       error // published when inputDone closes
 }
 
+type subagentInputWrite struct {
+	data []byte
+	done chan struct{}
+}
+
 func newSubagentLink(id string) *subagentLink {
 	return &subagentLink{
-		decoder:      newSubagentFrames(id),
-		start:        make(chan []byte, 1),
-		startWritten: make(chan struct{}),
-		inputClosed:  make(chan struct{}),
-		inputDone:    make(chan struct{}),
+		decoder:     newSubagentFrames(id),
+		input:       make(chan subagentInputWrite),
+		inputClosed: make(chan struct{}),
+		inputDone:   make(chan struct{}),
 	}
 }
 
-// writeStart waits for pipe delivery, not for the worker's accepted frame.
-// An error is terminal for this launch; the caller must reap, not resend.
-func (l *subagentLink) writeStart(ctx context.Context, data []byte) error {
+// writeFrame waits for pipe delivery, not for a worker acknowledgement.
+// After handoff to the input pump, an error cannot prove non-delivery.
+func (l *subagentLink) writeFrame(ctx context.Context, data []byte) (handedOff bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, rpcFrameTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
-	l.start <- data
+	write := subagentInputWrite{data: data, done: make(chan struct{})}
 	select {
-	case <-l.startWritten:
-		return ctx.Err()
+	case l.input <- write:
 	case <-l.inputDone:
-		if l.inputErr != nil {
-			return l.inputErr
-		}
-		return io.ErrClosedPipe
+		return false, l.inputError()
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	}
+	select {
+	case <-write.done:
+		return true, nil
+	case <-l.inputDone:
+		select {
+		case <-write.done:
+			return true, nil
+		default:
+			return true, l.inputError()
+		}
+	case <-ctx.Done():
+		select {
+		case <-write.done:
+			return true, nil
+		default:
+			return true, ctx.Err()
+		}
+	}
+}
+
+// inputError may be called only after inputDone has closed.
+func (l *subagentLink) inputError() error {
+	if l.inputErr != nil {
+		return l.inputErr
+	}
+	return io.ErrClosedPipe
 }
 
 func (l *subagentLink) finishInput(err error) {
@@ -75,19 +101,20 @@ func (l *subagentLink) closeInput() {
 }
 
 type subagentExit struct {
-	Code            int
-	ShellCode       int
-	Exited          bool
-	Err             error
-	ProcessCloseErr error
-	RetireErr       error
+	managedproc.Exit
+	RetireErr error
+}
+
+func (exit subagentExit) settled() bool {
+	return exit.Exited && exit.ProcessCloseErr == nil && exit.RetireErr == nil
 }
 
 type subagentProc struct {
-	proc   *managedproc.Process
-	stdio  *subagentStdio
-	link   *subagentLink
-	exitCh chan managedproc.Exit
+	proc       *managedproc.Process
+	stdio      *subagentStdio
+	link       *subagentLink
+	exitCh     chan managedproc.Exit
+	leaderDone chan struct{}
 
 	finishOnce sync.Once
 	exit       subagentExit
@@ -96,7 +123,7 @@ type subagentProc struct {
 // launchSubagentWorker validates the start, launches the absolute executable
 // through managedproc, waits for ready and delivers the start frame. On
 // failure it terminates and reaps the worker before returning.
-func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subagentProc, error) {
+func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (_ *subagentProc, launchErr error) {
 	if !filepath.IsAbs(spec.Executable) {
 		return nil, errors.New("worker executable must be an absolute path")
 	}
@@ -105,10 +132,6 @@ func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subage
 	}
 	if _, err := validateSubagentStart(spec.Start); err != nil {
 		return nil, fmt.Errorf("invalid worker start: %w", err)
-	}
-	startBytes, err := encodeSubagentFrame(spec.Start)
-	if err != nil {
-		return nil, fmt.Errorf("encode worker start: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -144,28 +167,49 @@ func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subage
 		return nil, fmt.Errorf("start worker: %w", err)
 	}
 	exitCh := make(chan managedproc.Exit, 1)
-	go func() { exitCh <- process.Wait() }()
+	leaderDone := make(chan struct{})
+	go func() {
+		exit := process.Wait()
+		close(leaderDone)
+		exitCh <- exit
+	}()
 	link := newSubagentLink(spec.Start.ID)
 	if err := stdio.startPumps(link); err != nil {
 		_ = process.Terminate()
-		<-exitCh
+		exit := <-exitCh
 		_ = stdio.close()
-		_ = process.Retire()
+		result := subagentExit{Exit: exit, RetireErr: process.Retire()}
+		if !result.settled() {
+			return nil, errSubagentCleanupUnconfirmed
+		}
 		return nil, fmt.Errorf("start worker I/O: %w", err)
 	}
-	proc := &subagentProc{proc: process, stdio: stdio, link: link, exitCh: exitCh}
+	proc := &subagentProc{proc: process, stdio: stdio, link: link, exitCh: exitCh, leaderDone: leaderDone}
 	launched := false
 	defer func() {
 		if !launched {
 			proc.terminate()
-			proc.wait()
+			if !proc.wait().settled() {
+				launchErr = errSubagentCleanupUnconfirmed
+			}
 		}
 	}()
 	// The decoder allows only ready as the first frame.
 	if _, err := proc.next(ctx); err != nil {
 		return nil, fmt.Errorf("worker handshake: %w", err)
 	}
-	if err := link.writeStart(ctx, startBytes); err != nil {
+	if deadline, ok := ctx.Deadline(); ok {
+		spec.Start.DeadlineMs = min(spec.Start.DeadlineMs, time.Until(deadline).Milliseconds())
+		if spec.Start.DeadlineMs <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+	}
+	startBytes, err := encodeSubagentFrame(spec.Start)
+	if err != nil {
+		return nil, fmt.Errorf("encode worker start: %w", err)
+	}
+	// A failed start write is terminal. Reap the worker; do not resend.
+	if _, err := link.writeFrame(ctx, startBytes); err != nil {
 		return nil, fmt.Errorf("send worker start: %w", err)
 	}
 	launched = true
@@ -193,7 +237,12 @@ func (p *subagentProc) terminate() {
 	if p == nil || p.proc == nil {
 		return
 	}
-	_ = p.proc.Terminate()
+	select {
+	case <-p.leaderDone:
+		return
+	default:
+		_ = p.proc.Terminate()
+	}
 }
 
 // wait owns the single process Wait, ends input, bounds the trailing output
@@ -215,15 +264,7 @@ func (p *subagentProc) wait() subagentExit {
 		}
 		<-p.link.inputDone
 		_ = p.stdio.close()
-		retireErr := p.proc.Retire()
-		p.exit = subagentExit{
-			Code:            exit.Code,
-			ShellCode:       exit.ShellCode,
-			Exited:          exit.Exited,
-			Err:             exit.Err,
-			ProcessCloseErr: exit.ProcessCloseErr,
-			RetireErr:       retireErr,
-		}
+		p.exit = subagentExit{Exit: exit, RetireErr: p.proc.Retire()}
 	})
 	return p.exit
 }

@@ -69,15 +69,16 @@ func (s *subagentStdio) writeInput(link *subagentLink) {
 		_ = s.stdinW.Close()
 		link.finishInput(err)
 	}()
-	select {
-	case <-link.inputClosed:
-		return
-	case frame := <-link.start:
-		if _, err = s.stdinW.Write(frame); err != nil {
+	for {
+		select {
+		case <-link.inputClosed:
 			return
+		case frame := <-link.input:
+			if _, err = s.stdinW.Write(frame.data); err != nil {
+				return
+			}
+			close(frame.done)
 		}
-		close(link.startWritten)
-		<-link.inputClosed
 	}
 }
 

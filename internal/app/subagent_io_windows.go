@@ -90,29 +90,26 @@ func (s *subagentStdio) close() error {
 	return nil
 }
 
-// subagentStartSource feeds the one start frame to the managed pipe. The
-// pipe calls Read again only after writing the previous chunk successfully.
+// subagentStartSource feeds serial frames to the managed pipe. The pipe
+// calls Read again only after writing the previous chunk successfully.
 type subagentStartSource struct {
-	link    *subagentLink
-	frame   []byte
-	started bool
+	link  *subagentLink
+	frame subagentInputWrite
 }
 
 func (s *subagentStartSource) Read(p []byte) (int, error) {
-	if !s.started {
+	if len(s.frame.data) == 0 {
+		if s.frame.done != nil {
+			close(s.frame.done)
+			s.frame = subagentInputWrite{}
+		}
 		select {
 		case <-s.link.inputClosed:
 			return 0, io.EOF
-		case s.frame = <-s.link.start:
-			s.started = true
+		case s.frame = <-s.link.input:
 		}
 	}
-	if len(s.frame) == 0 {
-		close(s.link.startWritten)
-		<-s.link.inputClosed
-		return 0, io.EOF
-	}
-	n := copy(p, s.frame)
-	s.frame = s.frame[n:]
+	n := copy(p, s.frame.data)
+	s.frame.data = s.frame.data[n:]
 	return n, nil
 }

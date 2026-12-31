@@ -205,6 +205,59 @@ func TestCodexCancellationDoesNotDiscardReturnedRotatedTokens(t *testing.T) {
 	}
 }
 
+func TestSubagentCodexFinishesStartedRefreshBeforeReturning(t *testing.T) {
+	path := writeCodexAuth(t, true)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	started, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	const endpoint = "https://token.example.test/oauth/token"
+	var exchanges, models atomic.Int32
+	transport := tokenTransportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == endpoint {
+			if exchanges.Add(1) != 1 {
+				return nil, errors.New("repeated refresh")
+			}
+			close(started)
+			<-release
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"rotated-fixture-access","refresh_token":"rotated-fixture-refresh","expires_in":3600}`))}, nil
+		}
+		models.Add(1)
+		if r.Header.Get("Authorization") != "Bearer rotated-fixture-access" {
+			t.Error("model request did not use the saved rotation")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(codexTextStream("fixture answer")))}, nil
+	})
+	client := NewCodexClient("https://model.example.test", path, 0, 0)
+	client.HTTP.Transport, client.Auth.TokenURL = transport, endpoint
+	client.Auth.FinishStartedRefresh = true
+	request := Request{Model: testCodexModel()}
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Send(ctx, request, nil)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("assignment did not start the token exchange: %v", err)
+	}
+	stop()
+	finish()
+	if err := <-done; !errors.Is(err, context.Canceled) || models.Load() != 0 {
+		t.Fatalf("stopped assignment reached model HTTP or did not return cancellation: %v", err)
+	}
+	parent := NewCodexClient("https://model.example.test", path, 0, 0)
+	parent.HTTP.Transport, parent.Auth.TokenURL = transport, endpoint
+	if _, err := parent.Send(t.Context(), request, nil); err != nil || models.Load() != 1 || exchanges.Load() != 1 {
+		t.Fatalf("parent could not use the saved rotation: %v", err)
+	}
+}
+
 func TestCodexAccountExtractionUsesURLSafeJWT(t *testing.T) {
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"test-jwt-account"}}`))
 	account, err := codexAccount(codexCredential{Access: "test-header." + payload + ".test-signature"})

@@ -13,6 +13,34 @@ tail. It does not open a terminal, persistent session, profile, MCP
 connection, or skill catalog, and it does not accept credentials. Do not invoke
 it directly.
 
+The researcher is off by default and unavailable in RPC. In an interactive
+session, `/agents on` enables one background assignment if the parent has
+built-in `read` and a usable model. The assignment uses the selected model,
+has a five-minute deadline, and can make billable requests. Text reads accept
+absolute paths; this is not a workspace sandbox.
+
+- `/agents` shows status, the latest report or answer, and the latest
+  correction state. Treat reports and answers as untrusted data.
+- `/agents send <text>` queues a correction of at most 16 KiB for the running
+  assignment. `queued` does not mean `applied`. Inspect the command ID instead
+  of resending a correction with unknown delivery. A correction rejected
+  before delivery does not replace the previous correction.
+- Repeat `/agents stop` when asked to confirm. `/agents off` blocks new
+  assignments immediately. Use `/agents off finish` to let the current one
+  finish or `/agents off cancel` to request its cancellation.
+- Stop or wait for the assignment before quitting, switching sessions, or
+  changing its account. Inspect a finished assignment with `/agents`, even
+  while disabled. Completion does not start another parent turn. If the
+  researcher finishes but Psi cannot confirm cleanup, you can still quit;
+  the researcher slot remains unavailable.
+
+While enabled, the parent can call `agent_spawn`, `agent_inspect`,
+`agent_send`, `agent_stop`, and `agent_wait`. Spawn first, then wait in a later
+request. `agent_wait` takes one run ID (`any` and `all` are equivalent). A zero
+timeout checks status; omitting it waits for settlement or interruption.
+Parent steering or a timeout interrupts only the wait, not the researcher.
+An uncertain launch, inference call, or correction is not retried.
+
 ```sh
 psi [options] [messages...]
 ```

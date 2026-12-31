@@ -4,8 +4,11 @@
 
 psi is an inline terminal agent, not a visual Pi clone.
 It has no fullscreen mode, widgets, panels, session-tree interface, or Pi TUI API.
-It has no extension runtime, codemode, tool search, user-facing subagents, public SDK, or Pi JSON event mode.
-The internal `--mode worker` mode is a private transport for a parent Psi process, not a subagent interface.
+It has no extension runtime, codemode, tool search, public SDK, or Pi JSON event mode.
+The optional interactive researcher runs one assignment at a time. It has no
+shell, write tools, web, MCP, skills, image reads, nested delegation, persistent
+history, or automatic resume. Public RPC does not expose the researcher.
+`--mode worker` is a private transport, not a public API.
 Print mode, HTML export, sharing, bug uploads, hosted services, telemetry, and automatic updates are excluded.
 
 The MCP client supports tools over stdio and streamable HTTP only.

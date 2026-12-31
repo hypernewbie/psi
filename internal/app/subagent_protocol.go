@@ -2,10 +2,13 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -15,7 +18,7 @@ import (
 )
 
 const (
-	subagentProtocolVersion = 1
+	subagentProtocolVersion = 2
 	// subagentMaxFrameBytes bounds one encoded private JSONL line, including
 	// its terminating newline.
 	subagentMaxFrameBytes = 10 << 20
@@ -53,8 +56,7 @@ type subagentRole struct {
 	Instructions string `json:"instructions"`
 }
 
-// subagentPolicy carries the host bounded grants. The MVP worker accepts only
-// an explicit empty tool list; later landings extend this structure.
+// subagentPolicy carries an explicit tool grant bounded by the host.
 type subagentPolicy struct {
 	Tools []string `json:"tools"`
 }
@@ -70,17 +72,11 @@ type subagentContextFile struct {
 // subagentStartModel is the allowed model metadata from the host. Credentials
 // and headers are deliberately absent.
 type subagentStartModel struct {
-	Provider         string             `json:"provider"`
-	ID               string             `json:"id"`
-	API              string             `json:"api"`
-	BaseURL          string             `json:"baseUrl"`
-	ContextWindow    int                `json:"contextWindow"`
-	MaxTokens        int                `json:"maxTokens"`
-	Reasoning        bool               `json:"reasoning"`
-	InputImage       bool               `json:"inputImage"`
-	ThinkingLevelMap map[string]*string `json:"thinkingLevelMap,omitempty"`
-	Compat           config.ModelCompat `json:"compat,omitempty"`
-	Custom           bool               `json:"custom"`
+	Provider      string `json:"provider"`
+	ID            string `json:"id"`
+	API           string `json:"api"`
+	ContextWindow int    `json:"contextWindow"`
+	MaxTokens     int    `json:"maxTokens"`
 }
 
 type subagentStart struct {
@@ -123,29 +119,19 @@ type subagentFinalFrame struct {
 
 // subagentFrame is one validated child frame delivered to the host.
 type subagentFrame struct {
-	Type    string
-	Version int
-	ID      string
-	Text    string
-	Status  string
-	Error   string
+	Type       string
+	Version    int
+	ID         string
+	Text       string
+	Status     string
+	Error      string
+	Request    *subagentInferenceRequest
+	Correction *subagentCorrectionAck
 }
 
-func validSubagentID(id string) bool {
-	if len(id) == 0 || len(id) > 128 {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case i > 0 && (c == '-' || c == '_' || c == '.'):
-		default:
-			return false
-		}
-	}
-	return true
-}
+var subagentIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+func validSubagentID(id string) bool { return subagentIDPattern.MatchString(id) }
 
 func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if start.Type != subagentFrameStart {
@@ -166,7 +152,7 @@ func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if start.DeadlineMs <= 0 || start.DeadlineMs > subagentMaxDeadline.Milliseconds() {
 		return provider.ModelMeta{}, errors.New("deadline must be positive and at most five minutes")
 	}
-	if !validSubagentID(start.Role.Name) {
+	if start.Role.Name != "researcher" {
 		return provider.ModelMeta{}, errors.New("role name is invalid")
 	}
 	if strings.TrimSpace(start.Role.Instructions) == "" {
@@ -175,7 +161,7 @@ func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if start.Policy.Tools == nil {
 		return provider.ModelMeta{}, errors.New("tool policy must be an explicit list")
 	}
-	if len(start.Policy.Tools) != 0 {
+	if len(start.Policy.Tools) != 0 && !slices.Equal(start.Policy.Tools, []string{"read"}) {
 		return provider.ModelMeta{}, errors.New("worker tool grants are not supported")
 	}
 	for _, file := range start.Context {
@@ -189,13 +175,13 @@ func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if !slices.Contains(provider.ValidLevels, start.Thinking) {
 		return provider.ModelMeta{}, errors.New("thinking level is invalid")
 	}
-	return validateSubagentModelRoute(start.Model.Provider, start.Model.configModel(), config.ProviderMeta{}, start.Thinking)
+	return start.Model.workerModel()
 }
 
 func encodeSubagentFrame(frame any) ([]byte, error) {
 	// Reject invalid UTF-8 instead of replacing it. A missing tool policy must
 	// stay null, not turn into the explicit empty list required by the worker.
-	payload, err := jsonv2.Marshal(frame, jsonv2.FormatNilSliceAsNull(true))
+	payload, err := jsonv2.Marshal(frame, jsonv2.FormatNilSliceAsNull(true), jsonv2.FormatNilMapAsNull(true))
 	if err != nil {
 		return nil, errors.New("cannot encode worker frame")
 	}
@@ -205,10 +191,28 @@ func encodeSubagentFrame(frame any) ([]byte, error) {
 	return append(payload, '\n'), nil
 }
 
+// The provider adapters retain tool argument numbers as json.Number. Keep
+// their exact literals through both inference directions without changing
+// typed numeric fields such as call IDs and usage counts.
+var subagentJSONOptions = jsonv2.JoinOptions(
+	jsonv2.RejectUnknownMembers(true),
+	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
+		if dec.PeekKind() != '0' { // jsontext uses '0' for any JSON number.
+			return errors.ErrUnsupported
+		}
+		var number json.Number
+		if err := number.UnmarshalJSONFrom(dec); err != nil {
+			return err
+		}
+		*value = number
+		return nil
+	})),
+)
+
 // decodeStrictSubagentJSON validates one JSON document with duplicate member
 // names, unknown members, invalid Unicode and trailing data rejected.
 func decodeStrictSubagentJSON(payload []byte, value any) error {
-	return jsonv2.Unmarshal(payload, value, jsonv2.RejectUnknownMembers(true))
+	return jsonv2.Unmarshal(payload, value, subagentJSONOptions)
 }
 
 func subagentPayload(line []byte) ([]byte, error) {
@@ -269,6 +273,18 @@ func decodeSubagentChildFrame(line []byte) (subagentFrame, error) {
 			return subagentFrame{}, subagentProtocolError("accepted frame has an invalid worker ID")
 		}
 		return subagentFrame{Type: frame.Type, ID: frame.ID}, nil
+	case subagentFrameInference:
+		var frame subagentInferenceRequest
+		if err := decodeStrictSubagentJSON(payload, &frame); err != nil || !validSubagentID(frame.ID) || frame.Call == 0 || len(frame.Messages) == 0 {
+			return subagentFrame{}, subagentProtocolError("malformed inference request")
+		}
+		return subagentFrame{Type: frame.Type, ID: frame.ID, Request: &frame}, nil
+	case subagentFrameCorrectionAck:
+		var frame subagentCorrectionAck
+		if err := decodeStrictSubagentJSON(payload, &frame); err != nil || !validSubagentID(frame.ID) || frame.Command == 0 || (frame.State != subagentCorrectionQueued && frame.State != subagentCorrectionApplied) {
+			return subagentFrame{}, subagentProtocolError("malformed correction acknowledgement")
+		}
+		return subagentFrame{Type: frame.Type, ID: frame.ID, Correction: &frame}, nil
 	case subagentFrameReport:
 		var frame subagentReportFrame
 		if err := decodeStrictSubagentJSON(payload, &frame); err != nil {
@@ -319,6 +335,7 @@ type subagentFrames struct {
 	out      chan subagentFrame
 	buf      []byte
 	state    int
+	lastCall uint64
 	err      error
 	finished bool
 }
@@ -382,8 +399,13 @@ func (f *subagentFrames) accept(frame subagentFrame) error {
 		f.state = subagentAwaitAccepted
 	case f.state == subagentAwaitAccepted && frame.Type == subagentFrameAccepted:
 		f.state = subagentActive
-	case f.state == subagentActive && frame.Type == subagentFrameReport:
-		// Reports leave the worker active.
+	case f.state == subagentActive && frame.Type == subagentFrameInference:
+		if frame.Request.Call != f.lastCall+1 {
+			return subagentProtocolError("inference call is out of order")
+		}
+		f.lastCall = frame.Request.Call
+	case f.state == subagentActive && (frame.Type == subagentFrameReport || frame.Type == subagentFrameCorrectionAck):
+		// Reports and correction acknowledgements leave the worker active.
 	case f.state == subagentActive && frame.Type == subagentFrameFinal:
 		f.state = subagentFinalized
 	case f.state == subagentFinalized:

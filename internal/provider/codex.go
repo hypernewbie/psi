@@ -44,6 +44,9 @@ func (c *CodexClient) Send(ctx context.Context, req Request, onDelta func(Delta)
 		if err != nil {
 			return nil, err
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return c.sendCodex(ctx, raw, token, account, req, onDelta)
 	})
 }

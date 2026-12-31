@@ -452,6 +452,8 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list without retrying the item or starting another. Ctrl+X also aborts the active turn. See --docs quickstart.
+Use /agents on to enable one background researcher. /agents shows the report and result; /agents stop asks for confirmation. Text read accepts absolute paths and is not sandboxed.
+If researcher cleanup cannot be confirmed, you can still quit, but cannot reuse the slot.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload stops the run after psi saves a checkpoint but before it continues, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] shows the active or named eligible Z.AI or DeepSeek account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 For custom inference endpoints, Send once or --allow-custom-endpoint sends the credential directly to the official provider, not the gateway. Consent applies to one lookup.
@@ -496,6 +498,7 @@ Project disable preferences are stored per canonical working directory in <agent
 MCP login requires a terminal and honors project disables. A project override cannot enable a user-disabled MCP server. Esc or Ctrl+C requests cancellation but does not undo a saved grant.
 MCP logout removes the local grant first, then attempts remote revocation when supported and credentials are available.
 Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
+Interactive only: /agents on enables one billable, text-only researcher for up to five minutes. Text read is not a workspace sandbox. /agents inspects; /agents send <text> corrects; /agents stop confirms cancellation; /agents off [finish|cancel] blocks new assignments.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC reports write failures during checkpoint edits or their interruption as extension_error before agent_settled, even after abort.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
@@ -592,6 +595,8 @@ Psi 专用选项：
 运行期间，/session、/hotkeys、/name、/dequeue、/usage 和 /context 不会取消运行。/dequeue 将完整的排队消息退回编辑器，不超过草稿容量。未知的斜杠命令会作为普通输入排队。命令和队列行为见 --docs keyboard。
 交互式 /usage [provider] 检查当前或指定的 Z.AI 或 DeepSeek 账户。账户列表位于详情下方。用上键或下键高亮账户，等选项完整显示后按 Enter 加载。Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型和页脚不变。
 使用自定义推理端点时，每次查询都需要选择 Send once 或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。
+用 /agents on 启用一个后台研究子代理。/agents 显示报告和结果；/agents stop 需要确认。文本读取接受绝对路径，不受沙箱限制。
+若无法确认研究子代理已清理，仍可退出，但不能再次使用该槽位。
 交互式 /context 打开本地只读上下文快照。它显示概要和估算依据、各类开销（包括有用的零开销记录和窄终端的纵向布局）、提示词组成、工具定义（各 MCP 服务器和工具的开销）、消息类别和图像、原生自动压缩的预留量、阈值与余量、编辑内容以及隐藏或未发送的条数。上键和下键选择；Enter 或右键打开类别、组或条目；左键或 Backspace 返回；Page Up 和 Page Down 滚动；Esc、Ctrl+C 或 Ctrl+D 仅关闭面板。面板不会向提供商或 MCP 发出请求、写入会话条目或打断运行及 shell 命令。关闭后重新打开即可刷新。/context <text> 仍作为普通提示词处理。
 消息以连字符开头时，请在它前面加 --。-- 之后的参数都是提示词，不按选项解析。若单独使用 --docs 或 --list-models，仅当下一个值不以 - 或 @ 开头时，才将其作为参数。单连字符形式不能单独使用，但支持 -docs=cli 等内联形式。
 工具选择选项只影响 --tools 中列出的工具。
@@ -633,6 +638,7 @@ MCP 管理：psi mcp add --scope user|project --transport stdio <name> -- <comma
 MCP 登录需要终端，并遵守项目禁用设置。项目配置不能启用用户已禁用的 MCP 服务器。Esc 或 Ctrl+C 请求取消，但不会撤销已保存的授权。
 MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭据，再尝试撤销。
 在用户 settings.json 的 timeouts.mcpOAuth 中设置 MCP OAuth 超时。
+仅限交互模式：/agents on 启用一个仅处理文本的研究任务，最长五分钟，模型请求可能收费。文本读取不受工作区限制。/agents 查看，/agents send <文本> 更正，/agents stop 确认取消，/agents off [finish|cancel] 禁止新任务。
 交互式编辑器：!command 运行本地 shell 命令，实时显示输出并支持召回命令。!!command 还会将保存的命令和输出排除在模型上下文之外。Ctrl+O 展开保留的输出。shell 命令可与一次普通模型运行重叠；完成的结果在模型运行边界追加。
 RPC 模式下，compaction_end 成功只表示已保存检查点，不表示工具输出已全部更新。若更新工具输出或记录中断时写入失败，RPC 会在 agent_settled 之前发送 extension_error，即使已收到 abort 也会报告。
 RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
@@ -779,24 +785,19 @@ func Run(args []string, version string) error {
 	console.SetPresentation(terminal.PresentationSnapshot{Language: language, WorkingDirectory: cwd, HomeDirectory: os.Getenv("HOME"), Theme: activeTheme, NoColor: noColor, Display: presentationDisplay(st)})
 	web, webDiagnostics := loadWebAccess()
 	defer web.CloseIdle()
-	models, sk, diagnostics, prompt, sections, _, store, err := activateSessionWithStore(o, cwd, agentDir, &st, consent, console, lifecycle, preparedStore, web)
+	o, models, resources, store, err := activateSessionWithStore(o, cwd, agentDir, &st, consent, console, lifecycle, preparedStore, web)
 	if errors.Is(err, errStartupCancelled) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	// The runtime keeps the resolved options, so a restored session and the
-	// model picker use the same provider as the startup selection.
-	o, err = resolveConfiguredModelOption(o, models)
-	if err != nil {
-		return displayCLIError(language, err)
-	}
 	if err := store.TryLock(); err != nil {
 		return err
 	}
 	r := &runtime{
-		store: store, version: version, options: o, settings: st, models: models, skills: sk, prompt: prompt, sections: sections, agentDir: agentDir, web: web,
+		store: store, version: version, options: o, settings: st, models: models, agentDir: agentDir, web: web,
+		skills: resources.skills, prompt: resources.prompt, sections: resources.sections, subagentContext: resources.instructions,
 		live:         newLiveConfig(),
 		themeCatalog: themeCatalog, theme: activeTheme, themeSetting: themeSetting, themeName: activeThemeName,
 		themeMode: themeMode, themeColors: pitheme.TerminalColors{}, themeAppearance: colorAppearance,
@@ -841,7 +842,7 @@ func Run(args []string, version string) error {
 		for _, line := range terminal.PsiBanner(version, hint, console.StatusWidth(), r.theme, noColorEnvironment()) {
 			fmt.Fprintln(startupOut, line)
 		}
-		writeSkillDiagnostics(startupOut, language, diagnostics)
+		writeSkillDiagnostics(startupOut, language, resources.diagnostics)
 		if r.authErr != nil {
 			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, r.authErr.Error()+" (offline commands still work; /login [provider], /logout, /model to select, /session for status)", 80, noColorEnvironment(), r.theme) {
 				fmt.Fprintln(startupOut, line)
@@ -864,17 +865,18 @@ var newlineRun = regexp.MustCompile(`[\r\n]+`)
 // each turn boundary. The TUI goroutine writes it and the run goroutine
 // reads it. It is held by pointer because the runtime is copied by value.
 type liveConfig struct {
-	mu     sync.RWMutex
-	live   agent.LiveSettings
-	models *config.ModelsFile // Immutable after load.
+	mu       sync.RWMutex
+	live     agent.LiveSettings
+	models   *config.ModelsFile // Immutable after load.
+	subagent subagentProfile
 }
 
 func newLiveConfig() *liveConfig { return &liveConfig{} }
 
-func (c *liveConfig) publish(live agent.LiveSettings, models *config.ModelsFile) {
+func (c *liveConfig) publish(live agent.LiveSettings, models *config.ModelsFile, subagent subagentProfile) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.live, c.models = live, models
+	c.live, c.models, c.subagent = live, models, subagent
 }
 
 func (c *liveConfig) publishModels(models *config.ModelsFile) {
@@ -900,6 +902,8 @@ type runtime struct {
 	skills           []skills.Skill
 	prompt, agentDir string
 	sections         []config.PromptSection
+	subagentContext  []subagentContextFile
+	researchers      *subagentController
 	ov               config.StartupOverrides
 	cfg              agent.Config
 	prov             provider.Provider
@@ -1775,7 +1779,7 @@ func (r *runtime) publishLive() {
 	if r.live == nil {
 		return
 	}
-	r.live.publish(r.requestSettings(), r.models)
+	r.live.publish(r.requestSettings(), r.models, r.subagentProfile())
 }
 
 func (r *runtime) requestSettings() agent.LiveSettings {
@@ -2085,6 +2089,12 @@ func (r *runtime) replace(next *session.Store) error {
 	if next.Persistent() && r.store.Persistent() && next.File() != "" && next.File() == r.store.File() {
 		return nil
 	}
+	finishChange, err := r.researchers.beginSessionChange()
+	if err != nil {
+		return err
+	}
+	changed := false
+	defer func() { finishChange(changed) }()
 	if err := next.TryLock(); err != nil {
 		return err
 	}
@@ -2148,6 +2158,7 @@ func (r *runtime) replace(next *session.Store) error {
 		}
 	}
 	old.Unlock()
+	changed = true
 	return nil
 }
 
@@ -2155,6 +2166,9 @@ func (r *runtime) replace(next *session.Store) error {
 // new ID, preserving every entry on the active branch byte-for-byte (Pi's
 // /clone fork-at-leaf), then switches the runtime to the copy.
 func (r *runtime) cloneSession(print func(string)) error {
+	if r.researchers != nil && r.researchers.occupied() {
+		return errors.New("Stop the researcher or wait for it to finish before cloning this session.")
+	}
 	data, err := os.ReadFile(r.store.File())
 	if err != nil {
 		return err
@@ -2295,6 +2309,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 		r.reloadInputBytes = 0
 	}()
 	defer r.stopMCP()
+	researchers := newSubagentController(r.live)
+	r.researchers = researchers
+	defer func() {
+		researchers.close()
+		r.researchers = nil
+	}()
+	var stopResearcherID string
+	var shownResearcher subagentView
 	// Some embedded callers construct runtime directly instead of going through
 	// Run. Keep the loop feature safe for those callers as well.
 	if r.ac == nil {
@@ -2353,6 +2375,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if r.login != nil {
 			console.DiscardSecret()
 			console.Status("")
+			r.login.releaseAccount()
 			r.login = nil
 			r.restoreAuthState()
 		}
@@ -2397,17 +2420,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 	// Only the REPL owns these descriptors. A late continuation is a new
 	// worker even when it reuses the preceding agent loop.
 	type runLaunch struct {
-		input            agent.UserInput
-		mode             inputMode
-		sessionID        string
-		store            *session.Store
-		generation       int64
-		started          bool
-		cancelledSummary bool
-		retry            bool
-		stranded         []string
-		listID           string // Identity, not cursor: progress can commit during the run.
-		pendingAnswer    bool   // Cleared on an append attempt; read only after done.
+		input              agent.UserInput
+		mode               inputMode
+		sessionID          string
+		store              *session.Store
+		generation         int64
+		started            bool
+		cancelledSummary   bool
+		retry              bool
+		stranded           []string
+		listID             string // Identity, not cursor: progress can commit during the run.
+		pendingAnswer      bool   // Cleared on an append attempt; read only after done.
+		researcherDispatch bool   // Written by the agent; read only after done.
 	}
 	var launch, reloadLaunch *runLaunch
 	var reloadAborted bool
@@ -2660,6 +2684,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if owned == nil {
 			return
 		}
+		defer owned.releaseAccount()
 		if owned.panel != nil {
 			r.codexLogin = nil
 			console.ClearPickerRows()
@@ -3406,9 +3431,20 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if addition := strings.TrimSpace(loop.SystemPromptAddition(state)); addition != "" {
 				sections = append(append([]config.PromptSection(nil), sections...), config.PromptSection{Name: "loop", Body: "<loop>\n" + addition + "\n</loop>"})
 			}
+			if researchers.available() {
+				section, tools := subagentParentTools(language, researchers.view())
+				sections = append(append([]config.PromptSection(nil), sections...), section)
+				definitions = append(definitions, tools...)
+			}
 			return config.RenderSections(sections), sections, definitions
 		}
+		var turnLoop *agent.Loop
 		cfg.ConcurrentTools = func(name string) (agent.InternalToolHandler, bool) {
+			if name == subagentWaitTool {
+				return func(ctx context.Context, invocation tools.Invocation) tools.Result {
+					return researchers.wait(ctx, invocation, turnLoop.SteeringSignal)
+				}, true
+			}
 			return concurrentMCPTool(mcpManager, mcpToolsAtRequest, name)
 		}
 		cfg.SessionPagingAvailable = true
@@ -3442,6 +3478,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			},
 			syncboardToolName:   r.syncboardInternalHandler,
 			readSessionToolName: r.readSessionHandler,
+			subagentInspectTool: researchers.inspect,
 		}
 		for name, handler := range r.webHandlers() {
 			cfg.InternalTools[name] = handler
@@ -3509,6 +3546,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 			input: input, mode: mode, sessionID: r.store.Header().ID, store: r.store,
 			generation: r.generation, listID: listID,
 		}
+		// Reload must not replay the prompt after a researcher control was
+		// dispatched, even if cancellation hides its tool result from history.
+		trackResearcherDispatch := func(handler agent.InternalToolHandler) agent.InternalToolHandler {
+			return func(ctx context.Context, invocation tools.Invocation) tools.Result {
+				run.researcherDispatch = true
+				return handler(ctx, invocation)
+			}
+		}
+		cfg.InternalTools[subagentSpawnTool] = trackResearcherDispatch(researchers.spawn)
+		cfg.InternalTools[subagentSendTool] = trackResearcherDispatch(researchers.sendTool)
+		cfg.InternalTools[subagentStopTool] = trackResearcherDispatch(researchers.stopTool)
 		if clarification.ID != "" {
 			run.listID, run.pendingAnswer = clarification.ID, true
 			cfg.AfterUserAppend = func(saved bool) error {
@@ -3536,6 +3584,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			e.Generation, e.Seq, e.SessionID = gen, seq, r.store.Header().ID
 			events <- e
 		})
+		turnLoop = loop
 		activeLoop = loop
 		launch = run
 		bridge.runStarting = !compact
@@ -3606,7 +3655,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	// worker reports through channels; only the REPL goroutine mutates
 	// runtime state. The two grants share ownership and launch behavior but
 	// keep separate worker constructors and credential entries.
-	startOAuthLogin := func(label string, closeBrowser bool, panel *codexLoginPanel, activate func() (terminal.NoticeKind, string), run func(context.Context, chan<- oauthLoginUpdate) oauthLoginResult) error {
+	startOAuthLogin := func(account, label string, closeBrowser bool, panel *codexLoginPanel, activate func() (terminal.NoticeKind, string), run func(context.Context, chan<- oauthLoginUpdate) oauthLoginResult) error {
 		if err := r.authCommandAvailable(console, "login"); err != nil {
 			return err
 		}
@@ -3616,11 +3665,15 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if r.queuedInputs != nil && r.queuedInputs() > 0 {
 			return fmt.Errorf("finish the queued input before signing in")
 		}
+		releaseAccount, err := researchers.beginAccountChange(account)
+		if err != nil {
+			return err
+		}
 		cancelACEndTurn()
 		ctx, stop := context.WithCancel(context.Background())
 		updates := make(chan oauthLoginUpdate)
 		done := make(chan oauthLoginResult, 1)
-		login = &oauthLoginSession{cancel: stop, done: done, store: r.store, label: label, activate: activate, closeBrowser: closeBrowser, panel: panel}
+		login = &oauthLoginSession{cancel: stop, done: done, store: r.store, label: label, activate: activate, closeBrowser: closeBrowser, panel: panel, releaseAccount: releaseAccount}
 		if panel != nil {
 			r.codexLogin = login
 		}
@@ -3633,19 +3686,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	startOpenAILogin := func() error {
 		req := oauthLoginRequest{agentDir: r.agentDir, transport: r.openAITransport, bind: r.openAIBind, browser: r.openAIBrowser, rename: r.openAIRename}
-		return startOAuthLogin("ChatGPT", true, nil, r.activateOpenAILogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
+		return startOAuthLogin("openai", "ChatGPT", true, nil, r.activateOpenAILogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
 			return runOpenAILogin(ctx, req, updates)
 		})
 	}
 	startCodexBrowserLogin := func() error {
 		req := oauthLoginRequest{agentDir: r.agentDir, transport: r.codexTransport, codexBind: r.codexBind, browser: r.codexBrowser, rename: r.codexRename}
-		return startOAuthLogin("OpenAI Codex", true, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
+		return startOAuthLogin("openai-codex", "OpenAI Codex", true, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
 			return runCodexLogin(ctx, req, updates)
 		})
 	}
 	startCodexDeviceLogin := func() error {
 		req := oauthLoginRequest{agentDir: r.agentDir, transport: r.codexTransport, browser: r.codexBrowser, rename: r.codexRename, wait: r.codexWait}
-		return startOAuthLogin("OpenAI Codex", false, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
+		return startOAuthLogin("openai-codex", "OpenAI Codex", false, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
 			return runCodexDeviceLogin(ctx, req, updates)
 		})
 	}
@@ -4219,6 +4272,24 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if endTurnReady() {
 				checkAndStartEndTurnCompact()
 			}
+		case <-researchers.updates:
+			view := researchers.view()
+			if view.ID == "" {
+				shownResearcher = subagentView{}
+			} else if view != shownResearcher {
+				switch view.Status {
+				case subagentStatusCompleted, subagentStatusFailed, subagentStatusCancelled:
+					notice(terminal.NoticeInfo, "Researcher "+view.Status+" ("+view.ID+"). Use /agents to inspect.")
+				case subagentRunning:
+					if view.Report != "" && (view.ID != shownResearcher.ID || view.Report != shownResearcher.Report) {
+						notice(terminal.NoticeInfo, "Researcher report (untrusted): "+terminal.Sanitize(view.Report))
+					}
+				}
+				if view.Correction != nil && (view.ID != shownResearcher.ID || view.Correction != shownResearcher.Correction) {
+					notice(terminal.NoticeInfo, fmt.Sprintf("Correction %d: %s", view.Correction.Command, view.Correction.State))
+				}
+				shownResearcher = view
+			}
 		case <-themeChanges:
 			if err := r.reloadTheme(); err != nil {
 				if err.Error() != lastThemeWatchError {
@@ -4664,7 +4735,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					// context.Canceled at its next turn boundary.
 					replayable := (finished.mode == inputPrompt && !finished.input.Empty()) || finished.mode == inputBump
 					cancelled := reloadCanReplayCancellation(err)
-					retry := replayable && !retryFailedToStart && recoveredInFlight == 0 && cancelled &&
+					retry := replayable && !finished.researcherDispatch && !retryFailedToStart && recoveredInFlight == 0 && cancelled &&
 						(!finished.started || runOutcome == event.OutcomeInterrupted || finished.cancelledSummary)
 					if listRun {
 						sameList := r.loops.Snapshot().ListTurn().ID == finished.listID
@@ -5279,7 +5350,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 								closeSelector(true)
 								continue
 							}
-							r.startLogin(selected.ID, spec.Name, console)
+							if err := r.startLogin(selected.ID, spec.Name, console); err != nil {
+								notice(terminal.NoticeWarning, err.Error())
+							}
 							continue
 						}
 						if r.selector.AuthMode == AuthLogout {
@@ -5401,6 +5474,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 				cancelActive()
 			}
 			if quit {
+				if researchers.quitBlocked() {
+					notice(terminal.NoticeWarning, "Stop the researcher or wait for it to finish before quitting.")
+					continue
+				}
 				if operationActive() {
 					exiting = true
 					cancelAll()
@@ -5434,7 +5511,71 @@ func (r *runtime) repl(console *terminal.Console) error {
 				r.draw(console)
 				continue
 			}
+			if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "quit" && researchers.quitBlocked() {
+				notice(terminal.NoticeWarning, "Stop the researcher or wait for it to finish before quitting.")
+				continue
+			}
 			trimmed := strings.TrimSpace(text)
+			if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "agents" {
+				view := researchers.view()
+				switch cmd.Arg {
+				case "on":
+					researchers.enable()
+					notice(terminal.NoticeInfo, "Researcher enabled for this session.\nText read is not a workspace sandbox. Absolute paths are allowed.")
+				case "off", "off finish", "off cancel":
+					active := researchers.disable(cmd.Arg == "off cancel")
+					switch {
+					case cmd.Arg == "off cancel" && active:
+						notice(terminal.NoticeInfo, "Researcher disabled; active assignment stop requested.")
+					case cmd.Arg == "off" && active:
+						notice(terminal.NoticeInfo, "New assignments disabled. Use /agents off cancel to stop or /agents off finish to let the assignment finish.")
+					default:
+						notice(terminal.NoticeInfo, "Researcher disabled; existing results remain available in /agents.")
+					}
+				case "":
+					if view.ID == "" {
+						notice(terminal.NoticeInfo, "No researcher assignment. Use /agents on to enable.")
+					} else {
+						print("Researcher " + view.Status + " (" + view.ID + ")")
+						if view.Report != "" {
+							print("Untrusted report: " + view.Report)
+						}
+						if view.Answer != "" {
+							print("Untrusted answer: " + view.Answer)
+						}
+						if view.Correction != nil {
+							print(fmt.Sprintf("Correction %d: %s", view.Correction.Command, view.Correction.State))
+						}
+					}
+				case "stop":
+					if view.Status != subagentStarting && view.Status != subagentRunning && view.Status != subagentSettling {
+						notice(terminal.NoticeInfo, "No researcher to stop.")
+					} else if stopResearcherID == view.ID {
+						researchers.stop(view.ID)
+					} else if console.SetExitHint("Stop researcher? Repeat /agents stop to confirm.") {
+						stopResearcherID = view.ID
+						continue
+					}
+				default:
+					if correction, found := strings.CutPrefix(cmd.Arg, "send "); found {
+						result := researchers.send(context.Background(), view.ID, correction)
+						kind := terminal.NoticeInfo
+						if result.IsError {
+							kind = terminal.NoticeWarning
+						}
+						notice(kind, result.Content[0].Text)
+					} else {
+						notice(terminal.NoticeWarning, "Use /agents, /agents on, /agents off [finish|cancel], /agents stop, or /agents send <text>.")
+					}
+				}
+				stopResearcherID = ""
+				console.SetExitHint("")
+				continue
+			}
+			if stopResearcherID != "" {
+				stopResearcherID = ""
+				console.SetExitHint("")
+			}
 			if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "context" {
 				openContext()
 				continue

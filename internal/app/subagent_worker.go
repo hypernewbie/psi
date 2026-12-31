@@ -134,11 +134,15 @@ func runSubagentWorker(transport *rpcTransport) error {
 	input := make(chan subagentStartResult, 1)
 	inputDone := make(chan struct{})
 	stop := &subagentWorkerStop{}
+	corrections := &subagentCorrectionInbox{writer: writer}
+	inputCtx, cancelInput := context.WithCancel(context.Background())
+	client := &subagentPipeProvider{writer: writer, reply: make(chan subagentInferenceReply)}
 	go func() {
 		defer close(inputDone)
-		readSubagentInput(transport.in, input, stop)
+		readSubagentInput(inputCtx, transport.in, input, stop, client, corrections)
 	}()
 	defer func() {
+		cancelInput()
 		transport.InterruptInput()
 		<-inputDone
 	}()
@@ -173,23 +177,22 @@ func runSubagentWorker(transport *rpcTransport) error {
 	if err != nil {
 		return fmt.Errorf("create worker session: %w", err)
 	}
-	client, err := newSubagentCompletionsClient(start.Model.BaseURL)
-	if err != nil {
-		return fmt.Errorf("create worker client: %w", err)
-	}
-	defer client.CloseIdle()
-
-	if err := writer.writeJSON(subagentAcceptedFrame{Type: subagentFrameAccepted, ID: start.ID}); err != nil {
-		return fmt.Errorf("write accepted frame: %w", err)
-	}
 
 	worker := &subagentWorker{id: start.ID, language: start.Language, writer: writer, stop: stop}
 
-	loop := agent.New(store, tools.NewRegistry(cwd), client, nil)
+	registry := tools.NewRegistry(cwd)
+	registry.Read.BlockImages = true
+	loop := agent.New(store, registry, client, nil)
+	corrections.mu.Lock()
+	corrections.loop = loop
+	corrections.mu.Unlock()
+	if err := writer.writeJSON(subagentAcceptedFrame{Type: subagentFrameAccepted, ID: start.ID}); err != nil {
+		return fmt.Errorf("write accepted frame: %w", err)
+	}
 	cfg := agent.Config{
 		Model:    result.model,
-		Thinking: provider.ClampThinkingLevel(result.model, start.Thinking),
-		Tools:    []provider.ToolDef{subagentAgentReportDefinition(start.Language)},
+		Thinking: start.Thinking,
+		Tools:    subagentWorkerTools(start),
 		System:   prompt,
 		Sections: sections,
 		Language: start.Language,
@@ -200,6 +203,7 @@ func runSubagentWorker(transport *rpcTransport) error {
 	}
 	submitErr := loop.SubmitContent(ctx, agent.UserInput{Content: start.Task, Display: start.Task}, cfg)
 
+	corrections.seal()
 	status, text, reason := worker.finalOutcome(ctx, store, submitErr)
 	final := subagentFinalFrame{Type: subagentFrameFinal, ID: worker.id, Status: status, Text: text, Error: reason}
 	if err := writer.writeJSON(final); err != nil {
@@ -229,23 +233,27 @@ func subagentDeadline(started, now time.Time, deadlineMs int64) time.Time {
 	return limit
 }
 
-func readSubagentInput(r io.Reader, start chan<- subagentStartResult, stop *subagentWorkerStop) {
+func readSubagentInput(ctx context.Context, r io.Reader, start chan<- subagentStartResult, stop *subagentWorkerStop, client *subagentPipeProvider, corrections *subagentCorrectionInbox) {
 	reader := bufio.NewReaderSize(r, 64<<10)
 	first := readSubagentStartResult(reader)
+	client.id = first.start.ID
 	start <- first
 	if first.err != nil {
 		return
 	}
-	// Every byte after the only permitted frame is a protocol error. Do not
-	// wait for the invalid line to finish before stopping the worker.
-	_, err := reader.ReadByte()
-	switch {
-	case err == nil:
-		stop.set(subagentStatusFailed, subagentProtocolError("unexpected input after start").Error())
-	case errors.Is(err, io.EOF):
-		stop.set(subagentStatusCancelled, "parent closed input")
-	default:
-		stop.set(subagentStatusFailed, err.Error())
+	for {
+		line, err := readSubagentLine(reader, subagentMaxFrameBytes)
+		if errors.Is(err, io.EOF) {
+			stop.set(subagentStatusCancelled, "parent closed input")
+			return
+		}
+		if err == nil {
+			err = dispatchSubagentParentFrame(ctx, line, client, corrections)
+		}
+		if err != nil {
+			stop.set(subagentStatusFailed, "invalid or interrupted parent input")
+			return
+		}
 	}
 }
 
@@ -309,7 +317,7 @@ func (w *subagentWorker) finalOutcome(ctx context.Context, store *session.Store,
 		return subagentStatusCancelled, "", reason
 	}
 	if submitErr != nil {
-		return subagentStatusFailed, "", submitErr.Error()
+		return subagentStatusFailed, "", "researcher did not complete its assignment"
 	}
 	answer, err := subagentFinalAnswer(store)
 	if err != nil {
@@ -415,18 +423,30 @@ func subagentAgentReportDefinition(language string) provider.ToolDef {
 	}
 }
 
-func subagentWorkerPolicy(language string) string {
+func subagentWorkerTools(start subagentStart) []provider.ToolDef {
+	return append(tools.DefinitionsForLanguage(start.Policy.Tools, start.Language), subagentAgentReportDefinition(start.Language))
+}
+
+func subagentWorkerPolicy(language string, read bool) string {
 	if language == config.LanguageChinese {
+		files := "你没有文件工具。"
+		if read {
+			files = "只用 read 读取完成任务所需的文本文件。"
+		}
 		return `你是运行在隔离 Psi 进程中的 worker 子代理。
 - 本次对话中的宿主任务是你唯一的任务。请自主完成它。
-- 你没有 shell、文件、网络、MCP、技能或会话工具。不要以任何方式启动另一个 Psi 子代理，包括通过 shell 命令、脚本或其他工具。若需要另一个子代理，请向宿主提出。
+- ` + files + `你没有 shell、网络、MCP、技能或会话工具。不要以任何方式启动另一个 Psi 子代理，包括通过 shell 命令、脚本或其他工具。若需要另一个子代理，请向宿主提出。
 - 在工作中使用 agent_report 工具向父代理发送简短发现。
 - 结束时向父代理给出清晰的最终回答。不要直接面向用户。
 - 不要泄露秘密或凭据。如果无法完成任务，请在最终回答中说明原因。`
 	}
+	files := "You have no file tools."
+	if read {
+		files = "Use read only on text files needed for your assignment."
+	}
 	return `You are a worker subagent running inside an isolated Psi process.
 - The host task in this conversation is your only assignment. Work autonomously on it.
-- You have no shell, file, web, MCP, skill, or session tools. Do not launch another Psi subagent by any means, including shell commands, scripts, or other tools. If you need another subagent, ask the host.
+- ` + files + ` You have no shell, web, MCP, skill, or session tools. Do not launch another Psi subagent by any means, including shell commands, scripts, or other tools. If you need another subagent, ask the host.
 - Use the agent_report tool to send concise findings to the parent while you work.
 - End with a clear final answer for the parent. Do not address the user directly.
 - Do not disclose secrets or credentials. If you cannot complete the task, explain why in your final answer.`
@@ -437,7 +457,7 @@ func subagentWorkerSections(cwd string, start subagentStart) []config.PromptSect
 	for _, file := range start.Context {
 		instructions = append(instructions, config.InstructionFile{Path: file.Path, Content: file.Content, Kind: file.Kind})
 	}
-	sections := config.BuildPromptSections(cwd, instructions, nil, nil, subagentWorkerPolicy(start.Language), true, nil, start.Language)
+	sections := config.BuildPromptSections(cwd, instructions, nil, nil, subagentWorkerPolicy(start.Language, len(start.Policy.Tools) != 0), true, nil, start.Language)
 	role := config.PromptSection{
 		Name: "role",
 		Body: "<role name=\"" + start.Role.Name + "\">\n" + strings.TrimSpace(start.Role.Instructions) + "\n</role>",

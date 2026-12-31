@@ -20,7 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/managedproc"
+	"github.com/hypernewbie/psi/internal/provider"
 )
 
 const subagentAcceptanceAuthSentinel = `{"local-openai":{"key":"synthetic-host-secret"}}`
@@ -31,6 +34,7 @@ type subagentAcceptanceDirs struct {
 	agentDir string
 	session  string
 	config   string
+	wantAuth string
 }
 
 func subagentAcceptanceBinary(t *testing.T) string {
@@ -62,13 +66,14 @@ func subagentAcceptanceSetup(t *testing.T) subagentAcceptanceDirs {
 		agentDir: filepath.Join(root, "agent"),
 		session:  filepath.Join(root, "sessions"),
 		config:   filepath.Join(root, "config"),
+		wantAuth: subagentAcceptanceAuthSentinel,
 	}
 	for _, dir := range []string{dirs.home, filepath.Join(dirs.home, "tmp"), dirs.work, dirs.agentDir, dirs.session, dirs.config} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dirs.agentDir, "auth.json"), []byte(subagentAcceptanceAuthSentinel), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dirs.agentDir, "auth.json"), []byte(dirs.wantAuth), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", dirs.home)
@@ -88,7 +93,7 @@ func subagentAcceptanceSetup(t *testing.T) subagentAcceptanceDirs {
 
 func subagentAcceptanceStart(t *testing.T, dirs subagentAcceptanceDirs, baseURL, id string) subagentStart {
 	t.Helper()
-	raw := `{"providers":{"local-openai":{"api":"openai-completions","baseUrl":"` + baseURL + `","models":[{"id":"qwen2.5-coder","contextWindow":32000,"maxTokens":4096}]}}}`
+	raw := `{"providers":{"local-openai":{"api":"openai-completions","apiKey":"synthetic-host-secret","baseUrl":"` + baseURL + `","models":[{"id":"qwen2.5-coder","contextWindow":32000,"maxTokens":4096}]}}}`
 	modelsPath := filepath.Join(dirs.config, "models.json")
 	if err := os.WriteFile(modelsPath, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -101,13 +106,8 @@ func subagentAcceptanceStart(t *testing.T, dirs subagentAcceptanceDirs, baseURL,
 	if err != nil {
 		t.Fatal(err)
 	}
-	startModel, err := subagentStartModelFrom("local-openai", meta, models.Providers["local-openai"])
-	if err != nil {
-		t.Fatalf("host model route rejected: %v", err)
-	}
-	// The watchdog bounds the test, not the behavior under test.
-	start := subagentTestStart(baseURL, id, subagentMaxDeadline.Milliseconds())
-	start.Model = startModel
+	start := subagentTestStart(id, subagentMaxDeadline.Milliseconds())
+	start.Model = subagentStartModelFrom(providerModel("local-openai", meta))
 	return start
 }
 
@@ -116,25 +116,108 @@ type subagentAcceptanceProcess struct {
 	t       *testing.T
 	ctx     context.Context
 	settled bool
+	frames  chan subagentFrame
+	readErr error // Published when frames closes.
 }
 
 func subagentAcceptanceLaunch(t *testing.T, binary string, dirs subagentAcceptanceDirs, start subagentStart) (*subagentAcceptanceProcess, context.Context) {
 	t.Helper()
+	models, err := config.LoadModels(filepath.Join(dirs.config, "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := models.SelectModel(start.Model.Provider, start.Model.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := provider.NewCompletionsClient(meta.BaseURL, "synthetic-parent-key", 2, 0)
+	t.Cleanup(parent.CloseIdle)
+	selection := subagentSelection{
+		subagentProfile: subagentProfile{cwd: dirs.work, agentDir: dirs.agentDir},
+		models:          models, live: agent.LiveSettings{
+			Model: providerModel(start.Model.Provider, meta), Thinking: start.Thinking,
+			Overrides:   config.StartupOverrides{Provider: start.Model.Provider, Model: start.Model.ID},
+			Provider:    parent,
+			ServiceTier: provider.ServiceTierFast,
+		},
+	}
+	client, request, err := selection.assignmentClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.MaxRetry != 2 || parent.HTTP.CheckRedirect != nil {
+		client.CloseIdle()
+		t.Fatal("researcher setup changed the parent retry or redirect policy")
+	}
+	request.System = config.RenderSections(subagentWorkerSections(dirs.work, start))
+	request.Tools = subagentWorkerTools(start)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	proc, err := launchSubagentWorker(ctx, subagentLaunchSpec{Executable: binary, Dir: dirs.work, Start: start})
 	if err != nil {
+		client.CloseIdle()
 		cancel()
 		t.Fatalf("launch worker process: %v", err)
 	}
-	child := &subagentAcceptanceProcess{subagentProc: proc, t: t, ctx: ctx}
+	child := &subagentAcceptanceProcess{subagentProc: proc, t: t, ctx: ctx, frames: make(chan subagentFrame, subagentFrameQueue)}
+	relayCtx, cancelRelay := context.WithCancel(ctx)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-proc.leaderDone:
+		case <-proc.link.inputClosed:
+		case <-relayCtx.Done():
+		}
+		cancelRelay()
+	}()
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		defer close(child.frames)
+		defer client.CloseIdle()
+		for {
+			frame, err := proc.next(ctx)
+			if err != nil {
+				child.readErr = err
+				return
+			}
+			if frame.Request != nil {
+				if err := sendSubagentCall(relayCtx, proc, client, request, frame.Request, nil); err != nil && relayCtx.Err() == nil {
+					child.readErr = err
+					return
+				}
+				continue
+			}
+			select {
+			case child.frames <- frame:
+			case <-ctx.Done():
+				child.readErr = ctx.Err()
+				return
+			}
+		}
+	}()
 	t.Cleanup(func() {
+		cancel()
 		if !child.settled {
 			proc.terminate()
 			proc.wait()
 		}
-		cancel()
+		<-watchDone
+		<-readDone
 	})
 	return child, ctx
+}
+
+func (p *subagentAcceptanceProcess) next(ctx context.Context) (subagentFrame, error) {
+	select {
+	case frame, ok := <-p.frames:
+		if !ok {
+			return subagentFrame{}, p.readErr
+		}
+		return frame, nil
+	case <-ctx.Done():
+		return subagentFrame{}, ctx.Err()
+	}
 }
 
 func (p *subagentAcceptanceProcess) wait() subagentExit {
@@ -196,7 +279,7 @@ func subagentAcceptanceAssertEmpty(t *testing.T, dirs subagentAcceptanceDirs) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(authData) != subagentAcceptanceAuthSentinel {
+	if string(authData) != dirs.wantAuth {
 		t.Fatal("worker changed host credentials")
 	}
 }
@@ -228,7 +311,7 @@ func TestSubagentStartWriteRejectsClosedPeer(t *testing.T) {
 	stdio, link := subagentAcceptanceStdio(t, "worker-closed-input")
 	// No child owns stdin, so a start frame cannot be delivered.
 	stdio.closeChild()
-	err := link.writeStart(t.Context(), []byte("start\n"))
+	_, err := link.writeFrame(t.Context(), []byte("start\n"))
 	if err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("start write to closed peer = %v, want pipe error", err)
 	}
@@ -240,7 +323,10 @@ func TestSubagentInterruptedStartWriteSettles(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- link.writeStart(ctx, bytes.Repeat([]byte{'x'}, subagentMaxFrameBytes)) }()
+	go func() {
+		_, err := link.writeFrame(ctx, bytes.Repeat([]byte{'x'}, subagentMaxFrameBytes))
+		result <- err
+	}()
 	// Read a byte to establish that the writer is active. The rest cannot fit
 	// in the native pipe buffer; keep the peer open without draining it.
 	if _, err := io.ReadFull(stdin, make([]byte, 1)); err != nil {
@@ -300,6 +386,50 @@ func TestSubagentForcedDrainIsNotEOF(t *testing.T) {
 	}
 }
 
+func TestSubagentSettlementNeedsCleanExit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit managedproc.Exit
+		want string
+	}{
+		{"clean exit", managedproc.Exit{Exited: true}, subagentStatusCompleted},
+		{"crash after final", managedproc.Exit{Exited: true, Code: 1, Err: errors.New("synthetic crash")}, subagentStatusFailed},
+		{"unconfirmed exit", managedproc.Exit{Err: errors.New("synthetic wait failure")}, subagentStatusFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "researcher-exit"
+			stdio, link := subagentAcceptanceStdio(t, id)
+			_, stdout := stdio.childSpec()
+			leaderDone := make(chan struct{})
+			exits := make(chan managedproc.Exit, 1)
+			proc := &subagentProc{stdio: stdio, link: link, leaderDone: leaderDone, exitCh: exits}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			for _, frame := range []any{
+				subagentReadyFrame{Type: subagentFrameReady, Version: subagentProtocolVersion},
+				subagentAcceptedFrame{Type: subagentFrameAccepted, ID: id},
+				subagentFinalFrame{Type: subagentFrameFinal, ID: id, Status: subagentStatusCompleted, Text: "answer"},
+			} {
+				if _, err := stdout.Write(mustEncode(t, frame)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := stdout.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if frame, err := proc.next(ctx); err != nil || frame.Type != subagentFrameReady {
+				t.Fatalf("missing ready frame: %v", err)
+			}
+			close(leaderDone)
+			exits <- tc.exit
+			final, settled := serveSubagent(ctx, proc, subagentBenchmarkProvider{}, provider.Request{}, func(subagentFrame) bool { return true })
+			if final.Status != tc.want || settled != tc.exit.Exited {
+				t.Fatalf("final status=%s settled=%v; want %s/%v", final.Status, settled, tc.want, tc.exit.Exited)
+			}
+		})
+	}
+}
+
 func subagentAcceptanceProvider(t *testing.T, serve http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -343,7 +473,7 @@ type subagentAcceptanceMessage struct {
 	ToolCallID string `json:"tool_call_id"`
 }
 
-func subagentAcceptanceRequest(t *testing.T, body string) []subagentAcceptanceMessage {
+func subagentAcceptanceRequest(t *testing.T, body string, readGranted ...string) []subagentAcceptanceMessage {
 	t.Helper()
 	if strings.Contains(body, "synthetic-host-secret") {
 		t.Fatal("worker request included a host secret")
@@ -355,8 +485,14 @@ func subagentAcceptanceRequest(t *testing.T, body string) []subagentAcceptanceMe
 	if err := json.Unmarshal([]byte(body), &request); err != nil {
 		t.Fatal("worker request was not a completions request")
 	}
-	if len(request.Tools) != 1 || request.Tools[0].Function.Name != subagentReportToolName {
-		t.Fatal("worker must advertise only agent_report")
+	expected := append(readGranted, subagentReportToolName)
+	if len(request.Tools) != len(expected) {
+		t.Fatal("worker advertised the wrong tool count")
+	}
+	for i, tool := range request.Tools {
+		if tool.Function.Name != expected[i] {
+			t.Fatalf("worker advertised ungranted tool %s", tool.Function.Name)
+		}
 	}
 	return request.Messages
 }
@@ -369,13 +505,13 @@ func TestSubagentRoundTrip(t *testing.T) {
 		reportSSE := subagentToolCallSSE(t, "call_report", subagentReportToolName, map[string]any{"text": "acceptance finding"})
 		finalSSE := subagentCompletionSSE("acceptance final answer")
 		var requests atomic.Int32
-		var authSeen atomic.Bool
+		var authenticated atomic.Int32
 		var mu sync.Mutex
 		var bodies []string
 		server := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
 			n := requests.Add(1)
-			if _, present := r.Header["Authorization"]; present {
-				authSeen.Store(true)
+			if r.Header.Get("Authorization") == "Bearer synthetic-host-secret" {
+				authenticated.Add(1)
 			}
 			data, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -404,8 +540,8 @@ func TestSubagentRoundTrip(t *testing.T) {
 		if !exit.Exited || exit.Code != 0 || exit.Err != nil || exit.ProcessCloseErr != nil || exit.RetireErr != nil {
 			t.Fatalf("worker exit = %+v", exit)
 		}
-		if authSeen.Load() || requests.Load() != 2 {
-			t.Fatalf("requests=%d authSeen=%v", requests.Load(), authSeen.Load())
+		if authenticated.Load() != 2 || requests.Load() != 2 {
+			t.Fatalf("requests=%d authenticated=%d", requests.Load(), authenticated.Load())
 		}
 		if len(frames) != 3 || frames[0].Type != subagentFrameAccepted || frames[0].ID != start.ID ||
 			frames[1].Type != subagentFrameReport || frames[1].ID != start.ID || frames[1].Text != "acceptance finding" ||
@@ -434,8 +570,20 @@ func TestSubagentRoundTrip(t *testing.T) {
 
 	t.Run("forbidden call has no effect", func(t *testing.T) {
 		dirs := subagentAcceptanceSetup(t)
-		marker := filepath.Join(t.TempDir(), "acceptance-forbidden-marker")
-		writeSSE := subagentToolCallSSE(t, "call_write", "write", map[string]any{"path": marker, "content": "forbidden"})
+		marker := "acceptance-forbidden-marker"
+		shellMarker := "acceptance-shell-marker"
+		imagePath := filepath.Join(dirs.config, "fixture.png")
+		writeAppFile(t, imagePath, "synthetic image bytes")
+		imageArgs, err := json.Marshal(map[string]string{"path": imagePath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		forbidden := subagentToolBatchRawSSE(t,
+			subagentTestCall{"call_write", "write", `{"path":"` + marker + `","content":"forbidden"}`},
+			subagentTestCall{"call_shell", "bash", `{"command":"echo forbidden > ` + shellMarker + `"}`},
+			subagentTestCall{"call_nested", "agent_spawn", `{"task":"Forbidden nested assignment."}`},
+			subagentTestCall{"call_image", "read", string(imageArgs)},
+		)
 		finalSSE := subagentCompletionSSE("answer after forbidden call")
 		var requests atomic.Int32
 		var mu sync.Mutex
@@ -448,7 +596,7 @@ func TestSubagentRoundTrip(t *testing.T) {
 			mu.Unlock()
 			w.Header().Set("Content-Type", "text/event-stream")
 			if n == 1 {
-				_, _ = io.WriteString(w, writeSSE)
+				_, _ = io.WriteString(w, forbidden)
 				return
 			}
 			if n == 2 {
@@ -458,6 +606,7 @@ func TestSubagentRoundTrip(t *testing.T) {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 		})
 		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-forbidden")
+		start.Policy.Tools = []string{"read"}
 		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 		frames := subagentAcceptanceFrames(t, proc, ctx)
 		exit := proc.wait()
@@ -467,8 +616,10 @@ func TestSubagentRoundTrip(t *testing.T) {
 		if requests.Load() != 2 {
 			t.Fatalf("forbidden call requests = %d", requests.Load())
 		}
-		if _, err := os.Stat(marker); !os.IsNotExist(err) {
-			t.Fatalf("forbidden write tool created %s: %v", marker, err)
+		for _, path := range []string{marker, shellMarker} {
+			if _, err := os.Stat(filepath.Join(dirs.work, path)); !os.IsNotExist(err) {
+				t.Fatalf("forbidden tool produced a filesystem effect: %v", err)
+			}
 		}
 		if len(frames) != 2 || frames[1].Status != subagentStatusCompleted || frames[1].Text != "answer after forbidden call" {
 			t.Fatalf("forbidden call frames = %+v", frames)
@@ -476,10 +627,19 @@ func TestSubagentRoundTrip(t *testing.T) {
 		mu.Lock()
 		second := bodies[1]
 		mu.Unlock()
-		continued := subagentAcceptanceRequest(t, second)
-		wantResult := subagentAcceptanceMessage{Role: "tool", ToolCallID: "call_write", Content: "Tool is not enabled in this session"}
-		if len(continued) != 4 || continued[3] != wantResult {
-			t.Fatal("second request missing the attributed disabled-tool result")
+		continued := subagentAcceptanceRequest(t, second, "read")
+		ids := []string{"call_write", "call_shell", "call_nested", "call_image"}
+		if len(continued) != 3+len(ids) {
+			t.Fatal("second request omitted disabled-tool results")
+		}
+		for i, id := range ids {
+			want := "Tool is not enabled in this session"
+			if id == "call_image" {
+				want = "read: the selected model does not support image input"
+			}
+			if got := continued[3+i]; got != (subagentAcceptanceMessage{Role: "tool", ToolCallID: id, Content: want}) {
+				t.Errorf("missing refusal for %s: %+v", id, got)
+			}
 		}
 		subagentAcceptanceAssertEmpty(t, dirs)
 	})
@@ -513,40 +673,42 @@ func TestSubagentRoundTrip(t *testing.T) {
 		if requests.Load() != 1 {
 			t.Fatalf("partial stream requests = %d", requests.Load())
 		}
-		if len(frames) != 2 || frames[1].Status != subagentStatusFailed || !strings.Contains(frames[1].Error, "stream ended without finish_reason") {
+		if len(frames) != 2 || frames[1].Status != subagentStatusFailed || frames[1].Error != "researcher did not complete its assignment" {
 			t.Fatalf("partial stream frames = %+v", frames)
 		}
 		subagentAcceptanceAssertEmpty(t, dirs)
 	})
 
-	t.Run("redirect", func(t *testing.T) {
-		dirs := subagentAcceptanceSetup(t)
-		var targetRequests atomic.Int32
-		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			targetRequests.Add(1)
-			http.Error(w, "unexpected redirect follow", http.StatusBadRequest)
-		}))
-		t.Cleanup(target.Close)
-		var redirectRequests atomic.Int32
-		redirect := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
-			redirectRequests.Add(1)
-			http.Redirect(w, r, target.URL+"/v1/chat/completions", http.StatusTemporaryRedirect)
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run("redirect "+strconv.Itoa(status), func(t *testing.T) {
+			dirs := subagentAcceptanceSetup(t)
+			var targetRequests atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				targetRequests.Add(1)
+				http.Error(w, "unexpected redirect follow", http.StatusBadRequest)
+			}))
+			t.Cleanup(target.Close)
+			var redirectRequests atomic.Int32
+			redirect := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				redirectRequests.Add(1)
+				http.Redirect(w, r, target.URL+"/v1/chat/completions", status)
+			})
+			start := subagentAcceptanceStart(t, dirs, redirect.URL+"/v1", "worker-redirect")
+			proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
+			frames := subagentAcceptanceFrames(t, proc, ctx)
+			exit := proc.wait()
+			if !exit.Exited || exit.Code == 0 {
+				t.Fatalf("redirect worker exit = %+v", exit)
+			}
+			if redirectRequests.Load() != 1 || targetRequests.Load() != 0 {
+				t.Fatalf("redirect requests=%d target requests=%d", redirectRequests.Load(), targetRequests.Load())
+			}
+			if len(frames) != 2 || frames[1].Status != subagentStatusFailed || frames[1].Error != "researcher did not complete its assignment" {
+				t.Fatalf("redirect frames = %+v", frames)
+			}
+			subagentAcceptanceAssertEmpty(t, dirs)
 		})
-		start := subagentAcceptanceStart(t, dirs, redirect.URL+"/v1", "worker-redirect")
-		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
-		frames := subagentAcceptanceFrames(t, proc, ctx)
-		exit := proc.wait()
-		if !exit.Exited || exit.Code == 0 {
-			t.Fatalf("redirect worker exit = %+v", exit)
-		}
-		if redirectRequests.Load() != 1 || targetRequests.Load() != 0 {
-			t.Fatalf("redirect requests=%d target requests=%d", redirectRequests.Load(), targetRequests.Load())
-		}
-		if len(frames) != 2 || frames[1].Status != subagentStatusFailed || !strings.Contains(frames[1].Error, "status 307") {
-			t.Fatalf("redirect frames = %+v", frames)
-		}
-		subagentAcceptanceAssertEmpty(t, dirs)
-	})
+	}
 
 	t.Run("provider failures", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -554,7 +716,7 @@ func TestSubagentRoundTrip(t *testing.T) {
 			status  int
 			headers map[string]string
 		}{
-			{"refusal", http.StatusBadRequest, nil},
+			{"unauthorized", http.StatusUnauthorized, nil},
 			{"429 retry-after", http.StatusTooManyRequests, map[string]string{"Retry-After": "1"}},
 			{"503", http.StatusServiceUnavailable, nil},
 		} {
@@ -578,7 +740,7 @@ func TestSubagentRoundTrip(t *testing.T) {
 				if requests.Load() != 1 {
 					t.Fatalf("provider failure requests = %d", requests.Load())
 				}
-				if len(frames) != 2 || frames[1].Status != subagentStatusFailed || !strings.Contains(frames[1].Error, "status "+strconv.Itoa(tc.status)) {
+				if len(frames) != 2 || frames[1].Status != subagentStatusFailed || frames[1].Error != "researcher did not complete its assignment" {
 					t.Fatalf("provider failure frames = %+v", frames)
 				}
 				subagentAcceptanceAssertEmpty(t, dirs)
@@ -603,11 +765,34 @@ func TestSubagentRoundTrip(t *testing.T) {
 			if requests.Load() != 1 {
 				t.Fatalf("refusal requests = %d", requests.Load())
 			}
-			if len(frames) != 2 || frames[1].Status != subagentStatusFailed || !strings.Contains(frames[1].Error, "provider returned an error finish reason") {
+			if len(frames) != 2 || frames[1].Status != subagentStatusFailed || frames[1].Error != "researcher did not complete its assignment" {
 				t.Fatalf("refusal frames = %+v", frames)
 			}
 			subagentAcceptanceAssertEmpty(t, dirs)
 		})
+	})
+
+	t.Run("model server disconnects after receipt", func(t *testing.T) {
+		dirs := subagentAcceptanceSetup(t)
+		var requests atomic.Int32
+		server := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_, _ = io.Copy(io.Discard, r.Body)
+			peer, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error("could not close the model connection")
+				return
+			}
+			_ = peer.Close()
+		})
+		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "researcher-disconnected")
+		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
+		frames := subagentAcceptanceFrames(t, proc, ctx)
+		exit := proc.wait()
+		if !exit.Exited || exit.Code == 0 || requests.Load() != 1 || len(frames) != 2 || frames[1].Status != subagentStatusFailed {
+			t.Fatal("uncertain model delivery replayed or appeared successful")
+		}
+		subagentAcceptanceAssertEmpty(t, dirs)
 	})
 
 	t.Run("host closes input", func(t *testing.T) {
