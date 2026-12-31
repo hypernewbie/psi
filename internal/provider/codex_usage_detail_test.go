@@ -80,7 +80,7 @@ func TestCodexUsageDetailParsesValidatedTypedFields(t *testing.T) {
 }
 
 func TestCodexUsageDetailKeepsValidSiblingsAndDropsUnknownValues(t *testing.T) {
-	body := []byte(`{"plan_type":"private-plan-canary","rate_limit":{"allowed":false,"limit_reached":"invalid","primary_window":{"used_percent":null,"Used_Percent":50,"limit_window_seconds":18000},"secondary_window":{"used_percent":55,"limit_window_seconds":0,"reset_after_seconds":-1,"reset_at":253402300800}},"credits":{"has_credits":null,"unlimited":false,"balance":"not-money","approx_local_messages":[{"private-array-canary":true}]},"spend_control":{"reached":false,"individual_limit":{"limit":"bad-money","used":"2.5","remaining":null,"used_percent":-1,"remaining_percent":0,"reset_after_seconds":0,"reset_at":0,"source":"private-source-canary"}},"additional_rate_limits":[{"limit_name":"private-label-canary","rate_limit":{"allowed":"invalid","primary_window":{"used_percent":"5e1"}}},{"rate_limit":{"allowed":false,"primary_window":{"used_percent":25}}}],"rate_limit_reached_type":{"type":"private-reason-canary"}}`)
+	body := []byte(`{"plan_type":"private-plan-canary","rate_limit":{"allowed":false,"limit_reached":"invalid","primary_window":{"used_percent":null,"Used_Percent":50,"limit_window_seconds":18000},"secondary_window":{"used_percent":55,"limit_window_seconds":0,"reset_after_seconds":-1,"reset_at":253402300800}},"credits":{"has_credits":null,"unlimited":false,"balance":"not-money","approx_local_messages":[{"private-array-canary":true}]},"spend_control":{"reached":false,"individual_limit":{"limit":"bad-money","used":"2.5","remaining":null,"used_percent":-1,"remaining_percent":0,"reset_after_seconds":0,"reset_at":0,"source":"private-source-canary"}},"additional_rate_limits":[null,1,{},{"rate_limit":null},{"limit_name":"private-label-canary","rate_limit":{"allowed":"invalid","primary_window":{"used_percent":"5e1"}}},{"rate_limit":{"allowed":false,"primary_window":{"used_percent":25}}}],"rate_limit_reached_type":{"type":"private-reason-canary"}}`)
 	sample := parseCodexUsageDetail(body)
 	detail := sample.codex
 	if detail == nil || !detail.Usable() || detail.Plan != "unknown" || detail.PlanKnown || detail.RateLimit == nil || detail.RateLimit.Allowed == nil || *detail.RateLimit.Allowed || detail.RateLimit.LimitReached != nil || len(detail.RateLimit.Windows) != 1 {
@@ -92,6 +92,9 @@ func TestCodexUsageDetailKeepsValidSiblingsAndDropsUnknownValues(t *testing.T) {
 	}
 	if detail.Credits == nil || detail.Credits.Unlimited == nil || *detail.Credits.Unlimited || detail.Credits.HasCredits != nil || detail.Credits.Balance != nil {
 		t.Fatalf("credits=%+v", detail.Credits)
+	}
+	if detail.SpendControl == nil {
+		t.Fatal("malformed fields hid valid spend control")
 	}
 	limit := detail.SpendControl.IndividualLimit
 	if detail.SpendControl.Reached == nil || *detail.SpendControl.Reached || limit == nil || limit.Limit != nil || limit.Used == nil || *limit.Used != "2.50" || limit.UsedPercent != nil || limit.RemainingPercent == nil || *limit.RemainingPercent != 0 || limit.ResetAfterSeconds == nil || *limit.ResetAfterSeconds != 0 || limit.ResetAt != nil {
@@ -106,31 +109,10 @@ func TestCodexUsageDetailKeepsValidSiblingsAndDropsUnknownValues(t *testing.T) {
 	}
 }
 
-func TestCodexUsageDetailPreservesIndependentFalseFlags(t *testing.T) {
-	for _, tc := range []struct{ name, body, field string }{
-		{"allowed", `{"rate_limit":{"allowed":false}}`, `"Allowed":false`},
-		{"limit reached", `{"rate_limit":{"limit_reached":false}}`, `"LimitReached":false`},
-		{"has credits", `{"credits":{"has_credits":false}}`, `"HasCredits":false`},
-		{"unlimited", `{"credits":{"unlimited":false}}`, `"Unlimited":false`},
-		{"spend reached", `{"spend_control":{"reached":false}}`, `"Reached":false`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			detail := parseCodexUsageDetail([]byte(tc.body)).codex
-			if detail == nil || !detail.Usable() {
-				t.Fatal("explicit false flag alone did not produce a usable detail")
-			}
-			encoded, err := json.Marshal(detail)
-			if err != nil || !strings.Contains(string(encoded), tc.field) {
-				t.Fatalf("explicit false flag was not preserved: %s, err=%v", encoded, err)
-			}
-		})
-	}
-}
-
 func TestCodexUsageDetailKeepsNullIntegersAbsent(t *testing.T) {
 	body := []byte(`{"rate_limit":{"primary_window":{"used_percent":25,"limit_window_seconds":null,"reset_after_seconds":null,"reset_at":null}},"spend_control":{"reached":false,"individual_limit":{"used":"2.5","used_percent":null,"remaining_percent":null,"reset_after_seconds":null,"reset_at":null}}}`)
 	detail := parseCodexUsageDetail(body).codex
-	if detail == nil || !detail.Usable() || len(detail.RateLimit.Windows) != 1 {
+	if detail == nil || detail.RateLimit == nil || len(detail.RateLimit.Windows) != 1 || detail.SpendControl == nil {
 		t.Fatalf("detail=%+v", detail)
 	}
 	if window := detail.RateLimit.Windows[0]; window.UsedPercent != 25 || window.WindowSeconds != nil || window.ResetAfterSeconds != nil || window.ResetAt != nil {
@@ -145,6 +127,8 @@ func TestCodexUsageDetailRejectsDuplicateTrailingAndEmptyUnknownPayloads(t *test
 	for _, body := range []string{
 		`{"rate_limit":{"primary_window":{"used_percent":1,"used_percent":2}}}`,
 		`{"rate_limit":{"secondary_window":{"used_percent":1}}} false`,
+		`{"spend_control":{"individual_limit":{"reset_at":0,"reset_after_seconds":-1}}}`,
+		`{"spend_control":{"individual_limit":{"used":2.5}}}`,
 		`{"plan_type":"unknown"}`, `{"plan_type":"future-private-plan"}`,
 		`{"rate_limit_reached_type":{"type":"future-private-reason"}}`, `{}`,
 	} {

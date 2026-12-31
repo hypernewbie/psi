@@ -215,11 +215,11 @@ func parseCodexUsageDetail(data []byte) quotaSample {
 	if raw, present := envelope["plan_type"]; present {
 		var plan string
 		if !isCodexNull(raw) && json.Unmarshal(raw, &plan) == nil {
-			detail.Plan = plan
-			detail.PlanKnown = isKnownCodexPlan(plan) && plan != "unknown"
-			if !isKnownCodexPlan(plan) {
-				detail.Plan = "unknown"
+			detail.PlanKnown = isKnownCodexPlan(plan)
+			if !detail.PlanKnown {
+				plan = "unknown"
 			}
+			detail.Plan = plan
 		}
 	}
 	if raw, present := envelope["rate_limit"]; present {
@@ -245,7 +245,7 @@ func parseCodexUsageDetail(data []byte) quotaSample {
 }
 
 func parseCodexUsageRateLimit(raw json.RawMessage) *CodexUsageRateLimit {
-	if isCodexNull(raw) {
+	if len(raw) == 0 || isCodexNull(raw) {
 		return nil
 	}
 	fields := usageObject(raw)
@@ -280,12 +280,18 @@ func parseCodexUsageWindow(raw json.RawMessage, name string) (CodexUsageWindow, 
 	}
 	window := CodexUsageWindow{Name: name, UsedPercent: used}
 	window.WindowSeconds = parseCodexInt64(fields, "limit_window_seconds", 1, math.MaxInt64)
-	window.ResetAfterSeconds = parseCodexInt64(fields, "reset_after_seconds", 0, math.MaxInt64)
-	if seconds := parseCodexInt64(fields, "reset_at", 1, codexMaxResetUnixSeconds); seconds != nil {
-		reset := time.Unix(*seconds, 0).UTC()
-		window.ResetAt = &reset
-	}
+	window.ResetAfterSeconds, window.ResetAt = parseCodexReset(fields)
 	return window, true
+}
+
+func parseCodexReset(fields map[string]json.RawMessage) (*int64, *time.Time) {
+	after := parseCodexInt64(fields, "reset_after_seconds", 0, math.MaxInt64)
+	seconds := parseCodexInt64(fields, "reset_at", 1, codexMaxResetUnixSeconds)
+	if seconds == nil {
+		return after, nil
+	}
+	at := time.Unix(*seconds, 0).UTC()
+	return after, &at
 }
 
 func parseCodexUsageCredits(raw json.RawMessage) *CodexUsageCredits {
@@ -329,23 +335,14 @@ func parseCodexUsageIndividualLimit(raw json.RawMessage) *CodexUsageIndividualLi
 	}
 	fields := usageObject(raw)
 	defer releaseRawEntries(fields)
-	limit := &CodexUsageIndividualLimit{}
-	if value, ok := parseCodexMoney(fields, "limit"); ok {
-		limit.Limit = &value
+	limit := &CodexUsageIndividualLimit{
+		Limit:            parseCodexMoney(fields, "limit"),
+		Used:             parseCodexMoney(fields, "used"),
+		Remaining:        parseCodexMoney(fields, "remaining"),
+		UsedPercent:      parseCodexIntegerPercent(fields, "used_percent"),
+		RemainingPercent: parseCodexIntegerPercent(fields, "remaining_percent"),
 	}
-	if value, ok := parseCodexMoney(fields, "used"); ok {
-		limit.Used = &value
-	}
-	if value, ok := parseCodexMoney(fields, "remaining"); ok {
-		limit.Remaining = &value
-	}
-	limit.UsedPercent = parseCodexIntegerPercent(fields, "used_percent")
-	limit.RemainingPercent = parseCodexIntegerPercent(fields, "remaining_percent")
-	limit.ResetAfterSeconds = parseCodexInt64(fields, "reset_after_seconds", 0, math.MaxInt64)
-	if seconds := parseCodexInt64(fields, "reset_at", 1, codexMaxResetUnixSeconds); seconds != nil {
-		reset := time.Unix(*seconds, 0).UTC()
-		limit.ResetAt = &reset
-	}
+	limit.ResetAfterSeconds, limit.ResetAt = parseCodexReset(fields)
 	if !limit.Usable() {
 		return nil
 	}
@@ -354,7 +351,7 @@ func parseCodexUsageIndividualLimit(raw json.RawMessage) *CodexUsageIndividualLi
 
 func (limit *CodexUsageIndividualLimit) Usable() bool {
 	return limit != nil && (limit.Limit != nil || limit.Used != nil || limit.Remaining != nil ||
-		limit.UsedPercent != nil || limit.RemainingPercent != nil)
+		limit.UsedPercent != nil || limit.RemainingPercent != nil || limit.ResetAfterSeconds != nil || limit.ResetAt != nil)
 }
 
 func parseCodexAdditionalRateLimits(raw json.RawMessage) []CodexUsageAdditionalRateLimit {
@@ -368,16 +365,8 @@ func parseCodexAdditionalRateLimits(raw json.RawMessage) []CodexUsageAdditionalR
 	}
 	var limits []CodexUsageAdditionalRateLimit
 	for _, entry := range entries {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(entry, &fields) != nil || fields == nil {
-			releaseRawEntries(fields)
-			continue
-		}
-		rateLimitRaw, present := fields["rate_limit"]
-		rateLimit := (*CodexUsageRateLimit)(nil)
-		if present {
-			rateLimit = parseCodexUsageRateLimit(rateLimitRaw)
-		}
+		fields := usageObject(entry)
+		rateLimit := parseCodexUsageRateLimit(fields["rate_limit"])
 		releaseRawEntries(fields)
 		if rateLimit.Usable() {
 			limits = append(limits, CodexUsageAdditionalRateLimit{RateLimit: rateLimit})
@@ -418,17 +407,20 @@ func parseCodexOptionalBool(fields map[string]json.RawMessage, name string) *boo
 	return &value
 }
 
-func parseCodexMoney(fields map[string]json.RawMessage, name string) (string, bool) {
+func parseCodexMoney(fields map[string]json.RawMessage, name string) *string {
 	raw, present := fields[name]
 	if !present || isCodexNull(raw) {
-		return "", false
+		return nil
 	}
 	var value string
 	if json.Unmarshal(raw, &value) != nil {
-		return "", false
+		return nil
 	}
-	formatted := formatUsageMoney(value)
-	return formatted, formatted != ""
+	value = formatUsageMoney(value)
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 func parseCodexIntegerPercent(fields map[string]json.RawMessage, name string) *int {
@@ -457,7 +449,7 @@ func isKnownCodexPlan(plan string) bool {
 	case "guest", "free", "go", "plus", "pro", "prolite", "promax", "free_workspace", "team",
 		"self_serve_business_prolite", "self_serve_business_usage_based", "business", "ent26",
 		"enterprise_cbp_automation", "enterprise_cbp_usage_based", "education", "quorum", "k12",
-		"enterprise", "edu", "edu_plus", "edu_pro", "sci", "sci_plus", "unknown":
+		"enterprise", "edu", "edu_plus", "edu_pro", "sci", "sci_plus":
 		return true
 	default:
 		return false

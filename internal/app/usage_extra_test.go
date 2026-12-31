@@ -263,12 +263,14 @@ func TestUsageCodexCredentialRecheck(t *testing.T) {
 		if !ok {
 			t.Fatal("missing Codex capture")
 		}
-		writeAppFile(t, c.authPath, codexQuotaOAuthEntry("synthetic-access", time.Now().Add(time.Hour)))
+		before := codexQuotaOAuthEntry("synthetic-access", time.Now().Add(time.Hour))
+		writeAppFile(t, c.authPath, before)
 		calls := 0
 		c.detailTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
 			calls++
 			if replace {
-				writeAppFile(t, c.authPath, codexQuotaOAuthEntry("synthetic-replacement", time.Now().Add(time.Hour)))
+				// Only the selected entry changes, not the access token, account or expiry.
+				writeAppFile(t, c.authPath, strings.Replace(before, "synthetic-refresh", "rotated-refresh", 1))
 			}
 			return usageFixtureResponse(`{"rate_limit":{"secondary_window":{"used_percent":"61.5"}}}`), nil
 		})

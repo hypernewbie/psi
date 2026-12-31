@@ -542,29 +542,28 @@ func usageReportFromResult(providerID string, result provider.QuotaUsageResult, 
 	if reason != "" {
 		return usageReport{providerID: providerID, reason: reason}
 	}
-	if providerID == "deepseek" {
+	switch providerID {
+	case "deepseek":
 		return usageReport{providerID: providerID, balance: result.Balance}
-	}
-	if providerID != "zai" && providerID != "openai-codex" {
-		if result.Detail.Usable() {
-			return usageReport{providerID: providerID, detail: result.Detail}
+	case "zai":
+		sample := result.Plan
+		if sample == nil && result.Sample {
+			// A legacy injection only carries the footer percentage; the panel
+			// shows it as the five-hour reading.
+			used := result.UsedPercent
+			sample = &provider.PlanWindows{FiveHour: &used}
 		}
-		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
-	}
-	if providerID == "openai-codex" {
+		return usageReport{providerID: providerID, plan: sample}
+	case "openai-codex":
 		if result.Codex.Usable() {
 			return usageReport{providerID: providerID, codex: result.Codex}
 		}
-		return usageReport{providerID: providerID, reason: usageReasonUnreadable}
+	default:
+		if result.Detail.Usable() {
+			return usageReport{providerID: providerID, detail: result.Detail}
+		}
 	}
-	sample := result.Plan
-	if sample == nil && result.Sample {
-		// A legacy injection only carries the footer percentage; the panel
-		// shows it as the five-hour reading.
-		used := result.UsedPercent
-		sample = &provider.PlanWindows{FiveHour: &used}
-	}
-	return usageReport{providerID: providerID, plan: sample}
+	return usageReport{providerID: providerID, reason: usageReasonUnreadable}
 }
 
 func checkedCodexUsageCredential(ctx context.Context, path string) (provider.CodexUsageCredential, usageReason) {
