@@ -654,6 +654,11 @@ func Run(args []string, version string) error {
 	}
 	o, _, err := Parse(args)
 	if err != nil {
+		if o.Mode == "worker" {
+			// An internal worker invocation must not load the user profile
+			// for its CLI diagnostics. Worker language comes from start.
+			return err
+		}
 		return displayCLIError(offlineOutputLanguage(o.Language), err)
 	}
 	if o.Version {

@@ -3,11 +3,9 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"sync"
 
 	"github.com/hypernewbie/psi/internal/managedproc"
 )
@@ -21,12 +19,7 @@ type subagentStdio struct {
 	stdoutChild *os.File
 	stderrChild *os.File
 
-	source        *subagentOutputSource
-	sourceStop    chan struct{}
-	stopInputOnce sync.Once
-	inputDone     chan struct{}
-	outputDone    chan struct{}
-	errDone       chan struct{}
+	outputDone chan struct{}
 }
 
 func openSubagentStdio() (*subagentStdio, error) {
@@ -55,10 +48,7 @@ func openSubagentStdio() (*subagentStdio, error) {
 		stdinChild:  stdinChild,
 		stdoutChild: stdoutChild,
 		stderrChild: stderrChild,
-		sourceStop:  make(chan struct{}),
-		inputDone:   make(chan struct{}),
 		outputDone:  make(chan struct{}),
-		errDone:     make(chan struct{}),
 	}, nil
 }
 
@@ -75,44 +65,25 @@ func (s *subagentStdio) closeChild() {
 }
 
 func (s *subagentStdio) startPumps(link *subagentLink) error {
-	s.source = &subagentOutputSource{frames: link.out, stop: s.sourceStop}
-	if err := s.inputPipe.StartWrite(s.source); err != nil {
-		return err
-	}
 	if err := s.outputPipe.StartRead(link.decoder); err != nil {
-		s.inputPipe.Stop()
 		return err
 	}
 	if err := s.stderrPipe.StartRead(io.Discard); err != nil {
-		s.inputPipe.Stop()
-		s.outputPipe.Stop()
 		return err
 	}
+	if err := s.inputPipe.StartWrite(&subagentStartSource{link: link}); err != nil {
+		return err
+	}
+	go func() { link.finishInput(s.inputPipe.Wait()) }()
 	go func() {
-		<-s.inputPipe.Done()
-		close(s.inputDone)
-	}()
-	go func() {
-		<-s.outputPipe.Done()
-		streamErr := s.outputPipe.Wait()
-		if errors.Is(streamErr, managedproc.ErrPipeStopped) {
-			streamErr = nil
-		}
-		link.decoder.finish(streamErr)
+		link.decoder.finish(s.outputPipe.Wait())
 		close(s.outputDone)
-	}()
-	go func() {
-		<-s.stderrPipe.Done()
-		close(s.errDone)
 	}()
 	return nil
 }
 
 func (s *subagentStdio) stopInput() {
-	s.stopInputOnce.Do(func() { close(s.sourceStop) })
-	if s.inputPipe != nil {
-		s.inputPipe.Stop()
-	}
+	s.inputPipe.Stop()
 }
 
 func (s *subagentStdio) interruptOutput() {
@@ -124,9 +95,8 @@ func (s *subagentStdio) interruptOutput() {
 	}
 }
 
-func (s *subagentStdio) inputPumpDone() <-chan struct{}  { return s.inputDone }
 func (s *subagentStdio) stdoutPumpDone() <-chan struct{} { return s.outputDone }
-func (s *subagentStdio) stderrPumpDone() <-chan struct{} { return s.errDone }
+func (s *subagentStdio) stderrPumpDone() <-chan struct{} { return s.stderrPipe.Done() }
 
 func (s *subagentStdio) close() error {
 	s.stopInput()
@@ -139,27 +109,29 @@ func (s *subagentStdio) close() error {
 	return nil
 }
 
-// subagentOutputSource turns queued encoded frames into a reader for the
-// managed write pipe. It stops independently when the input is closed.
-type subagentOutputSource struct {
-	frames  <-chan []byte
-	stop    <-chan struct{}
-	current []byte
+// subagentStartSource feeds the one start frame to the managed pipe. The
+// pipe calls Read again only after writing the previous chunk successfully.
+type subagentStartSource struct {
+	link    *subagentLink
+	frame   []byte
+	started bool
 }
 
-func (s *subagentOutputSource) Read(p []byte) (int, error) {
-	for len(s.current) == 0 {
+func (s *subagentStartSource) Read(p []byte) (int, error) {
+	if !s.started {
 		select {
-		case <-s.stop:
+		case <-s.link.inputClosed:
 			return 0, io.EOF
-		case frame, ok := <-s.frames:
-			if !ok {
-				return 0, io.EOF
-			}
-			s.current = frame
+		case s.frame = <-s.link.start:
+			s.started = true
 		}
 	}
-	n := copy(p, s.current)
-	s.current = s.current[n:]
+	if len(s.frame) == 0 {
+		close(s.link.startWritten)
+		<-s.link.inputClosed
+		return 0, io.EOF
+	}
+	n := copy(p, s.frame)
+	s.frame = s.frame[n:]
 	return n, nil
 }

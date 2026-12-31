@@ -22,9 +22,8 @@ const (
 	subagentMaxFrameBytes = 10 << 20
 	// subagentMaxDeadline is the worker's own bound from process startup until
 	// the host supplied remaining deadline takes over.
-	subagentMaxDeadline   = 5 * time.Minute
-	subagentFrameQueue    = 16
-	subagentOutboundQueue = 8
+	subagentMaxDeadline = 5 * time.Minute
+	subagentFrameQueue  = 16
 	// subagentDrainTimeout bounds the trailing stdout/stderr drain after the
 	// worker exits.
 	subagentDrainTimeout  = 5 * time.Second
@@ -44,8 +43,6 @@ const (
 var (
 	errSubagentProtocol      = errors.New("worker protocol error")
 	errSubagentFrameTooLarge = errors.New("worker frame exceeds limit")
-	errSubagentLinkClosed    = errors.New("worker input is closed")
-	errSubagentQueueFull     = errors.New("worker frame queue is full")
 )
 
 func subagentProtocolError(format string, args ...any) error {

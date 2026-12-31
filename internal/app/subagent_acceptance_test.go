@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,7 +86,7 @@ func subagentAcceptanceSetup(t *testing.T) subagentAcceptanceDirs {
 	return dirs
 }
 
-func subagentAcceptanceStart(t *testing.T, dirs subagentAcceptanceDirs, baseURL, id string, deadlineMs int64) subagentStart {
+func subagentAcceptanceStart(t *testing.T, dirs subagentAcceptanceDirs, baseURL, id string) subagentStart {
 	t.Helper()
 	raw := `{"providers":{"local-openai":{"api":"openai-completions","baseUrl":"` + baseURL + `","models":[{"id":"qwen2.5-coder","contextWindow":32000,"maxTokens":4096}]}}}`
 	modelsPath := filepath.Join(dirs.config, "models.json")
@@ -103,12 +105,20 @@ func subagentAcceptanceStart(t *testing.T, dirs subagentAcceptanceDirs, baseURL,
 	if err != nil {
 		t.Fatalf("host model route rejected: %v", err)
 	}
-	start := subagentTestStart(baseURL, id, deadlineMs)
+	// The watchdog bounds the test, not the behavior under test.
+	start := subagentTestStart(baseURL, id, subagentMaxDeadline.Milliseconds())
 	start.Model = startModel
 	return start
 }
 
-func subagentAcceptanceLaunch(t *testing.T, binary string, dirs subagentAcceptanceDirs, start subagentStart) (*subagentProc, context.Context) {
+type subagentAcceptanceProcess struct {
+	*subagentProc
+	t       *testing.T
+	ctx     context.Context
+	settled bool
+}
+
+func subagentAcceptanceLaunch(t *testing.T, binary string, dirs subagentAcceptanceDirs, start subagentStart) (*subagentAcceptanceProcess, context.Context) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	proc, err := launchSubagentWorker(ctx, subagentLaunchSpec{Executable: binary, Dir: dirs.work, Start: start})
@@ -116,15 +126,32 @@ func subagentAcceptanceLaunch(t *testing.T, binary string, dirs subagentAcceptan
 		cancel()
 		t.Fatalf("launch worker process: %v", err)
 	}
+	child := &subagentAcceptanceProcess{subagentProc: proc, t: t, ctx: ctx}
 	t.Cleanup(func() {
-		proc.terminate()
-		proc.wait()
+		if !child.settled {
+			proc.terminate()
+			proc.wait()
+		}
 		cancel()
 	})
-	return proc, ctx
+	return child, ctx
 }
 
-func subagentAcceptanceFrames(t *testing.T, proc *subagentProc, ctx context.Context) []subagentFrame {
+func (p *subagentAcceptanceProcess) wait() subagentExit {
+	p.t.Helper()
+	result := make(chan subagentExit, 1)
+	go func() { result <- p.subagentProc.wait() }()
+	select {
+	case exit := <-result:
+		p.settled = true
+		return exit
+	case <-p.ctx.Done():
+		p.t.Fatal("worker did not exit")
+		return subagentExit{}
+	}
+}
+
+func subagentAcceptanceFrames(t *testing.T, proc *subagentAcceptanceProcess, ctx context.Context) []subagentFrame {
 	t.Helper()
 	var frames []subagentFrame
 	for {
@@ -134,6 +161,9 @@ func subagentAcceptanceFrames(t *testing.T, proc *subagentProc, ctx context.Cont
 		}
 		frames = append(frames, frame)
 		if frame.Type == subagentFrameFinal {
+			if _, err := proc.next(ctx); !errors.Is(err, io.EOF) {
+				t.Fatalf("worker stream after final = %v, want EOF", err)
+			}
 			return frames
 		}
 	}
@@ -171,6 +201,167 @@ func subagentAcceptanceAssertEmpty(t *testing.T, dirs subagentAcceptanceDirs) {
 	}
 }
 
+func subagentAcceptanceStdio(t *testing.T, id string) (*subagentStdio, *subagentLink) {
+	t.Helper()
+	stdio, err := openSubagentStdio()
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := newSubagentLink(id)
+	if err := stdio.startPumps(link); err != nil {
+		stdio.closeChild()
+		_ = stdio.close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		link.closeInput()
+		stdio.stopInput()
+		stdio.closeChild()
+		<-link.inputDone
+		<-stdio.stdoutPumpDone()
+		<-stdio.stderrPumpDone()
+		_ = stdio.close()
+	})
+	return stdio, link
+}
+
+func TestSubagentStartWriteRejectsClosedPeer(t *testing.T) {
+	stdio, link := subagentAcceptanceStdio(t, "worker-closed-input")
+	// No child owns stdin, so a start frame cannot be delivered.
+	stdio.closeChild()
+	err := link.writeStart(t.Context(), []byte("start\n"))
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("start write to closed peer = %v, want pipe error", err)
+	}
+}
+
+func TestSubagentInterruptedStartWriteSettles(t *testing.T) {
+	stdio, link := subagentAcceptanceStdio(t, "worker-stalled-input")
+	stdin, _, _ := stdio.childSpec()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- link.writeStart(ctx, bytes.Repeat([]byte{'x'}, subagentMaxFrameBytes)) }()
+	// Read a byte to establish that the writer is active. The rest cannot fit
+	// in the native pipe buffer; keep the peer open without draining it.
+	if _, err := io.ReadFull(stdin, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := awaitSubagentWorker(t, result); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted start write = %v, want cancellation", err)
+	}
+	link.closeInput()
+	stdio.stopInput()
+	select {
+	case <-link.inputDone:
+		if link.inputErr == nil {
+			t.Fatal("stalled write reported successful delivery")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("input pump did not stop with peer still open")
+	}
+}
+
+// Interrupting a drain is not evidence that the peer closed stdout cleanly,
+// even if a valid final frame was received before the interruption.
+func TestSubagentForcedDrainIsNotEOF(t *testing.T) {
+	stdio, link := subagentAcceptanceStdio(t, "worker-drain")
+
+	_, stdout, _ := stdio.childSpec()
+	for _, frame := range []any{
+		subagentReadyFrame{Type: subagentFrameReady, Version: subagentProtocolVersion},
+		subagentAcceptedFrame{Type: subagentFrameAccepted, ID: "worker-drain"},
+		subagentFinalFrame{Type: subagentFrameFinal, ID: "worker-drain", Status: subagentStatusCompleted, Text: "done"},
+	} {
+		if _, err := stdout.Write(mustEncode(t, frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	proc := &subagentProc{link: link}
+	for _, want := range []string{subagentFrameReady, subagentFrameAccepted, subagentFrameFinal} {
+		frame, err := proc.next(ctx)
+		if err != nil || frame.Type != want {
+			t.Fatalf("waiting for %s: frame = %+v, err = %v", want, frame, err)
+		}
+	}
+
+	// Keep the peer's write end open to distinguish forced drain from EOF.
+	stdio.interruptOutput()
+	select {
+	case <-stdio.stdoutPumpDone():
+	case <-ctx.Done():
+		t.Fatal("stdout pump did not stop after interruption")
+	}
+	_, err := proc.next(ctx)
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, ctx.Err()) {
+		t.Fatalf("interrupted worker stream = %v, want a transport error", err)
+	}
+}
+
+func subagentAcceptanceProvider(t *testing.T, serve http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.RequestURI() != "/v1/chat/completions" {
+			t.Error("unexpected worker provider request method or route")
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		serve(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func subagentAcceptanceHoldRequest(t *testing.T) (*httptest.Server, <-chan struct{}, *atomic.Int32) {
+	t.Helper()
+	started, release := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int32
+	server := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) != 1 {
+			http.Error(w, "unexpected second request", http.StatusBadRequest)
+			return
+		}
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error("could not read held worker request")
+			return
+		}
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	})
+	t.Cleanup(func() { close(release) })
+	return server, started, &requests
+}
+
+type subagentAcceptanceMessage struct {
+	Role       string
+	Content    string
+	ToolCallID string `json:"tool_call_id"`
+}
+
+func subagentAcceptanceRequest(t *testing.T, body string) []subagentAcceptanceMessage {
+	t.Helper()
+	if strings.Contains(body, "synthetic-host-secret") {
+		t.Fatal("worker request included a host secret")
+	}
+	var request struct {
+		Messages []subagentAcceptanceMessage
+		Tools    []struct{ Function struct{ Name string } }
+	}
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatal("worker request was not a completions request")
+	}
+	if len(request.Tools) != 1 || request.Tools[0].Function.Name != subagentReportToolName {
+		t.Fatal("worker must advertise only agent_report")
+	}
+	return request.Messages
+}
+
 func TestSubagentRoundTrip(t *testing.T) {
 	binary := subagentAcceptanceBinary(t)
 
@@ -182,24 +373,32 @@ func TestSubagentRoundTrip(t *testing.T) {
 		var authSeen atomic.Bool
 		var mu sync.Mutex
 		var bodies []string
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
 			n := requests.Add(1)
 			if _, present := r.Header["Authorization"]; present {
 				authSeen.Store(true)
 			}
-			data, _ := io.ReadAll(r.Body)
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error("could not read worker request body")
+				http.Error(w, "unreadable request", http.StatusBadRequest)
+				return
+			}
 			mu.Lock()
-			bodies = append(bodies, r.URL.Path+"\n"+string(data))
+			bodies = append(bodies, string(data))
 			mu.Unlock()
 			w.Header().Set("Content-Type", "text/event-stream")
 			if n == 1 {
 				_, _ = io.WriteString(w, reportSSE)
 				return
 			}
-			_, _ = io.WriteString(w, finalSSE)
-		}))
-		defer server.Close()
-		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-acceptance", 10_000)
+			if n == 2 {
+				_, _ = io.WriteString(w, finalSSE)
+				return
+			}
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		})
+		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-acceptance")
 		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 		frames := subagentAcceptanceFrames(t, proc, ctx)
 		exit := proc.wait()
@@ -217,25 +416,19 @@ func TestSubagentRoundTrip(t *testing.T) {
 		mu.Lock()
 		first, second := bodies[0], bodies[1]
 		mu.Unlock()
-		if !strings.HasPrefix(first, "/v1/chat/completions\n") || !strings.HasPrefix(second, "/v1/chat/completions\n") {
-			t.Fatalf("request URLs = %q, %q", strings.SplitN(first, "\n", 2)[0], strings.SplitN(second, "\n", 2)[0])
+		initial := subagentAcceptanceRequest(t, first)
+		if len(initial) != 2 || initial[0].Role != "system" || initial[1].Role != "user" || initial[1].Content != start.Task {
+			t.Fatal("worker must send a fresh system prompt and the separate host task")
 		}
-		for _, marker := range []string{"role instructions marker", "context file marker", "task marker: summarize the supplied context", "Do not launch another Psi subagent by any means", "agent_report"} {
-			if !strings.Contains(first, marker) {
-				t.Errorf("first request missing %q: %s", marker, first)
+		for _, marker := range []string{start.Role.Instructions, start.Context[0].Content, "Do not launch another Psi subagent by any means", filepath.ToSlash(dirs.work)} {
+			if !strings.Contains(initial[0].Content, marker) {
+				t.Errorf("worker system prompt missing expected marker %q", marker)
 			}
 		}
-		if !strings.Contains(first, strings.ReplaceAll(dirs.work, "\\", "/")) {
-			t.Errorf("first request missing worker cwd %q: %s", dirs.work, first)
-		}
-		if strings.Contains(first, `"name":"read"`) || strings.Contains(first, `"name":"bash"`) || strings.Contains(first, `"name":"write"`) {
-			t.Fatalf("worker request advertised unexpected tools: %s", first)
-		}
-		if strings.Contains(first, "synthetic-host-secret") || strings.Contains(second, "synthetic-host-secret") {
-			t.Fatal("worker request included a host secret")
-		}
-		if !strings.Contains(second, "Report delivered to the parent.") {
-			t.Fatalf("second request missing report result: %s", second)
+		continued := subagentAcceptanceRequest(t, second)
+		wantResult := subagentAcceptanceMessage{Role: "tool", ToolCallID: "call_report", Content: "Report delivered to the parent."}
+		if len(continued) != 4 || continued[3] != wantResult {
+			t.Fatal("second request missing the attributed report result")
 		}
 		subagentAcceptanceAssertEmpty(t, dirs)
 	})
@@ -248,7 +441,7 @@ func TestSubagentRoundTrip(t *testing.T) {
 		var requests atomic.Int32
 		var mu sync.Mutex
 		var bodies []string
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
 			n := requests.Add(1)
 			data, _ := io.ReadAll(r.Body)
 			mu.Lock()
@@ -259,10 +452,13 @@ func TestSubagentRoundTrip(t *testing.T) {
 				_, _ = io.WriteString(w, writeSSE)
 				return
 			}
-			_, _ = io.WriteString(w, finalSSE)
-		}))
-		defer server.Close()
-		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-forbidden", 10_000)
+			if n == 2 {
+				_, _ = io.WriteString(w, finalSSE)
+				return
+			}
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		})
+		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-forbidden")
 		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 		frames := subagentAcceptanceFrames(t, proc, ctx)
 		exit := proc.wait()
@@ -281,8 +477,10 @@ func TestSubagentRoundTrip(t *testing.T) {
 		mu.Lock()
 		second := bodies[1]
 		mu.Unlock()
-		if !strings.Contains(second, "Tool is not enabled in this session") || !strings.Contains(second, `"tool_call_id":"call_write"`) {
-			t.Fatalf("second request missing disabled tool result: %s", second)
+		continued := subagentAcceptanceRequest(t, second)
+		wantResult := subagentAcceptanceMessage{Role: "tool", ToolCallID: "call_write", Content: "Tool is not enabled in this session"}
+		if len(continued) != 4 || continued[3] != wantResult {
+			t.Fatal("second request missing the attributed disabled-tool result")
 		}
 		subagentAcceptanceAssertEmpty(t, dirs)
 	})
@@ -292,7 +490,8 @@ func TestSubagentRoundTrip(t *testing.T) {
 		partial, err := json.Marshal(map[string]any{
 			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{
 				"index": 0, "id": "call_partial", "type": "function",
-				"function": map[string]any{"name": subagentReportToolName, "arguments": `{"text":"partial`},
+				// Valid arguments alone must not trigger dispatch before the stream finishes.
+				"function": map[string]any{"name": subagentReportToolName, "arguments": `{"text":"partial"}`},
 			}}}, "finish_reason": nil}},
 		})
 		if err != nil {
@@ -300,13 +499,12 @@ func TestSubagentRoundTrip(t *testing.T) {
 		}
 		partialSSE := "data: " + string(partial) + "\n\n"
 		var requests atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, partialSSE)
-		}))
-		defer server.Close()
-		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-partial", 5_000)
+		})
+		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-partial")
 		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 		frames := subagentAcceptanceFrames(t, proc, ctx)
 		exit := proc.wait()
@@ -316,13 +514,8 @@ func TestSubagentRoundTrip(t *testing.T) {
 		if requests.Load() != 1 {
 			t.Fatalf("partial stream requests = %d", requests.Load())
 		}
-		if len(frames) != 2 || frames[1].Type != subagentFrameFinal || frames[1].Status != subagentStatusFailed || frames[1].Text != "" {
+		if len(frames) != 2 || frames[1].Status != subagentStatusFailed || !strings.Contains(frames[1].Error, "stream ended without finish_reason") {
 			t.Fatalf("partial stream frames = %+v", frames)
-		}
-		for _, frame := range frames {
-			if frame.Type == subagentFrameReport {
-				t.Fatalf("partial tool call was dispatched: %+v", frames)
-			}
 		}
 		subagentAcceptanceAssertEmpty(t, dirs)
 	})
@@ -332,17 +525,15 @@ func TestSubagentRoundTrip(t *testing.T) {
 		var targetRequests atomic.Int32
 		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			targetRequests.Add(1)
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, subagentCompletionSSE("redirected answer"))
+			http.Error(w, "unexpected redirect follow", http.StatusBadRequest)
 		}))
-		defer target.Close()
+		t.Cleanup(target.Close)
 		var redirectRequests atomic.Int32
-		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirect := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
 			redirectRequests.Add(1)
 			http.Redirect(w, r, target.URL+"/v1/chat/completions", http.StatusTemporaryRedirect)
-		}))
-		defer redirect.Close()
-		start := subagentAcceptanceStart(t, dirs, redirect.URL+"/v1", "worker-redirect", 5_000)
+		})
+		start := subagentAcceptanceStart(t, dirs, redirect.URL+"/v1", "worker-redirect")
 		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 		frames := subagentAcceptanceFrames(t, proc, ctx)
 		exit := proc.wait()
@@ -352,7 +543,7 @@ func TestSubagentRoundTrip(t *testing.T) {
 		if redirectRequests.Load() != 1 || targetRequests.Load() != 0 {
 			t.Fatalf("redirect requests=%d target requests=%d", redirectRequests.Load(), targetRequests.Load())
 		}
-		if len(frames) != 2 || frames[1].Status != subagentStatusFailed {
+		if len(frames) != 2 || frames[1].Status != subagentStatusFailed || !strings.Contains(frames[1].Error, "status 307") {
 			t.Fatalf("redirect frames = %+v", frames)
 		}
 		subagentAcceptanceAssertEmpty(t, dirs)
@@ -371,15 +562,14 @@ func TestSubagentRoundTrip(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				dirs := subagentAcceptanceSetup(t)
 				var requests atomic.Int32
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				server := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
 					requests.Add(1)
 					for name, value := range tc.headers {
 						w.Header().Set(name, value)
 					}
 					http.Error(w, "synthetic provider failure", tc.status)
-				}))
-				defer server.Close()
-				start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-provider-failure", 5_000)
+				})
+				start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-provider-failure")
 				proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 				frames := subagentAcceptanceFrames(t, proc, ctx)
 				exit := proc.wait()
@@ -389,7 +579,7 @@ func TestSubagentRoundTrip(t *testing.T) {
 				if requests.Load() != 1 {
 					t.Fatalf("provider failure requests = %d", requests.Load())
 				}
-				if len(frames) != 2 || frames[1].Type != subagentFrameFinal || frames[1].Status != subagentStatusFailed || frames[1].Error == "" {
+				if len(frames) != 2 || frames[1].Status != subagentStatusFailed || !strings.Contains(frames[1].Error, "status "+strconv.Itoa(tc.status)) {
 					t.Fatalf("provider failure frames = %+v", frames)
 				}
 				subagentAcceptanceAssertEmpty(t, dirs)
@@ -399,13 +589,12 @@ func TestSubagentRoundTrip(t *testing.T) {
 			dirs := subagentAcceptanceSetup(t)
 			var requests atomic.Int32
 			sse := subagentFinishReasonSSE("content_filter")
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := subagentAcceptanceProvider(t, func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = io.WriteString(w, sse)
-			}))
-			defer server.Close()
-			start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-content-filter", 5_000)
+			})
+			start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-content-filter")
 			proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 			frames := subagentAcceptanceFrames(t, proc, ctx)
 			exit := proc.wait()
@@ -415,7 +604,7 @@ func TestSubagentRoundTrip(t *testing.T) {
 			if requests.Load() != 1 {
 				t.Fatalf("refusal requests = %d", requests.Load())
 			}
-			if len(frames) != 2 || frames[1].Type != subagentFrameFinal || frames[1].Status != subagentStatusFailed || frames[1].Text != "" {
+			if len(frames) != 2 || frames[1].Status != subagentStatusFailed || !strings.Contains(frames[1].Error, "provider returned an error finish reason") {
 				t.Fatalf("refusal frames = %+v", frames)
 			}
 			subagentAcceptanceAssertEmpty(t, dirs)
@@ -424,22 +613,8 @@ func TestSubagentRoundTrip(t *testing.T) {
 
 	t.Run("host closes input", func(t *testing.T) {
 		dirs := subagentAcceptanceSetup(t)
-		started := make(chan struct{})
-		release := make(chan struct{})
-		var requests atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
-			close(started)
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		}))
-		defer func() {
-			close(release)
-			server.Close()
-		}()
-		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-eof", 5_000)
+		server, started, requests := subagentAcceptanceHoldRequest(t)
+		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-eof")
 		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 		frame, err := proc.next(ctx)
 		if err != nil || frame.Type != subagentFrameAccepted {
@@ -467,20 +642,8 @@ func TestSubagentRoundTrip(t *testing.T) {
 
 	t.Run("termination", func(t *testing.T) {
 		dirs := subagentAcceptanceSetup(t)
-		started := make(chan struct{})
-		release := make(chan struct{})
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			close(started)
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		}))
-		defer func() {
-			close(release)
-			server.Close()
-		}()
-		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-terminate", int64(subagentMaxDeadline/time.Millisecond))
+		server, started, requests := subagentAcceptanceHoldRequest(t)
+		start := subagentAcceptanceStart(t, dirs, server.URL+"/v1", "worker-terminate")
 		proc, ctx := subagentAcceptanceLaunch(t, binary, dirs, start)
 		frame, err := proc.next(ctx)
 		if err != nil || frame.Type != subagentFrameAccepted {
@@ -493,18 +656,21 @@ func TestSubagentRoundTrip(t *testing.T) {
 		}
 		proc.terminate()
 		exit := proc.wait()
-		if !exit.Exited || exit.ProcessCloseErr != nil || exit.RetireErr != nil {
+		if !exit.Exited || exit.Code == 0 || exit.ProcessCloseErr != nil || exit.RetireErr != nil {
 			t.Fatalf("terminated worker exit = %+v", exit)
 		}
-		if frame, err := proc.next(ctx); err == nil {
-			t.Fatalf("terminated worker returned frame without final: %+v", frame)
+		if _, err := proc.next(ctx); !errors.Is(err, errSubagentProtocol) {
+			t.Fatalf("terminated worker stream = %v, want missing-final protocol error", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("terminated worker requests = %d", requests.Load())
 		}
 		subagentAcceptanceAssertEmpty(t, dirs)
 	})
 
 	t.Run("corrupt product frames", func(t *testing.T) {
 		dirs := subagentAcceptanceSetup(t)
-		start := subagentAcceptanceStart(t, dirs, "http://127.0.0.1:1/v1", "worker-corrupt", 1000)
+		start := subagentAcceptanceStart(t, dirs, "http://127.0.0.1:1/v1", "worker-corrupt")
 		valid := mustEncode(t, start)
 		cases := map[string]string{
 			"malformed":       "{\"type\":\"start\"\n",
@@ -514,25 +680,28 @@ func TestSubagentRoundTrip(t *testing.T) {
 		}
 		for name, input := range cases {
 			t.Run(name, func(t *testing.T) {
-				command := exec.CommandContext(t.Context(), binary, "--mode", "worker")
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				command := exec.CommandContext(ctx, binary, "--mode", "worker")
 				command.Dir = dirs.work
 				command.Env = appTestEnv(dirs.home, dirs.agentDir)
 				command.Stdin = strings.NewReader(input)
 				var stdout, stderr bytes.Buffer
 				command.Stdout, command.Stderr = &stdout, &stderr
 				err := command.Run()
-				if err == nil {
-					t.Fatal("corrupt worker input exited successfully")
+				var exitErr *exec.ExitError
+				if ctx.Err() != nil || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+					t.Fatalf("corrupt worker input exit = %v, want exit 1", err)
 				}
 				frames, decodeErr := decodeSubagentOutput(t, stdout.Bytes())
 				if decodeErr != nil {
-					t.Fatalf("worker stdout was not protocol-only: %v; stdout=%q stderr=%q", decodeErr, stdout.String(), stderr.String())
+					t.Fatal("worker stdout was not protocol-only")
 				}
 				if len(frames) != 1 || frames[0].Type != subagentFrameReady {
 					t.Fatalf("corrupt worker frames = %+v", frames)
 				}
-				if strings.Contains(stdout.String(), "secret-sentinel") {
-					t.Fatal("worker echoed secret input on stdout")
+				if strings.Contains(stdout.String(), "secret-sentinel") || strings.Contains(stderr.String(), "secret-sentinel") {
+					t.Fatal("worker echoed secret input")
 				}
 			})
 		}

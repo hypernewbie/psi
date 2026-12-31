@@ -142,15 +142,12 @@ func validateSubagentLoopbackURL(raw string) error {
 // headers, redirects or proxy and with both retry budgets disabled.
 func newSubagentCompletionsClient(baseURL string) (*provider.CompletionsClient, error) {
 	client := provider.NewCompletionsClient(baseURL, "", 0, 0)
-	client.Headers = nil
-	client.SessionID = ""
 	transport, ok := client.HTTP.Transport.(*http.Transport)
 	if !ok {
 		return nil, errors.New("unexpected worker HTTP transport")
 	}
-	cloned := transport.Clone()
-	cloned.Proxy = nil
-	client.HTTP.Transport = cloned
+	// The provider constructor already owns a clone of the default transport.
+	transport.Proxy = nil
 	client.HTTP.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}

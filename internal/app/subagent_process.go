@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"sync"
 	"time"
@@ -18,53 +19,58 @@ type subagentLaunchSpec struct {
 	Start      subagentStart
 }
 
-// subagentWorkerEnvironment returns an explicit empty environment. The worker
-// must not inherit host credentials, proxy settings, agent profiles or
-// temporary paths. managedproc adds SYSTEMROOT on Windows when the explicit
-// set omits it.
-func subagentWorkerEnvironment() []string {
-	return []string{}
-}
-
 type subagentLink struct {
-	frames  chan subagentFrame
 	decoder *subagentFrames
 
-	mu     sync.Mutex
-	out    chan []byte
-	closed bool
+	// The launcher sends exactly one start frame, after ready. The pipe
+	// writer keeps stdin open after delivery so the worker can detect EOF.
+	start          chan []byte
+	startWritten   chan struct{}
+	inputClosed    chan struct{}
+	closeInputOnce sync.Once
+	inputDone      chan struct{}
+	inputErr       error // published when inputDone closes
 }
 
 func newSubagentLink(id string) *subagentLink {
-	decoder := newSubagentFrames(id)
 	return &subagentLink{
-		frames:  decoder.out,
-		decoder: decoder,
-		out:     make(chan []byte, subagentOutboundQueue),
+		decoder:      newSubagentFrames(id),
+		start:        make(chan []byte, 1),
+		startWritten: make(chan struct{}),
+		inputClosed:  make(chan struct{}),
+		inputDone:    make(chan struct{}),
 	}
 }
 
-func (l *subagentLink) sendEncoded(data []byte) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return errSubagentLinkClosed
+// writeStart waits for pipe delivery, not for the worker's accepted frame.
+// An error is terminal for this launch; the caller must reap, not resend.
+func (l *subagentLink) writeStart(ctx context.Context, data []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, rpcFrameTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	l.start <- data
 	select {
-	case l.out <- data:
-		return nil
-	default:
-		return errSubagentQueueFull
+	case <-l.startWritten:
+		return ctx.Err()
+	case <-l.inputDone:
+		if l.inputErr != nil {
+			return l.inputErr
+		}
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
 	}
+}
+
+func (l *subagentLink) finishInput(err error) {
+	l.inputErr = err
+	close(l.inputDone)
 }
 
 func (l *subagentLink) closeInput() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.closed {
-		l.closed = true
-		close(l.out)
-	}
+	l.closeInputOnce.Do(func() { close(l.inputClosed) })
 }
 
 type subagentExit struct {
@@ -83,14 +89,12 @@ type subagentProc struct {
 	exitCh chan managedproc.Exit
 
 	finishOnce sync.Once
-	finishDone chan struct{}
 	exit       subagentExit
 }
 
 // launchSubagentWorker validates the start, launches the absolute executable
-// through managedproc, completes the private handshake and queues the start
-// frame. The handshake is bounded by ctx; a failure terminates and reaps the
-// worker before returning.
+// through managedproc, waits for ready and delivers the start frame. On
+// failure it terminates and reaps the worker before returning.
 func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subagentProc, error) {
 	if !filepath.IsAbs(spec.Executable) {
 		return nil, errors.New("worker executable must be an absolute path")
@@ -114,10 +118,12 @@ func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subage
 	}
 	stdin, stdout, stderr := stdio.childSpec()
 	process, err := managedproc.Start(ctx, managedproc.Spec{
-		Path:       spec.Executable,
-		Args:       []string{"--mode", "worker"},
-		Dir:        spec.Dir,
-		Env:        subagentWorkerEnvironment(),
+		Path: spec.Executable,
+		Args: []string{"--mode", "worker"},
+		Dir:  spec.Dir,
+		// A nil environment inherits host settings. managedproc adds only
+		// the required SYSTEMROOT on Windows to this explicit empty set.
+		Env:        []string{},
 		Stdin:      stdin,
 		Stdout:     stdout,
 		Stderr:     stderr,
@@ -138,34 +144,22 @@ func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subage
 		_ = process.Retire()
 		return nil, fmt.Errorf("start worker I/O: %w", err)
 	}
-	proc := &subagentProc{
-		proc:       process,
-		stdio:      stdio,
-		link:       link,
-		exitCh:     exitCh,
-		finishDone: make(chan struct{}),
-	}
-	ready, err := proc.next(ctx)
-	if err != nil {
-		proc.terminate()
-		proc.wait()
+	proc := &subagentProc{proc: process, stdio: stdio, link: link, exitCh: exitCh}
+	launched := false
+	defer func() {
+		if !launched {
+			proc.terminate()
+			proc.wait()
+		}
+	}()
+	// The decoder allows only ready as the first frame.
+	if _, err := proc.next(ctx); err != nil {
 		return nil, fmt.Errorf("worker handshake: %w", err)
 	}
-	if ready.Type != subagentFrameReady {
-		proc.terminate()
-		proc.wait()
-		return nil, subagentProtocolError("worker did not send ready")
-	}
-	if err := ctx.Err(); err != nil {
-		proc.terminate()
-		proc.wait()
-		return nil, err
-	}
-	if err := link.sendEncoded(startBytes); err != nil {
-		proc.terminate()
-		proc.wait()
+	if err := link.writeStart(ctx, startBytes); err != nil {
 		return nil, fmt.Errorf("send worker start: %w", err)
 	}
+	launched = true
 	return proc, nil
 }
 
@@ -175,7 +169,7 @@ func launchSubagentWorker(ctx context.Context, spec subagentLaunchSpec) (*subage
 // the worker.
 func (p *subagentProc) next(ctx context.Context) (subagentFrame, error) {
 	select {
-	case frame, ok := <-p.link.frames:
+	case frame, ok := <-p.link.decoder.out:
 		if ok {
 			return frame, nil
 		}
@@ -216,7 +210,7 @@ func (p *subagentProc) wait() subagentExit {
 				p.stdio.interruptOutput()
 			}
 		}
-		<-p.stdio.inputPumpDone()
+		<-p.link.inputDone
 		_ = p.stdio.close()
 		retireErr := p.proc.Retire()
 		p.exit = subagentExit{
@@ -227,8 +221,6 @@ func (p *subagentProc) wait() subagentExit {
 			ProcessCloseErr: exit.ProcessCloseErr,
 			RetireErr:       retireErr,
 		}
-		close(p.finishDone)
 	})
-	<-p.finishDone
 	return p.exit
 }

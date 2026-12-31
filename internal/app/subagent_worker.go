@@ -21,8 +21,9 @@ import (
 const subagentReportToolName = "agent_report"
 
 type subagentStartResult struct {
-	start subagentStart
-	err   error
+	start      subagentStart
+	receivedAt time.Time
+	err        error
 }
 
 type subagentFrameWriter struct {
@@ -41,18 +42,12 @@ func (w *subagentFrameWriter) writeJSON(frame any) error {
 	if w.broken != nil {
 		return w.broken
 	}
-	var deadlineFile interface{ SetWriteDeadline(time.Time) error }
-	deadlineSet := false
-	if file, ok := w.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		if err := file.SetWriteDeadline(time.Now().Add(rpcFrameTimeout)); err == nil {
-			deadlineFile, deadlineSet = file, true
-		} else if !errors.Is(err, os.ErrNoDeadline) {
+	if out, ok := w.w.(rpcDeadlineWriter); ok {
+		if err := out.SetWriteDeadline(time.Now().Add(rpcFrameTimeout)); err != nil {
 			w.broken = fmt.Errorf("set worker write deadline: %w", err)
 			return w.broken
 		}
-	}
-	if deadlineSet {
-		defer func() { _ = deadlineFile.SetWriteDeadline(time.Time{}) }()
+		defer func() { _ = out.SetWriteDeadline(time.Time{}) }()
 	}
 	for len(data) > 0 {
 		n, err := w.w.Write(data)
@@ -79,7 +74,11 @@ type subagentWorkerStop struct {
 func (s *subagentWorkerStop) setCancel(cancel context.CancelFunc) {
 	s.mu.Lock()
 	s.cancel = cancel
+	stopped := s.status != ""
 	s.mu.Unlock()
+	if stopped {
+		cancel()
+	}
 }
 
 func (s *subagentWorkerStop) set(status, reason string) {
@@ -112,37 +111,57 @@ type subagentWorker struct {
 // runSubagentWorkerMode is the restricted internal worker entry point. It
 // touches no profile, login, bridge, MCP, session store or terminal.
 func runSubagentWorkerMode() error {
-	return runSubagentWorker(os.Stdin, os.Stdout)
+	// Inherited pipes are not necessarily pollable os.Files. Reuse only the
+	// interruptible stdio layer, not the public RPC runner or encoder.
+	transport, err := openRPCTransport()
+	if err != nil {
+		return fmt.Errorf("open worker stdio: %w", err)
+	}
+	defer transport.Close()
+	return runSubagentWorker(transport)
 }
 
-// runSubagentWorker runs one private JSONL worker session.
-func runSubagentWorker(in io.Reader, out io.Writer) error {
+// runSubagentWorker runs one private JSONL worker session and joins its input
+// reader before the caller can release the transport.
+func runSubagentWorker(transport *rpcTransport) error {
 	started := time.Now()
-	writer := &subagentFrameWriter{w: out}
+	writer := &subagentFrameWriter{w: transport.out}
 	if err := writer.writeJSON(subagentReadyFrame{Type: subagentFrameReady, Version: subagentProtocolVersion}); err != nil {
 		return fmt.Errorf("write ready frame: %w", err)
 	}
 
 	input := make(chan subagentStartResult, 1)
-	go readSubagentInput(in, input)
+	inputDone := make(chan struct{})
+	stop := &subagentWorkerStop{}
+	go func() {
+		defer close(inputDone)
+		readSubagentInput(transport.in, input, stop)
+	}()
+	defer func() {
+		transport.InterruptInput()
+		<-inputDone
+	}()
 
 	startupTimer := time.NewTimer(time.Until(started.Add(subagentMaxDeadline)))
-	defer startupTimer.Stop()
-	var start subagentStart
+	var result subagentStartResult
 	select {
-	case result := <-input:
-		if result.err != nil {
-			if errors.Is(result.err, io.EOF) {
-				return errors.New("worker input closed before start")
-			}
-			return result.err
-		}
-		start = result.start
+	case result = <-input:
+		startupTimer.Stop()
 	case <-startupTimer.C:
 		return errors.New("worker startup deadline exceeded")
 	}
+	if errors.Is(result.err, io.EOF) {
+		return errors.New("worker input closed before start")
+	}
+	if result.err != nil {
+		return result.err
+	}
 
-	deadline := subagentDeadline(started, time.Now(), start.DeadlineMs)
+	start := result.start
+	deadline := subagentDeadline(started, result.receivedAt, start.DeadlineMs)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	stop.setCancel(cancel)
 	route, err := validateSubagentModelRoute(start.Model)
 	if err != nil {
 		return fmt.Errorf("prepare worker model: %w", err)
@@ -167,15 +186,7 @@ func runSubagentWorker(in io.Reader, out io.Writer) error {
 		return fmt.Errorf("write accepted frame: %w", err)
 	}
 
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	stop := &subagentWorkerStop{}
-	stop.setCancel(cancel)
 	worker := &subagentWorker{id: start.ID, language: start.Language, writer: writer, stop: stop}
-
-	runDone := make(chan struct{})
-	defer close(runDone)
-	go monitorSubagentInput(input, stop, runDone)
 
 	loop := agent.New(store, tools.NewRegistry(cwd), client, nil)
 	cfg := agent.Config{
@@ -221,17 +232,24 @@ func subagentDeadline(started, now time.Time, deadlineMs int64) time.Time {
 	return limit
 }
 
-func readSubagentInput(r io.Reader, results chan<- subagentStartResult) {
+func readSubagentInput(r io.Reader, start chan<- subagentStartResult, stop *subagentWorkerStop) {
 	reader := bufio.NewReaderSize(r, 64<<10)
 	first := readSubagentStartResult(reader)
-	results <- first
+	start <- first
 	if first.err != nil {
 		return
 	}
-	// After the one permitted start, the monitor needs only the first
-	// trailing input, including EOF. Stop reading so extra lines cannot
-	// pin a blocked goroutine behind the bounded result channel.
-	results <- readSubagentStartResult(reader)
+	// Every byte after the only permitted frame is a protocol error. Do not
+	// wait for the invalid line to finish before stopping the worker.
+	_, err := reader.ReadByte()
+	switch {
+	case err == nil:
+		stop.set(subagentStatusFailed, subagentProtocolError("unexpected input after start").Error())
+	case errors.Is(err, io.EOF):
+		stop.set(subagentStatusCancelled, "parent closed input")
+	default:
+		stop.set(subagentStatusFailed, err.Error())
+	}
 }
 
 func readSubagentStartResult(reader *bufio.Reader) subagentStartResult {
@@ -239,11 +257,12 @@ func readSubagentStartResult(reader *bufio.Reader) subagentStartResult {
 	if err != nil {
 		return subagentStartResult{err: err}
 	}
+	receivedAt := time.Now()
 	start, err := decodeSubagentStartLine(line)
 	if err != nil {
 		return subagentStartResult{err: err}
 	}
-	return subagentStartResult{start: start}
+	return subagentStartResult{start: start, receivedAt: receivedAt}
 }
 
 func readSubagentLine(reader *bufio.Reader, limit int) ([]byte, error) {
@@ -266,22 +285,6 @@ func readSubagentLine(reader *bufio.Reader, limit int) ([]byte, error) {
 				return nil, subagentProtocolError("input stream ended inside a frame")
 			}
 			return nil, err
-		}
-	}
-}
-
-func monitorSubagentInput(input <-chan subagentStartResult, stop *subagentWorkerStop, done <-chan struct{}) {
-	select {
-	case <-done:
-		return
-	case result := <-input:
-		switch {
-		case result.err == nil:
-			stop.set(subagentStatusFailed, subagentProtocolError("unexpected input frame after start").Error())
-		case errors.Is(result.err, io.EOF):
-			stop.set(subagentStatusCancelled, "parent closed input")
-		default:
-			stop.set(subagentStatusFailed, result.err.Error())
 		}
 	}
 }

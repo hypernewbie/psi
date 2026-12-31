@@ -7,15 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hypernewbie/psi/internal/config"
@@ -78,6 +75,16 @@ func TestParseSubagentWorkerMode(t *testing.T) {
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("Parse(%q) = %v, want %q", tc.args, err, tc.want)
 		}
+	}
+}
+
+func TestSubagentWorkerRejectionIgnoresProfile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PSI_CODING_AGENT_DIR", dir)
+	writeAppFile(t, filepath.Join(dir, "settings.json"), `{"language":"zh"}`)
+	err := Run([]string{"-ns", "--mode=worker"}, "test")
+	if err == nil || err.Error() != "--mode worker accepts only --mode, not --ns" {
+		t.Fatalf("worker rejection used profile settings: %v", err)
 	}
 }
 
@@ -146,16 +153,12 @@ func TestSubagentStartRejectsUnknownSecretFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var raw map[string]any
-	if err := json.Unmarshal(encoded, &raw); err != nil {
-		t.Fatal(err)
-	}
 	for _, field := range []string{"apiKey", "headers", "authHeader", "parentHistory"} {
-		withField := make(map[string]any, len(raw)+1)
-		for k, v := range raw {
-			withField[k] = v
+		withField := map[string]json.RawMessage{}
+		if err := json.Unmarshal(encoded, &withField); err != nil {
+			t.Fatal(err)
 		}
-		withField[field] = "secret-sentinel"
+		withField[field] = json.RawMessage(`"secret-sentinel"`)
 		payload, err := json.Marshal(withField)
 		if err != nil {
 			t.Fatal(err)
@@ -234,14 +237,9 @@ func TestSubagentProtocolDecoding(t *testing.T) {
 	if _, err := decodeSubagentStartLine(raw); err == nil {
 		t.Fatal("missing newline was accepted")
 	}
-	invalidUTF8 := append([]byte(`{"type":"start","text":"`), 0xff)
-	invalidUTF8 = append(invalidUTF8, '"', '}', '\n')
-	if _, err := decodeSubagentStartLine(invalidUTF8); err == nil {
-		t.Fatal("invalid UTF-8 was accepted")
-	}
-	oversize := bytes.Repeat([]byte("a"), subagentMaxFrameBytes+1)
-	if _, err := decodeSubagentStartLine(oversize); err == nil {
-		t.Fatal("oversize start line was accepted")
+	invalidUTF8 := bytes.Replace(encoded, []byte(`"task":"`), []byte("\"task\":\"\xff"), 1)
+	if _, err := decodeSubagentStartLine(invalidUTF8); !errors.Is(err, errSubagentProtocol) {
+		t.Fatalf("invalid UTF-8 error = %v, want protocol error", err)
 	}
 	startText := strings.TrimSuffix(string(encoded), "\n")
 	for name, line := range map[string]string{
@@ -263,7 +261,9 @@ func TestSubagentProtocolDecoding(t *testing.T) {
 	final, _ := encodeSubagentFrame(subagentFinalFrame{Type: subagentFrameFinal, ID: "worker-1", Status: subagentStatusCompleted, Text: "answer"})
 	stream := newSubagentFrames("worker-1")
 	var input bytes.Buffer
-	input.Write(ready[:5])
+	if _, err := stream.Write(ready[:5]); err != nil {
+		t.Fatalf("ready prefix: %v", err)
+	}
 	input.Write(ready[5:])
 	input.Write(accepted)
 	input.Write(report)
@@ -307,12 +307,15 @@ func TestSubagentProtocolDecoding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoder := newSubagentFrames("worker-1")
-			for _, data := range tc.write {
+			last := len(tc.write) - 1
+			for _, data := range tc.write[:last] {
 				if _, err := decoder.Write(data); err != nil {
-					return
+					t.Fatalf("valid frame prefix rejected: %v", err)
 				}
 			}
-			t.Fatal("invalid worker frame sequence was accepted")
+			if _, err := decoder.Write(tc.write[last]); !errors.Is(err, errSubagentProtocol) {
+				t.Fatalf("invalid frame returned %v, want protocol error", err)
+			}
 		})
 	}
 
@@ -447,40 +450,10 @@ func awaitSubagentWorker(t *testing.T, result <-chan error) error {
 	}
 }
 
-func runSubagentWorkerInProcess(t *testing.T, start subagentStart, closeAfterRequest <-chan struct{}) ([]subagentFrame, error) {
-	t.Helper()
-	inR, inW := io.Pipe()
-	defer inW.Close()
-	var out bytes.Buffer
-	result := make(chan error, 1)
-	go func() { result <- runSubagentWorker(inR, &out) }()
-	encoded, err := encodeSubagentFrame(start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := inW.Write(encoded); err != nil {
-		t.Fatal(err)
-	}
-	if closeAfterRequest != nil {
-		select {
-		case <-closeAfterRequest:
-		case <-time.After(10 * time.Second):
-			t.Fatal("worker did not dispatch its provider request")
-		}
-		_ = inW.Close()
-	}
-	workerErr := awaitSubagentWorker(t, result)
-	frames, decodeErr := decodeSubagentOutput(t, out.Bytes())
-	if decodeErr != nil {
-		t.Fatalf("decode worker output: %v", decodeErr)
-	}
-	return frames, workerErr
-}
-
 func runSubagentWorkerRawInput(t *testing.T, raw []byte) ([]subagentFrame, error) {
 	t.Helper()
 	var out bytes.Buffer
-	workerErr := runSubagentWorker(bytes.NewReader(raw), &out)
+	workerErr := runSubagentWorker(&rpcTransport{in: bytes.NewReader(raw), out: &out})
 	frames, decodeErr := decodeSubagentOutput(t, out.Bytes())
 	if decodeErr != nil {
 		t.Fatalf("decode worker output: %v", decodeErr)
@@ -509,322 +482,82 @@ func TestSubagentDeadline(t *testing.T) {
 	}
 }
 
-func TestSubagentWorkerInProcessRoundTrip(t *testing.T) {
-	reportSSE := subagentToolCallSSE(t, "call_report", subagentReportToolName, map[string]any{"text": "finding marker"})
-	finalSSE := subagentCompletionSSE("final answer")
-	var requests atomic.Int32
-	var authSeen atomic.Bool
-	var mu sync.Mutex
-	var bodies []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := requests.Add(1)
-		if _, present := r.Header["Authorization"]; present {
-			authSeen.Store(true)
-		}
-		data, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		bodies = append(bodies, r.URL.RequestURI()+"\n"+string(data))
-		mu.Unlock()
-		w.Header().Set("Content-Type", "text/event-stream")
-		if n == 1 {
-			_, _ = io.WriteString(w, reportSSE)
-			return
-		}
-		_, _ = io.WriteString(w, finalSSE)
-	}))
-	defer server.Close()
-
-	start := subagentTestStart(server.URL+"/v1", "worker-1", 10_000)
-	frames, err := runSubagentWorkerInProcess(t, start, nil)
-	if err != nil {
-		t.Fatalf("worker failed: %v", err)
-	}
-	if authSeen.Load() || requests.Load() != 2 {
-		t.Fatalf("requests=%d authSeen=%v", requests.Load(), authSeen.Load())
-	}
-	if len(frames) != 4 || frames[0].Type != subagentFrameReady || frames[1].Type != subagentFrameAccepted ||
-		frames[2].Type != subagentFrameReport || frames[2].Text != "finding marker" || frames[2].ID != start.ID ||
-		frames[3].Type != subagentFrameFinal || frames[3].Status != subagentStatusCompleted || frames[3].Text != "final answer" {
-		t.Fatalf("worker frames = %+v", frames)
-	}
-	mu.Lock()
-	first, second := bodies[0], bodies[1]
-	mu.Unlock()
-	if !strings.HasPrefix(first, "/v1/chat/completions\n") || !strings.HasPrefix(second, "/v1/chat/completions\n") {
-		t.Fatalf("request URLs = %q, %q", strings.SplitN(first, "\n", 2)[0], strings.SplitN(second, "\n", 2)[0])
-	}
-	if strings.Contains(first, "Stay on task") {
-		t.Fatalf("first request contains undiscovered host instructions: %s", first)
-	}
-	for _, marker := range []string{"role instructions marker", "context file marker", "task marker: summarize the supplied context", "You are a worker subagent running inside an isolated Psi process.", "Do not launch another Psi subagent by any means", "agent_report"} {
-		if !strings.Contains(first, marker) {
-			t.Errorf("first request missing %q: %s", marker, first)
-		}
-	}
-	if strings.Contains(first, `"name":"read"`) || strings.Contains(first, `"name":"bash"`) || strings.Contains(first, `"name":"write"`) {
-		t.Fatalf("worker request advertised unexpected tools: %s", first)
-	}
-	if !strings.Contains(second, "Report delivered to the parent.") {
-		t.Fatalf("second request missing tool result: %s", second)
-	}
-}
-
-func TestSubagentWorkerForbiddenToolCall(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "forbidden-marker")
-	writeSSE := subagentToolCallSSE(t, "call_write", "write", map[string]any{"path": marker, "content": "forbidden"})
-	finalSSE := subagentCompletionSSE("answer after forbidden call")
-	var requests atomic.Int32
-	var mu sync.Mutex
-	var bodies []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := requests.Add(1)
-		data, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		bodies = append(bodies, string(data))
-		mu.Unlock()
-		w.Header().Set("Content-Type", "text/event-stream")
-		if n == 1 {
-			_, _ = io.WriteString(w, writeSSE)
-			return
-		}
-		_, _ = io.WriteString(w, finalSSE)
-	}))
-	defer server.Close()
-	start := subagentTestStart(server.URL+"/v1", "worker-forbidden", 10_000)
-	frames, err := runSubagentWorkerInProcess(t, start, nil)
-	if err != nil {
-		t.Fatalf("worker failed: %v", err)
-	}
-	if requests.Load() != 2 {
-		t.Fatalf("requests = %d", requests.Load())
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("forbidden write tool created %s: %v", marker, err)
-	}
-	if len(frames) != 3 || frames[2].Status != subagentStatusCompleted || frames[2].Text != "answer after forbidden call" {
-		t.Fatalf("frames = %+v", frames)
-	}
-	mu.Lock()
-	second := bodies[1]
-	mu.Unlock()
-	if !strings.Contains(second, "Tool is not enabled in this session") || !strings.Contains(second, `"tool_call_id":"call_write"`) {
-		t.Fatalf("second request missing disabled tool result: %s", second)
-	}
-}
-
-func TestSubagentWorkerProviderFailures(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		status  int
-		headers map[string]string
-	}{
-		{"429 retry-after", http.StatusTooManyRequests, map[string]string{"Retry-After": "1"}},
-		{"503", http.StatusServiceUnavailable, nil},
-		{"400 refusal", http.StatusBadRequest, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				for name, value := range tc.headers {
-					w.Header().Set(name, value)
-				}
-				http.Error(w, "synthetic provider failure", tc.status)
-			}))
-			defer server.Close()
-			start := subagentTestStart(server.URL+"/v1", "worker-2", 5_000)
-			frames, err := runSubagentWorkerInProcess(t, start, nil)
-			if err == nil {
-				t.Fatal("failed provider run returned nil")
-			}
-			if requests.Load() != 1 {
-				t.Fatalf("worker retried provider request: %d requests", requests.Load())
-			}
-			if len(frames) != 3 || frames[2].Type != subagentFrameFinal || frames[2].Status != subagentStatusFailed || frames[2].Error == "" {
-				t.Fatalf("failed worker frames = %+v", frames)
-			}
-		})
-	}
-
-	t.Run("content filter refusal", func(t *testing.T) {
-		var requests atomic.Int32
-		sse := subagentFinishReasonSSE("content_filter")
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, sse)
-		}))
-		defer server.Close()
-		start := subagentTestStart(server.URL+"/v1", "worker-refusal", 5_000)
-		frames, err := runSubagentWorkerInProcess(t, start, nil)
-		if err == nil {
-			t.Fatal("content filter refusal returned success")
-		}
-		if requests.Load() != 1 {
-			t.Fatalf("content filter refusal requests = %d", requests.Load())
-		}
-		if len(frames) != 3 || frames[2].Type != subagentFrameFinal || frames[2].Status != subagentStatusFailed || frames[2].Text != "" {
-			t.Fatalf("content filter refusal frames = %+v", frames)
-		}
-	})
-
-	t.Run("refused connection", func(t *testing.T) {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := listener.Addr().String()
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
-		}
-		start := subagentTestStart("http://"+addr+"/v1", "worker-refused", 5_000)
-		frames, err := runSubagentWorkerInProcess(t, start, nil)
-		if err == nil {
-			t.Fatal("refused connection returned nil")
-		}
-		if len(frames) != 3 || frames[2].Status != subagentStatusFailed || frames[2].Error == "" {
-			t.Fatalf("refused frames = %+v", frames)
-		}
-	})
-
-	t.Run("truncated partial tool call", func(t *testing.T) {
-		partial, err := json.Marshal(map[string]any{
-			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{
-				"index": 0, "id": "call_partial", "type": "function",
-				"function": map[string]any{"name": subagentReportToolName, "arguments": `{"text":"partial`},
-			}}}, "finish_reason": nil}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		partialSSE := "data: " + string(partial) + "\n\n"
-		var requests atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, partialSSE)
-		}))
-		defer server.Close()
-		start := subagentTestStart(server.URL+"/v1", "worker-partial", 5_000)
-		frames, err := runSubagentWorkerInProcess(t, start, nil)
-		if err == nil {
-			t.Fatal("truncated stream returned nil")
-		}
-		if requests.Load() != 1 {
-			t.Fatalf("truncated stream requests = %d", requests.Load())
-		}
-		if len(frames) != 3 || frames[2].Type != subagentFrameFinal || frames[2].Status != subagentStatusFailed || frames[2].Error == "" {
-			t.Fatalf("truncated frames = %+v", frames)
-		}
-	})
-}
-
-func TestSubagentWorkerRedirectRejected(t *testing.T) {
-	var targetRequests atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		targetRequests.Add(1)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, subagentCompletionSSE("redirected answer"))
-	}))
-	defer target.Close()
-	var redirectRequests atomic.Int32
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		redirectRequests.Add(1)
-		http.Redirect(w, r, target.URL+"/v1/chat/completions", http.StatusTemporaryRedirect)
-	}))
-	defer redirect.Close()
-	start := subagentTestStart(redirect.URL+"/v1", "worker-redirect", 5_000)
-	frames, err := runSubagentWorkerInProcess(t, start, nil)
-	if err == nil {
-		t.Fatal("redirect returned a completed worker")
-	}
-	if redirectRequests.Load() != 1 || targetRequests.Load() != 0 {
-		t.Fatalf("redirect requests=%d target requests=%d", redirectRequests.Load(), targetRequests.Load())
-	}
-	if len(frames) != 3 || frames[2].Status != subagentStatusFailed {
-		t.Fatalf("redirect frames = %+v", frames)
-	}
-}
-
-func TestSubagentWorkerInputCloseCancels(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		close(started)
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	defer func() {
-		close(release)
-		server.Close()
-	}()
-	start := subagentTestStart(server.URL+"/v1", "worker-3", 5_000)
-	frames, err := runSubagentWorkerInProcess(t, start, started)
-	if err == nil {
-		t.Fatal("cancelled worker returned nil")
-	}
-	if requests.Load() != 1 {
-		t.Fatalf("cancelled worker requests = %d", requests.Load())
-	}
-	if len(frames) != 3 || frames[2].Type != subagentFrameFinal || frames[2].Status != subagentStatusCancelled || frames[2].Error != "parent closed input" {
-		t.Fatalf("cancelled worker frames = %+v", frames)
-	}
-}
-
 func TestSubagentWorkerDeadline(t *testing.T) {
-	release := make(chan struct{})
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		select {
-		case <-r.Context().Done():
-		case <-release:
+	synctest.Test(t, func(t *testing.T) {
+		in, parent := io.Pipe()
+		defer parent.Close()
+		var out subagentDelayedAcceptance
+		start := subagentTestStart("http://127.0.0.1:1/v1", "worker-expiry", 1000)
+		encoded := mustEncode(t, start)
+		go func() { _, _ = parent.Write(encoded) }()
+		err := runSubagentWorker(&rpcTransport{in: in, out: &out, interruptIn: func() { _ = in.Close() }})
+		if err == nil || err.Error() != "worker deadline exceeded" {
+			t.Fatalf("expired worker error = %v", err)
 		}
-	}))
-	defer func() {
-		close(release)
-		server.Close()
-	}()
-	start := subagentTestStart(server.URL+"/v1", "worker-4", 50)
-	frames, err := runSubagentWorkerInProcess(t, start, nil)
-	if err == nil {
-		t.Fatal("deadline worker returned nil")
+		frames, err := decodeSubagentOutput(t, out.Bytes())
+		if err != nil || len(frames) != 3 || frames[2].Type != subagentFrameFinal || frames[2].Status != subagentStatusFailed || frames[2].Error != "worker deadline exceeded" {
+			t.Fatalf("expired worker frames = %+v, %v", frames, err)
+		}
+	})
+}
+
+// Delay the accepted frame using the test's fake clock. Setup time must count
+// toward the deadline even if no provider request has started yet.
+type subagentDelayedAcceptance struct{ bytes.Buffer }
+
+func (w *subagentDelayedAcceptance) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte(`{"type":"accepted",`)) {
+		<-time.After(2 * time.Second)
 	}
-	if requests.Load() > 1 {
-		t.Fatalf("deadline worker retried: %d requests", requests.Load())
-	}
-	if len(frames) != 3 || frames[2].Type != subagentFrameFinal || frames[2].Status != subagentStatusFailed || frames[2].Error != "worker deadline exceeded" {
-		t.Fatalf("deadline worker frames = %+v", frames)
+	return w.Buffer.Write(p)
+}
+
+func TestSubagentWorkerStartupExpiryInterruptsInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in, parent := io.Pipe()
+		defer parent.Close()
+		var out bytes.Buffer
+		err := runSubagentWorker(&rpcTransport{in: in, out: &out, interruptIn: func() { _ = in.Close() }})
+		if err == nil || err.Error() != "worker startup deadline exceeded" {
+			t.Fatalf("startup expiry error = %v", err)
+		}
+		if _, err := io.WriteString(parent, "late start"); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("parent write after startup expiry = %v, want closed pipe", err)
+		}
+		frames, err := decodeSubagentOutput(t, out.Bytes())
+		if err != nil || len(frames) != 1 || frames[0].Type != subagentFrameReady {
+			t.Fatalf("startup expiry frames = %+v, %v", frames, err)
+		}
+	})
+}
+
+func TestSubagentWorkerRejectsUnboundedOutput(t *testing.T) {
+	var out subagentUnsupportedDeadlineWriter
+	err := runSubagentWorker(&rpcTransport{in: strings.NewReader(""), out: &out})
+	if !errors.Is(err, os.ErrNoDeadline) || out.Len() != 0 {
+		t.Fatalf("worker with unavailable deadline returned %v and wrote %d bytes", err, out.Len())
 	}
 }
+
+type subagentUnsupportedDeadlineWriter struct{ bytes.Buffer }
+
+func (*subagentUnsupportedDeadlineWriter) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
 
 func TestSubagentWorkerCorruptInput(t *testing.T) {
 	valid := subagentTestStart("http://127.0.0.1:1/v1", "worker-corrupt", 1000)
 	validLine := string(mustEncode(t, valid))
-	badVersion := valid
-	badVersion.Version = 2
-	withSecret := strings.Replace(validLine, `"task":`, `"apiKey":"secret-sentinel","task":`, 1)
 	cases := []struct {
-		name  string
-		input string
+		name, input, want string
 	}{
-		{"empty input", ""},
-		{"incomplete line", strings.TrimSuffix(validLine, "\n")},
-		{"malformed JSON", "{\"type\":\"start\"\n"},
-		{"unknown field", withSecret},
-		{"wrong version", string(mustEncode(t, badVersion))},
-		{"duplicate key", strings.Replace(validLine, `"type":"start"`, `"type":"start","type":"start"`, 1)},
-		{"oversize line", strings.Repeat("a", subagentMaxFrameBytes+1) + "\n"},
+		{"empty input", "", "worker input closed before start"},
+		{"incomplete line", strings.TrimSuffix(validLine, "\n"), "input stream ended inside a frame"},
+		{"oversize line", strings.Repeat("a", subagentMaxFrameBytes) + "\n", "input frame exceeds limit"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			frames, err := runSubagentWorkerRawInput(t, []byte(tc.input))
-			if err == nil {
-				t.Fatal("corrupt worker input was accepted")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("corrupt worker input returned %v, want %q", err, tc.want)
 			}
 			if len(frames) != 1 || frames[0].Type != subagentFrameReady {
 				t.Fatalf("corrupt input frames = %+v", frames)
@@ -833,54 +566,60 @@ func TestSubagentWorkerCorruptInput(t *testing.T) {
 	}
 }
 
-func TestSubagentWorkerDuplicateStart(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		close(started)
-		select {
-		case <-r.Context().Done():
-		case <-release:
+func TestSubagentWorkerTrailingInput(t *testing.T) {
+	for _, registerFirst := range []bool{true, false} {
+		name := "stop before cancellation registration"
+		if registerFirst {
+			name = "stop after cancellation registration"
 		}
-	}))
-	defer func() {
-		close(release)
-		server.Close()
-	}()
-	inR, inW := io.Pipe()
-	defer inW.Close()
-	var out bytes.Buffer
-	result := make(chan error, 1)
-	go func() { result <- runSubagentWorker(inR, &out) }()
-	start := subagentTestStart(server.URL+"/v1", "worker-duplicate", 5_000)
-	frame := mustEncode(t, start)
-	if _, err := inW.Write(frame); err != nil {
-		t.Fatal(err)
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				in, parent := io.Pipe()
+				defer parent.Close()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				stop := &subagentWorkerStop{}
+				if registerFirst {
+					stop.setCancel(cancel)
+				}
+				start := subagentTestStart("http://127.0.0.1:1/v1", "worker-trailing", 1000)
+				gotStart := make(chan subagentStartResult, 1)
+				go readSubagentInput(in, gotStart, stop)
+				if _, err := parent.Write(mustEncode(t, start)); err != nil {
+					t.Fatal(err)
+				}
+				if result := <-gotStart; result.err != nil || result.start.ID != start.ID {
+					t.Fatalf("worker rejected valid start: %v", result.err)
+				}
+				// Keep the pipe open and leave the second line incomplete.
+				if _, err := io.WriteString(parent, "{"); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if status, reason := stop.state(); status != subagentStatusFailed || !strings.Contains(reason, "unexpected input after start") {
+					t.Fatalf("trailing byte settled as %q: %q", status, reason)
+				}
+				if !registerFirst {
+					stop.setCancel(cancel)
+				}
+				if !errors.Is(ctx.Err(), context.Canceled) {
+					t.Fatal("trailing input did not cancel the worker context")
+				}
+			})
+		})
 	}
-	select {
-	case <-started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("worker did not dispatch its provider request")
-	}
-	if _, err := inW.Write(frame); err != nil {
-		t.Fatal(err)
-	}
-	workerErr := awaitSubagentWorker(t, result)
-	if workerErr == nil {
-		t.Fatal("duplicate start returned nil")
-	}
-	if requests.Load() != 1 {
-		t.Fatalf("duplicate start requests = %d", requests.Load())
-	}
-	frames, err := decodeSubagentOutput(t, out.Bytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(frames) != 3 || frames[2].Type != subagentFrameFinal || frames[2].Status != subagentStatusFailed || !strings.Contains(frames[2].Error, "unexpected input frame after start") {
-		t.Fatalf("duplicate start frames = %+v", frames)
-	}
+}
+
+func TestSubagentStartWriteTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		link := newSubagentLink("worker-unresponsive")
+		frame := []byte("start\n")
+		started := time.Now()
+		err := link.writeStart(t.Context(), frame)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != rpcFrameTimeout {
+			t.Fatalf("stalled start write = %v after %v", err, time.Since(started))
+		}
+	})
 }
 
 func TestSubagentWorkerLaunchValidation(t *testing.T) {
@@ -909,18 +648,7 @@ func TestSubagentWorkerReportHandler(t *testing.T) {
 	var out bytes.Buffer
 	stop := &subagentWorkerStop{}
 	worker := &subagentWorker{id: "worker-report", language: config.LanguageEnglish, writer: &subagentFrameWriter{w: &out}, stop: stop}
-	result := worker.report(t.Context(), tools.Invocation{Arguments: map[string]any{"text": "finding"}})
-	if result.IsError || len(result.Content) != 1 || result.Content[0].Text != "Report delivered to the parent." {
-		t.Fatalf("valid report result = %+v", result)
-	}
-	line, err := readSubagentLine(bufio.NewReader(&out), subagentMaxFrameBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame, err := decodeSubagentChildFrame(line)
-	if err != nil || frame.Type != subagentFrameReport || frame.ID != "worker-report" || frame.Text != "finding" {
-		t.Fatalf("report frame = %+v, %v", frame, err)
-	}
+	result := tools.Result{}
 	for _, args := range []map[string]any{
 		{"text": " "},
 		{"text": "finding", "extra": true},
@@ -928,20 +656,21 @@ func TestSubagentWorkerReportHandler(t *testing.T) {
 		{},
 	} {
 		result := worker.report(t.Context(), tools.Invocation{Arguments: args})
-		if !result.IsError || !strings.Contains(result.Content[0].Text, "Invalid report") {
+		if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, "Invalid report") {
 			t.Errorf("invalid report args %v = %+v", args, result)
 		}
 	}
-	out.Reset()
-	broken := &subagentWorker{id: "worker-report", language: config.LanguageChinese, writer: &subagentFrameWriter{w: &out}, stop: stop}
-	result = broken.report(t.Context(), tools.Invocation{Arguments: map[string]any{"text": "发现"}})
-	if result.IsError || result.Content[0].Text != "报告已发送给父代理。" {
+	if out.Len() != 0 {
+		t.Fatal("invalid arguments emitted a report")
+	}
+	chinese := &subagentWorker{id: "worker-report", language: config.LanguageChinese, writer: &subagentFrameWriter{w: &out}, stop: stop}
+	result = chinese.report(t.Context(), tools.Invocation{Arguments: map[string]any{"text": "发现"}})
+	if result.IsError || len(result.Content) != 1 || result.Content[0].Text != "报告已发送给父代理。" {
 		t.Fatalf("Chinese report result = %+v", result)
 	}
 	if status, _ := stop.state(); status != "" {
 		t.Fatalf("valid report changed stop state: %s", status)
 	}
-	out.Reset()
 	stop = &subagentWorkerStop{}
 	brokenWriter := &subagentWorker{id: "worker-report", language: config.LanguageEnglish, writer: &subagentFrameWriter{w: errWriter{}}, stop: stop}
 	result = brokenWriter.report(t.Context(), tools.Invocation{Arguments: map[string]any{"text": "finding"}})
@@ -955,25 +684,15 @@ type errWriter struct{}
 
 func (errWriter) Write([]byte) (int, error) { return 0, errors.New("synthetic write failure") }
 
-func TestSubagentProviderClientBoundaries(t *testing.T) {
+func TestSubagentClientDisablesProxy(t *testing.T) {
 	client, err := newSubagentCompletionsClient("http://127.0.0.1:1/v1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client.APIKey != "" || client.Headers != nil || client.MaxRetry != 0 {
-		t.Fatalf("worker client carries credentials/retries: %+v", client)
-	}
+	defer client.CloseIdle()
 	transport, ok := client.HTTP.Transport.(*http.Transport)
-	if !ok || transport.Proxy != nil {
-		t.Fatalf("worker transport proxy = %#v", client.HTTP.Transport)
-	}
-	first, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/v1", nil)
-	next, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:2/v1", nil)
-	if err := client.HTTP.CheckRedirect(next, []*http.Request{first}); !errors.Is(err, http.ErrUseLastResponse) {
-		t.Fatalf("redirect policy error = %v", err)
-	}
-	if got := subagentWorkerEnvironment(); len(got) != 0 {
-		t.Fatalf("worker environment = %q, want explicit empty", got)
+	if !ok || transport == http.DefaultTransport || transport.Proxy != nil {
+		t.Fatal("worker client must have its own transport with no proxy")
 	}
 }
 

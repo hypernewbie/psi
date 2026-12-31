@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -20,14 +18,8 @@ type subagentStdio struct {
 	stderrR *os.File
 	stderrW *os.File
 
-	inputStop    chan struct{}
-	stopInputOne sync.Once
-	inputDone    chan struct{}
-	outputDone   chan struct{}
-	errDone      chan struct{}
-
-	inputStopped  atomic.Bool
-	outputStopped atomic.Bool
+	outputDone chan struct{}
+	errDone    chan struct{}
 }
 
 func openSubagentStdio() (*subagentStdio, error) {
@@ -59,8 +51,6 @@ func openSubagentStdio() (*subagentStdio, error) {
 		stdoutW:    stdoutW,
 		stderrR:    stderrR,
 		stderrW:    stderrW,
-		inputStop:  make(chan struct{}),
-		inputDone:  make(chan struct{}),
 		outputDone: make(chan struct{}),
 		errDone:    make(chan struct{}),
 	}, nil
@@ -86,51 +76,27 @@ func (s *subagentStdio) startPumps(link *subagentLink) error {
 }
 
 func (s *subagentStdio) writeInput(link *subagentLink) {
-	defer close(s.inputDone)
-	defer s.stdinW.Close()
-	for {
-		select {
-		case <-s.inputStop:
+	var err error
+	defer func() {
+		_ = s.stdinW.Close()
+		link.finishInput(err)
+	}()
+	select {
+	case <-link.inputClosed:
+		return
+	case frame := <-link.start:
+		if _, err = s.stdinW.Write(frame); err != nil {
 			return
-		case frame, ok := <-link.out:
-			if !ok {
-				return
-			}
-			if err := s.writeInputFrame(frame); err != nil {
-				return
-			}
 		}
+		close(link.startWritten)
+		<-link.inputClosed
 	}
-}
-
-func (s *subagentStdio) writeInputFrame(frame []byte) error {
-	if s.inputStopped.Load() {
-		return errSubagentLinkClosed
-	}
-	if err := s.stdinW.SetWriteDeadline(time.Now().Add(rpcFrameTimeout)); err != nil {
-		return err
-	}
-	if s.inputStopped.Load() {
-		return errSubagentLinkClosed
-	}
-	for len(frame) > 0 {
-		n, err := s.stdinW.Write(frame)
-		if err != nil {
-			return err
-		}
-		if n <= 0 {
-			return io.ErrShortWrite
-		}
-		frame = frame[n:]
-	}
-	_ = s.stdinW.SetWriteDeadline(time.Time{})
-	return nil
 }
 
 func (s *subagentStdio) stopInput() {
-	s.inputStopped.Store(true)
-	s.stopInputOne.Do(func() { close(s.inputStop) })
-	_ = s.stdinW.SetWriteDeadline(time.Now())
+	// The parent end from os.Pipe is pollable; Close interrupts a pending
+	// write as well as releasing the endpoint.
+	_ = s.stdinW.Close()
 }
 
 func (s *subagentStdio) readStdout(link *subagentLink) {
@@ -147,7 +113,7 @@ func (s *subagentStdio) readStdout(link *subagentLink) {
 			}
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) && !(s.outputStopped.Load() && errors.Is(err, os.ErrDeadlineExceeded)) {
+			if !errors.Is(err, io.EOF) {
 				streamErr = err
 			}
 			break
@@ -168,12 +134,10 @@ func (s *subagentStdio) drainStderr() {
 }
 
 func (s *subagentStdio) interruptOutput() {
-	s.outputStopped.Store(true)
 	_ = s.stdoutR.SetReadDeadline(time.Now())
 	_ = s.stderrR.SetReadDeadline(time.Now())
 }
 
-func (s *subagentStdio) inputPumpDone() <-chan struct{}  { return s.inputDone }
 func (s *subagentStdio) stdoutPumpDone() <-chan struct{} { return s.outputDone }
 func (s *subagentStdio) stderrPumpDone() <-chan struct{} { return s.errDone }
 
