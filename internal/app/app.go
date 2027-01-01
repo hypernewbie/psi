@@ -915,23 +915,24 @@ func (c *liveConfig) snapshot() (agent.LiveSettings, *config.ModelsFile) {
 }
 
 type runtime struct {
-	profile          *runProfile
-	store            *session.Store
-	version          string
-	reg              *tools.Registry
-	options          Options
-	settings         config.Settings
-	models           *config.ModelsFile
-	skills           []skills.Skill
-	prompt, agentDir string
-	sections         []config.PromptSection
-	subagentContext  []subagentContextFile
-	researchers      *subagentController
-	ov               config.StartupOverrides
-	cfg              agent.Config
-	prov             provider.Provider
-	web              *webaccess.Client
-	authErr          error
+	profile           *runProfile
+	store             *session.Store
+	anthropicPrepared *agent.AnthropicPreparedHandle
+	version           string
+	reg               *tools.Registry
+	options           Options
+	settings          config.Settings
+	models            *config.ModelsFile
+	skills            []skills.Skill
+	prompt, agentDir  string
+	sections          []config.PromptSection
+	subagentContext   []subagentContextFile
+	researchers       *subagentController
+	ov                config.StartupOverrides
+	cfg               agent.Config
+	prov              provider.Provider
+	web               *webaccess.Client
+	authErr           error
 	// openAITransport, openAIBind, and openAIBrowser are test seams for the
 	// interactive ChatGPT sign-in. All three stay nil in production: the
 	// default HTTP client, the fixed loopback listener, and the platform
@@ -2154,6 +2155,7 @@ func (r *runtime) replace(next *session.Store) error {
 	}
 	r.adoptConfiguration(&candidate)
 	r.store = next
+	r.anthropicPrepared = nil
 	r.outputRate, r.liveRate = nil, nil
 	r.publishLive()
 	r.restartMCP()
@@ -2319,6 +2321,12 @@ func (r *runtime) refreshPickerRows(console *terminal.Console) {
 func (r *runtime) newLoop(sink func(event.Event)) *agent.Loop {
 	loop := agent.New(r.store, r.reg, r.prov, sink)
 	loop.SetQueueModes(r.settings.SteeringMode, r.settings.FollowUpMode)
+	if agent.IsNativeAnthropicRoute(r.prov, r.cfg.Model) {
+		if r.anthropicPrepared == nil {
+			r.anthropicPrepared = agent.NewAnthropicPreparedHandle(r.store)
+		}
+		loop.SetAnthropicPrepared(r.anthropicPrepared)
+	}
 	return loop
 }
 

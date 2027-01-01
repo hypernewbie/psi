@@ -22,10 +22,14 @@ const (
 // window would otherwise ask for more tokens than the endpoint can ever
 // return, and the endpoint rejects that request.
 func clampMaxTokensToContext(model ModelMeta, req Request, requested int) int {
+	return clampMaxTokensWithPrior(model, req, requested, 0)
+}
+
+func clampMaxTokensWithPrior(model ModelMeta, req Request, requested, priorTokens int) int {
 	if model.ContextWindow <= 0 {
 		return max(minMaxTokens, requested)
 	}
-	input := estimateRequestTokens(req)
+	input := priorTokens + estimateRequestTokens(req)
 	margin := max(contextSafetyTokens, int(math.Ceil(float64(input)*contextSafetyRatio)))
 	room := model.ContextWindow - input - margin
 	if room < minOutputRoom {

@@ -128,18 +128,19 @@ const (
 )
 
 type Loop struct {
-	mu           sync.Mutex
-	running      bool
-	store        *session.Store
-	reg          *tools.Registry
-	prov         provider.Provider
-	sink         func(event.Event)
-	steerMu      sync.Mutex
-	steeringWake chan struct{}
-	steering     []UserInput
-	followUps    []UserInput
-	steeringMode string
-	followUpMode string
+	mu                sync.Mutex
+	running           bool
+	store             *session.Store
+	reg               *tools.Registry
+	prov              provider.Provider
+	anthropicPrepared *AnthropicPreparedHandle
+	sink              func(event.Event)
+	steerMu           sync.Mutex
+	steeringWake      chan struct{}
+	steering          []UserInput
+	followUps         []UserInput
+	steeringMode      string
+	followUpMode      string
 	// compacting reports that a compaction is running right now.
 	compacting atomic.Bool
 	// retryAttempt counts the automatic retries scheduled for the response
@@ -327,6 +328,13 @@ func (l *Loop) SetQueueModes(steering, followUp string) {
 	l.steerMu.Unlock()
 }
 
+// SetAnthropicPrepared attaches a session-owned native Anthropic prepared
+// history. A nil handle, a handle bound to another store, or an ineligible
+// route keeps the ordinary path.
+func (l *Loop) SetAnthropicPrepared(handle *AnthropicPreparedHandle) {
+	l.anthropicPrepared = handle
+}
+
 func normalizeQueueMode(mode string) string {
 	if mode == queueModeAll {
 		return queueModeAll
@@ -509,7 +517,7 @@ func (l *Loop) Bump(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if err := session.CheckContinuable(proj.Flat, proj.Entries); err != nil {
+	if err := l.checkContinuableAdmission(proj, cfg); err != nil {
 		return err
 	}
 	if err := l.store.CheckWritable(); err != nil {
@@ -520,11 +528,7 @@ func (l *Loop) Bump(ctx context.Context, cfg Config) error {
 	}
 	refreshDynamicConfig(&cfg)
 	applyLiveSettings(&cfg, l)
-	request, err := l.buildRequest(session.ConvertToLLM(proj.Flat), proj, cfg)
-	if err != nil {
-		return err
-	}
-	if err := validateProviderRequest(l.prov, request); err != nil {
+	if err := l.admitProviderRequest(proj, cfg); err != nil {
 		return err
 	}
 	return l.run(ctx, cfg, false)
@@ -559,7 +563,7 @@ func (l *Loop) SubmitContent(ctx context.Context, input UserInput, cfg Config) e
 	}
 	// Validate before conversion, which intentionally handles only known roles,
 	// and before accepting a user message into an unsafe imported session.
-	if err := session.CheckContinuable(proj.Flat, proj.Entries); err != nil {
+	if err := l.checkContinuableAdmission(proj, cfg); err != nil {
 		return err
 	}
 	// Validate provider input before any durable mutation or billable call.
@@ -568,11 +572,7 @@ func (l *Loop) SubmitContent(ctx context.Context, input UserInput, cfg Config) e
 	}
 	refreshDynamicConfig(&cfg)
 	applyLiveSettings(&cfg, l)
-	request, err := l.buildRequest(session.ConvertToLLM(proj.Flat), proj, cfg)
-	if err != nil {
-		return err
-	}
-	if err := validateProviderRequest(l.prov, request); err != nil {
+	if err := l.admitProviderRequest(proj, cfg); err != nil {
 		return err
 	}
 	if err := l.syncConfiguration(proj, cfg); err != nil {
@@ -779,7 +779,7 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		if err != nil {
 			return err
 		}
-		if err := session.CheckContinuable(proj.Flat, proj.Entries); err != nil {
+		if err := l.checkContinuableAdmission(proj, cfg); err != nil {
 			return err
 		}
 		if err := l.syncConfiguration(proj, cfg); err != nil {
@@ -830,10 +830,11 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 			usageAfterThresholdAttempt = usageID
 			overLimitAfterThresholdAttempt = ShouldCompact(ProjectedContextTokens(proj, cfg, usage, usageID, hasUsage), cfg.Model.ContextWindow, cfg.ReserveTokens, cfg.AutoCompact)
 		}
-		req, err := l.buildRequest(session.ConvertToLLM(proj.Flat), proj, cfg)
+		plan, err := l.buildRunRequest(proj, cfg)
 		if err != nil {
 			return err
 		}
+		req := plan.req
 		// Configuration and request preparation can outlive the host's task.
 		if cfg.continuationStopped() {
 			break
@@ -844,7 +845,7 @@ func (l *Loop) run(ctx context.Context, cfg Config, skipInitialSteeringPoll bool
 		var streamedThinking strings.Builder
 		var meter outputMeter
 		l.sink(event.Event{Type: event.AssistantStart})
-		resp, err := l.prov.Send(ctx, req, func(d provider.Delta) {
+		resp, err := plan.send(ctx, l, func(d provider.Delta) {
 			if cfg.MeasureThroughput {
 				now := time.Now()
 				if rate := meter.observe(now, d.Text); rate > 0 {
@@ -1324,10 +1325,21 @@ func (l *Loop) persistStreamUsage(cfg Config, err error) error {
 	return nil
 }
 
-func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, cfg Config) (provider.Request, error) {
-	llm = session.TransformMessagesForAPI(llm)
+func (l *Loop) buildRequest(llm []session.AgentMessage, proj *session.Projection, cfg Config) (provider.Request, error) {
+	msgs, err := buildRequestMessages(llm, cfg)
+	if err != nil {
+		return provider.Request{}, err
+	}
+	systemSource := llm
+	if proj != nil {
+		systemSource = proj.Flat
+	}
+	return buildRequestEnvelope(msgs, systemSource, cfg), nil
+}
+
+func buildRequestMessages(llm []session.AgentMessage, cfg Config) ([]provider.Message, error) {
 	msgs := make([]provider.Message, 0, len(llm))
-	for _, m := range llm {
+	for m := range session.MessagesForAPI(llm) {
 		switch m.Role {
 		case "system":
 			if cfg.Model.API != "openai-responses" || m.System == nil {
@@ -1339,16 +1351,16 @@ func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, c
 			}
 			blocks, err := session.UserBlocks(m.System.Content)
 			if err != nil {
-				return provider.Request{}, err
+				return nil, err
 			}
 			toolDefs, err := responseToolDefinitions(m.System.ToolsAdded)
 			if err != nil {
-				return provider.Request{}, err
+				return nil, err
 			}
 			var removed []string
 			for _, tool := range m.System.ToolsRemoved {
 				if tool.Name == nil || *tool.Name == "" {
-					return provider.Request{}, fmt.Errorf("Responses replay refuses a tool removal without a name")
+					return nil, fmt.Errorf("Responses replay refuses a tool removal without a name")
 				}
 				removed = append(removed, *tool.Name)
 			}
@@ -1356,7 +1368,7 @@ func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, c
 		case "user":
 			blocks, err := session.UserBlocks(m.User.Content)
 			if err != nil {
-				return provider.Request{}, err
+				return nil, err
 			}
 			msgs = append(msgs, provider.Message{Role: "user", Content: userBlocks(blocks)})
 		case "assistant":
@@ -1377,7 +1389,7 @@ func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, c
 					blocks = append(blocks, provider.Block{Type: "thinking", Thinking: b.Thinking.Thinking, ThinkingSignature: sig, Redacted: b.Thinking.Redacted != nil && *b.Thinking.Redacted})
 				case "toolCall":
 					if b.Call.ArgumentsError != nil {
-						return provider.Request{}, fmt.Errorf("provider replay refuses a tool call with invalid arguments")
+						return nil, fmt.Errorf("provider replay refuses a tool call with invalid arguments")
 					}
 					namespace := ""
 					if b.Call.Namespace != nil {
@@ -1389,7 +1401,7 @@ func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, c
 					}
 					blocks = append(blocks, provider.Block{Type: "toolCall", ID: b.Call.ID, Name: b.Call.Name, Arguments: b.Call.Arguments, Namespace: namespace, ThoughtSignature: thoughtSignature})
 				default:
-					return provider.Request{}, fmt.Errorf("unsupported assistant block %q", b.Type)
+					return nil, fmt.Errorf("unsupported assistant block %q", b.Type)
 				}
 			}
 			effort := ""
@@ -1400,18 +1412,23 @@ func (l *Loop) buildRequest(llm []session.AgentMessage, _ *session.Projection, c
 		case "toolResult":
 			msgs = append(msgs, provider.Message{Role: "toolResult", ToolCallID: m.ToolResult.ToolCallID, ToolName: m.ToolResult.ToolName, IsError: m.ToolResult.IsError, Content: userBlocks(m.ToolResult.Content)})
 		default:
-			return provider.Request{}, fmt.Errorf("unsupported role %q in request", m.Role)
+			return nil, fmt.Errorf("unsupported role %q in request", m.Role)
 		}
 	}
 	if len(msgs) == 0 {
 		msgs = nil
 	}
-	sys := session.ReplaySystem(llm).Content
+	return msgs, nil
+}
+
+func buildRequestEnvelope(msgs []provider.Message, systemSource []session.AgentMessage, cfg Config) provider.Request {
+	// Repairs can defer system messages, but preserve their relative order.
+	sys := session.ReplaySystem(systemSource).Content
 	if sys == "" {
 		sys = cfg.System
 	}
 	return provider.Request{Model: cfg.Model, System: sys, Messages: msgs, Tools: cfg.Tools, Thinking: cfg.Thinking, MaxTokens: cfg.MaxTokens,
-		ServiceTier: requestServiceTier(cfg.Model, cfg.ServiceTier)}, nil
+		ServiceTier: requestServiceTier(cfg.Model, cfg.ServiceTier)}
 }
 
 // requestServiceTier returns the tier to request for a model: the configured

@@ -9,30 +9,42 @@ import (
 // Translate outgoing context to the Anthropic Messages protocol (Step 48).
 // Stops with an actionable error for unsupported content instead of dropping it.
 
-type anthropicRequest struct {
-	Model     string           `json:"model"`
-	MaxTokens int              `json:"max_tokens"`
-	System    any              `json:"system,omitempty"`
-	Messages  []map[string]any `json:"messages"`
-	Tools     []map[string]any `json:"tools,omitempty"`
-	Thinking  map[string]any   `json:"thinking,omitempty"`
-	Stream    bool             `json:"stream"`
+type anthropicRequestSettings struct {
+	maxTokens int
+	budget    int
+	effort    string
+	managed   bool
 }
 
 // BuildAnthropicRequest converts normalized context. toolChoice is always auto.
 func BuildAnthropicRequest(req Request) (map[string]any, error) {
-	if req.Model.API != "" && req.Model.API != "anthropic-messages" {
-		return nil, fmt.Errorf("unsupported API %q: first release supports anthropic-messages only", req.Model.API)
-	}
-	if err := validateProviderAPI(req.Model, "anthropic-messages"); err != nil {
+	settings, err := prepareAnthropicRequest(&req, 0)
+	if err != nil {
 		return nil, err
 	}
+	messages, err := convertAnthropicHistory(req, settings.managed, 0)
+	if err != nil {
+		return nil, err
+	}
+	messages = finishAnthropicHistory(req, settings, messages)
+	return anthropicRequestMap(req, settings, messages), nil
+}
+
+// resolveAnthropicModel resolves model compatibility and the thinking budget
+// without inspecting messages or computing an output limit.
+func resolveAnthropicModel(req *Request) (int, error) {
+	if req.Model.API != "" && req.Model.API != "anthropic-messages" {
+		return 0, fmt.Errorf("unsupported API %q: first release supports anthropic-messages only", req.Model.API)
+	}
+	if err := validateProviderAPI(req.Model, "anthropic-messages"); err != nil {
+		return 0, err
+	}
 	if req.Model.ID == "" {
-		return nil, fmt.Errorf("model is required")
+		return 0, fmt.Errorf("model is required")
 	}
 	model, err := resolveAdditionalAnthropicCompat(req.Model)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	req.Model = model
 	if req.Thinking == "" {
@@ -40,10 +52,19 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 	}
 	budget, err := ThinkingBudget(req.Thinking)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	if req.Thinking != "off" && req.Thinking != "" && !req.Model.Reasoning {
-		return nil, fmt.Errorf("model %q does not support thinking level %q", req.Model.ID, req.Thinking)
+	if req.Thinking != "off" && !req.Model.Reasoning {
+		return 0, fmt.Errorf("model %q does not support thinking level %q", req.Model.ID, req.Thinking)
+	}
+	return budget, nil
+}
+
+// priorTokens accounts for normalized messages already prepared in an earlier request.
+func prepareAnthropicRequest(req *Request, priorTokens int) (anthropicRequestSettings, error) {
+	budget, err := resolveAnthropicModel(req)
+	if err != nil {
+		return anthropicRequestSettings{}, err
 	}
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
@@ -55,17 +76,28 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 	// The endpoint refuses an output limit that leaves no room for the prompt.
 	// A thinking budget has to stay below the limit, so the cap only applies
 	// when the budget still fits.
-	if clamped := clampMaxTokensToContext(req.Model, req, maxTokens); req.Model.AdaptiveThinking || budget == 0 || clamped > budget {
+	clamped := clampMaxTokensWithPrior(req.Model, *req, maxTokens, priorTokens)
+	if req.Model.AdaptiveThinking || budget == 0 || clamped > budget {
 		maxTokens = clamped
 	}
 	if budget >= maxTokens && budget > 0 && !req.Model.AdaptiveThinking {
-		return nil, fmt.Errorf("thinking budget %d must be less than max output tokens %d", budget, maxTokens)
+		return anthropicRequestSettings{}, fmt.Errorf("thinking budget %d must be less than max output tokens %d", budget, maxTokens)
 	}
 	effort, err := anthropicEffort(req.Model, req.Thinking)
 	if err != nil {
-		return nil, err
+		return anthropicRequestSettings{}, err
 	}
-	managed := req.Model.AdaptiveThinking && req.Model.MidConvoEffort && effort != ""
+	return anthropicRequestSettings{
+		maxTokens: maxTokens, budget: budget, effort: effort,
+		managed: usesManagedAnthropicEffort(req.Model, effort),
+	}, nil
+}
+
+func usesManagedAnthropicEffort(model ModelMeta, effort string) bool {
+	return model.AdaptiveThinking && model.MidConvoEffort && effort != ""
+}
+
+func convertAnthropicHistory(req Request, managed bool, priorMessages int) ([]map[string]any, error) {
 	var messages []map[string]any
 	var errorImages []any
 	for i, m := range req.Messages {
@@ -131,7 +163,7 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		}
 		conv, err := convertMessage(m, req.Model.AllowEmptySignature)
 		if err != nil {
-			return nil, fmt.Errorf("message %d: %w", i, err)
+			return nil, fmt.Errorf("message %d: %w", priorMessages+i, err)
 		}
 		// Anthropic tool results from one batch must share the following user
 		// message. Merge consecutive user blocks, preserving their order.
@@ -152,17 +184,25 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 			errorImages = nil
 		}
 	}
-	markCache := !req.CompactionSummary
-	if markCache {
+	return messages, nil
+}
+
+func finishAnthropicHistory(req Request, settings anthropicRequestSettings, messages []map[string]any) []map[string]any {
+	if !req.CompactionSummary {
 		// Mark the converted history before the trailing effort message.
 		markAnthropicCacheTail(messages)
 	}
-	if managed {
-		messages = append(messages, effortMarker(effort))
+	if settings.managed {
+		messages = append(messages, effortMarker(settings.effort))
 	}
+	return messages
+}
+
+func anthropicRequestMap(req Request, settings anthropicRequestSettings, messages []map[string]any) map[string]any {
+	markCache := !req.CompactionSummary
 	out := map[string]any{
 		"model":      req.Model.ID,
-		"max_tokens": maxTokens,
+		"max_tokens": settings.maxTokens,
 		"messages":   messages,
 		"stream":     true,
 	}
@@ -193,21 +233,21 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		out["tools"] = tools
 	}
 	if req.Model.AdaptiveThinking {
-		if req.Thinking == "off" && !managed {
+		if req.Thinking == "off" && !settings.managed {
 			if mapped, exists := req.Model.ThinkingLevelMap["off"]; !exists || mapped != nil {
 				out["thinking"] = map[string]any{"type": "disabled"}
 			}
 		} else {
 			thinking := map[string]any{"type": "adaptive", "display": "summarized"}
-			out["output_config"] = map[string]any{"effort": effort}
-			if managed {
+			out["output_config"] = map[string]any{"effort": settings.effort}
+			if settings.managed {
 				thinking["block_binding"] = map[string]any{"prefix_mismatch_behavior": "drop_block"}
 				out["output_config"] = map[string]any{"effort": "low"}
 			}
 			out["thinking"] = thinking
 		}
 	} else if req.Thinking != "off" {
-		out["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget, "display": "summarized"}
+		out["thinking"] = map[string]any{"type": "enabled", "budget_tokens": settings.budget, "display": "summarized"}
 	}
 	// The endpoint falls back to another model when the first one is
 	// unavailable.
@@ -218,7 +258,7 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 		}
 		out["fallbacks"] = fallbacks
 	}
-	return out, nil
+	return out
 }
 
 func newAnthropicCacheControl() map[string]any {

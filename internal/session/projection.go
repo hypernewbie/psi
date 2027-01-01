@@ -278,7 +278,17 @@ type Projection struct {
 	Flat  []AgentMessage
 	State ModelState
 
+	generation   uint64
 	editOutcomes map[string]ContextEditOutcome
+}
+
+// Generation identifies one store-built append lineage. A zero value marks a
+// snapshot that did not come from a Store projection build.
+func (p *Projection) Generation() uint64 {
+	if p == nil {
+		return 0
+	}
+	return p.generation
 }
 
 // ContextEditOutcome describes what the latest edit did to a projected target.

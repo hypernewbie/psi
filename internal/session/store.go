@@ -23,27 +23,28 @@ import (
 // Store owns mutation of one active session. One goroutine owns mutation;
 // provider/process goroutines report results to that owner (enforced by mutex + settled checks).
 type Store struct {
-	mu               sync.Mutex
-	header           *SessionHeader
-	entries          []*Entry
-	byID             map[string]*Entry
-	activeIDs        map[string]bool // raw branch membership; built lazily on first page
-	leafID           string
-	file             string
-	opened           string
-	dir              string
-	cwd              string
-	persist          bool
-	flushed          bool
-	lock             *sessionLock
-	knownSize        int64
-	knownInfo        os.FileInfo
-	writeErr         error
-	sessionInfoCount int
-	projection       *Projection // last completed context; written incrementally
-	projectionLeaf   string      // leaf that projection represents
-	storage          *storageOps
-	contentHash      hash.Hash // hash of the loaded and successfully appended bytes
+	mu                   sync.Mutex
+	header               *SessionHeader
+	entries              []*Entry
+	byID                 map[string]*Entry
+	activeIDs            map[string]bool // raw branch membership; built lazily on first page
+	leafID               string
+	file                 string
+	opened               string
+	dir                  string
+	cwd                  string
+	persist              bool
+	flushed              bool
+	lock                 *sessionLock
+	knownSize            int64
+	knownInfo            os.FileInfo
+	writeErr             error
+	sessionInfoCount     int
+	projection           *Projection // last completed context; written incrementally
+	projectionLeaf       string      // leaf that projection represents
+	projectionGeneration uint64      // store-local build identity; never reused in this store
+	storage              *storageOps
+	contentHash          hash.Hash // hash of the loaded and successfully appended bytes
 }
 
 // OpenOptions controls Store creation.
@@ -379,7 +380,12 @@ func (s *Store) projectionForPathLocked(path []*Entry) *Projection {
 		return s.projectionViewLocked()
 	}
 	s.projection = nil
+	s.projectionGeneration++
+	if s.projectionGeneration == 0 {
+		s.projectionGeneration = 1
+	}
 	s.projection = projectEntries(BuildContextEntries(path), RestoreModelState(path))
+	s.projection.generation = s.projectionGeneration
 	s.projectionLeaf = s.leafID
 	return s.projectionViewLocked()
 }
