@@ -128,7 +128,7 @@ func TestF07ActiveDescendantOutputCompletes(t *testing.T) {
 		}
 	}
 	<-done
-	res := formatShellResult("bash", run)
+	res := formatShellResult(run, "en")
 	if res.IsError || !slices.Equal(strings.Fields(res.Content[0].Text), want) {
 		t.Fatalf("want all %d chunks and successful exit, got %+v", chunks, res)
 	}
@@ -258,7 +258,7 @@ func TestF53SpoolFailure(t *testing.T) {
 		t.Fatal("capture failure did not cancel the run")
 	}
 	run := BashRunResult{InfraErr: cap.err, Output: "untrusted partial output"}
-	res, keep := formatModelShellResult(run, "", name)
+	res, keep := formatModelShellResult(run, "", name, "en")
 	if !res.IsError || keep || res.Content[0].Text != cap.err.Error() {
 		t.Fatal("failed capture did not preserve its error without advertising a spill")
 	}

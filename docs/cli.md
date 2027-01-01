@@ -440,7 +440,7 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 
 ## Prompts and process
 
-- `--language en|zh` selects the language for built-in prompts and supported interface text for this run.
+- `--language en|zh` selects the language for built-in prompts, supported tool descriptions and notices, and supported interface text for this run.
   `en` is the default; `zh` means Simplified Chinese. The flag overrides
   project and user settings, survives `/reload`, and applies to a resumed
   session instead of its stored prompt. It localizes prompt text, supported

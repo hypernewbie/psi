@@ -77,7 +77,7 @@ func TestPowerShellModelPreview(t *testing.T) {
 		t.Fatalf("invalid PowerShell preview: error=%t bytes=%d prefix=%.80q", res.IsError, len(text), text)
 	}
 	path, _ := res.Details.(map[string]any)["fullOutputPath"].(string)
-	if filepath.Dir(path) != tmp || !strings.Contains(text, ShellSpillNotice(path)) {
+	if filepath.Dir(path) != tmp || !strings.Contains(text, ShellSpillNotice(path, "en")) {
 		t.Fatal("missing fixture-owned PowerShell spill")
 	}
 	defer os.Remove(path)
