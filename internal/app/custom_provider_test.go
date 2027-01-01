@@ -145,7 +145,7 @@ func TestConfiguredProviderAppearsInModelListAndPicker(t *testing.T) {
 	r.models = loaded
 
 	var output bytes.Buffer
-	if err := listAvailableModels(&output, r.agentDir, ""); err != nil {
+	if err := listAvailableModels(&output, r.agentDir, "", "en"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "local-openai") || !strings.Contains(output.String(), "qwen2.5-coder") {

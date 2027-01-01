@@ -576,6 +576,25 @@ func TestActualAppLanguageSettings(t *testing.T) {
 	}
 }
 
+// TestChineseCommandErrorNotice proves that a command usage error is rendered
+// in Simplified Chinese when the language setting is zh. The test also runs
+// against a real binary through -psi-test-binary.
+func TestChineseCommandErrorNotice(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	reviewSettings(t, agentDir, "http://127.0.0.1:9")
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--language", "zh")
+	waitLanguageEditorReady(t, q)
+	q.write("/thinking nope\r")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`错\s*误\s*：\s*未\s*知\s*思\s*考\s*级\s*别`))
+	q.write("/fast unsupported\r")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`用\s*法\s*：\s*/fast \[on\|off\|status\]`))
+	q.write("/ac end-turn unsupported\r")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`用\s*法\s*：\s*/ac end-turn <default\|off\|token-count\|percent%>`))
+	q.write("/quit\r")
+	q.finish()
+}
+
 // TestChineseLoginPicker proves the sign-in picker uses Chinese provider
 // methods and chrome. Run it against a real binary with -psi-test-binary.
 func TestChineseLoginPicker(t *testing.T) {

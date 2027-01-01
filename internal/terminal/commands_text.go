@@ -33,3 +33,12 @@ var commandCatalog = i18n.Catalog{
 	"fast":        {English: "toggle OpenAI Fast mode (faster replies, about twice the token price)", Chinese: "切换 OpenAI Fast 模式（回复更快，词元价格约为两倍）"},
 	"heap":        {English: "Save a heap profile (pauses for garbage collection)", Chinese: "保存堆分析文件（保存时暂停以执行垃圾回收）"},
 }
+
+const hotkeysTextZH = `快捷键（固定，无需 Kitty）：
+  Enter 提交（空输入时重试未完成的轮次） · /b、/bump 请求继续回复 · Ctrl+J 换行 · Left/Right 按字素移动 · Up/Down 按显示行移动
+  单独输入 quit 或 exit 会要求确认；再次提交其中任意一项即可退出，提交其他内容则取消；/quit 立即退出
+  Ctrl+P 切换模型 · Ctrl+L 选择模型 · Home/End 或 Ctrl+A/E 跳到行首/行尾 · Ctrl+Home/End 跳到文档首尾 · Backspace/Delete 删除字素
+  Ctrl+W 删除词 · Ctrl+U/K 删除到行首/行尾 · Tab 补全 /command 和 /skill:name · Esc 取消选择、补全或正在运行的 shell
+  Ctrl+X 停止循环并中止当前轮次 · Shift+Tab 切换推理级别 · Ctrl+T 隐藏或显示推理 · Ctrl+O 展开或收起 shell 输出、技能块和网页卡片（不保存） · Ctrl+C 取消运行（空闲时清除草稿，草稿为空则退出）
+  在 /thinking 中：Ctrl+S 将所选级别保存为全局默认值 · Ctrl+D 删除或退出 · 粘贴原文，不提交
+  !command 在本地运行并实时输出 · !!command 不将输出传给模型`

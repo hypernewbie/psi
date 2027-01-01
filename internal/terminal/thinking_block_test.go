@@ -83,6 +83,20 @@ func TestHiddenThinkingShowsOnlyTheLabel(t *testing.T) {
 	}
 }
 
+func TestLiveHiddenThinkingKeepsLanguageOnRedraw(t *testing.T) {
+	c, vt, _ := newTestConsole(32, 12)
+	c.SetPresentation(PresentationSnapshot{Language: "zh", NoColor: true, Display: DisplaySettings{HideThinking: true}})
+	if _, err := c.ThinkingWrite([]byte("hidden reasoning")); err != nil {
+		t.Fatal(err)
+	}
+	c.RequestFullRedraw()
+	c.Draw()
+	// The test terminal pads each wide character with a blank cell.
+	if got := vt.Text(); !strings.Contains(strings.ReplaceAll(got, " ", ""), "推理中……") || strings.Contains(got, "hidden reasoning") {
+		t.Fatalf("expected only the Chinese reasoning label after redraw:\n%s", got)
+	}
+}
+
 // TestThinkingVisibilityToggleRepaintsTheLedger covers the Ctrl+T path: a
 // repaint after the toggle shows the label instead of the reasoning, and
 // toggling back restores the reasoning.

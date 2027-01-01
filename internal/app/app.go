@@ -322,53 +322,59 @@ func printDocs(w io.Writer, topic string) error {
 	return err
 }
 
-func listAvailableModels(output io.Writer, agentDir, filter string) error {
+func listAvailableModels(output io.Writer, agentDir, filter, language string) error {
 	models, err := config.LoadModels(filepath.Join(agentDir, "models.json"))
 	if err != nil {
 		return err
 	}
-	type row struct {
-		provider, model, context, maxOutput, thinking, images string
+	chinese := language == config.LanguageChinese
+	yes, no := noticeText(chinese, "models.yes"), noticeText(chinese, "models.no")
+	header := [6]string{
+		noticeText(chinese, "models.provider"), noticeText(chinese, "models.model"),
+		noticeText(chinese, "models.context"), noticeText(chinese, "models.max-output"),
+		noticeText(chinese, "models.thinking"), noticeText(chinese, "models.images"),
 	}
-	var rows []row
+	var rows [][6]string
 	for _, providerID := range models.ProviderIDs() {
 		for _, option := range models.ModelOptions(providerID) {
 			if !option.Available || !fuzzyMatch(providerID+" "+option.Model.ID, filter) {
 				continue
 			}
-			thinking, images := "no", "no"
+			thinking, images := no, no
 			if option.Model.Reasoning {
-				thinking = "yes"
+				thinking = yes
 			}
 			if option.Model.InputImage {
-				images = "yes"
+				images = yes
 			}
-			rows = append(rows, row{providerID, option.Model.ID, formatModelTokenCount(option.Model.ContextWindow), formatModelTokenCount(option.Model.MaxTokens), thinking, images})
+			rows = append(rows, [6]string{providerID, option.Model.ID, formatModelTokenCount(option.Model.ContextWindow), formatModelTokenCount(option.Model.MaxTokens), thinking, images})
 		}
 	}
 	if len(rows) == 0 {
+		text := noticeText(chinese, "models.empty")
 		if filter != "" {
-			_, err = fmt.Fprintf(output, "No models matching %q\n", filter)
-			return err
+			text = noticeText(chinese, "models.no-match", filter)
 		}
-		_, err = fmt.Fprintln(output, "No models available in the local catalog.")
+		_, err = fmt.Fprintln(output, text)
 		return err
 	}
-	widths := []int{len("provider"), len("model"), len("context"), len("max-out"), len("thinking"), len("images")}
-	for _, item := range rows {
-		values := []string{item.provider, item.model, item.context, item.maxOutput, item.thinking, item.images}
-		for i, value := range values {
-			if len(value) > widths[i] {
-				widths[i] = len(value)
+	rows = append([][6]string{header}, rows...)
+	var widths [6]int
+	for _, row := range rows {
+		for i, value := range row {
+			widths[i] = max(widths[i], terminal.CellWidth(value))
+		}
+	}
+	for _, row := range rows {
+		var line strings.Builder
+		for i, value := range row {
+			if i > 0 {
+				line.WriteString("  ")
 			}
+			line.WriteString(value)
+			line.WriteString(strings.Repeat(" ", widths[i]-terminal.CellWidth(value)))
 		}
-	}
-	format := fmt.Sprintf("%%-%ds  %%-%ds  %%-%ds  %%-%ds  %%-%ds  %%-%ds\n", widths[0], widths[1], widths[2], widths[3], widths[4], widths[5])
-	if _, err := fmt.Fprintf(output, format, "provider", "model", "context", "max-out", "thinking", "images"); err != nil {
-		return err
-	}
-	for _, item := range rows {
-		if _, err := fmt.Fprintf(output, format, item.provider, item.model, item.context, item.maxOutput, item.thinking, item.images); err != nil {
+		if _, err := fmt.Fprintln(output, line.String()); err != nil {
 			return err
 		}
 	}
@@ -434,6 +440,7 @@ Pi-compatible options:
   --tui-mode regular         Select the inline terminal mode
   --offline                  No-op; psi does not refresh Pi's model cache
   --list-models [search]     List cached, bundled, and models.json models without network access (no credential filter)
+  Model list labels follow --language or your user settings. Provider and model IDs stay unchanged.
   --docs [topic]             Print psi documentation (no topic prints the list)
   --help, -h                 Show this help
   --version, -v              Show version, commit, and build
@@ -581,6 +588,7 @@ Pi 兼容选项：
   --tui-mode regular         选择内联终端模式
   --offline                  不改变行为；psi 不刷新 Pi 的模型缓存
   --list-models [search]     离线列出缓存、内置和 models.json 中的模型（不按凭据筛选）
+  模型列表的标签使用 --language 或用户设置指定的语言，提供方和模型 ID 保持不变。
   --docs [topic]             输出 psi 文档；省略主题时列出主题
   --help, -h                 显示此帮助
   --version, -v              显示版本、提交和构建信息
@@ -691,7 +699,7 @@ func Run(args []string, version string) error {
 		return err
 	}
 	if o.ListModels {
-		return listAvailableModels(os.Stdout, session.AgentDir(), o.ListModelsFilter)
+		return listAvailableModels(os.Stdout, session.AgentDir(), o.ListModelsFilter, offlineOutputLanguage(o.Language))
 	}
 	if o.Docs {
 		return printDocs(os.Stdout, o.DocsTopic)
@@ -2262,7 +2270,7 @@ func (r *runtime) cloneSession(print func(string)) error {
 		return err
 	}
 	r.generation++
-	print("Cloned to new session")
+	print(r.localized("session.cloned"))
 	return nil
 }
 
@@ -2532,6 +2540,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 		lastSpinner = time.Now()
 		console.Status(activityFrame())
 	}
+	setWorking := func() {
+		setActivity(startupText(effectivePromptLanguage(r.options, r.settings), "activity.working"))
+	}
 	// retryCountdown is the retry indicator while a backoff wait runs. Pi's
 	// RetryStatusIndicator counts the wait down until the retried response
 	// replaces it with the working indicator.
@@ -2774,7 +2785,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	var pickerRecovery []string
 	noticeQueuedRecovery := func(restored int) {
 		if remaining := len(r.queuedTextRecovery); remaining > 0 {
-			notice(terminal.NoticeInfo, fmt.Sprintf("Restored %d queued messages; %d remain. Make room and run /dequeue again.", restored, remaining))
+			notice(terminal.NoticeInfo, r.localized("notice.queue-partial", restored, remaining))
 		}
 	}
 	restoreQueuedDraft := func(messages []string) {
@@ -2795,7 +2806,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	recoverOriginal := func(input agent.UserInput, messages []string) []string {
 		if input.Structured() {
 			if r.noteRecovery(input) > 0 {
-				notice(terminal.NoticeWarning, "An interrupted attachment prompt was not retried. Phi keeps a saved copy you can restore.")
+				notice(terminal.NoticeWarning, r.localized("notice.attachment-interrupted"))
 			}
 			return messages
 		}
@@ -3024,7 +3035,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			r.state = StateIdle
 		}
 	} else {
-		print("error: " + err.Error())
+		print(r.localized("notice.error-prefix") + err.Error())
 		r.state = StateIdle
 	}
 	recordEventFrames := func(update func()) {
@@ -3051,7 +3062,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			texts = append(texts, activeLoop.ClearFollowUp()...)
 		}
 		if len(texts) == 0 && len(r.queuedTextRecovery) == 0 {
-			console.Status("No queued messages to restore")
+			console.Status(r.localized("notice.queue-empty"))
 			return
 		}
 		count := r.restoreQueuedText(console.Editor, texts, true)
@@ -3061,11 +3072,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 			noticeQueuedRecovery(count)
 			return
 		}
-		plural := ""
-		if count != 1 {
-			plural = "s"
+		if count == 1 {
+			console.Status(r.localized("notice.queue-restored-one"))
+		} else {
+			console.Status(r.localized("notice.queue-restored", count))
 		}
-		console.Status(fmt.Sprintf("Restored %d queued message%s to editor", count, plural))
 	}
 	closeStreams := func() {
 		thinkingStream.Close()
@@ -3123,7 +3134,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					// The retried response is streaming: the working indicator
 					// replaces the retry indicator.
 					retryCountdown = nil
-					setActivity("Working")
+					setWorking()
 				}
 				console.SetThinking(true)
 			}
@@ -3236,7 +3247,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			display := presentationDisplay(r.settings)
 			r.syncLiveTool(console)
 			console.Draw()
-			setActivity("Working")
+			setWorking()
 			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, "running", display, r.theme, noColorEnvironment())
 		case event.ToolEnd:
 			for i, active := range r.activeTools {
@@ -3260,7 +3271,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			toolSpacing.pending = true
 			if r.state != StateCancelling {
 				r.state = StateWaiting
-				setActivity("Working")
+				setWorking()
 			}
 		case event.CompactionStart:
 			if launch != nil {
@@ -3284,7 +3295,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			if r.state != StateCancelling {
 				r.state = StateWaiting
-				setActivity("Working")
+				setWorking()
 			}
 			r.syncBridge()
 		}
@@ -3351,7 +3362,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if err := r.store.WriteError(); err != nil {
 			r.state = StateStorageBlocked
 			if !silent {
-				notice(terminal.NoticeError, "Storage is blocked: "+err.Error()+" (open a checked copy or /new)")
+				notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", err.Error()))
 			}
 			return false, "storage"
 		}
@@ -3384,7 +3395,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		// r.prov directly; production always publishes via install.
 		r.publishLive()
 		r.state = StateWaiting
-		setActivity("Working")
+		setWorking()
 		if compact {
 			r.state = StateCompacting
 		}
@@ -3846,7 +3857,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	}
 	checkAndStartEndTurnCompact := func() {
 		if writeErr := r.store.WriteError(); writeErr != nil {
-			notice(terminal.NoticeError, "Storage is blocked: "+writeErr.Error()+" (open a checked copy or /new)")
+			notice(terminal.NoticeError, r.localized("notice.storage-blocked-new", writeErr.Error()))
 			return
 		}
 		checker := agent.New(r.store, r.reg, r.prov, nil)
@@ -4226,7 +4237,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if exiting && !operationActive() && login == nil {
 			if count := len(r.recovery); count > 0 {
-				fmt.Fprintln(out, terminal.Sanitize(fmt.Sprintf("%d undelivered attachment prompt(s) were not sent; Phi keeps a saved copy.", count)))
+				fmt.Fprintln(out, terminal.Sanitize(r.localized("notice.exit-undelivered", count)))
 			}
 			return console.Err()
 		}
@@ -4557,7 +4568,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			var lateQueueLoop *agent.Loop
 			recoveredInFlight := r.recoverInFlight()
 			if recoveredInFlight > 0 {
-				notice(terminal.NoticeWarning, "An attachment prompt was not delivered. Phi keeps a saved copy you can restore.")
+				notice(terminal.NoticeWarning, r.localized("notice.attachment-undelivered"))
 			}
 			if activeLoop != nil {
 				pendingSteering := activeLoop.PendingSteering()
@@ -4813,7 +4824,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					busy = true
 					compacting = false
 					r.state = StateWaiting
-					setActivity("Working")
+					setWorking()
 					activeLoop = lateQueueLoop
 					bridge.runStarting = true
 					compactionCountAtStart = r.ac.Snapshot().CompactionCount
@@ -5207,7 +5218,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							}
 						}
 						if item.ID == "theme" && r.options.UseTheme != "" {
-							notice(terminal.NoticeInfo, "Stored the default theme; --use-theme keeps the current display.")
+							notice(terminal.NoticeInfo, r.localized("notice.theme-default-stored"))
 						}
 					}
 					console.RequestFullRedraw()
@@ -5258,7 +5269,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							closeSelector(false)
 							continue
 						}
-						notice(terminal.NoticeInfo, "Saved default thinking level: "+selected.ID)
+						notice(terminal.NoticeInfo, r.localized("notice.thinking-default-saved", selected.ID))
 						closeSelector(false)
 						continue
 					case "\r":
@@ -5271,7 +5282,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							providerID, modelID, found := strings.Cut(target, "/")
 							providerID, modelID = strings.TrimSpace(providerID), strings.TrimSpace(modelID)
 							if !found || providerID == "" || modelID == "" {
-								notice(terminal.NoticeError, "invalid model "+target)
+								notice(terminal.NoticeError, r.localized("notice.invalid-model", target))
 								r.modelThinkingTarget = ""
 								closeSelector(false)
 								openSettings()
@@ -5321,7 +5332,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 						// Only model and thinking pickers can apply changes during a run.
 						if busy {
-							notice(terminal.NoticeInfo, "Finish or cancel the run before using this picker.")
+							notice(terminal.NoticeInfo, r.localized("notice.finish-run-first"))
 							continue
 						}
 						if r.selector.AuthMode == AuthCodexMethods {
@@ -5380,7 +5391,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							continue
 						}
 						if selected.ID == r.store.Header().ID {
-							print("already on session " + selected.ID)
+							print(r.localized("session.already-current", selected.ID))
 							closeSelector(false)
 							continue
 						}
@@ -5448,16 +5459,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// Ctrl+T toggles Pi's reasoning visibility, also during a run.
 				r.settings.HideThinkingBlock = !r.settings.HideThinkingBlock
 				if err := r.persistSettingsValue([]string{"hideThinkingBlock"}, r.settings.HideThinkingBlock); err != nil {
-					notice(terminal.NoticeError, "Saved for this session only: "+err.Error())
+					notice(terminal.NoticeError, r.localized("notice.saved-session-only", err.Error()))
 				}
 				r.footerKey = ""
 				console.RequestFullRedraw()
 				r.draw(console)
-				state := "visible"
 				if r.settings.HideThinkingBlock {
-					state = "hidden"
+					console.Status(r.localized("notice.thinking-hidden"))
+				} else {
+					console.Status(r.localized("notice.thinking-visible"))
 				}
-				console.Status("Thinking blocks: " + state)
 				continue
 			}
 			if !input.Paste && len(input.Key) == 1 && input.Key[0] == 15 {
@@ -5469,11 +5480,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 				shellPreviewDirty = true
 				console.RequestFullRedraw()
 				r.draw(console)
-				state := "collapsed"
 				if r.skillExpanded {
-					state = "expanded"
+					console.Status(r.localized("notice.output-expanded"))
+				} else {
+					console.Status(r.localized("notice.output-collapsed"))
 				}
-				console.Status("Shell, skill and web output: " + state)
 				continue
 			}
 			if !operationActive() && !input.Paste && string(input.Key) == "\x1b[Z" {
@@ -5514,7 +5525,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if !exitPending {
 					// The first keyword only arms the confirmation. It never
 					// interrupts a run or reaches the provider.
-					exitPending = console.SetExitHint(terminal.ExitHintText)
+					exitPending = console.SetExitHint(r.localized("notice.exit-confirm"))
 					continue
 				}
 				// The second keyword uses the ordinary /quit path: idle exits the
@@ -5712,7 +5723,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				if !busy {
 					r.state = StateRunningTool
 					console.ClearToolRow()
-					setActivity("Running shell")
+					setActivity(startupText(effectivePromptLanguage(r.options, r.settings), "activity.shell"))
 				}
 				lastShellRevision = 0
 				shellPreviewDirty = true
@@ -5801,7 +5812,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						arg := strings.TrimSpace(cmd.Arg)
 						if arg != "" && r.modelArgumentKnown(arg) {
 							if _, err := r.command(cmd, out); err != nil {
-								print("error: " + err.Error())
+								print(r.localized("notice.error-prefix") + err.Error())
 							}
 							r.draw(console)
 							continue
@@ -5817,7 +5828,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							continue
 						}
 						if _, err := r.command(cmd, out); err != nil {
-							print("error: " + err.Error())
+							print(r.localized("notice.error-prefix") + err.Error())
 						}
 						r.draw(console)
 						continue
@@ -5855,7 +5866,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 							}
 						case "session", "hotkeys", "name":
 							if _, err := r.command(cmd, out); err != nil {
-								print("error: " + err.Error())
+								print(r.localized("notice.error-prefix") + err.Error())
 							}
 							r.draw(console)
 							continue
@@ -5882,7 +5893,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						notice(terminal.NoticeWarning, warning)
 					}
 					if activeLoop.Compacting() {
-						console.Status("Queued message for after compaction")
+						console.Status(r.localized("notice.queue-compaction"))
 					}
 					showQueuedMessages()
 					r.bumpContextRev()
@@ -6003,7 +6014,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 						console.RefreshCompletion()
 					} else if len(infos) == 0 {
-						print("no sessions found")
+						print(r.localized("session.none"))
 						console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 						console.RefreshCompletion()
 					} else {
@@ -6040,7 +6051,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					if cmd.Name == "reload" && r.chineseUI() {
 						notice(terminal.NoticeError, r.localized("notice.resource-reload-failed", err.Error()))
 					} else {
-						print("error: " + err.Error())
+						print(r.localized("notice.error-prefix") + err.Error())
 					}
 				}
 				if quit {
@@ -6124,7 +6135,7 @@ func (r *runtime) command(cmd *terminal.Command, out io.Writer) (bool, error) {
 	case "thinking":
 		return r.handleThinkingCommand(cmd.Arg, out)
 	default:
-		return false, fmt.Errorf("unknown command")
+		return false, r.localizedError("error.unknown-command")
 	}
 }
 
@@ -6157,7 +6168,7 @@ func (r *runtime) handleQuitCommand(arg string, out io.Writer) (bool, error) {
 }
 
 func (r *runtime) handleHotkeysCommand(arg string, out io.Writer) (bool, error) {
-	fmt.Fprintln(out, terminal.Sanitize(terminal.HotkeysText()))
+	fmt.Fprintln(out, terminal.Sanitize(terminal.HotkeysTextForLanguage(effectivePromptLanguage(r.options, r.settings))))
 	return false, nil
 }
 
@@ -6235,12 +6246,13 @@ func (r *runtime) handleNewCommand(arg string, out io.Writer) (bool, error) {
 	r.generation++
 	// Reset recall and session-local state; keep prior scrollback (P2-048).
 	// New sessions start with empty recall.
+	message := r.localized("session.new")
 	if structured, ok := out.(interface {
 		AppendDocumentBlock(terminal.DocumentBlock) error
 	}); ok {
-		_ = structured.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentAccent, Text: "✓ New session started"})
+		_ = structured.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentAccent, Text: message})
 	} else {
-		fmt.Fprintln(out, terminal.Sanitize("✓ New session started"))
+		fmt.Fprintln(out, terminal.Sanitize(message))
 	}
 	return false, nil
 }
@@ -6251,9 +6263,9 @@ func (r *runtime) handleNameCommand(arg string, out io.Writer) (bool, error) {
 	arg = strings.TrimSpace(arg)
 	if arg == "" {
 		if current := r.store.SessionName(); current != "" {
-			printStatusText(out, "Session name: "+current)
+			printStatusText(out, r.localized("session.name", current))
 		} else {
-			for _, line := range terminal.FormatNotice(terminal.NoticeWarning, "Usage: /name <name>", 80, noColorEnvironment(), r.theme) {
+			for _, line := range r.noticeRows(terminal.NoticeWarning, r.localized("notice.usage-name"), 80) {
 				fmt.Fprintln(out, line)
 			}
 		}
@@ -6264,26 +6276,26 @@ func (r *runtime) handleNameCommand(arg string, out io.Writer) (bool, error) {
 		return false, err
 	}
 	if sanitized != arg {
-		for _, line := range terminal.FormatNotice(terminal.NoticeWarning, fmt.Sprintf("Session name was normalized from %q to %q", arg, sanitized), 80, noColorEnvironment(), r.theme) {
+		for _, line := range r.noticeRows(terminal.NoticeWarning, r.localized("notice.session-name-normalized", arg, sanitized), 80) {
 			fmt.Fprintln(out, line)
 		}
 	}
-	printStatusText(out, "Session name set: "+r.store.SessionName())
+	printStatusText(out, r.localized("session.name-set", r.store.SessionName()))
 	return false, nil
 }
 
 func (r *runtime) handleCloneCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) != "" {
-		return false, fmt.Errorf("use /clone")
+		return false, r.localizedError("error.use-clone")
 	}
 	// Pi's /clone forks at the current leaf into a new session file and
 	// reports the outcome as a status message.
 	if r.store.File() == "" || (len(r.store.Entries()) == 0 && r.store.EntryCount() == 0) {
-		printStatusText(out, "Nothing to clone yet")
+		printStatusText(out, r.localized("session.clone-empty"))
 		return false, nil
 	}
 	if _, err := os.Stat(r.store.File()); os.IsNotExist(err) {
-		printStatusText(out, "Nothing to clone yet")
+		printStatusText(out, r.localized("session.clone-empty"))
 		return false, nil
 	} else if err != nil {
 		return false, err
@@ -6291,7 +6303,7 @@ func (r *runtime) handleCloneCommand(arg string, out io.Writer) (bool, error) {
 	if err := r.cloneSession(func(string) {}); err != nil {
 		return false, err
 	}
-	printStatusText(out, "Cloned to new session")
+	printStatusText(out, r.localized("session.cloned"))
 	return false, nil
 }
 
@@ -6313,7 +6325,7 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 	if strings.TrimSpace(arg) == "" {
 		// The interactive loop opens the searchable picker for an empty
 		// argument, so this fallback never prints another result page.
-		print(fmt.Sprintf("current %s/%s thinking %s (use /model with a provider/model name)", r.ov.Provider, r.displayModelName(), provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking)))
+		print(r.localized("model.current", r.ov.Provider, r.displayModelName(), provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking)))
 		return false, nil
 	}
 	next := r.ov
@@ -6328,10 +6340,10 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 	} else if len(parts) == 2 {
 		next.Provider, next.Model = parts[0], parts[1]
 	} else {
-		return false, fmt.Errorf("use /model [provider/]model")
+		return false, r.localizedError("error.use-model")
 	}
 	if strings.TrimSpace(next.Model) == "" {
-		return false, fmt.Errorf("use /model [provider/]model")
+		return false, r.localizedError("error.use-model")
 	}
 	next.ThinkingExplicit = false
 	candidate := *r
@@ -6349,14 +6361,14 @@ func (r *runtime) handleModelCommand(arg string, out io.Writer) (bool, error) {
 		r.ac.ResetGrowth()
 	}
 	// Pi names the selected model as a status message.
-	printStatusText(out, "Model: "+candidate.displayModelName())
+	printStatusText(out, r.localized("model.selected", candidate.displayModelName()))
 	return false, nil
 }
 
 func (r *runtime) handleThinkingCommand(arg string, out io.Writer) (bool, error) {
 	print := func(s string) { fmt.Fprintln(out, terminal.Sanitize(s)) }
 	if strings.TrimSpace(arg) == "" {
-		print(fmt.Sprintf("thinking %s (supported: %s)", provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking), provider.ThinkingChoices(r.cfg.Model)))
+		print(r.localized("thinking.current", provider.ThinkingDescription(r.cfg.Model, r.ov.Thinking), provider.ThinkingChoices(r.cfg.Model)))
 		return false, nil
 	}
 	// Pi matches the level case-insensitively against the levels the current
@@ -6371,10 +6383,10 @@ func (r *runtime) handleThinkingCommand(arg string, out io.Writer) (bool, error)
 		}
 	}
 	if level == "" {
-		return false, fmt.Errorf("Unknown thinking level %q. Available levels: %s.", strings.TrimSpace(arg), strings.Join(levels, ", "))
+		return false, r.localizedError("error.unknown-thinking-level", strings.TrimSpace(arg), strings.Join(levels, ", "))
 	}
 	if level == r.ov.Thinking {
-		print("Thinking level: " + level)
+		print(r.localized("thinking.selected", level))
 		return false, nil
 	}
 	next := r.ov
@@ -6392,6 +6404,6 @@ func (r *runtime) handleThinkingCommand(arg string, out io.Writer) (bool, error)
 		return false, err
 	}
 	r.adoptConfiguration(&candidate)
-	printStatusText(out, "Thinking level: "+level)
+	printStatusText(out, r.localized("thinking.selected", level))
 	return false, nil
 }
