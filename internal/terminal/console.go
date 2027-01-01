@@ -590,6 +590,14 @@ func (c *Console) ClearPickerRows() {
 	c.picker = nil
 }
 
+// SetCompletionCatalog recomputes matches for a draft that survived reload.
+// Unlike a draft restore, a catalog change must respect an earlier Escape.
+func (c *Console) SetCompletionCatalog(skills []string, descriptions map[string]string) {
+	c.Skills = skills
+	c.CompletionDescriptions = descriptions
+	c.refreshCompletion()
+}
+
 // RefreshCompletion recomputes suggestions after an application-owned draft restore.
 func (c *Console) RefreshCompletion() {
 	c.completionDismissed = false

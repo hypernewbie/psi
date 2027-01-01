@@ -1,6 +1,7 @@
 package app
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/skills"
+	"github.com/hypernewbie/psi/internal/terminal"
 )
 
 func TestReloadResourcesRefreshesInstructionsAndSkills(t *testing.T) {
@@ -189,6 +191,59 @@ func TestReloadLanguage(t *testing.T) {
 	assertPromptLanguage(t, r.prompt, config.LanguageChinese)
 	if r.settings.Language != config.LanguageEnglish || r.cfg.System != r.prompt {
 		t.Fatalf("failed reload changed state: language=%q cfg=%q", r.settings.Language, r.cfg.System)
+	}
+}
+
+func TestReloadRefreshesOpenSkillCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		dismiss bool
+		want    string
+	}{
+		{"visible", false, "/skill:review"},
+		{"dismissed", true, "/skill:re"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testSettingsRuntime(t)
+			console := authCommandConsole(t)
+			r.lifecycle = &terminalLifecycle{console: console}
+			r.skills = []skills.Skill{{Name: "retired"}}
+			r.refreshCompletion(console)
+			console.Editor.Insert("/skill:re")
+			console.RefreshCompletion()
+			if tc.dismiss {
+				console.Handle(terminal.Input{Key: []byte("\x1b")}, false)
+			}
+			// A bridge reload can arrive without the user submitting the draft.
+			writeAppFile(t, filepath.Join(r.agentDir, "skills", "review", "SKILL.md"), "---\nname: review\ndescription: review changes\n---\ncontent\n")
+			if _, err := r.handleReloadCommand("", io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			text, _, _, _ := console.Handle(terminal.Input{Key: []byte("\r")}, false)
+			if text != tc.want {
+				t.Fatalf("Enter submitted %q after reload, want %q", text, tc.want)
+			}
+		})
+	}
+}
+
+func TestReloadRefreshesOpenLanguageRow(t *testing.T) {
+	r := testSettingsRuntime(t)
+	// The picker can open before a busy /reload finishes cancellation.
+	r.settingsPicker = r.newSettingsPicker()
+	for i, row := range r.settingsPicker.Items {
+		if row.ID == "language" {
+			r.settingsPicker.SetIndex(i)
+		}
+	}
+	writeAppFile(t, filepath.Join(r.agentDir, "settings.json"), `{"language":"zh"}`)
+	if _, err := r.handleReloadCommand("", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := r.settingsPicker.SelectedItem()
+	value, _ := row.Current()
+	if row.ID != "language" || row.Label != "语言" || value.Value != config.LanguageChinese {
+		t.Fatalf("selection after reload: %q = %v", row.Label, value.Value)
 	}
 }
 

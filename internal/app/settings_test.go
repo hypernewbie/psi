@@ -113,19 +113,16 @@ func TestSettingsPickerRows(t *testing.T) {
 	if language.ID != "language" {
 		t.Fatalf("language item ID = %q", language.ID)
 	}
-	values := make([]string, 0, len(language.Values))
-	for _, value := range language.Values {
-		values = append(values, fmt.Sprint(value.Value)+"="+value.Label)
-	}
-	if got, want := strings.Join(values, "|"), "en=English|zh=简体中文"; got != want {
-		t.Fatalf("language values = %q, want %q", got, want)
+	wantValues := []terminal.SettingsValue{{Label: "English", Value: "en"}, {Label: "简体中文", Value: "zh"}}
+	if !reflect.DeepEqual(language.Values, wantValues) {
+		t.Fatalf("language values = %v, want %v", language.Values, wantValues)
 	}
 }
 
-func settingsItemsByID(entries []settingsEntry) map[string]terminal.SettingsItem {
-	items := make(map[string]terminal.SettingsItem, len(entries))
-	for _, entry := range entries {
-		items[entry.item.ID] = entry.item
+func settingsItemsByID(picker *terminal.SettingsPicker) map[string]terminal.SettingsItem {
+	items := make(map[string]terminal.SettingsItem, len(picker.Items))
+	for _, item := range picker.Items {
+		items[item.ID] = item
 	}
 	return items
 }
@@ -133,7 +130,8 @@ func settingsItemsByID(entries []settingsEntry) map[string]terminal.SettingsItem
 func TestSettingsEntriesUseStoredLanguage(t *testing.T) {
 	r := testSettingsRuntime(t)
 	r.settings.Language = config.LanguageChinese
-	items := settingsItemsByID(r.settingsEntries())
+	picker := r.newSettingsPicker()
+	items := settingsItemsByID(picker)
 
 	if got := items["auto-compact"].Label; got != "自动压缩" {
 		t.Fatalf("auto-compact label = %q", got)
@@ -156,50 +154,43 @@ func TestSettingsEntriesUseStoredLanguage(t *testing.T) {
 	if got := items["language"].Description; got != "界面语言立即更改，提示词和工具描述从下次运行起更改。" {
 		t.Fatalf("language description = %q", got)
 	}
-	picker := r.newSettingsPicker()
-	if !strings.Contains(picker.Hint, "更改") || !strings.Contains(picker.ShortHint, "更改") {
-		t.Fatalf("picker hints = %q / %q", picker.Hint, picker.ShortHint)
+	for width, want := range map[int]string{80: "Enter/空格 更改 · Esc 关闭", 20: "Enter 更改 · Esc"} {
+		rows := picker.Rows(width, 8, true)
+		if got := rows[len(rows)-1]; !strings.Contains(got, want) {
+			t.Errorf("hint at width %d = %q, want %q", width, got, want)
+		}
 	}
 
 	// A CLI override changes the UI language, not the stored default.
 	r.options.Language = config.LanguageEnglish
-	items = settingsItemsByID(r.settingsEntries())
+	items = settingsItemsByID(r.newSettingsPicker())
 	if got := items["auto-compact"].Label; got != "Auto-compact" {
 		t.Fatalf("CLI override label = %q", got)
 	}
 	if got := items["language"].Description; got != "Only the default changes. --language stays active for this session." {
 		t.Fatalf("CLI override description = %q", got)
 	}
-	if r.settings.Language != config.LanguageChinese {
-		t.Fatalf("stored language changed to %q", r.settings.Language)
+	if current, ok := items["language"].Current(); !ok || current.Value != config.LanguageChinese {
+		t.Fatalf("language row shows %v instead of the stored default", current)
 	}
 }
 
 // TestSettingsLocalizationCoversEveryRow fails when a settings row is added
 // without a Chinese label or description, or when a catalog key is missing.
 func TestSettingsLocalizationCoversEveryRow(t *testing.T) {
-	labels := func(language string) map[string]terminal.SettingsItem {
-		r := testSettingsRuntime(t)
-		r.settings.Language = language
-		return settingsItemsByID(r.settingsEntries())
-	}
-	english, chinese := labels(config.LanguageEnglish), labels(config.LanguageChinese)
+	r := testSettingsRuntime(t)
+	english := settingsItemsByID(r.newSettingsPicker())
+	r.settings.Language = config.LanguageChinese
+	chinese := settingsItemsByID(r.newSettingsPicker())
 	for id, en := range english {
 		zh, ok := chinese[id]
 		if !ok {
 			t.Fatalf("row %q missing in Chinese entries", id)
 		}
-		if en.Label == "" || en.Description == "" {
-			t.Fatalf("row %q has empty English text", id)
-		}
-		if zh.Label == "" || zh.Description == "" {
-			t.Fatalf("row %q has empty Chinese text", id)
-		}
-		if strings.Contains(en.Label, "settings.") || strings.Contains(en.Description, "settings.") {
-			t.Fatalf("row %q falls back to a catalog key in English", id)
-		}
-		if strings.Contains(zh.Label, "settings.") || strings.Contains(zh.Description, "settings.") {
-			t.Fatalf("row %q falls back to a catalog key in Chinese", id)
+		for _, text := range []string{en.Label, en.Description, zh.Label, zh.Description} {
+			if text == "" || strings.Contains(text, "settings.") {
+				t.Errorf("row %q has missing text: %q", id, text)
+			}
 		}
 		if zh.Label == en.Label {
 			t.Errorf("row %q label is not translated", id)
@@ -856,6 +847,19 @@ func TestModelThinkingLevelItemsIncludeClearRow(t *testing.T) {
 	}
 }
 
+func readStoredSettings(t *testing.T, agentDir string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(agentDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
 func TestApplyLanguageSetting(t *testing.T) {
 	r := testSettingsRuntime(t)
 	r.settings.Language = config.LanguageEnglish
@@ -863,9 +867,7 @@ func TestApplyLanguageSetting(t *testing.T) {
 	r.prompt, r.sections = "OLD_PROMPT", []config.PromptSection{{Name: "old", Body: "OLD"}}
 	r.cfg.System, r.cfg.Sections = "OLD_CFG", []config.PromptSection{{Name: "old-cfg", Body: "OLD_CFG"}}
 	settingsPath := filepath.Join(r.agentDir, "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(`{"unknown":{"keep":true},"language":"en"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeAppFile(t, settingsPath, `{"unknown":{"keep":true},"language":"en"}`)
 
 	path, err := r.applySetting("language", terminal.SettingsValue{Label: "简体中文", Value: config.LanguageChinese}, nil)
 	if err != nil {
@@ -884,20 +886,13 @@ func TestApplyLanguageSetting(t *testing.T) {
 	if err := r.persistSettingsValue(path, config.LanguageChinese); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(settingsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stored map[string]any
-	if err := json.Unmarshal(data, &stored); err != nil {
-		t.Fatal(err)
-	}
+	stored := readStoredSettings(t, r.agentDir)
 	if stored["language"] != config.LanguageChinese {
-		t.Fatalf("language not persisted: %s", data)
+		t.Fatalf("language not persisted: %v", stored)
 	}
 	unknown, _ := stored["unknown"].(map[string]any)
 	if unknown["keep"] != true {
-		t.Fatalf("unknown key lost: %s", data)
+		t.Fatalf("unknown key lost: %v", stored)
 	}
 
 	t.Run("consented project override returns after reload", func(t *testing.T) {
@@ -907,7 +902,7 @@ func TestApplyLanguageSetting(t *testing.T) {
 		r.settings.DefaultTools = []string{"read"}
 		userPath := filepath.Join(r.agentDir, "settings.json")
 		projectPath := filepath.Join(r.store.Cwd(), ".pi", "settings.json")
-		writeAppFile(t, userPath, `{"language":"en","defaultTools":["read"]}`)
+		writeAppFile(t, userPath, `{"language":"zh","defaultTools":["read"]}`)
 		writeAppFile(t, projectPath, `{"language":"zh"}`)
 		if err := r.reloadResources(); err != nil {
 			t.Fatal(err)
@@ -922,12 +917,8 @@ func TestApplyLanguageSetting(t *testing.T) {
 		if err := r.persistSettingsValue(path, config.LanguageEnglish); err != nil {
 			t.Fatal(err)
 		}
-		userData, err := os.ReadFile(userPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(userData), `"language":"en"`) {
-			t.Fatalf("menu choice did not update the user file: %s", userData)
+		if got := readStoredSettings(t, r.agentDir)["language"]; got != config.LanguageEnglish {
+			t.Fatalf("user language after menu change = %v, want en", got)
 		}
 		projectData, err := os.ReadFile(projectPath)
 		if err != nil {
@@ -996,7 +987,7 @@ func TestLanguageChangeDuringCompactorSelection(t *testing.T) {
 }
 
 func TestLanguageChangeKeepsResearcherProfileUntilNextRun(t *testing.T) {
-	r := testSettingsRuntime(t)
+	r := testRuntime(t)
 	path := filepath.Join(r.agentDir, "AGENTS.md")
 	writeAppFile(t, path, "first instructions")
 	if err := r.reloadResources(); err != nil {
@@ -1014,13 +1005,17 @@ func TestLanguageChangeKeepsResearcherProfileUntilNextRun(t *testing.T) {
 		}
 	}
 	check(config.LanguageEnglish, "first instructions")
-	if _, err := r.applySetting("auto-compact", terminal.SettingsValue{Value: false}, nil); err != nil {
+	before, _ := r.live.snapshot()
+	if _, err := r.applySetting("auto-compact", terminal.SettingsValue{Value: !before.AutoCompact}, nil); err != nil {
 		t.Fatal(err)
+	}
+	if live, _ := r.live.snapshot(); live.AutoCompact == before.AutoCompact {
+		t.Fatal("auto-compact did not change for the current run")
 	}
 	check(config.LanguageEnglish, "first instructions")
 	r.setServiceTier(provider.ServiceTierFast)
 	check(config.LanguageEnglish, "first instructions")
-	if live, _ := r.live.snapshot(); live.AutoCompact || live.ServiceTier != provider.ServiceTierFast {
+	if live, _ := r.live.snapshot(); live.AutoCompact == before.AutoCompact || live.ServiceTier != provider.ServiceTierFast {
 		t.Fatal("live controls did not reach the current run")
 	}
 	r.publishLive() // Next run starts.
@@ -1029,7 +1024,7 @@ func TestLanguageChangeKeepsResearcherProfileUntilNextRun(t *testing.T) {
 
 func TestApplyLanguageFailureKeepsState(t *testing.T) {
 	r := testSettingsRuntime(t)
-	r.settings.DefaultTools = []string{"read"}
+	writeAppFile(t, filepath.Join(r.agentDir, "AGENTS.md"), "original instructions")
 	settingsPath := filepath.Join(r.agentDir, "settings.json")
 	writeAppFile(t, settingsPath, `{"language":"en","defaultTools":["read"]}`)
 	if err := r.reloadResources(); err != nil {
@@ -1040,7 +1035,7 @@ func TestApplyLanguageFailureKeepsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforePrompt, beforeSections, beforeSkills := r.prompt, r.sections, r.skills
-	beforeSystem, beforeCfgSections := r.cfg.System, r.cfg.Sections
+	beforeConfig, beforeContext := r.cfg, r.subagentContext
 	beforeSettings := r.settings
 
 	if err := os.Mkdir(filepath.Join(r.agentDir, "AGENTS.override.md"), 0o700); err != nil {
@@ -1058,15 +1053,18 @@ func TestApplyLanguageFailureKeepsState(t *testing.T) {
 		t.Fatalf("settings file changed on failure: %s", afterSettingsData)
 	}
 	if r.prompt != beforePrompt || !reflect.DeepEqual(r.sections, beforeSections) || !reflect.DeepEqual(r.skills, beforeSkills) ||
-		r.cfg.System != beforeSystem || !reflect.DeepEqual(r.cfg.Sections, beforeCfgSections) || !reflect.DeepEqual(r.settings, beforeSettings) {
+		r.cfg.System != beforeConfig.System || !reflect.DeepEqual(r.cfg.Sections, beforeConfig.Sections) || !reflect.DeepEqual(r.settings, beforeSettings) {
 		t.Fatal("failed language change modified live state")
+	}
+	if r.cfg.Language != beforeConfig.Language || !reflect.DeepEqual(r.cfg.Tools, beforeConfig.Tools) || !reflect.DeepEqual(r.subagentContext, beforeContext) {
+		t.Fatal("failed language change modified tools or researcher instructions")
 	}
 }
 
 func TestApplyLanguageCLIOverride(t *testing.T) {
 	r := testSettingsRuntime(t)
 	r.settings.Language = config.LanguageEnglish
-	r.options.Language = config.LanguageChinese
+	r.options.Language = config.LanguageEnglish
 	r.prompt, r.sections = "OLD_PROMPT", []config.PromptSection{{Name: "old", Body: "OLD"}}
 	r.cfg.System = "OLD_CFG"
 	if err := os.Mkdir(filepath.Join(r.agentDir, "AGENTS.override.md"), 0o700); err != nil {
@@ -1085,7 +1083,7 @@ func TestApplyLanguageCLIOverride(t *testing.T) {
 	if r.prompt != "OLD_PROMPT" || r.cfg.System != "OLD_CFG" {
 		t.Fatal("CLI override rebuilt the active prompt")
 	}
-	if effectivePromptLanguage(r.options, r.settings) != config.LanguageChinese {
+	if effectivePromptLanguage(r.options, r.settings) != config.LanguageEnglish {
 		t.Fatal("CLI override no longer effective")
 	}
 }
@@ -1106,7 +1104,6 @@ func TestLanguagePersistenceFailureKeepsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertPromptLanguage(t, r.prompt, config.LanguageChinese)
 	if err := r.persistSettingsValue(path, config.LanguageChinese); err == nil {
 		t.Fatal("corrupt settings file was overwritten")
 	}

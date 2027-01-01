@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/terminal"
@@ -26,7 +27,11 @@ type settingsEntry struct {
 }
 
 func (r *runtime) settingsEntries() []settingsEntry {
-	uiLanguage := effectivePromptLanguage(r.options, r.settings)
+	chinese := r.chineseUI()
+	boolValues := []terminal.SettingsValue{
+		{Label: settingsCatalog.Text(chinese, "settings.value.off"), Value: false},
+		{Label: settingsCatalog.Text(chinese, "settings.value.on"), Value: true},
+	}
 	autoCompact := 0
 	if r.settings.Compaction.Enabled {
 		autoCompact = 1
@@ -90,29 +95,21 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		{Label: "English", Value: config.LanguageEnglish},
 		{Label: "简体中文", Value: config.LanguageChinese},
 	}
-	language := r.settings.Language
-	if language == "" {
-		language = config.LanguageEnglish
-	}
 	languageSelected := 0
-	for i, candidate := range languageValues {
-		if candidate.Value == language {
-			languageSelected = i
-		}
+	if r.settings.Language == config.LanguageChinese {
+		languageSelected = 1
 	}
-	languageDescription := settingsDescription(uiLanguage, "language")
-	if r.options.Language != "" {
-		languageDescription = settingsText(uiLanguage, "settings.language.cli-override")
+	thinkingSummary := settingsCatalog.Text(chinese, "settings.value.none")
+	if count := len(r.settings.ModelThinkingLevels); count > 0 {
+		thinkingSummary = fmt.Sprintf(settingsCatalog.Text(chinese, "settings.value.configured"), count)
 	}
 
 	return []settingsEntry{
 		{
 			item: terminal.SettingsItem{
-				ID:          "auto-compact",
-				Label:       settingsLabel(uiLanguage, "auto-compact"),
-				Description: settingsDescription(uiLanguage, "auto-compact"),
-				Values:      []terminal.SettingsValue{{Label: settingsBoolText(uiLanguage, false), Value: false}, {Label: settingsBoolText(uiLanguage, true), Value: true}},
-				Selected:    autoCompact,
+				ID:       "auto-compact",
+				Values:   boolValues,
+				Selected: autoCompact,
 			},
 			apply: func(r *runtime, _ *terminal.Console, value terminal.SettingsValue) error {
 				enabled, ok := value.Value.(bool)
@@ -135,9 +132,7 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "editor-padding",
-				Label:       settingsLabel(uiLanguage, "editor-padding"),
-				Description: settingsDescription(uiLanguage, "editor-padding"),
+				ID: "editor-padding",
 				Values: []terminal.SettingsValue{
 					{Label: "0", Value: 0},
 					{Label: "1", Value: 1},
@@ -158,9 +153,7 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "output-padding",
-				Label:       settingsLabel(uiLanguage, "output-padding"),
-				Description: settingsDescription(uiLanguage, "output-padding"),
+				ID: "output-padding",
 				Values: []terminal.SettingsValue{
 					{Label: "0", Value: 0},
 					{Label: "1", Value: 1},
@@ -179,13 +172,8 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "hide-thinking",
-				Label:       settingsLabel(uiLanguage, "hide-thinking"),
-				Description: settingsDescription(uiLanguage, "hide-thinking"),
-				Values: []terminal.SettingsValue{
-					{Label: settingsBoolText(uiLanguage, false), Value: false},
-					{Label: settingsBoolText(uiLanguage, true), Value: true},
-				},
+				ID:       "hide-thinking",
+				Values:   boolValues,
 				Selected: hideThinkingSelected,
 			},
 			persist: []string{"hideThinkingBlock"},
@@ -200,13 +188,8 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "soft-wrap",
-				Label:       settingsLabel(uiLanguage, "soft-wrap"),
-				Description: settingsDescription(uiLanguage, "soft-wrap"),
-				Values: []terminal.SettingsValue{
-					{Label: settingsBoolText(uiLanguage, false), Value: false},
-					{Label: settingsBoolText(uiLanguage, true), Value: true},
-				},
+				ID:       "soft-wrap",
+				Values:   boolValues,
 				Selected: softWrapSelected,
 			},
 			persist: []string{"softWrap"},
@@ -221,11 +204,9 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "autocomplete-max",
-				Label:       settingsLabel(uiLanguage, "autocomplete-max"),
-				Description: settingsDescription(uiLanguage, "autocomplete-max"),
-				Values:      autocomplete,
-				Selected:    autocompleteSelected,
+				ID:       "autocomplete-max",
+				Values:   autocomplete,
+				Selected: autocompleteSelected,
 			},
 			persist: []string{"autocompleteMaxVisible"},
 			apply: func(r *runtime, _ *terminal.Console, value terminal.SettingsValue) error {
@@ -239,11 +220,9 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "code-indent",
-				Label:       settingsLabel(uiLanguage, "code-indent"),
-				Description: settingsDescription(uiLanguage, "code-indent"),
-				Values:      indentValues,
-				Selected:    indentSelected,
+				ID:       "code-indent",
+				Values:   indentValues,
+				Selected: indentSelected,
 			},
 			persist: []string{"markdown", "codeBlockIndent"},
 			apply: func(r *runtime, _ *terminal.Console, value terminal.SettingsValue) error {
@@ -257,11 +236,9 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "quiet-startup",
-				Label:       settingsLabel(uiLanguage, "quiet-startup"),
-				Description: settingsDescription(uiLanguage, "quiet-startup"),
-				Values:      []terminal.SettingsValue{{Label: settingsBoolText(uiLanguage, false), Value: false}, {Label: settingsBoolText(uiLanguage, true), Value: true}},
-				Selected:    quiet,
+				ID:       "quiet-startup",
+				Values:   boolValues,
+				Selected: quiet,
 			},
 			persist: []string{"quietStartup"},
 			apply: func(r *runtime, _ *terminal.Console, value terminal.SettingsValue) error {
@@ -275,11 +252,9 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "theme",
-				Label:       settingsLabel(uiLanguage, "theme"),
-				Description: settingsDescription(uiLanguage, "theme"),
-				Values:      themeValues,
-				Selected:    themeSelected,
+				ID:       "theme",
+				Values:   themeValues,
+				Selected: themeSelected,
 			},
 			persist: []string{"theme"},
 			apply: func(r *runtime, console *terminal.Console, value terminal.SettingsValue) error {
@@ -292,11 +267,9 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "color-mode",
-				Label:       settingsLabel(uiLanguage, "color-mode"),
-				Description: settingsDescription(uiLanguage, "color-mode"),
-				Values:      colorValues,
-				Selected:    colorSelected,
+				ID:       "color-mode",
+				Values:   colorValues,
+				Selected: colorSelected,
 			},
 			persist: []string{"terminal", "trueColor"},
 			apply: func(r *runtime, console *terminal.Console, value terminal.SettingsValue) error {
@@ -316,12 +289,10 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "context-usage",
-				Label:       settingsLabel(uiLanguage, "context-usage"),
-				Description: settingsDescription(uiLanguage, "context-usage"),
+				ID: "context-usage",
 				Values: []terminal.SettingsValue{
-					{Label: settingsText(uiLanguage, "settings.value.percent"), Value: "percent"},
-					{Label: settingsText(uiLanguage, "settings.value.tokens"), Value: "tokens"},
+					{Label: settingsCatalog.Text(chinese, "settings.value.percent"), Value: "percent"},
+					{Label: settingsCatalog.Text(chinese, "settings.value.tokens"), Value: "tokens"},
 				},
 				Selected: contextUsageSelected,
 			},
@@ -337,11 +308,9 @@ func (r *runtime) settingsEntries() []settingsEntry {
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "language",
-				Label:       settingsLabel(uiLanguage, "language"),
-				Description: languageDescription,
-				Values:      languageValues,
-				Selected:    languageSelected,
+				ID:       "language",
+				Values:   languageValues,
+				Selected: languageSelected,
 			},
 			persist: []string{"language"},
 			apply: func(r *runtime, _ *terminal.Console, value terminal.SettingsValue) error {
@@ -356,34 +325,19 @@ func (r *runtime) settingsEntries() []settingsEntry {
 				}
 				candidate := r.settings
 				candidate.Language = language
-				prepared, err := preparePromptResources(r.options, r.store.Cwd(), r.agentDir, candidate, promptToolNames(candidate.DefaultTools, r.web), r.projectTrust.allowsResources())
-				if err != nil {
-					return err
-				}
-				r.installPromptResources(prepared, language)
-				return nil
+				return r.refreshPromptResources(candidate, r.projectTrust.allowsResources())
 			},
 		},
 		{
 			item: terminal.SettingsItem{
-				ID:          "model-thinking",
-				Label:       settingsLabel(uiLanguage, "model-thinking"),
-				Description: settingsDescription(uiLanguage, "model-thinking"),
-				Values:      []terminal.SettingsValue{{Label: modelThinkingSummary(uiLanguage, r), Value: modelThinkingSummary(uiLanguage, r)}},
+				ID:     "model-thinking",
+				Values: []terminal.SettingsValue{{Label: thinkingSummary, Value: thinkingSummary}},
 			},
 			apply: func(*runtime, *terminal.Console, terminal.SettingsValue) error {
 				return nil
 			},
 		},
 	}
-}
-
-func modelThinkingSummary(language string, r *runtime) string {
-	count := len(r.settings.ModelThinkingLevels)
-	if count == 0 {
-		return settingsText(language, "settings.value.none")
-	}
-	return fmt.Sprintf(settingsText(language, "settings.value.configured"), count)
 }
 
 // globalThinkingDefault is the effective global default shown to the picker.
@@ -413,16 +367,30 @@ func intSettingValues(labels []string, values []int, current int) ([]terminal.Se
 }
 
 func (r *runtime) newSettingsPicker() *terminal.SettingsPicker {
+	language := effectivePromptLanguage(r.options, r.settings)
+	chinese := language == config.LanguageChinese
 	entries := r.settingsEntries()
 	items := make([]terminal.SettingsItem, len(entries))
 	for i, entry := range entries {
-		items[i] = entry.item
+		item := entry.item
+		key := i18n.Key("settings." + item.ID)
+		item.Label = settingsCatalog.Text(chinese, key+".label")
+		if item.ID == "language" && r.options.Language != "" {
+			item.Description = settingsCatalog.Text(chinese, "settings.language.cli-override")
+		} else {
+			item.Description = settingsCatalog.Text(chinese, key+".description")
+		}
+		items[i] = item
 	}
-	uiLanguage := effectivePromptLanguage(r.options, r.settings)
-	return &terminal.SettingsPicker{
-		Items:     items,
-		Hint:      settingsText(uiLanguage, "settings.picker.hint"),
-		ShortHint: settingsText(uiLanguage, "settings.picker.short-hint"),
+	return &terminal.SettingsPicker{Items: items, Language: language}
+}
+
+// Keep the selected row when a change or a pending reload replaces its labels and values.
+func (r *runtime) refreshSettingsPicker() {
+	if r.settingsPicker != nil {
+		index := r.settingsPicker.Index
+		r.settingsPicker = r.newSettingsPicker()
+		r.settingsPicker.SetIndex(index)
 	}
 }
 

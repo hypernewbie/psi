@@ -5188,9 +5188,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					path, err := r.applySetting(item.ID, value, console)
 					if err != nil {
 						notice(terminal.NoticeError, err.Error())
-						index := r.settingsPicker.Index
-						r.settingsPicker = r.newSettingsPicker()
-						r.settingsPicker.Index = index
+						r.refreshSettingsPicker()
 					} else if path != nil {
 						if err := r.persistSettingsValue(path, value.Value); err != nil {
 							notice(terminal.NoticeError, r.localized("notice.saved-session-only", err.Error()))
@@ -5199,13 +5197,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 					}
 					if err == nil {
-						// A language change rebuilds every label, description, and
-						// hint; keep the selected row under the cursor.
 						if item.ID == "language" && r.options.Language == "" {
 							r.refreshCompletion(console)
-							index := r.settingsPicker.Index
-							r.settingsPicker = r.newSettingsPicker()
-							r.settingsPicker.Index = index
+							r.refreshSettingsPicker()
 						}
 						if item.ID == "theme" || item.ID == "color-mode" {
 							if watch != nil {
@@ -6215,6 +6209,7 @@ func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {
 	if err := r.reloadResources(); err != nil {
 		return false, err
 	}
+	r.refreshSettingsPicker()
 	if r.lifecycle != nil && r.lifecycle.console != nil {
 		r.refreshCompletion(r.lifecycle.console)
 		r.lifecycle.console.SetTerminalColorSchemeNotifications(r.themeFollowsAppearance() && !noColorEnvironment())
