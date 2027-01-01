@@ -42,87 +42,97 @@ func TestUsageAccountPicker(t *testing.T) {
 			}
 		}
 	})
-	t.Run("switch accounts without switching inference", func(t *testing.T) {
-		r := newUsageZAIRuntime(t)
-		t.Setenv("NO_COLOR", "1")
-		t.Setenv("DEEPSEEK_API_KEY", deepSeekUsageKey)
-		var zaiCalls, deepSeekCalls atomic.Int32
-		r.planQuotaCheck = func(context.Context, string, string, time.Time) provider.QuotaUsageResult {
-			return zaiPlanSample(27.5, 40)
-		}
-		initialReply := make(chan struct{})
-		r.usagePlanCheck = func(ctx context.Context, _ string, _ string, _ time.Time) provider.QuotaUsageResult {
-			zaiCalls.Add(1)
-			select {
-			case <-initialReply:
+
+	for _, tc := range []struct {
+		name, language, accounts, quota, screenQuota, balance, footer string
+	}{
+		{"English", "en", "Accounts", "72% left", "72% left", "Balance: USD 1.23", "GLM 5h 72% Left"},
+		// VTModel.Text shows the extra cell occupied by each CJK character as a space.
+		{"Simplified Chinese", "zh", "账 户", " 剩余 72%", "剩 余  72%", "余额：USD 1.23", "GLM 5 小时剩余 72%"},
+	} {
+		t.Run("switch accounts without switching inference/"+tc.name, func(t *testing.T) {
+			r := newUsageZAIRuntime(t)
+			r.options.Language = tc.language
+			t.Setenv("NO_COLOR", "1")
+			t.Setenv("DEEPSEEK_API_KEY", deepSeekUsageKey)
+			var zaiCalls, deepSeekCalls atomic.Int32
+			r.planQuotaCheck = func(context.Context, string, string, time.Time) provider.QuotaUsageResult {
 				return zaiPlanSample(27.5, 40)
-			case <-ctx.Done():
-				return provider.QuotaUsageResult{}
 			}
-		}
-		r.usageBalanceCheck = func(_ context.Context, key string, _ time.Time) provider.QuotaUsageResult {
-			if key != deepSeekUsageKey {
-				t.Error("used the wrong balance credential")
+			initialReply := make(chan struct{})
+			r.usagePlanCheck = func(ctx context.Context, _ string, _ string, _ time.Time) provider.QuotaUsageResult {
+				zaiCalls.Add(1)
+				select {
+				case <-initialReply:
+					return zaiPlanSample(27.5, 40)
+				case <-ctx.Done():
+					return provider.QuotaUsageResult{}
+				}
 			}
-			deepSeekCalls.Add(1)
-			return deepSeekBalanceSample(time.Now())
-		}
-		inference := make(chan string, 1)
-		r.prov.(*provider.CompletionsClient).HTTP.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-			inference <- req.URL.Host
-			stream := `data: {"choices":[{"index":0,"delta":{"content":"synthetic reply"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}, nil
+			r.usageBalanceCheck = func(_ context.Context, key string, _ time.Time) provider.QuotaUsageResult {
+				if key != deepSeekUsageKey {
+					t.Error("used the wrong balance credential")
+				}
+				deepSeekCalls.Add(1)
+				return deepSeekBalanceSample(time.Now())
+			}
+			inference := make(chan string, 1)
+			r.prov.(*provider.CompletionsClient).HTTP.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				inference <- req.URL.Host
+				stream := `data: {"choices":[{"index":0,"delta":{"content":"synthetic reply"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}, nil
+			})
+			lookups := make(chan usageReport, 4)
+			r.usageObserved = func(report usageReport, presented bool) {
+				if presented && report.providerID != "" {
+					lookups <- report
+				}
+			}
+			_, out, input, _ := startLoginTestREPLWidth(t, r, 160)
+			waitAppOutput(t, out, tc.footer)
+			writeUsageKeys(t, input, "/usage\r")
+			// The list is available without Enter or a completed provider request.
+			waitAppOutput(t, out, "→ ✓ Z.AI")
+			writeUsageKeys(t, input, "\x1b[B")
+			waitAppOutput(t, out, "→   DeepSeek")
+			close(initialReply)
+			if report := waitUsageLookup(t, lookups); report.providerID != "zai" || !report.usable() {
+				t.Fatalf("bare /usage did not load the active provider: %+v", report)
+			}
+			waitAppOutput(t, out, tc.quota)
+			vt := testutil.NewVTModel(160, 24)
+			vt.Feed([]byte(out.String()))
+			visible := vt.Text()
+			detail, accounts := strings.Index(visible, tc.screenQuota), strings.Index(visible, tc.accounts)
+			if detail < 0 || accounts <= detail || !strings.Contains(visible[accounts:], "→   DeepSeek") {
+				t.Fatalf("expected Z.AI detail above Accounts with DeepSeek highlighted: %q", visible)
+			}
+			if zaiCalls.Load() != 1 || deepSeekCalls.Load() != 0 {
+				t.Fatal("opening or navigating Accounts sent an extra GET")
+			}
+			footerBefore := strings.Count(out.String(), tc.footer)
+			writeUsageKeys(t, input, "\r")
+			if report := waitUsageLookup(t, lookups); report.providerID != "deepseek" || !report.usable() {
+				t.Fatalf("selection did not load DeepSeek: %+v", report)
+			}
+			waitAppOutput(t, out, tc.balance)
+			waitAppOutput(t, out, "→ ✓ DeepSeek")
+			if zaiCalls.Load() != 1 || deepSeekCalls.Load() != 1 {
+				t.Fatal("selection did not make exactly one DeepSeek lookup")
+			}
+			if strings.Contains(out.String(), "DeepSeek USD 1.23") {
+				t.Fatal("viewing an inactive account replaced the footer")
+			}
+			// Dismiss with a single control byte that cannot form an Alt sequence
+			// with following text in the test pipe. Esc shares the same branch.
+			writeUsageKeys(t, input, "\x03held inference\r")
+			waitAppOutput(t, out, "synthetic reply")
+			waitAppOutputCount(t, out, tc.footer, footerBefore+1)
+			if got := <-inference; got != "api.z.ai" {
+				t.Fatalf("inference went to %q instead of the installed route", got)
+			}
 		})
-		lookups := make(chan usageReport, 4)
-		r.usageObserved = func(report usageReport, presented bool) {
-			if presented && report.providerID != "" {
-				lookups <- report
-			}
-		}
-		_, out, input, _ := startLoginTestREPLWidth(t, r, 160)
-		waitAppOutput(t, out, "GLM 5h 72% Left")
-		writeUsageKeys(t, input, "/usage\r")
-		// The list is available without Enter or a completed provider request.
-		waitAppOutput(t, out, "→ ✓ Z.AI")
-		writeUsageKeys(t, input, "\x1b[B")
-		waitAppOutput(t, out, "→   DeepSeek")
-		close(initialReply)
-		if report := waitUsageLookup(t, lookups); report.providerID != "zai" || !report.usable() {
-			t.Fatalf("bare /usage did not load the active provider: %+v", report)
-		}
-		waitAppOutput(t, out, "72% left")
-		vt := testutil.NewVTModel(160, 24)
-		vt.Feed([]byte(out.String()))
-		visible := vt.Text()
-		detail, accounts := strings.Index(visible, "72% left"), strings.Index(visible, "Accounts")
-		if detail < 0 || accounts <= detail || !strings.Contains(visible[accounts:], "→   DeepSeek") {
-			t.Fatalf("expected Z.AI detail above Accounts with DeepSeek highlighted: %q", visible)
-		}
-		if zaiCalls.Load() != 1 || deepSeekCalls.Load() != 0 {
-			t.Fatal("opening or navigating Accounts sent an extra GET")
-		}
-		footerBefore := strings.Count(out.String(), "GLM 5h 72% Left")
-		writeUsageKeys(t, input, "\r")
-		if report := waitUsageLookup(t, lookups); report.providerID != "deepseek" || !report.usable() {
-			t.Fatalf("selection did not load DeepSeek: %+v", report)
-		}
-		waitAppOutput(t, out, "Balance: USD 1.23")
-		waitAppOutput(t, out, "→ ✓ DeepSeek")
-		if zaiCalls.Load() != 1 || deepSeekCalls.Load() != 1 {
-			t.Fatal("selection did not make exactly one DeepSeek lookup")
-		}
-		if strings.Contains(out.String(), "DeepSeek USD 1.23") {
-			t.Fatal("viewing an inactive account replaced the footer")
-		}
-		// Dismiss with a single control byte that cannot form an Alt sequence
-		// with following text in the test pipe. Esc shares the same branch.
-		writeUsageKeys(t, input, "\x03held inference\r")
-		waitAppOutput(t, out, "synthetic reply")
-		waitAppOutputCount(t, out, "GLM 5h 72% Left", footerBefore+1)
-		if got := <-inference; got != "api.z.ai" {
-			t.Fatalf("inference went to %q instead of the installed route", got)
-		}
-	})
+	}
 
 	for _, tc := range []struct {
 		name   string

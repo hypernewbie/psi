@@ -80,7 +80,7 @@ func TestUsageConsentActiveAndClipped(t *testing.T) {
 	if refusal != "" || !c.routes.custom || fetchUsageReport(t.Context(), c).reason != usageReasonIneligible {
 		t.Fatal("expected active consent gate")
 	}
-	v := &usageView{confirmation: newUsageConfirmation(c, false)}
+	v := &usageView{confirmation: newUsageConfirmation(c, false, false)}
 	r.usagePanel = v
 	console := authCommandConsole(t)
 	width := 120
@@ -134,7 +134,7 @@ func TestUsageConsentActiveAndClipped(t *testing.T) {
 	width = terminal.CellWidth(usageConsentWarning("zai")) + 1
 	for _, size := range [][2]int{{width - 1, 5}, {width, 4}} {
 		v.showAccounts([]string{"zai"})
-		v.confirmation = newUsageConfirmation(c, true)
+		v.confirmation = newUsageConfirmation(c, true, false)
 		v.moveAccount(1)
 		v.view(width, 5, true, nil)
 		if v.confirmation == nil {
@@ -145,6 +145,26 @@ func TestUsageConsentActiveAndClipped(t *testing.T) {
 		if v.confirmation != nil || v.selectedAccount() != "" || !strings.Contains(strings.Join(rows, "\n"), "Usage canceled") {
 			t.Fatalf("clipping to %v did not cancel the pending account choice", size)
 		}
+	}
+}
+
+func TestUsageConsentChineseWarningAndClipping(t *testing.T) {
+	v := &usageView{chinese: true, confirmation: newUsageConfirmation(usageCapture{providerID: "zai"}, false, true)}
+	rows := v.view(120, 5, true, nil)
+	text := strings.Join(rows, "\n")
+	for _, want := range []string{"直接发送给 Z.AI，而不是网关", "仅发送一次", "取消"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("confirmation missing %q: %q", want, text)
+		}
+	}
+	if v.confirmation == nil || v.confirmation.picker.Selected == sendOnceChoice {
+		t.Fatal("expected a visible confirmation defaulting to cancellation")
+	}
+	v.confirmation.picker.Move(1)
+	width := terminal.CellWidth(v.confirmation.picker.Context)
+	v.view(width, 5, true, nil)
+	if v.confirmation != nil || !v.chinese || !strings.Contains(strings.Join(v.view(120, 5, true, nil), "\n"), "请放大终端") {
+		t.Fatal("clipping must revoke pending approval and retain the panel language")
 	}
 }
 

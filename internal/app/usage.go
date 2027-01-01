@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/providerregistry"
 	"github.com/hypernewbie/psi/internal/terminal"
@@ -115,27 +115,29 @@ func (report usageReport) title() string {
 
 // panelRows renders one sanitized reading. Only the registry provider name and
 // fixed local reasons appear; no provider text reaches the panel.
-func (report usageReport) panelRows() []usageRow {
-	title := usageRow{text: "Usage · " + report.title(), token: terminal.TokenAccent, bold: true}
+func (report usageReport) panelRows(chinese bool) []usageRow {
+	title := usageRow{text: usageText(chinese, "title", report.title()), token: terminal.TokenAccent, bold: true}
 	if !report.usable() {
-		return []usageRow{title, {text: string(report.reason) + ".", token: terminal.TokenError}}
+		return []usageRow{title, {text: usageReasonSentence(chinese, report.reason), token: terminal.TokenError}}
 	}
-	return append([]usageRow{title}, report.readingRows()...)
+	return append([]usageRow{title}, report.readingRows(chinese)...)
 }
 
-func (report usageReport) readingRows() []usageRow {
+func (report usageReport) readingRows(chinese bool) []usageRow {
 	var rows []usageRow
 	switch report.providerID {
 	case "zai":
-		rows = append(rows, usageWindowRow("5 hour", report.plan.FiveHour), usageWindowRow("Weekly", report.plan.Weekly))
+		rows = append(rows,
+			usageWindowRow(chinese, usageText(chinese, "window.five-hour"), report.plan.FiveHour),
+			usageWindowRow(chinese, usageText(chinese, "window.weekly"), report.plan.Weekly))
 	case "openai-codex":
-		return codexUsageRows(report.codex)
+		return codexUsageRows(chinese, report.codex)
 	case "minimax", "kimi-coding":
-		return usageDetailRows(report.detail)
+		return usageDetailRows(chinese, report.detail)
 	case "deepseek":
-		rows = append(rows, deepSeekBalanceRows(report.balance)...)
+		rows = append(rows, deepSeekBalanceRows(chinese, report.balance)...)
 	default:
-		rows = append(rows, usageRow{text: string(usageReasonUnsupported) + ".", token: terminal.TokenError})
+		rows = append(rows, usageRow{text: usageReasonSentence(chinese, usageReasonUnsupported), token: terminal.TokenError})
 	}
 	return rows
 }
@@ -155,6 +157,21 @@ func usageWindowNames(kind provider.UsageWindowKind) (label, jsonName string) {
 	}
 }
 
+func usageWindowKey(kind provider.UsageWindowKind) i18n.Key {
+	switch kind {
+	case provider.UsageWindowFiveHour:
+		return "window.five-hour"
+	case provider.UsageWindowRolling:
+		return "window.rolling"
+	case provider.UsageWindowWeekly:
+		return "window.weekly"
+	case provider.UsageWindowMonthly:
+		return "window.monthly"
+	default:
+		return "window.generic"
+	}
+}
+
 // usageDetailDisplayUsed prevents subtraction from rounding a fractional
 // remainder up to a whole percent. Compare against the exact whole-percent
 // floor (100 minus usage rounded up), without changing the provider reading.
@@ -170,38 +187,38 @@ func usageDetailDisplayUsed(used *float64) *float64 {
 	return used
 }
 
-func usageDetailRows(detail *provider.UsageDetail) []usageRow {
+func usageDetailRows(chinese bool, detail *provider.UsageDetail) []usageRow {
 	rows := make([]usageRow, 0, len(detail.Windows)+1)
 	for _, window := range detail.Windows {
-		label, _ := usageWindowNames(window.Kind)
+		label := usageText(chinese, usageWindowKey(window.Kind))
 		if window.Unlimited {
-			rows = append(rows, usageRow{text: label + " unlimited", token: terminal.TokenText})
+			rows = append(rows, usageRow{text: usageText(chinese, "window.unlimited", label), token: terminal.TokenText})
 			continue
 		}
-		rows = append(rows, usageWindowRow(label, usageDetailDisplayUsed(window.Used)))
+		rows = append(rows, usageWindowRow(chinese, label, usageDetailDisplayUsed(window.Used)))
 	}
 	if detail.LimitReached {
-		rows = append(rows, usageRow{text: "Limit reached", token: terminal.TokenError})
+		rows = append(rows, usageRow{text: usageText(chinese, "limit-reached"), token: terminal.TokenError})
 	}
 	return rows
 }
 
-func deepSeekBalanceRows(balance *provider.DeepSeekBalance) []usageRow {
+func deepSeekBalanceRows(chinese bool, balance *provider.DeepSeekBalance) []usageRow {
 	var rows []usageRow
 	if balance.Available != nil {
 		if *balance.Available {
-			rows = append(rows, usageRow{text: "Account available", token: terminal.TokenText})
+			rows = append(rows, usageRow{text: usageText(chinese, "account.available"), token: terminal.TokenText})
 		} else {
-			rows = append(rows, usageRow{text: "Account unavailable", token: terminal.TokenError})
+			rows = append(rows, usageRow{text: usageText(chinese, "account.unavailable"), token: terminal.TokenError})
 		}
 	}
 	for _, amount := range balance.Balances {
-		rows = append(rows, usageRow{text: "Balance: " + amount.Currency + " " + amount.Total, token: usageMoneyToken(amount.Total)})
+		rows = append(rows, usageRow{text: usageText(chinese, "account.balance", amount.Currency, amount.Total), token: usageMoneyToken(amount.Total)})
 		if amount.Granted != "" {
-			rows = append(rows, usageRow{text: "  Granted: " + amount.Currency + " " + amount.Granted, token: terminal.TokenMuted})
+			rows = append(rows, usageRow{text: usageText(chinese, "account.granted", amount.Currency, amount.Granted), token: terminal.TokenMuted})
 		}
 		if amount.ToppedUp != "" {
-			rows = append(rows, usageRow{text: "  Topped up: " + amount.Currency + " " + amount.ToppedUp, token: terminal.TokenMuted})
+			rows = append(rows, usageRow{text: usageText(chinese, "account.topped-up", amount.Currency, amount.ToppedUp), token: terminal.TokenMuted})
 		}
 	}
 	return rows
@@ -216,18 +233,18 @@ func usageMoneyToken(total string) terminal.ThemeToken {
 
 // usageWindowRow shows one window's remaining quota. A missing window is
 // unavailable, never zero.
-func usageWindowRow(label string, used *float64) usageRow {
+func usageWindowRow(chinese bool, label string, used *float64) usageRow {
 	if used == nil {
-		return usageRow{text: fmt.Sprintf("%-8s unavailable", label), token: terminal.TokenMuted}
+		return usageRow{text: usageText(chinese, "window.unavailable", label), token: terminal.TokenMuted}
 	}
-	return usageRow{text: fmt.Sprintf("%-8s %s left", label, quotaRemaining(*used)), token: terminal.TokenText}
+	return usageRow{text: usageText(chinese, "window.left", label, quotaRemaining(*used)), token: terminal.TokenText}
 }
 
 // usageLoadingRows shows the provider being queried before its reply arrives.
-func usageLoadingRows(providerID string) []usageRow {
+func usageLoadingRows(chinese bool, providerID string) []usageRow {
 	return []usageRow{
-		{text: "Usage · " + usageProviderName(providerID), token: terminal.TokenAccent, bold: true},
-		{text: "Loading…", token: terminal.TokenMuted},
+		{text: usageText(chinese, "title", usageProviderName(providerID)), token: terminal.TokenAccent, bold: true},
+		{text: usageText(chinese, "loading"), token: terminal.TokenMuted},
 	}
 }
 
@@ -320,12 +337,16 @@ func (r *runtime) startUsageJob(capture usageCapture, work func(context.Context)
 // usageCapture resolves the requested provider and snapshots the authorization
 // state for it. It performs no credential or network I/O.
 func (r *runtime) usageCapture(arg string) (usageCapture, string) {
-	if r == nil || r.models == nil {
-		return usageCapture{}, "Usage unavailable: no model configuration."
+	if r == nil {
+		return usageCapture{}, usageText(false, "no-model-config")
+	}
+	chinese := r.chineseUI()
+	if r.models == nil {
+		return usageCapture{}, usageText(chinese, "no-model-config")
 	}
 	requested := strings.TrimSpace(arg)
 	if len(strings.Fields(requested)) > 1 {
-		return usageCapture{}, "Usage: use /usage [provider]."
+		return usageCapture{}, usageText(chinese, "syntax")
 	}
 	providerID := r.ov.Provider
 	if requested != "" {
@@ -336,7 +357,7 @@ func (r *runtime) usageCapture(arg string) (usageCapture, string) {
 		providerID = resolved
 	}
 	if !usageSupported(providerID) {
-		return usageCapture{}, usageRefusal(providerID, usageReasonUnsupported)
+		return usageCapture{}, usageRefusal(chinese, providerID, usageReasonUnsupported)
 	}
 	var capture usageCapture
 	var reason usageReason
@@ -348,7 +369,7 @@ func (r *runtime) usageCapture(arg string) (usageCapture, string) {
 		reason = usageReasonIneligible
 	}
 	if !ok {
-		return usageCapture{}, usageRefusal(providerID, reason)
+		return usageCapture{}, usageRefusal(chinese, providerID, reason)
 	}
 	return capture, ""
 }
@@ -370,22 +391,23 @@ func (r *runtime) usageProviderFromArgument(arg string) (string, string) {
 			continue
 		}
 		if match != "" && match != id {
-			return "", "Usage: provider name is ambiguous."
+			return "", usageText(r.chineseUI(), "ambiguous-provider")
 		}
 		match = id
 	}
 	if match == "" {
-		return "", "Usage: unknown provider."
+		return "", usageText(r.chineseUI(), "unknown-provider")
 	}
 	return match, ""
 }
 
-func usageRefusal(providerID string, reason usageReason) string {
+func usageRefusal(chinese bool, providerID string, reason usageReason) string {
 	name := usageProviderName(providerID)
+	detail := usageText(chinese, i18n.Key(reason))
 	if name == "" {
-		return "Usage unavailable: " + string(reason) + "."
+		return usageText(chinese, "refusal", detail)
 	}
-	return "Usage unavailable for " + name + ": " + string(reason) + "."
+	return usageText(chinese, "refusal-provider", name, detail)
 }
 
 // usageActiveCapture snapshots the active provider's inference route, apiKeyPolicy

@@ -96,8 +96,9 @@ repair count, and hidden or not-sent counts. The tool basis shows whether
 definitions come from recorded declarations or current configuration. An
 invalid or missing schema omits the tool definition cost and marks the estimate
 incomplete. Close and reopen the panel to refresh the snapshot. The command
-takes no argument; `/context all` is ordinary prompt text. If the active path
-cannot be read, psi shows a local notice.
+takes no argument; `/context all` is ordinary prompt text. The panel uses the
+current session language for its labels but preserves entry IDs and names. If
+the active path cannot be read, psi shows a local notice.
 
 - The headline matches the footer and compaction number for the same inputs.
   It uses the newest usable provider-reported usage plus an estimated tail, or
@@ -184,7 +185,9 @@ refresh, masking, or history analysis.
 Enter `/usage` to load the active provider's detail. **Accounts** appears below
 it as soon as local credential checks finish. Use Up/Down to highlight an
 account and Enter to load it in the same panel. You can also open an account
-by ID with `/usage <id>`, for example `/usage deepseek`.
+by ID with `/usage <id>`, for example `/usage deepseek`. The panel uses the
+current session language for labels and notices. Provider names, currencies, and
+amounts are unchanged.
 
 Accounts lists eligible Z.AI, DeepSeek, OpenAI Codex, MiniMax, and Kimi For Coding accounts with a usable local credential.
 Local discovery and moving the highlight do not send requests. After resizing,
@@ -192,7 +195,7 @@ wait until the full account name appears before pressing Enter. The active
 model and footer do not change.
 
 A custom inference endpoint requires separate confirmation. A gateway key
-can belong to another service. Select **Send once** only to send the credential
+can belong to another service. Select **Send once** (**仅发送一次** in Chinese mode) only to send the credential
 directly to the named official provider. Press Enter to confirm. The default
 is **Cancel**. A clipped warning or a resize before the new selection is drawn
 cancels the request. For the active account, psi checks the selected model's
