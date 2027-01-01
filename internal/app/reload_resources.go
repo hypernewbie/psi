@@ -26,6 +26,7 @@ func (r *runtime) reloadResources() error {
 		return err
 	}
 	r.skills, r.prompt, r.sections = prepared.skills, prepared.prompt, prepared.sections
+	r.subagentContext = prepared.instructions
 	r.settings.Language = candidate.Language
 	r.settings.Skills = candidate.Skills
 	// newLoop applies these to every loop built after the reload.
@@ -39,6 +40,7 @@ func (r *runtime) reloadResources() error {
 	r.cfg.Tools = r.selectedToolDefinitions(r.cfg.Language)
 	r.syncBridge()
 	r.reloadMCP()
+	r.publishLive()
 	return nil
 }
 

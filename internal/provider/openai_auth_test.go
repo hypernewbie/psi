@@ -273,10 +273,13 @@ func TestOpenAICancelDuringExchangePersistsThenCancels(t *testing.T) {
 	writeAuthDoc(t, path, openAIDoc("expired-access", "stored-refresh", 1, "issued-client"))
 	started := make(chan struct{})
 	release := make(chan struct{})
-	var responsesPosts atomic.Int32
+	var responsesPosts, exchanges atomic.Int32
 	transport := tokenTransportFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
 		case openAITokenURL:
+			if exchanges.Add(1) != 1 {
+				return nil, errors.New("unexpected repeat OAuth exchange")
+			}
 			close(started)
 			select {
 			case <-release:
@@ -286,7 +289,12 @@ func TestOpenAICancelDuringExchangePersistsThenCancels(t *testing.T) {
 			return openAITokenResponse(200, `{"access_token":"cancel-rotated-access","refresh_token":"cancel-rotated-refresh","scope":"`+openAIDirectScope+`","expires_in":3600}`), nil
 		case "https://api.openai.com/v1/responses":
 			responsesPosts.Add(1)
-			return nil, fmt.Errorf("Responses POST must not follow cancellation")
+			if r.Header.Get("Authorization") != "Bearer cancel-rotated-access" {
+				return nil, errors.New("model request lacks rotated bearer")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(responsesEvent("response.completed", map[string]any{
+				"response": map[string]any{"id": "fixture", "status": "completed", "output": []any{}},
+			})))}, nil
 		default:
 			return nil, fmt.Errorf("unexpected URL %s", r.URL.String())
 		}
@@ -324,6 +332,12 @@ func TestOpenAICancelDuringExchangePersistsThenCancels(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if !bytes.Contains(data, []byte("cancel-rotated-refresh")) {
 		t.Fatal("cancellation discarded a successfully returned rotation")
+	}
+	parent := NewResponsesClient("https://api.openai.com/v1", "", 0, 0)
+	parent.HTTP = shared
+	parent.ResolveAuth = (&OpenAIAuth{Path: path, HTTP: shared}).Get
+	if _, err := parent.Send(t.Context(), Request{Model: model, Thinking: "off", Messages: []Message{{Role: "user", Content: []Block{{Type: "text", Text: "hi"}}}}}, nil); err != nil || responsesPosts.Load() != 1 || exchanges.Load() != 1 {
+		t.Fatalf("parent could not use the saved rotation: %v", err)
 	}
 }
 

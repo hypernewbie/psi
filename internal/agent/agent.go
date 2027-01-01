@@ -131,6 +131,7 @@ type Loop struct {
 	prov         provider.Provider
 	sink         func(event.Event)
 	steerMu      sync.Mutex
+	steeringWake chan struct{}
 	steering     []UserInput
 	followUps    []UserInput
 	steeringMode string
@@ -151,11 +152,14 @@ type Loop struct {
 // []session.UserContentBlock. Display is the safe transcript rendering and
 // never carries image data. ImageBytes is the verified decoded image total.
 type UserInput struct {
-	Content    any
-	Display    string
-	Invocation string
-	Source     string
-	ImageBytes uint64
+	// OnSteeringAppend is internal to the caller and runs once when queued
+	// steering reaches the store, before the next inference request.
+	OnSteeringAppend func()
+	Content          any
+	Display          string
+	Invocation       string
+	Source           string
+	ImageBytes       uint64
 }
 
 // Structured reports whether the content carries blocks rather than text.
@@ -238,8 +242,28 @@ func (l *Loop) SteerContent(input UserInput) {
 	}
 	l.steerMu.Lock()
 	l.steering = append(l.steering, input)
+	if l.steeringWake != nil {
+		close(l.steeringWake)
+		l.steeringWake = nil
+	}
 	l.pendingBytes += input.ImageBytes
 	l.steerMu.Unlock()
+}
+
+// SteeringSignal notifies a waiter about pending or newly queued steering.
+// Observing it does not remove input from the agent's normal delivery path.
+func (l *Loop) SteeringSignal() <-chan struct{} {
+	l.steerMu.Lock()
+	defer l.steerMu.Unlock()
+	if len(l.steering) != 0 {
+		ready := make(chan struct{})
+		close(ready)
+		return ready
+	}
+	if l.steeringWake == nil {
+		l.steeringWake = make(chan struct{})
+	}
+	return l.steeringWake
 }
 
 // PendingSteering returns queued, undelivered steering displays.
@@ -409,6 +433,9 @@ func (l *Loop) deliverQueuedSteering() (bool, error) {
 		// The user message is durable from here: release its bytes and report
 		// it even if the provenance append fails.
 		l.releasePending(msg.ImageBytes)
+		if msg.OnSteeringAppend != nil {
+			msg.OnSteeringAppend()
+		}
 		if msg.Invocation != "" {
 			if _, err := l.store.AppendProvenance(uid, msg.Invocation, msg.Source); err != nil {
 				l.steerMu.Lock()
@@ -514,10 +541,20 @@ func (l *Loop) Bump(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if _, err := provider.BuildRequest(request); err != nil {
+	if err := validateProviderRequest(l.prov, request); err != nil {
 		return err
 	}
 	return l.run(ctx, cfg, false)
+}
+
+// validateProviderRequest lets a transport-backed provider validate its own
+// request projection. Direct providers keep the ordinary route validation.
+func validateProviderRequest(prov provider.Provider, request provider.Request) error {
+	if projected, ok := prov.(interface{ ValidateRequest(provider.Request) error }); ok {
+		return projected.ValidateRequest(request)
+	}
+	_, err := provider.BuildRequest(request)
+	return err
 }
 
 // submit owns the one admission path every user message shares.
@@ -551,7 +588,7 @@ func (l *Loop) submit(ctx context.Context, input UserInput, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if _, err := provider.BuildRequest(request); err != nil {
+	if err := validateProviderRequest(l.prov, request); err != nil {
 		return err
 	}
 	if err := l.syncConfiguration(proj, cfg); err != nil {

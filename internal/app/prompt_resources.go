@@ -44,10 +44,11 @@ func effectivePromptLanguage(o Options, st config.Settings) string {
 // pass. Nothing here mutates runtime state, so callers can install it only
 // after every required read succeeds.
 type preparedPromptResources struct {
-	prompt      string
-	sections    []config.PromptSection
-	skills      []skills.Skill
-	diagnostics []skills.Diagnostic
+	prompt       string
+	sections     []config.PromptSection
+	instructions []subagentContextFile
+	skills       []skills.Skill
+	diagnostics  []skills.Diagnostic
 }
 
 // preparePromptResources discovers instructions and skills, then assembles the
@@ -73,10 +74,17 @@ func preparePromptResources(o Options, cwd, agentDir string, st config.Settings,
 	}
 	language := effectivePromptLanguage(o, st)
 	sections := config.BuildPromptSections(cwd, instructions, []string{skills.FormatForPrompt(sk, language)}, tools, resolveCLIPrompt(o.SystemPrompt), o.SystemPrompt != "", appendSystemPrompts, language)
+	var approved []subagentContextFile
+	for _, file := range instructions {
+		if file.Kind == "agents" || file.Kind == "agents-override" {
+			approved = append(approved, subagentContextFile{Path: file.Path, Kind: file.Kind, Content: file.Content})
+		}
+	}
 	return preparedPromptResources{
-		prompt:      config.RenderSections(sections),
-		sections:    sections,
-		skills:      sk,
-		diagnostics: diagnostics,
+		instructions: approved,
+		prompt:       config.RenderSections(sections),
+		sections:     sections,
+		skills:       sk,
+		diagnostics:  diagnostics,
 	}, nil
 }

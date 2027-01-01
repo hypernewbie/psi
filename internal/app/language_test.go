@@ -146,8 +146,8 @@ func TestLanguageStartupPrecedence(t *testing.T) {
 
 func activateForLanguageTest(t *testing.T, options Options, work, agentDir string, st *config.Settings, consent bool) (string, []config.PromptSection, *session.Store, error) {
 	t.Helper()
-	_, _, _, prompt, sections, _, store, err := activateSessionWithStore(options, work, agentDir, st, consent, nil, nil, nil, nil)
-	return prompt, sections, store, err
+	_, _, resources, store, err := activateSessionWithStore(options, work, agentDir, st, consent, nil, nil, nil, nil)
+	return resources.prompt, resources.sections, store, err
 }
 
 func TestLanguageResourceBoundaries(t *testing.T) {
@@ -300,19 +300,14 @@ func TestRPCLanguageStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := loaded.Settings
-	_, _, _, prompt, sections, _, store, err := activateSessionWithStore(Options{}, work, agentDir, &st, false, nil, nil, nil, nil)
+	o, models, resources, store, err := activateSessionWithStore(Options{}, work, agentDir, &st, false, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.TryLock(); err != nil {
 		t.Fatal(err)
 	}
-	models, err := config.LoadModels(filepath.Join(agentDir, "models.json"))
-	if err != nil {
-		store.Unlock()
-		t.Fatal(err)
-	}
-	r := &runtime{store: store, options: Options{}, settings: st, models: models, prompt: prompt, sections: sections, agentDir: agentDir}
+	r := &runtime{store: store, options: o, settings: st, models: models, prompt: resources.prompt, sections: resources.sections, agentDir: agentDir}
 	if err := r.restore(); err != nil {
 		store.Unlock()
 		t.Fatal(err)
@@ -340,8 +335,8 @@ func TestRPCLanguageStartup(t *testing.T) {
 	if len(definitions) != 2 || definitions[0].Name != "read" || definitions[0].Description != wantRead || definitions[1].Name != readSessionToolName {
 		t.Fatalf("RPC tools = %+v", definitions)
 	}
-	if strings.Join(sectionNames(r.cfg.Sections), " ") != strings.Join(sectionNames(sections), " ") {
-		t.Fatalf("runtime sections = %v, want %v", sectionNames(r.cfg.Sections), sectionNames(sections))
+	if strings.Join(sectionNames(r.cfg.Sections), " ") != strings.Join(sectionNames(resources.sections), " ") {
+		t.Fatalf("runtime sections = %v, want %v", sectionNames(r.cfg.Sections), sectionNames(resources.sections))
 	}
 	for _, section := range r.cfg.Sections {
 		if !strings.Contains(r.cfg.System, section.Body) {

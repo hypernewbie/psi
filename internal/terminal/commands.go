@@ -35,6 +35,7 @@ var commandSpecs = append([]CommandSpec{
 	{Name: "session", Description: "Show session info and stats"},
 	{Name: "usage", Description: "Show provider usage with account choices", ArgumentHint: "[provider]"},
 	{Name: "context", Description: "Show what is using the context window"},
+	{Name: "agents", Description: "Manage the session researcher", ArgumentHint: "[on|off [finish|cancel]|stop|send <text>]"},
 	{Name: "hotkeys", Description: "Show all keyboard shortcuts"},
 	{Name: "clone", Description: "Duplicate the current session at the current position"},
 	{Name: "trust", Description: "Save project trust decision for future sessions"},
@@ -169,7 +170,7 @@ func ParseCommand(line string) (*Command, bool) {
 // handler reads an argument; every other spelling is ordinary user text.
 func CommandTakesArgument(name string) bool {
 	switch name {
-	case "model", "thinking", "name", "compact", "minicompact", "ac", "autocompact", "fast", "loop", "login", "mcp", "usage":
+	case "model", "thinking", "name", "compact", "minicompact", "ac", "autocompact", "fast", "loop", "login", "mcp", "usage", "agents":
 		return true
 	}
 	return false
