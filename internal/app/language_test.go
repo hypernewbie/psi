@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/loop"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 	"github.com/hypernewbie/psi/internal/webaccess"
@@ -353,10 +354,12 @@ func TestLanguageToolDefinitionsPreserveSchema(t *testing.T) {
 		}},
 	}
 	definitions := func(language string) []provider.ToolDef {
-		return append(r.selectedToolDefinitions(language), readSessionToolDefinition(language), syncboardToolDefinition(language))
+		defs := append(r.selectedToolDefinitions(language), readSessionToolDefinition(language), syncboardToolDefinition(language))
+		defs = append(defs, loop.ToolDefinitions(loop.State{Active: true, MaxSteps: 3}, language)...)
+		return append(defs, loop.ToolDefinitions(loop.State{Active: true, Evaluating: true}, language)...)
 	}
 	english, chinese := definitions("en"), definitions("zh")
-	wantNames := []string{"read", "write", "edit", "bash", "powershell", "web_search", "fetch_content", "get_search_content", "read_session", "syncboard"}
+	wantNames := []string{"read", "write", "edit", "bash", "powershell", "web_search", "fetch_content", "get_search_content", "read_session", "syncboard", "loop_next", "loop_done", "loop_approve"}
 	if len(english) != len(wantNames) || len(chinese) != len(wantNames) {
 		t.Fatalf("declaration counts: English=%d Chinese=%d, want %d", len(english), len(chinese), len(wantNames))
 	}
