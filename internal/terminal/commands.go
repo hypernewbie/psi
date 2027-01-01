@@ -194,7 +194,13 @@ func CommandTakesArgument(name string) bool {
 // TestHotkeysTextKeepsResumedTranscriptVisible: a 40-row terminal shows the
 // resumed transcript above two /hotkeys outputs only while the block keeps
 // its current footprint.
-func HotkeysText() string {
+func HotkeysText() string { return HotkeysTextForLanguage("en") }
+
+// HotkeysTextForLanguage keeps key and command spellings fixed.
+func HotkeysTextForLanguage(language string) string {
+	if language == "zh" {
+		return hotkeysTextZH
+	}
 	return strings.Join([]string{
 		"Keys (fixed, no Kitty required):",
 		"  Enter submit (empty retries an unfinished turn) · /b, /bump request another response · Ctrl+J newline · Left/Right grapheme · Up/Down visual rows",

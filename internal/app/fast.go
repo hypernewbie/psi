@@ -43,7 +43,7 @@ func (r *runtime) setServiceTier(tier string) {
 }
 
 // displayModelName is the active model as the user reads it: the model ID,
-// followed by " fast" while Fast mode is enabled for a model that takes the
+// followed by the Fast label while Fast mode is enabled for a model that takes the
 // tier. Only GPT models on OpenAI Responses and Codex do, so the suffix never
 // appears on another model, and its presence means the next request carries
 // the tier.
@@ -51,7 +51,7 @@ func (r *runtime) displayModelName() string {
 	if r.currentServiceTier() == "" || !provider.SupportsServiceTier(r.cfg.Model) {
 		return r.ov.Model
 	}
-	return r.ov.Model + " fast"
+	return r.ov.Model + r.localized("fast.suffix")
 }
 
 // handleFastCommand toggles OpenAI Fast mode for the session. The setting
@@ -68,36 +68,28 @@ func (r *runtime) handleFastCommand(args string, out io.Writer) {
 	}
 	report := func(message string) { fmt.Fprintln(out, terminal.Sanitize(message)) }
 	model := r.ov.Provider + "/" + r.ov.Model
-	// Each reply is one short line, or short lines without column alignment:
-	// the transcript wraps raw text at the pane width, so padding spaces and
-	// long sentences turn into ragged rows and half-empty lines.
 	switch command {
 	case "on":
 		r.setServiceTier(provider.ServiceTierFast)
 		if provider.SupportsServiceTier(r.cfg.Model) {
-			report("Fast mode on: " + model + ", about twice the token price.")
+			report(r.localized("fast.on", model))
 		} else {
-			report("Fast mode on; it reaches GPT models only, not " + model + ".")
+			report(r.localized("fast.on-unsupported", model))
 		}
 	case "off":
 		r.setServiceTier("")
-		report("Fast mode off.")
+		report(r.localized("fast.off"))
 	case "status", "help":
-		state := "off"
+		state := r.localized("fast.status-off")
 		if r.currentServiceTier() != "" {
-			state = "on"
+			state = r.localized("fast.status-on")
 		}
-		applies := "No service tier for " + model + "; GPT models on OpenAI Responses and Codex take one"
+		applies := r.localized("fast.unsupported", model)
 		if provider.SupportsServiceTier(r.cfg.Model) {
-			applies = "Applies to " + model + ", compaction summaries included"
+			applies = r.localized("fast.applies", model)
 		}
-		report(strings.Join([]string{
-			"Fast mode: " + state,
-			applies,
-			"/fast toggles it; /fast on|off sets it; /fast status shows this",
-			"psi warns about standard-tier fallback on direct OpenAI Responses, not Codex.",
-		}, "\n"))
+		report(strings.Join([]string{state, applies, r.localized("fast.help")}, "\n"))
 	default:
-		report("Usage: /fast [on|off|status]")
+		report(r.localized("fast.syntax"))
 	}
 }

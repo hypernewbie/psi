@@ -35,21 +35,31 @@ func TestRestoreWholeMessages(t *testing.T) {
 }
 
 func TestTypedBudgetHasOneNoticeAndKeepsDraft(t *testing.T) {
-	c, _, raw := reviewConsole()
-	c.Editor.Insert(strings.Repeat("x", editorBudget))
-	before, pos := c.Editor.Text(), c.Editor.Pos()
-	for i := 0; i < 3; i++ {
-		c.Handle(Input{Key: []byte("a")}, false)
-	}
-	if c.Editor.Text() != before || c.Editor.Pos() != pos {
-		t.Fatal("over-budget key changed draft")
-	}
-	if n := strings.Count(raw.String(), "Input exceeds 256 KiB. Draft unchanged."); n != 1 {
-		t.Fatalf("%d limit notices", n)
-	}
-	c.Handle(Input{Key: []byte{127}}, false)
-	c.Handle(Input{Key: []byte("a")}, false)
-	if len(c.Editor.Text()) != editorBudget {
-		t.Fatal("editing did not recover after limit notice")
+	for _, tc := range []struct{ language, notice string }{
+		{"en", "Input exceeds 256 KiB. Draft unchanged."},
+		{"zh", "输入超过 256 KiB。草稿未更改。"},
+	} {
+		t.Run(tc.language, func(t *testing.T) {
+			c, _, raw := reviewConsole()
+			presentation := c.GetPresentation()
+			presentation.Language = tc.language
+			c.SetPresentation(presentation)
+			c.Editor.Insert(strings.Repeat("x", editorBudget))
+			before, pos := c.Editor.Text(), c.Editor.Pos()
+			for i := 0; i < 3; i++ {
+				c.Handle(Input{Key: []byte("a")}, false)
+			}
+			if c.Editor.Text() != before || c.Editor.Pos() != pos {
+				t.Fatal("over-budget key changed draft")
+			}
+			if n := strings.Count(raw.String(), tc.notice); n != 1 {
+				t.Fatalf("%d limit notices", n)
+			}
+			c.Handle(Input{Key: []byte{127}}, false)
+			c.Handle(Input{Key: []byte("a")}, false)
+			if len(c.Editor.Text()) != editorBudget {
+				t.Fatal("editing did not recover after limit notice")
+			}
+		})
 	}
 }

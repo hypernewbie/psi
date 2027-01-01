@@ -536,6 +536,18 @@ func TestFooterShowsPiAutoCompactMarker(t *testing.T) {
 	}
 }
 
+func TestChineseFooterAutoCompactMarkerFits(t *testing.T) {
+	snapshot := PresentationSnapshot{
+		Language: "zh", ContextUsageLabel: "8%", ContextWindowLabel: "100k", AutoCompact: true, NoColor: true,
+	}
+	for _, width := range []int{20, 80} {
+		rows, _ := formatFooter(snapshot, width, 3, true)
+		if got := Sanitize(rows[1]); !strings.Contains(got, "8%/100k（自动）") || CellWidth(got) >= width {
+			t.Errorf("auto marker at %d columns: %q", width, got)
+		}
+	}
+}
+
 func TestFooterOmitsProviderWhenOnlyOneProviderIsAvailable(t *testing.T) {
 	rows, _ := formatFooter(PresentationSnapshot{
 		Provider: "anthropic", ProviderCount: 1, Model: "m", Thinking: "high", NoColor: true,
