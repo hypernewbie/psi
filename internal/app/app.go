@@ -482,7 +482,7 @@ read_session remains available independently of tool-selection flags. It reads t
 Use list or search to find IDs, read for a range, or page with entryId for one entry.
 Pass nextOffset as offset until nextOffset is null.
 After overflow, use the header on the retry page. See psi --docs sessions for limits.
-syncboard has separate availability checks.
+syncboard has separate availability checks. Loop instructions and tool notices for loop controls and Syncboard use the run language.
 Goal and count loops use loop_done and loop_approve. Count loops also allow loop_next. A runnable list item offers loop_next and loop_pause. Only a solitary successful loop_next advances a list. A paused list resumes on the next nonempty ordinary editor reply while idle.
 After a saved compaction checkpoint, psi can replace older retained tool results with read_session references. Set compaction.evictToolResults=false to prevent new references. Overflow shortening is separate. See --docs compaction.
 Footer context caption: contextUsageDisplay is "percent" (default) or "tokens". The context and quota tracks each use 4 to 10 cells between brackets. They shrink together and leave extra space between the footer groups. As the footer narrows, psi hides the tracks first, then the provider name, output speed, and finally the quota label.
@@ -627,7 +627,7 @@ read_session 不受工具选择选项限制，读取当前分支的原始记录�
 将 nextOffset 作为下一页的 offset，直到 nextOffset 为 null。上下文超限后，以重试页的页头为准。限制见 psi --docs sessions。
 保存压缩检查点后，psi 可以用引用替换较早的工具输出。用 read_session 和引用中的 entryId 可读取原文。
 设置 compaction.evictToolResults=false 可阻止生成新引用。上下文超限时，psi 仍会先保存检查点，再缩短保留的工具输出。见 --docs compaction。
-syncboard 单独检查是否可用。目标循环和定次循环使用 loop_done 声明完成，用 loop_approve 审核声明。定次循环还可使用 loop_next。
+syncboard 单独检查是否可用。循环指令以及循环控制工具和 Syncboard 的通知使用本轮运行的语言。目标循环和定次循环使用 loop_done 声明完成，用 loop_approve 审核声明。定次循环还可使用 loop_next。
 /loop [items] <含 {} 的提示> 在当前会话中逐项执行任务。含逗号的项需加引号。单独成功调用 loop_next 才会推进列表。单独调用 loop_pause 可请求澄清；编辑器空闲时发送非空普通回复即可继续。单项累计十次未调用工具的回复后，列表会停止，该项仍未完成。/loop-stop 停止列表，不重试当前项，也不开始下一项。Ctrl+X 还会中止当前轮次。见 --docs quickstart。
 /reload 会中断终端中的当前任务，等待任务结束后重新加载资源。原提示词最多作为新一轮重试一次。若已保存排队输入或列表任务，则从历史记录继续。若 /reload 在检查点已保存、任务尚未继续时中断了任务，psi 不会重放本轮。桥接重新加载要求窗格空闲。详见 --docs keyboard。
 模型收到的 shell 预览和网页结果上限为 49,983 字节。直接执行 shell 命令和 read 的限制不变。
@@ -4625,7 +4625,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				case pauseReason != "":
 					notice(terminal.NoticeWarning, r.listPauseNotice(pauseReason))
 				case listState.ListSafetyStopped():
-					notice(terminal.NoticeWarning, listState.ReasonDone)
+					notice(terminal.NoticeWarning, listState.ListSafetyNotice(effectivePromptLanguage(r.options, r.settings)))
 				case listState.ListComplete():
 					notice(terminal.NoticeSuccess, loop.CompletionText(listState, activeConfig.Language))
 				}
