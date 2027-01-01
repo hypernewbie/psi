@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/hypernewbie/psi/internal/agent"
 	"github.com/hypernewbie/psi/internal/config"
@@ -15,57 +18,33 @@ import (
 )
 
 func TestSubagentParentGuidanceIsBoundedAndLocalized(t *testing.T) {
-	view := subagentView{ID: "fixture", Status: subagentRunning, Report: "private progress", Answer: "private result"}
+	const report, answer = "private progress", "private result"
+	var views []subagentView
+	for i := range subagentParallelLimit + subagentHistoryLimit {
+		status := subagentRunning
+		if i >= subagentParallelLimit {
+			status = subagentStatusCompleted
+		}
+		views = append(views, subagentView{ID: fmt.Sprintf("fixture-%02d", i), Status: status, Report: strings.Repeat(report, 512), Answer: strings.Repeat(answer, 512)})
+	}
 	for _, tc := range []struct{ language, marker string }{
 		{config.LanguageEnglish, "Researcher status"},
 		{config.LanguageChinese, "研究任务状态"},
 	} {
-		section, tools := subagentParentTools(tc.language, view)
-		if !strings.Contains(section.Body, tc.marker) || !strings.Contains(section.Body, view.ID) || strings.Contains(section.Body, view.Report) || strings.Contains(section.Body, view.Answer) {
+		section, tools := subagentParentTools(tc.language, views)
+		if !strings.Contains(section.Body, tc.marker) || strings.Contains(section.Body, report) || strings.Contains(section.Body, answer) {
 			t.Fatalf("unexpected researcher context for %s", tc.language)
+		}
+		for _, view := range views {
+			if !strings.Contains(section.Body, view.Status+" ("+view.ID+")") {
+				t.Errorf("guidance in %s omitted the status for %s", tc.language, view.ID)
+			}
 		}
 		for _, tool := range tools {
 			if !strings.Contains(section.Body, tool.Name) {
 				t.Errorf("guidance in %s omitted %s", tc.language, tool.Name)
 			}
 		}
-	}
-}
-
-func TestSubagentWaitLeavesSteeringAndWorkerAlone(t *testing.T) {
-	for _, queued := range []bool{true, false} {
-		name := "future steering"
-		if queued {
-			name = "pending steering"
-		}
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				controller, ctx, run := subagentWaitFixture(t)
-				parent := agent.New(nil, nil, nil, nil)
-				const input = "parent correction, not a researcher correction"
-				if queued {
-					parent.Steer(input)
-				}
-				result := make(chan tools.Result, 1)
-				go func() {
-					result <- controller.wait(t.Context(), subagentWaitInvocation(run.view.ID), parent.SteeringSignal)
-				}()
-				if !queued {
-					synctest.Wait()
-					parent.Steer(input)
-				}
-				got := <-result
-				if got.IsError || !strings.Contains(got.Content[0].Text, "parent steering") || !strings.Contains(got.Content[0].Text, run.view.ID) {
-					t.Fatalf("wait did not return the pending assignment: %+v", got)
-				}
-				if ctx.Err() != nil || controller.view().Status != subagentRunning {
-					t.Fatal("interrupting the wait stopped the researcher")
-				}
-				if queued := parent.ClearSteering(); len(queued) != 1 || queued[0] != input {
-					t.Fatal("wait consumed or duplicated parent steering")
-				}
-			})
-		})
 	}
 }
 
@@ -81,12 +60,15 @@ func TestSubagentWaitTimeoutAndStop(t *testing.T) {
 				t.Fatalf("accepted an invalid wait timeout: %v", invalid)
 			}
 		}
-		for _, ms := range []float64{0, 3} {
-			invocation.Arguments["timeout_ms"] = ms
-			got := controller.wait(t.Context(), invocation, noSteering)
-			if got.IsError || !strings.Contains(got.Content[0].Text, "timeout") || ctx.Err() != nil {
-				t.Fatalf("timeout did not return a pending run: %+v", got)
-			}
+		run.view.Report = "private progress"
+		invocation.Arguments["timeout_ms"] = 0.0
+		got := controller.wait(t.Context(), invocation, noSteering)
+		var pending struct {
+			subagentView
+			Reason string `json:"pending_reason"`
+		}
+		if got.IsError || json.Unmarshal([]byte(got.Content[0].Text), &pending) != nil || pending.ID != id || pending.Status != subagentRunning || pending.Reason != "timeout" || pending.Report != "" || ctx.Err() != nil {
+			t.Fatalf("expected a pending run without report text: %+v", got)
 		}
 		delete(invocation.Arguments, "timeout_ms")
 		result := make(chan tools.Result, 1)
@@ -95,11 +77,191 @@ func TestSubagentWaitTimeoutAndStop(t *testing.T) {
 		if got := controller.stopTool(t.Context(), tools.Invocation{Arguments: map[string]any{"run_id": id}}); got.IsError || ctx.Err() == nil {
 			t.Fatalf("stop tool did not cancel a run while a wait was pending: %+v", got)
 		}
-		controller.settle(run, true, true, subagentFrame{Status: subagentStatusFailed})
+		controller.settle(run, true, subagentFrame{Status: subagentStatusFailed})
 		if got := <-result; got.IsError || !strings.Contains(got.Content[0].Text, subagentStatusCancelled) {
 			t.Fatalf("wait did not return the settled cancellation: %+v", got)
 		}
 	})
+}
+
+func TestSubagentWaitAnyAndAll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, _, a := subagentWaitFixture(t)
+		controller.enable(subagentParallelLimit)
+		_, b := acceptedSubagentFixture(t, controller)
+		ids := []string{b.view.ID, a.view.ID}
+		anyRun := subagentWaitInvocation(ids...)
+		anyRun.Arguments["mode"] = "any"
+		allRuns := subagentWaitInvocation(ids...)
+		noSteering := func() <-chan struct{} { return nil }
+		anyResult, allResult := make(chan tools.Result, 1), make(chan tools.Result, 1)
+		go func() { anyResult <- controller.wait(t.Context(), anyRun, noSteering) }()
+		go func() { allResult <- controller.wait(t.Context(), allRuns, noSteering) }()
+		synctest.Wait()
+		assertSubagentWaitPending(t, anyResult)
+		assertSubagentWaitPending(t, allResult)
+
+		// Unconfirmed cleanup keeps its slot, but the failure satisfies a wait.
+		controller.settle(a, false, subagentFrame{Status: subagentStatusFailed, Text: "private failure detail"})
+		assertSubagentWaitStatuses(t, <-anyResult, ids, "", subagentRunning, subagentStatusFailed)
+		synctest.Wait()
+		assertSubagentWaitPending(t, allResult)
+		controller.settle(b, true, subagentFrame{Status: subagentStatusCompleted, Text: "private answer"})
+		assertSubagentWaitStatuses(t, <-allResult, ids, "", subagentStatusCompleted, subagentStatusFailed)
+		assertSubagentWaitStatuses(t, controller.wait(t.Context(), anyRun, noSteering), ids, "", subagentStatusCompleted, subagentStatusFailed)
+
+		_, unpublished, _, err := controller.reserve(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unpublished.cancel)
+		invalid := [][]any{
+			{a.view.ID, a.view.ID}, {a.view.ID, "unknown"}, {a.view.ID, unpublished.view.ID},
+			{a.view.ID, "invalid id"}, {a.view.ID, 5},
+		}
+		for _, selection := range invalid {
+			anyRun.Arguments["run_ids"] = selection
+			if got := controller.wait(t.Context(), anyRun, noSteering); !got.IsError {
+				t.Fatalf("wait accepted invalid selection %v: %+v", selection, got)
+			}
+		}
+	})
+}
+
+func TestSubagentWaitMultipleInterruptions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, ctxA, a := subagentWaitFixture(t)
+		controller.enable(subagentParallelLimit)
+		ctxB, b := acceptedSubagentFixture(t, controller)
+		_, unrelated := acceptedSubagentFixture(t, controller)
+		ids := []string{a.view.ID, b.view.ID}
+		invocation := subagentWaitInvocation(ids...)
+		noSteering := func() <-chan struct{} { return nil }
+		invocation.Arguments["timeout_ms"] = 0.0
+		assertSubagentWaitStatuses(t, controller.wait(t.Context(), invocation, noSteering), ids, "timeout", subagentRunning, subagentRunning)
+		invocation.Arguments["timeout_ms"] = 10.0
+		result := make(chan tools.Result, 1)
+		start := time.Now()
+		go func() { result <- controller.wait(t.Context(), invocation, noSteering) }()
+		synctest.Wait()
+		<-time.After(4 * time.Millisecond)
+		controller.settle(unrelated, true, subagentFrame{Status: subagentStatusCompleted})
+		synctest.Wait()
+		assertSubagentWaitPending(t, result)
+		assertSubagentWaitStatuses(t, <-result, ids, "timeout", subagentRunning, subagentRunning)
+		if elapsed := time.Since(start); elapsed != 10*time.Millisecond {
+			t.Fatalf("unrelated settlement changed the fake deadline: %s", elapsed)
+		}
+
+		delete(invocation.Arguments, "timeout_ms")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() { result <- controller.wait(ctx, invocation, noSteering) }()
+		synctest.Wait()
+		cancel()
+		assertSubagentWaitStatuses(t, <-result, ids, "interrupted", subagentRunning, subagentRunning)
+		const text = "Keep this parent input queued."
+		for _, queued := range []bool{true, false} {
+			parent := agent.New(nil, nil, nil, nil)
+			if queued {
+				parent.Steer(text)
+			}
+			go func() { result <- controller.wait(t.Context(), invocation, parent.SteeringSignal) }()
+			if !queued {
+				synctest.Wait()
+				parent.Steer(text)
+			}
+			assertSubagentWaitStatuses(t, <-result, ids, "parent steering", subagentRunning, subagentRunning)
+			if steering := parent.ClearSteering(); len(steering) != 1 || steering[0] != text {
+				t.Fatalf("wait consumed or duplicated steering: %v", steering)
+			}
+		}
+		if ctxA.Err() != nil || ctxB.Err() != nil {
+			t.Fatal("interrupting a wait stopped one of the selected workers")
+		}
+	})
+}
+
+func TestSubagentWaitPinsEvictedResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, _, a := subagentWaitFixture(t)
+		controller.enable(subagentParallelLimit)
+		controller.settle(a, true, subagentFrame{Status: subagentStatusCompleted, Text: "first answer"})
+		_, b := acceptedSubagentFixture(t, controller)
+		ids := []string{a.view.ID, b.view.ID}
+		invocation := subagentWaitInvocation(ids...)
+		noSteering := func() <-chan struct{} { return nil }
+		result := make(chan tools.Result, 1)
+		go func() { result <- controller.wait(t.Context(), invocation, noSteering) }()
+		synctest.Wait()
+		assertSubagentWaitPending(t, result)
+
+		// Exercise the public limit independently of the controller constants.
+		var newer, statuses []string
+		for range 8 {
+			_, run := acceptedSubagentFixture(t, controller)
+			newer = append(newer, run.view.ID)
+			statuses = append(statuses, subagentStatusCompleted)
+			controller.settle(run, true, subagentFrame{Status: subagentStatusCompleted})
+		}
+		for _, id := range newer {
+			if got := controller.inspect(t.Context(), tools.Invocation{Arguments: map[string]any{"run_id": id}}); got.IsError {
+				t.Fatalf("recently settled run %s is missing", id)
+			}
+		}
+		snapshot := subagentWaitInvocation(newer...)
+		snapshot.Arguments["timeout_ms"] = 0.0
+		assertSubagentWaitStatuses(t, controller.wait(t.Context(), snapshot, noSteering), newer, "", statuses...)
+		// The first eight satisfy any, but a ninth known ID must still fail.
+		nine := subagentWaitInvocation(append(newer, b.view.ID)...)
+		nine.Arguments["mode"] = "any"
+		if got := controller.wait(t.Context(), nine, noSteering); !got.IsError {
+			t.Fatalf("wait accepted nine known IDs: %+v", got)
+		}
+		if got := controller.wait(t.Context(), subagentWaitInvocation(a.view.ID), noSteering); !got.IsError {
+			t.Fatalf("new wait accepted an evicted ID: %+v", got)
+		}
+		synctest.Wait()
+		assertSubagentWaitPending(t, result)
+		controller.settle(b, true, subagentFrame{Status: subagentStatusFailed})
+		assertSubagentWaitStatuses(t, <-result, ids, "", subagentStatusCompleted, subagentStatusFailed)
+	})
+}
+
+func assertSubagentWaitPending(t *testing.T, result <-chan tools.Result) {
+	t.Helper()
+	select {
+	case got := <-result:
+		t.Fatalf("wait returned before its condition was satisfied: %+v", got)
+	default:
+	}
+}
+
+func assertSubagentWaitStatuses(t *testing.T, result tools.Result, ids []string, reason string, statuses ...string) {
+	t.Helper()
+	if result.IsError || len(result.Content) != 1 {
+		t.Fatalf("wait returned an error or invalid content: %+v", result)
+	}
+	var got struct {
+		Runs []struct {
+			ID     string `json:"run_id"`
+			Status string `json:"status"`
+		} `json:"runs"`
+		Reason *string `json:"pending_reason"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(result.Content[0].Text))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&got); err != nil || len(got.Runs) != len(ids) {
+		t.Fatalf("invalid multi-run wait result: %s (%v)", result.Content[0].Text, err)
+	}
+	if (reason == "" && got.Reason != nil) || (reason != "" && (got.Reason == nil || *got.Reason != reason)) {
+		t.Fatalf("want pending reason %q: %s", reason, result.Content[0].Text)
+	}
+	for i, id := range ids {
+		if got.Runs[i].ID != id || got.Runs[i].Status != statuses[i] {
+			t.Fatalf("want %s (%s) at position %d: %s", id, statuses[i], i, result.Content[0].Text)
+		}
+	}
 }
 
 func TestSubagentAssignmentRejectsChangedRouteAndAuth(t *testing.T) {
@@ -141,7 +303,7 @@ func TestSubagentAdmissionNeedsParentRead(t *testing.T) {
 	live := newLiveConfig()
 	live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}}, nil, subagentProfile{})
 	controller := newSubagentController(live)
-	controller.enable()
+	controller.enable(1)
 	if controller.available() {
 		t.Fatal("researcher tools advertised without parent read")
 	}
@@ -152,19 +314,44 @@ func TestSubagentAdmissionNeedsParentRead(t *testing.T) {
 }
 
 func TestSubagentAccountTransitionAdmission(t *testing.T) {
-	controller, _, running := subagentWaitFixture(t)
-	if _, err := controller.beginAccountChange(running.account, false); err == nil || !strings.Contains(err.Error(), "before changing this account") {
-		t.Fatalf("expected an English account refusal during the assignment, got %v", err)
+	controller, ctxA, running := subagentWaitFixture(t)
+	controller.enable(subagentParallelLimit)
+	controller.live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{
+		Provider: "fixture-codex-route", API: "openai-codex-responses",
+	}}, nil, subagentProfile{read: true})
+	ctxB, codex := acceptedSubagentFixture(t, controller)
+	for _, account := range []string{running.account, "openai-codex"} {
+		if _, err := controller.beginAccountChange(account, false); err == nil || !strings.Contains(err.Error(), "before changing this account") {
+			t.Fatalf("expected an English account refusal for %s during the assignment, got %v", account, err)
+		}
 	}
 	unrelated, err := controller.beginAccountChange("unrelated-fixture", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if controller.view().Status != subagentRunning {
+	if ctxA.Err() != nil || ctxB.Err() != nil {
 		t.Fatal("unrelated account change cancelled an assignment")
 	}
 	unrelated()
-	controller.settle(running, true, true, subagentFrame{Status: subagentStatusCompleted, Text: "result"})
+	controller.settle(codex, false, subagentFrame{Status: subagentStatusFailed})
+	if _, err := controller.beginAccountChange("openai-codex", true); err == nil || err.Error() != "更改此账号前，请停止研究子代理或等待其完成。" {
+		t.Fatalf("expected a Chinese account refusal after unconfirmed cleanup, got %v", err)
+	}
+	if !controller.quitBlocked() {
+		t.Fatal("unconfirmed cleanup allowed quit with a live sibling")
+	}
+	controller.settle(running, true, subagentFrame{Status: subagentStatusCompleted, Text: "result"})
+	if controller.quitBlocked() || !controller.occupied() {
+		t.Fatal("unconfirmed cleanup did not retain the reservation without blocking quit")
+	}
+	if _, err := controller.beginSessionChange(); err == nil {
+		t.Fatal("session replacement allowed with unconfirmed cleanup")
+	}
+	r := &runtime{researchers: controller}
+	if err := r.cloneSession(func(string) {}); err == nil || !strings.Contains(err.Error(), "before cloning") {
+		t.Fatal("clone did not refuse the reserved slot")
+	}
+	controller.live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: running.account}}, nil, subagentProfile{read: true})
 	change, err := controller.beginAccountChange(running.account, false)
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +376,7 @@ func TestSubagentInteractiveAccountEntryPoints(t *testing.T) {
 	live := newLiveConfig()
 	live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: account}}, nil, subagentProfile{read: true})
 	controller := newSubagentController(live)
-	controller.enable()
+	controller.enable(1)
 	r := testRuntime(t)
 	console := authCommandConsole(t)
 	r.lifecycle, r.researchers, r.state = &terminalLifecycle{console: console}, controller, StateIdle
@@ -234,7 +421,7 @@ func TestSubagentInteractiveAccountEntryPoints(t *testing.T) {
 		t.Fatalf("unrelated account login was blocked: %v", err)
 	}
 	r.cancelLogin(console)
-	if ctx.Err() != nil || controller.view().Status != subagentRunning {
+	if ctx.Err() != nil || controller.view(run.view.ID).Status != subagentRunning {
 		t.Fatal("unrelated account operation interfered with the assignment")
 	}
 }
@@ -250,7 +437,7 @@ func TestSubagentCorrectionRejectedBeforeHandoff(t *testing.T) {
 	if !got.IsError || !strings.Contains(got.Content[0].Text, "not sent") {
 		t.Errorf("known rejection was not reported: %+v", got)
 	}
-	if correction := controller.view().Correction; correction == nil || correction.Command != 1 || correction.State != subagentCorrectionApplied {
+	if correction := controller.view(run.view.ID).Correction; correction == nil || correction.Command != 1 || correction.State != subagentCorrectionApplied {
 		t.Fatalf("known rejection replaced the previous correction: %+v", correction)
 	}
 
@@ -272,20 +459,61 @@ func TestSubagentCorrectionRejectedBeforeHandoff(t *testing.T) {
 
 func TestSubagentCorrectionRejectedDuringSettlement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		controller, _, run := subagentWaitFixture(t)
+		controller, _, sibling := subagentWaitFixture(t)
+		controller.enable(subagentParallelLimit)
+		_, run := acceptedSubagentFixture(t, controller)
 		link := newSubagentLink(run.view.ID)
 		run.link = link
+		run.view.Correction = &subagentCorrectionView{Command: 1, State: subagentCorrectionApplied}
 		result := make(chan tools.Result, 1)
 		go func() { result <- controller.send(t.Context(), run.view.ID, "rejected correction") }()
 		// No input pump took the write. Settle first, then fail the handoff.
 		synctest.Wait()
-		controller.settle(run, true, true, subagentFrame{Status: subagentStatusCompleted, Text: "answer"})
+		if got := controller.view(run.view.ID).Correction; got == nil || got.Command != 2 || got.State != subagentCorrectionPending {
+			t.Fatalf("second correction was not pending at settlement: %+v", got)
+		}
+		controller.settle(run, true, subagentFrame{Status: subagentStatusCompleted, Text: "answer"})
+		controller.settle(sibling, true, subagentFrame{Status: subagentStatusCompleted, Text: "sibling answer"})
 		link.finishInput(nil)
 		if got := <-result; !got.IsError {
 			t.Fatalf("rejected correction appeared delivered: %+v", got)
 		}
-		if got := controller.view(); got.Status != subagentStatusCompleted || got.Correction != nil {
-			t.Fatalf("retained result included a correction that was not sent: %+v", got)
+		if got := controller.view(run.view.ID); got.Answer != "answer" || got.Correction == nil || got.Correction.Command != 1 || got.Correction.State != subagentCorrectionApplied {
+			t.Fatalf("retained result did not restore the applied correction: %+v", got)
+		}
+		if got := controller.view(sibling.view.ID); got.Answer != "sibling answer" || got.Correction != nil {
+			t.Fatalf("rejected correction affected a sibling: %+v", got)
+		}
+	})
+}
+
+func TestSubagentCorrectionReplyKeepsOwnCommand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, _, run := subagentWaitFixture(t)
+		id := run.view.ID
+		link := newSubagentLink(id)
+		run.link = link
+		first, second := make(chan tools.Result, 1), make(chan tools.Result, 1)
+		go func() { first <- controller.send(t.Context(), id, "first correction") }()
+		write := <-link.input
+		// The worker can acknowledge the first frame before its sender
+		// resumes. A local correction can then overlap the model tool reply.
+		for _, state := range []string{subagentCorrectionQueued, subagentCorrectionApplied} {
+			if !controller.acknowledgeCorrection(run, subagentCorrectionAck{ID: id, Command: 1, State: state}) {
+				t.Fatal("first correction acknowledgement rejected")
+			}
+		}
+		go func() { second <- controller.send(t.Context(), id, "second correction") }()
+		synctest.Wait()
+		close(write.done)
+		got := <-first
+		close((<-link.input).done)
+		if next := <-second; next.IsError || controller.view(id).Correction.Command != 2 {
+			t.Fatalf("second correction lost: %+v", next)
+		}
+		var reply subagentView
+		if got.IsError || json.Unmarshal([]byte(got.Content[0].Text), &reply) != nil || reply.ID != id || reply.Correction == nil || reply.Correction.Command != 1 || reply.Correction.State != subagentCorrectionApplied {
+			t.Fatalf("wrong receipt for the first correction: %+v", got)
 		}
 	})
 }
@@ -308,8 +536,8 @@ func TestSubagentCorrectionDeliveryUnconfirmed(t *testing.T) {
 	if got := controller.send(t.Context(), run.view.ID, "fixture correction"); !got.IsError {
 		t.Fatal("accepted a resend while the preceding correction was unconfirmed")
 	}
-	controller.settle(run, true, true, subagentFrame{Status: subagentStatusFailed})
-	if view := controller.view(); view.Correction.State != subagentCorrectionUnknown {
+	controller.settle(run, true, subagentFrame{Status: subagentStatusFailed})
+	if view := controller.view(run.view.ID); view.Correction.State != subagentCorrectionUnknown {
 		t.Fatalf("failed run falsely confirmed the correction: %+v", view.Correction)
 	}
 }
@@ -319,7 +547,13 @@ func subagentWaitFixture(t *testing.T) (*subagentController, context.Context, *s
 	live := newLiveConfig()
 	live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: "fixture"}}, nil, subagentProfile{read: true})
 	controller := newSubagentController(live)
-	controller.enable()
+	controller.enable(1)
+	ctx, run := acceptedSubagentFixture(t, controller)
+	return controller, ctx, run
+}
+
+func acceptedSubagentFixture(t *testing.T, controller *subagentController) (context.Context, *subagentRun) {
+	t.Helper()
 	ctx, run, _, err := controller.reserve(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -328,9 +562,13 @@ func subagentWaitFixture(t *testing.T) (*subagentController, context.Context, *s
 	if !controller.accept(ctx, t.Context(), run) {
 		t.Fatal("could not publish the wait test assignment")
 	}
-	return controller, ctx, run
+	return ctx, run
 }
 
-func subagentWaitInvocation(id string) tools.Invocation {
-	return tools.Invocation{Arguments: map[string]any{"run_ids": []any{id}, "mode": "all"}}
+func subagentWaitInvocation(ids ...string) tools.Invocation {
+	runIDs := make([]any, len(ids))
+	for i, id := range ids {
+		runIDs[i] = id
+	}
+	return tools.Invocation{Arguments: map[string]any{"run_ids": runIDs, "mode": "all"}}
 }

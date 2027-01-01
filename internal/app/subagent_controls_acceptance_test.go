@@ -182,6 +182,12 @@ func TestSubagentInteractiveCorrections(t *testing.T) {
 	q.wait("Researcher tools absent.")
 	finish[2]()
 	q.wait("Researcher completed")
+	q.write("/agents\r")
+	q.waitScreen("Untrusted answer: Worker response.")
+	// Switch with delegation enabled so the new session must clear both
+	// the previous result and the permission to spawn researchers.
+	q.write("/agents on parallel\r")
+	q.waitScreen("Limit: 8")
 	q.write("/new\r")
 	q.prompt()
 	q.write("/agents\r")

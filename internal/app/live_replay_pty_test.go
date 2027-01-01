@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -34,13 +35,37 @@ type replayVT struct {
 
 func newReplayVT(t *testing.T) *replayVT {
 	e := vt.NewEmulator(80, 40)
+	input, ok := e.InputPipe().(io.Closer)
+	if !ok {
+		t.Fatal("replay emulator input pipe cannot be closed")
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_, _ = io.Copy(io.Discard, e)
 	}()
-	t.Cleanup(func() { _ = e.Close(); <-done })
+	t.Cleanup(func() {
+		// Emulator.Close changes the closed flag checked by Read. Close
+		// the pipe first so Read can finish without racing that change.
+		_ = input.Close()
+		<-done
+		_ = e.Close()
+	})
 	return &replayVT{emulator: e}
+}
+
+func TestReplayVTDrainsRepliesBeforeClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := newReplayVT(t)
+		// A cursor position query (CSI 6 n) blocks replay until the reader
+		// takes the reply. Cleanup must also unblock and join that reader.
+		if _, err := v.emulator.WriteString("before\x1b[6nafter"); err != nil {
+			t.Fatal(err)
+		}
+		if got := v.rowText(0); got != "beforeafter" {
+			t.Fatalf("replay across cursor query: %q", got)
+		}
+	})
 }
 
 func (v *replayVT) sync(q *reviewPTY) {
