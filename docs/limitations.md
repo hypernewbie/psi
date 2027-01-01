@@ -23,7 +23,7 @@ Cloud credential discovery, routing, virtual models, and automatic catalog refre
 Background provider jobs, cache warming, classifier models, and image/audio/video generation are excluded.
 Clipboard access, image paste, external editors, prompt templates, and browser automation are excluded.
 The `read` tool can read supported image files.
-The optional `read_many` tool reads several files into one bounded text block
+The `read_many` tool reads several files into one bounded text block
 and summarizes image files without their payload.
 
 Tools run with the current OS user permissions.

@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/config"
@@ -24,7 +25,11 @@ func TestDeclinedProjectStaysOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Settings.DefaultTools) != 7 { // defaults, not project
+	defaults, err := config.LoadSettings(filepath.Join(agent, "settings.json"), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(loaded.Settings.DefaultTools, defaults.Settings.DefaultTools) {
 		t.Fatalf("declined project leaked settings: %v", loaded.Settings.DefaultTools)
 	}
 	instr, err := config.DiscoverInstructions(work, agent, false)

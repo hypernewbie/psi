@@ -133,11 +133,10 @@ type Settings struct {
 	Warnings []string
 }
 
-var defaultToolNames = []string{"read", "bash", "edit", "write", "web_search", "fetch_content", "get_search_content"}
+var defaultToolNames = []string{"read", "read_many", "bash", "edit", "write", "web_search", "fetch_content", "get_search_content"}
 
-// selectableToolNames includes optional built-in tools (such as powershell on
-// Windows, and the multi-file read_many tool) in canonical order without
-// enabling them in defaultSettings().
+// selectableToolNames lists every built-in tool in canonical order, including
+// the off-by-default powershell tool, so tool selection can name them all.
 var selectableToolNames = []string{"read", "read_many", "bash", "powershell", "edit", "write", "web_search", "fetch_content", "get_search_content"}
 
 // multiFileToolBases maps each multi-file tool to the single-file tool it

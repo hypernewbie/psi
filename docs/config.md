@@ -42,7 +42,7 @@ never change `--docs`; it reads embedded bytes only.
 | Provider/model | `defaultProvider`, `defaultModel` | `anthropic`, `openai-codex`, `minimax`, `opencode-go`, `deepseek`, `zai`, `google`, `xiaomi`, `xiaomi-token-plan-cn`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-sgp`, `moonshotai`, `kimi-coding`, `qwen-token-plan`, `openrouter`, `xai`, `groq`, or `mistral` |
 | Reasoning | `defaultThinkingLevel`, `modelThinkingLevels` | off/minimal/low/medium/high/xhigh/max; `modelThinkingLevels` keys are `provider/modelId` |
 | Sessions | `sessionDir` | CLI > env (`PI_CODING_AGENT_SESSION_DIR`) > settings > default |
-| Tools | `defaultTools` | names listed under `--tools` in `psi --help`; plain names replace, `+`/`-` modify (`powershell` is optional and Windows-only, `read_many` is optional and needs `read`, e.g. `["-bash", "+powershell", "+read_many"]`) |
+| Tools | `defaultTools` | names listed under `--tools` in `psi --help`; plain names replace, `+`/`-` modify (`powershell` is optional and Windows-only, `read_many` needs `read`, e.g. `["-bash", "+powershell"]`) |
 | Skills | `skills`, `enableSkillCommands` | skill paths; `enableSkillCommands` is parsed but not wired, so `/skill:` stays registered |
 | Prompt language | `language` | `en` (default) or `zh` (Simplified Chinese); Psi-only |
 | Compaction | `compaction.enabled,reserveTokens,keepRecentTokens,evictToolResults,keepRecentToolResults,modelOverrides` | bounded summaries, recoverable tool-result references and per-model reserve overrides; `/ac` controls are session-local |
