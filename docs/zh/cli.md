@@ -16,7 +16,7 @@ ChatGPT 和 OpenAI Codex 只能交互登录：从 `/login` 选择 OpenAI 或 Ope
 
 交互页脚有空余位置时，在输入和输出计数后、缓存计数及上下文用量前显示[输出速度](usage.md#查看输出速度)。`~87 tok/s` 是实时估算；`92 tok/s` 这样的最终速度使用提供商报告的输出词元数。不需要额外设置或请求。
 
-对于符合条件的内置 `openai-codex`、`zai` 和 `opencode-go` 模型，交互页脚有空间时会定期尝试显示剩余配额。Codex 的主配额和 Z.AI 的五小时配额使用与上下文等宽的进度条，放不下时仅显示标签。Go 以文本显示 `R`（滚动）、`W`（每周）和 `M`（每月）百分比。查询使用活动凭据，失败后延长重试间隔，不影响推理。端点、适用条件和限制见[提供商](../providers.md)。
+对于符合条件的内置 `openai-codex`、`zai`、`opencode-go` 和 `deepseek` 模型，交互页脚有空间时会定期尝试显示剩余配额。Codex 的主配额和 Z.AI 的五小时配额使用与上下文等宽的进度条，放不下时仅显示标签。Go 以文本显示 `R`（滚动）、`W`（每周）和 `M`（每月）百分比；DeepSeek 以文本显示余额。查询使用活动凭据，失败后延长重试间隔，不影响推理。端点、适用条件和限制见[提供商](providers.md)。
 
 ## 启动
 
@@ -42,7 +42,7 @@ RPC 客户端必须持续读取 stdout。对于受支持的流，psi 最多等�
 
 成功的 `compaction_end` 或 `compact` 响应仅表示 psi 已保存检查点。之后替换保留的工具结果仍可能失败；若写入失败，或在记录中断时写入失败，psi 会在 `agent_settled` 之前发送 `extension_error`，即使 `aborted` 为 true。仅取消不会产生 `extension_error`。
 
-`set_fast_mode` 通过必需的布尔值 `on` 打开或关闭本会话的 OpenAI 快速模式，与 `/fast` 共用设置（见[提供商](../providers.md)）。运行中也接受此命令，对下一个请求生效。响应和 `get_state` 以 `{enabled, applies}` 报告 `fastMode`。`enabled` 是设定值；当前模型不使用服务级别时，`applies` 为 false，设置会保留但不会发送。只有直连 OpenAI Responses 对快速请求返回 `default` 时，客户端才收到带 `message` 的 `fast_mode_downgraded`。Codex 的响应不能可靠地说明实际使用的服务档。
+`set_fast_mode` 通过必需的布尔值 `on` 打开或关闭本会话的 OpenAI 快速模式，与 `/fast` 共用设置（见[提供商](providers.md)）。运行中也接受此命令，对下一个请求生效。响应和 `get_state` 以 `{enabled, applies}` 报告 `fastMode`。`enabled` 是设定值；当前模型不使用服务级别时，`applies` 为 false，设置会保留但不会发送。只有直连 OpenAI Responses 对快速请求返回 `default` 时，客户端才收到带 `message` 的 `fast_mode_downgraded`。Codex 的响应不能可靠地说明实际使用的服务档。
 
 `prompt` 接受开头或正文中的 `/skill:<name>` 引用。原始提示词保持不变，可用技能的指令追加在其后。技能未知、不可读取或过大时，psi 跳过该技能，不阻止提示词提交。成功的 `started` 或 `queued` 响应会在 `data.warnings` 中返回警告；没有警告时省略该字段。
 
@@ -80,7 +80,7 @@ psi --list-models sonnet
 - `--thinking <level>` 接受 `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 和 `max`。它覆盖首次选择的已保存思考默认值。以后切换模型时，重新按模型和全局设置确定默认值。
 - `--list-models [search]` 输出内置、缓存和已配置的模型，支持可选的模糊搜索，然后退出。它不使用网络，也不按凭据过滤。
 
-提供商凭据来自 `auth.json`、`models.json` 或该提供商的环境变量。使用 `openai-completions`、`openai-responses` 或 `anthropic-messages` 的自定义提供商可以省略密钥。只有显式覆盖 `baseUrl` 为非默认地址时，内置的 `openai` 和 `anthropic` 才能省略密钥。省略密钥时不发送自动生成的身份验证请求头。见[提供商的可选密钥说明](../providers.md#optional-keys)。
+提供商凭据来自 `auth.json`、`models.json` 或该提供商的环境变量。使用 `openai-completions`、`openai-responses` 或 `anthropic-messages` 的自定义提供商可以省略密钥。只有显式覆盖 `baseUrl` 为非默认地址时，内置的 `openai` 和 `anthropic` 才能省略密钥。省略密钥时不发送自动生成的身份验证请求头。见[提供商的可选密钥说明](providers.md#可选密钥)。
 
 ## 交互式登录
 
@@ -94,7 +94,7 @@ Codex 浏览器登录依次尝试 `127.0.0.1:1455`、`127.0.0.1:1457` 和一个�
 
 对于其他受支持的提供商，输入框会遮蔽 API 密钥。不要将密钥放入命令参数。API 密钥登录支持 `deepseek`、`google`、`groq`、`kimi-coding`、`minimax`、`mistral`、`moonshotai`、`opencode-go`、`openrouter`、`qwen-token-plan`、`xai`、`xiaomi`、`xiaomi-token-plan-ams`、`xiaomi-token-plan-cn`、`xiaomi-token-plan-sgp` 和 `zai`。不支持 Anthropic API 密钥登录；请使用环境变量或 `models.json`。OpenAI Codex 没有 API 密钥备用方式。
 
-API 密钥登录将密钥保存在 `<agentDir>/auth.json`。代理目录依次由 `PSI_CODING_AGENT_DIR`、`PI_CODING_AGENT_DIR` 和 `~/.pi/agent` 确定。已保存的密钥优先于 `models.json` 密钥和提供商环境变量。现有的 `auth.json` 符号链接会保留：psi 锁定逻辑路径，并原子替换解析后的常规文件目标。链接损坏或目标不是常规文件时操作失败。如果解析目标与逻辑路径的租约不同，`/logout` 也获取 Pi 的目标租约。两次租约获取共享五秒预算。目标路径竞争和内存清理的限制见[安全](../security.md)。
+API 密钥登录将密钥保存在 `<agentDir>/auth.json`。代理目录依次由 `PSI_CODING_AGENT_DIR`、`PI_CODING_AGENT_DIR` 和 `~/.pi/agent` 确定。已保存的密钥优先于 `models.json` 密钥和提供商环境变量。现有的 `auth.json` 符号链接会保留：psi 锁定逻辑路径，并原子替换解析后的常规文件目标。链接损坏或目标不是常规文件时操作失败。如果解析目标与逻辑路径的租约不同，`/logout` 也获取 Pi 的目标租约。两次租约获取共享五秒预算。目标路径竞争和内存清理的限制见[安全](security.md)。
 
 psi 不在登录期间验证密钥，首次提供商请求仍可能失败。如果会话离线且该提供商有默认模型，登录会选择该模型，并保存默认提供商和模型。否则，保存密钥而不改变当前模型。如果密钥保存后，模型选择或默认设置持久化失败，psi 报告失败并保留密钥。
 
@@ -166,7 +166,7 @@ MCP 服务器使用 `<agentDir>/mcp.json` 和受信任的 `.pi/mcp.json`。`--no
 
 ## 提示词和进程
 
-- `--language en|zh` 为本次运行选择内置提示词和受支持界面文本的语言。`en` 是默认值，`zh` 为简体中文。此选项覆盖项目和用户设置，经 `/reload` 后仍然生效。继续会话时，使用该选项指定的语言，不使用保存时的提示词。它改变提示词文本、受支持的 Psi 工具和参数描述（见[配置](../config.md)）、`/settings` 的标签、描述、文字值标签和按键提示、应用提供的终端通知、命令用法错误、`error:` 前缀、登录、退出登录和 OAuth 登录文本，以及命令行帮助和模型列表标签。压缩指令、回放及离线标题和部分终端标签也会改用所选语言。主题名称、配置值、用户文件、技能元数据和正文、协议字段及下层错误详情保持原样。部分下层诊断及工具状态详情仍使用英文。若解析选项时出错且有效的 `--language` 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。项目设置不决定这类错误的语言。此选项仅适用于 Psi，Pi 没有此选项。
+- `--language en|zh` 为本次运行选择内置提示词和受支持界面文本的语言。`en` 是默认值，`zh` 为简体中文。此选项覆盖项目和用户设置，经 `/reload` 后仍然生效。继续会话时，使用该选项指定的语言，不使用保存时的提示词。它改变提示词文本、受支持的 Psi 工具和参数描述（见[配置](config.md)）、`/settings` 的标签、描述、文字值标签和按键提示、应用提供的终端通知、命令用法错误、`error:` 前缀、登录、退出登录和 OAuth 登录文本，以及命令行帮助和模型列表标签。压缩指令、回放及离线标题和部分终端标签也会改用所选语言。主题名称、配置值、用户文件、技能元数据和正文、协议字段及下层错误详情保持原样。部分下层诊断及工具状态详情仍使用英文。若解析选项时出错且有效的 `--language` 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。项目设置不决定这类错误的语言。此选项仅适用于 Psi，Pi 没有此选项。
 - `--system-prompt <text|file>` 替换系统提示词的开头。如果路径存在，作为文件读取。自定义提示词会隐藏内置的工具、规则和文档部分，因此不会加入中文回复规则。项目上下文和技能包装文字仍可随语言改变。
 - `--append-system-prompt <text|file>` 追加一个部分，可重复。
 - `-a` 或 `--approve` 信任本次运行的本地项目资源。启动时必须验证项目文件夹；如果文件夹被替换，`/reload` 不会把本次运行的批准应用到替换后的文件夹。
