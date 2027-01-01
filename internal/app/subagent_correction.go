@@ -113,8 +113,8 @@ func (c *subagentController) send(ctx context.Context, id, text string) tools.Re
 		return subagentToolError("Correction must be nonblank and at most 16 KiB.")
 	}
 	c.mu.Lock()
-	run := c.active
-	if run == nil || run.view.ID != id || run.view.Status != subagentRunning || run.link == nil {
+	_, run := c.lookupLocked(id)
+	if run == nil || run.view.Status != subagentRunning || run.link == nil {
 		c.mu.Unlock()
 		return subagentToolError("No running researcher with that ID.")
 	}
@@ -142,8 +142,8 @@ func (c *subagentController) send(ctx context.Context, id, text string) tools.Re
 		// the rejected writer returns. Neither view should consume the ID.
 		if run.view.Correction != nil && run.view.Correction.Command == command {
 			run.view.Correction = previous
-			if c.latest.ID == id {
-				c.latest.Correction = previous
+			if view, _ := c.lookupLocked(id); view != nil && view.Correction != nil && view.Correction.Command == command {
+				view.Correction = previous
 			}
 			c.notify()
 		}
@@ -153,7 +153,13 @@ func (c *subagentController) send(ctx context.Context, id, text string) tools.Re
 	if err != nil && run.view.Correction == pending {
 		run.view.Correction = &subagentCorrectionView{Command: command, State: subagentCorrectionUnknown}
 	}
-	view := subagentView{ID: id, Status: run.view.Status, Correction: run.view.Correction}
+	receipt := run.view.Correction
+	if receipt.Command != command {
+		// A later send can start only after this command was applied.
+		// Return our receipt, not the next sender's, even after settlement.
+		receipt = &subagentCorrectionView{Command: command, State: subagentCorrectionApplied}
+	}
+	view := subagentView{ID: id, Status: run.view.Status, Correction: receipt}
 	c.mu.Unlock()
 	result, _ := json.Marshal(view)
 	return subagentToolText(string(result))

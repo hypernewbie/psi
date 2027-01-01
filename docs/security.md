@@ -106,17 +106,21 @@ untrusted or unattended work.
 
 ## Interactive researcher
 
-The researcher is off by default. `/agents on` allows text `read` only if the
-parent has that tool. The grant is not a filesystem sandbox: `read` accepts
-absolute paths and uses the same OS account. Do not delegate work that would
-expose sensitive local data. The parent sends approved instruction files and
-the assignment, not its conversation. The parent holds credentials and makes
+Researchers are off by default. `/agents on` permits one assignment and
+`/agents on parallel` permits up to eight. Each worker may use text `read` only
+if the parent has that tool, and can send progress reports. The grant is not a
+filesystem sandbox: `read` accepts absolute paths and uses the same OS account.
+Do not delegate work that would expose sensitive local data. The parent sends
+approved instruction files and the assignment, not its conversation. The
+parent holds credentials and makes
 model requests, including requests that contain worker tool results. A separate
 worker process does not receive credentials or open a profile. The researcher
 cannot use shell, write, image reads, web, MCP, skills, or nested delegation.
 Once a token refresh starts, the host gives the bounded exchange and save a
 chance to finish before releasing the run. This does not protect against host
-crashes or changes to the profile by another process.
+crashes or changes to the profile by another process. An account cannot be
+changed while any assignment using it has a reserved slot. Reports and answers
+are untrusted data.
 
 ## MCP servers
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +19,11 @@ import (
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
-const subagentStopGrace = 5 * time.Second
+const (
+	subagentStopGrace     = 5 * time.Second
+	subagentParallelLimit = 8
+	subagentHistoryLimit  = 8
+)
 
 const (
 	subagentStarting = "starting"
@@ -36,22 +41,24 @@ type subagentView struct {
 }
 
 type subagentRun struct {
-	view    subagentView
-	cancel  context.CancelFunc
-	done    chan struct{}
-	account string
-	link    *subagentLink
+	view      subagentView
+	cancel    context.CancelFunc
+	done      chan struct{}
+	account   string
+	link      *subagentLink
+	published bool
 }
 
 // subagentController is owned by one interactive session. The lock protects
 // admission, publication and retained views, never I/O or joins.
 type subagentController struct {
 	mu             sync.Mutex
-	enabled        bool
+	limit          int
 	switching      bool
 	authTransition string
-	active         *subagentRun
-	latest         subagentView
+	active         []*subagentRun
+	history        []subagentView
+	settledWake    chan struct{}
 	updates        chan struct{}
 	live           *liveConfig
 }
@@ -60,29 +67,32 @@ func newSubagentController(live *liveConfig) *subagentController {
 	return &subagentController{live: live, updates: make(chan struct{}, 1)}
 }
 
-func (c *subagentController) enable() {
+func (c *subagentController) enable(limit int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.enabled = true
+	c.limit = limit
 }
 
 func (c *subagentController) disable(cancelActive bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.enabled = false
-	if c.active == nil {
-		return false
+	c.limit = 0
+	active := false
+	for _, run := range c.active {
+		if !subagentTerminal(run.view.Status) {
+			active = true
+			if cancelActive {
+				c.stopLocked(run)
+			}
+		}
 	}
-	if cancelActive {
-		c.stopLocked(c.active.view.ID)
-	}
-	return true
+	return active
 }
 
 func (c *subagentController) occupied() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active != nil
+	return len(c.active) != 0
 }
 
 // Quit can proceed after researcher work ends, even if unconfirmed cleanup
@@ -90,15 +100,12 @@ func (c *subagentController) occupied() bool {
 func (c *subagentController) quitBlocked() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active == nil {
-		return false
+	for _, run := range c.active {
+		if !subagentTerminal(run.view.Status) {
+			return true
+		}
 	}
-	select {
-	case <-c.active.done:
-		return false
-	default:
-		return true
-	}
+	return false
 }
 
 func (c *subagentController) beginSessionChange() (func(bool), error) {
@@ -107,16 +114,16 @@ func (c *subagentController) beginSessionChange() (func(bool), error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active != nil {
-		return nil, errors.New("Stop the researcher or wait for it to finish before switching sessions.")
+	if len(c.active) != 0 {
+		return nil, errors.New("Stop the researchers or wait for them to finish before switching sessions.")
 	}
 	c.switching = true
 	return func(changed bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if changed {
-			c.enabled = false
-			c.latest = subagentView{}
+			c.limit = 0
+			c.history = nil
 			c.notify()
 		}
 		c.switching = false
@@ -129,8 +136,10 @@ func (c *subagentController) beginAccountChange(account string, chinese bool) (f
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active != nil && c.active.account == account {
-		return nil, errors.New(noticeText(chinese, "login.account-in-use"))
+	for _, run := range c.active {
+		if run.account == account {
+			return nil, errors.New(noticeText(chinese, "login.account-in-use"))
+		}
 	}
 	if c.authTransition != "" {
 		return nil, errors.New(noticeText(chinese, "login.account-busy"))
@@ -149,32 +158,69 @@ func (c *subagentController) available() bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.enabled
+	return c.limit != 0
 }
 
-func (c *subagentController) view() subagentView {
+func subagentTerminal(status string) bool {
+	return status == subagentStatusCompleted || status == subagentStatusFailed || status == subagentStatusCancelled
+}
+
+// snapshot lists published reservations in admission order, followed by
+// retained outcomes, most recent first.
+func (c *subagentController) snapshot() ([]subagentView, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active != nil {
-		return c.active.view
+	views := make([]subagentView, 0, len(c.active)+len(c.history))
+	for _, run := range c.active {
+		if run.published {
+			views = append(views, run.view)
+		}
 	}
-	return c.latest
+	for i := len(c.history) - 1; i >= 0; i-- {
+		views = append(views, c.history[i])
+	}
+	return views, c.limit
+}
+
+func (c *subagentController) view(id string) subagentView {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if view, _ := c.lookupLocked(id); view != nil {
+		return *view
+	}
+	return subagentView{}
+}
+
+// The view is borrowed only until unlock. A retained result has no run.
+func (c *subagentController) lookupLocked(id string) (*subagentView, *subagentRun) {
+	for _, run := range c.active {
+		if run.published && run.view.ID == id {
+			return &run.view, run
+		}
+	}
+	for i := range c.history {
+		if c.history[i].ID == id {
+			return &c.history[i], nil
+		}
+	}
+	return nil, nil
 }
 
 func (c *subagentController) stop(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.stopLocked(id)
+	_, run := c.lookupLocked(id)
+	return c.stopLocked(run)
 }
 
-func (c *subagentController) stopLocked(id string) bool {
-	if c.active == nil || c.active.view.ID != id {
+func (c *subagentController) stopLocked(run *subagentRun) bool {
+	if run == nil {
 		return false
 	}
-	switch c.active.view.Status {
+	switch run.view.Status {
 	case subagentStarting, subagentRunning, subagentSettling:
-		c.active.view.Status = subagentStopping
-		c.active.cancel()
+		run.view.Status = subagentStopping
+		run.cancel()
 		return true
 	case subagentStopping:
 		return true
@@ -184,13 +230,13 @@ func (c *subagentController) stopLocked(id string) bool {
 
 func (c *subagentController) close() {
 	c.mu.Lock()
-	c.enabled = false
-	run := c.active
-	if run != nil {
-		c.stopLocked(run.view.ID)
+	c.limit = 0
+	runs := slices.Clone(c.active)
+	for _, run := range runs {
+		c.stopLocked(run)
 	}
 	c.mu.Unlock()
-	if run != nil {
+	for _, run := range runs {
 		<-run.done
 	}
 }
@@ -209,11 +255,14 @@ func (c *subagentController) reserve(caller context.Context) (context.Context, *
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	selection := c.live.subagentSelection()
-	if !c.enabled || c.switching || !selection.read || selection.live.AuthErr != nil || selection.live.Provider == nil || caller.Err() != nil {
+	if c.limit == 0 || c.switching || !selection.read || selection.live.AuthErr != nil || selection.live.Provider == nil || caller.Err() != nil {
 		return nil, nil, subagentSelection{}, errors.New("Researcher is disabled or the required read tool or model is unavailable.")
 	}
-	if c.active != nil {
-		return nil, nil, subagentSelection{}, errors.New("The researcher slot is occupied.")
+	if len(c.active) >= c.limit {
+		if c.limit == 1 {
+			return nil, nil, subagentSelection{}, errors.New("The researcher slot is occupied.")
+		}
+		return nil, nil, subagentSelection{}, errors.New("All researcher slots are occupied.")
 	}
 	account := selection.live.Model.ProviderID()
 	if selection.live.Model.API == "openai-codex-responses" {
@@ -225,7 +274,7 @@ func (c *subagentController) reserve(caller context.Context) (context.Context, *
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), subagentMaxDeadline)
 	run := &subagentRun{view: subagentView{ID: rand.Text(), Status: subagentStarting}, cancel: cancel, done: make(chan struct{}), account: account}
-	c.active = run
+	c.active = append(c.active, run)
 	return ctx, run, selection, nil
 }
 
@@ -244,8 +293,7 @@ func (c *subagentController) spawn(caller context.Context, invocation tools.Invo
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if run.view.Status == subagentStarting {
-			run.view.Status = subagentStopping
-			run.cancel()
+			c.stopLocked(run)
 		}
 	})
 	defer cancelStartup()
@@ -265,13 +313,8 @@ func (c *subagentController) inspect(_ context.Context, invocation tools.Invocat
 	if !ok || len(invocation.Arguments) != 1 || !validSubagentID(id) || !c.available() {
 		return subagentToolError("Researcher inspection is unavailable or the run ID is invalid.")
 	}
-	c.mu.Lock()
-	view := c.latest
-	if c.active != nil && c.active.view.ID == id {
-		view = c.active.view
-	}
-	c.mu.Unlock()
-	if view.ID != id {
+	view := c.view(id)
+	if view.ID == "" {
 		return subagentToolError("Unknown researcher run ID.")
 	}
 	data, _ := json.Marshal(view)
@@ -295,11 +338,16 @@ func (c *subagentController) accept(ctx, caller context.Context, run *subagentRu
 		return false
 	}
 	run.view.Status = subagentRunning
+	run.published = true
 	return true
 }
 
-func (c *subagentController) settle(run *subagentRun, published, settled bool, final subagentFrame) {
+func (c *subagentController) settle(run *subagentRun, settled bool, final subagentFrame) {
 	c.mu.Lock()
+	if run.view.Status == subagentStopping {
+		final.Status = subagentStatusCancelled
+		final.Text = ""
+	}
 	if correction := run.view.Correction; correction != nil && correction.State != subagentCorrectionApplied {
 		state := subagentCorrectionUnknown
 		if settled && final.Status == subagentStatusCompleted {
@@ -307,29 +355,35 @@ func (c *subagentController) settle(run *subagentRun, published, settled bool, f
 		}
 		run.view.Correction = &subagentCorrectionView{Command: correction.Command, State: state}
 	}
-	if run.view.Status == subagentStopping {
-		final.Status = subagentStatusCancelled
-		final.Text = ""
-	}
 	run.view.Status, run.view.Answer = final.Status, boundSubagentText(final.Text)
+	run.link = nil
 	if settled {
-		c.active = nil
-		if published {
-			c.latest = run.view
+		if i := slices.Index(c.active, run); i >= 0 {
+			c.active = slices.Delete(c.active, i, i+1)
+		}
+		if run.published {
+			if len(c.history) == subagentHistoryLimit {
+				c.history = slices.Delete(c.history, 0, 1)
+			}
+			c.history = append(c.history, run.view)
 		}
 	}
-	c.mu.Unlock()
 	run.cancel()
 	close(run.done)
+	if c.settledWake != nil {
+		close(c.settledWake)
+		c.settledWake = nil
+	}
+	c.mu.Unlock()
 	c.notify()
 }
 
 func (c *subagentController) execute(ctx, caller context.Context, run *subagentRun, selection subagentSelection, task string, admission chan<- bool) {
-	published, settled := false, true
+	settled := true
 	final := subagentFrame{Status: subagentStatusFailed}
 	defer func() {
-		c.settle(run, published, settled, final)
-		if !published {
+		c.settle(run, settled, final)
+		if !run.published {
 			admission <- false
 		}
 	}()
@@ -362,8 +416,7 @@ func (c *subagentController) execute(ctx, caller context.Context, run *subagentR
 			c.mu.Lock()
 			run.link = proc.link
 			c.mu.Unlock()
-			published = c.accept(ctx, caller, run)
-			if !published {
+			if !c.accept(ctx, caller, run) {
 				return false
 			}
 			admission <- true
