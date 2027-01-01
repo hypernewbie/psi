@@ -21,7 +21,7 @@ func TestProfileLongLaunchPath(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0700); err != nil {
 		t.Fatal(err)
 	}
-	p := startProfile(cwd, true)
+	p := startProfile(cwd, true, "")
 	if p == nil || p.done == nil {
 		t.Fatal("trace did not start in a long launch directory")
 	}

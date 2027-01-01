@@ -2,7 +2,10 @@
 
 package app
 
-import "io"
+import (
+	"flag"
+	"io"
+)
 
 func (*runProfile) heap(io.Writer) {}
 
@@ -11,5 +14,6 @@ const profileHelpChinese = ""
 
 type runProfile struct{}
 
-func startProfile(string, bool) *runProfile { return nil }
-func (*runProfile) stop()                   {}
+func registerProfileFlag(*flag.FlagSet, *Options)   {}
+func startProfile(string, bool, string) *runProfile { return nil }
+func (*runProfile) stop()                           {}

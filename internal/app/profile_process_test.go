@@ -19,14 +19,19 @@ import (
 
 func runProfileProcess(t *testing.T, stderr io.Writer, args ...string) (string, *rpcLog, error) {
 	t.Helper()
-	binary := rpcTestBinary()
-	if binary == "" {
-		t.Skip("requires -psi-test-binary")
-	}
 	// The child reports its physical cwd. macOS TMPDIR can be a symlink.
 	work, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
+	}
+	return runProfileProcessIn(t, work, stderr, args...)
+}
+
+func runProfileProcessIn(t *testing.T, work string, stderr io.Writer, args ...string) (string, *rpcLog, error) {
+	t.Helper()
+	binary := rpcTestBinary()
+	if binary == "" {
+		t.Skip("requires -psi-test-binary")
 	}
 	home := t.TempDir()
 	agent := filepath.Join(home, "agent")
@@ -46,16 +51,21 @@ func runProfileProcess(t *testing.T, stderr io.Writer, args ...string) (string, 
 	return work, out, cmd.Run()
 }
 
+func checkProfileRPCResponse(t *testing.T, out *rpcLog) {
+	t.Helper()
+	objects := out.objects(t)
+	if !strings.HasSuffix(out.buf.String(), "\n") || len(objects) != 1 || objects[0]["type"] != "response" || objects[0]["id"] != "proof" || objects[0]["command"] != "get_state" || objects[0]["success"] != true {
+		t.Fatalf("unexpected response: %q", out.buf.String())
+	}
+}
+
 func checkProfileRPC(t *testing.T, stderr io.Writer) string {
 	t.Helper()
 	work, out, err := runProfileProcess(t, stderr, "--mode", "rpc", "--deny-project", "--no-session", "--no-tools")
 	if err != nil {
 		t.Fatalf("rpc: %v", err)
 	}
-	objects := out.objects(t)
-	if !strings.HasSuffix(out.buf.String(), "\n") || len(objects) != 1 || objects[0]["type"] != "response" || objects[0]["id"] != "proof" || objects[0]["command"] != "get_state" || objects[0]["success"] != true {
-		t.Fatalf("unexpected response: %q", out.buf.String())
-	}
+	checkProfileRPCResponse(t, out)
 	return checkCaptures(t, work, expectProfile, nil)
 }
 
@@ -70,13 +80,39 @@ func TestProfileRPC(t *testing.T) {
 	}
 	log.Reset()
 	work, out, err := runProfileProcess(t, &log, "--help")
-	if err != nil || !strings.Contains(out.buf.String(), "Usage: psi") || strings.Contains(out.buf.String(), "/heap") != expectProfile {
+	help := out.buf.String()
+	if err != nil || !strings.Contains(help, "Usage: psi") || (strings.Contains(help, "/heap") || strings.Contains(help, "--cpu-profile")) != expectProfile {
 		t.Fatalf("help does not match build: %v %s", err, log.String())
 	}
 	checkNoNotice(t, log.String())
 	checkCaptures(t, work, false, nil)
 	if !expectProfile {
+		log.Reset()
+		work, out, err := runProfileProcess(t, &log, "--mode", "rpc", "--deny-project", "--no-session", "--no-tools", "--cpu-profile", "cpu.pprof")
+		stderr := log.String()
+		if err == nil || !strings.Contains(strings.ToLower(stderr), "unknown option") || !strings.Contains(stderr, "cpu-profile") {
+			t.Fatalf("default build accepted --cpu-profile: %v %q", err, stderr)
+		}
+		if out.buf.Len() != 0 {
+			t.Fatalf("rejected flag wrote RPC output: %q", out.buf.String())
+		}
+		if _, statErr := os.Stat(filepath.Join(work, "cpu.pprof")); !os.IsNotExist(statErr) {
+			t.Fatalf("rejected flag created a destination: %v", statErr)
+		}
+		checkCaptures(t, work, false, nil)
 		return
+	}
+	for _, extra := range []string{"--help", "--version"} {
+		log.Reset()
+		work, out, err := runProfileProcess(t, &log, extra, "--cpu-profile", "captures/offline.pprof")
+		if err != nil || strings.TrimSpace(out.buf.String()) == "" {
+			t.Fatalf("%s with --cpu-profile: %v %s", extra, err, log.String())
+		}
+		checkNoNotice(t, log.String())
+		checkCaptures(t, work, false, nil)
+		if _, statErr := os.Stat(filepath.Join(work, "captures")); !os.IsNotExist(statErr) {
+			t.Fatalf("%s created a custom parent: %v", extra, statErr)
+		}
 	}
 	for _, tc := range []struct {
 		args string
@@ -123,18 +159,70 @@ func profilePaths(t *testing.T, dir, prefix string) []string {
 
 func checkCaptures(t *testing.T, work string, enabled bool, heaps []string) string {
 	t.Helper()
-	dirs := profilePaths(t, work, "psi-profile-")
-	if (!enabled && len(dirs) != 0) || (enabled && len(dirs) != 1) {
-		t.Fatalf("capture directories: %v", dirs)
-	}
 	if !enabled {
+		if dirs := profilePaths(t, work, "psi-profile-"); len(dirs) != 0 {
+			t.Fatalf("capture directories: %v", dirs)
+		}
 		return ""
 	}
-	dir := dirs[0]
-	files, err := os.ReadDir(dir)
-	if err != nil || len(files) != 1+len(heaps) {
-		t.Fatalf("capture files: %v %v", files, err)
+	names := []string{"trace.out", "cpu.pprof"}
+	for _, path := range heaps {
+		names = append(names, filepath.Base(path))
 	}
+	dir := checkCaptureDir(t, work, names...)
+	checkHeapProfiles(t, dir, heaps)
+	checkTrace(t, filepath.Join(dir, "trace.out"))
+	checkCPUProfile(t, profileBinary(), filepath.Join(dir, "cpu.pprof"))
+	return dir
+}
+
+func checkCustomCaptures(t *testing.T, work, cpu string, heaps []string) {
+	t.Helper()
+	names := []string{"trace.out"}
+	for _, path := range heaps {
+		names = append(names, filepath.Base(path))
+	}
+	dir := checkCaptureDir(t, work, names...)
+	checkHeapProfiles(t, dir, heaps)
+	checkRegularFiles(t, filepath.Dir(cpu), filepath.Base(cpu))
+	checkTrace(t, filepath.Join(dir, "trace.out"))
+	checkCPUProfile(t, profileBinary(), cpu)
+}
+
+func checkCaptureDir(t *testing.T, work string, names ...string) string {
+	t.Helper()
+	dirs := profilePaths(t, work, "psi-profile-")
+	if len(dirs) != 1 {
+		t.Fatalf("capture directories: %v", dirs)
+	}
+	checkRegularFiles(t, dirs[0], names...)
+	return dirs[0]
+}
+
+func checkRegularFiles(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool, len(names))
+	for _, name := range names {
+		want[name] = true
+	}
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+		if !want[entry.Name()] || !entry.Type().IsRegular() {
+			t.Fatalf("capture files in %s: %v, want regular files %v", dir, got, names)
+		}
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("capture files in %s: %v, want %v", dir, got, names)
+	}
+}
+
+func checkHeapProfiles(t *testing.T, dir string, heaps []string) {
+	t.Helper()
 	physical, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -143,10 +231,20 @@ func checkCaptures(t *testing.T, work string, enabled bool, heaps []string) stri
 		if filepath.Dir(path) != physical {
 			t.Fatalf("wrong heap directory: %q, want %q", path, physical)
 		}
-		profileTool(t, "pprof", "-top", "-inuse_space", rpcTestBinary(), path)
+		profileTool(t, "pprof", "-top", "-inuse_space", profileBinary(), path)
 	}
-	checkTrace(t, filepath.Join(dir, "trace.out"))
-	return dir
+}
+
+func checkCPUProfile(t *testing.T, binary, path string) {
+	t.Helper()
+	profileTool(t, "pprof", "-top", binary, path)
+}
+
+func profileBinary() string {
+	if binary := rpcTestBinary(); binary != "" {
+		return binary
+	}
+	return os.Args[0]
 }
 
 func checkTrace(t *testing.T, path string) {

@@ -18,6 +18,7 @@ var cliCatalog = i18n.Catalog{
 	"session-choice":    {English: "choose only one of --continue, --resume, --session, and --session-id", Chinese: "--continue、--resume、--session 和 --session-id 只能选一个"},
 	"session-id":        {English: "--session-id: %s", Chinese: "--session-id 无效：%s"},
 	"no-name":           {English: "--name requires a non-empty value", Chinese: "--name 需要一个非空值"},
+	"cpu-profile":       {English: "--cpu-profile requires a valid file path", Chinese: "--cpu-profile 需要一个有效的文件路径"},
 	"mode":              {English: "psi supports only --mode text and --mode rpc; print and JSON modes are not supported", Chinese: "psi 只支持 --mode text 和 --mode rpc，不支持打印或 JSON 模式"},
 	"worker-flag":       {English: "--mode worker accepts only --mode, not --%s", Chinese: "--mode worker 只接受 --mode，不接受 --%s"},
 	"worker-positional": {English: "--mode worker accepts no positional arguments or nonempty -- tail", Chinese: "--mode worker 不接受位置参数或非空的 -- 后续参数"},

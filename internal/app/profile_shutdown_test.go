@@ -57,10 +57,7 @@ func TestProfileStalled(t *testing.T) {
 	if len(dirs) != 1 {
 		t.Fatalf("expected one capture directory, got %v", dirs)
 	}
-	entries, err := os.ReadDir(dirs[0])
-	if err != nil || len(entries) != 1 || entries[0].Name() != "trace.out.partial" {
-		t.Fatalf("expected only an active trace while busy, got %v: %v", entries, err)
-	}
+	checkRegularFiles(t, dirs[0], "cpu.pprof.partial", "trace.out.partial")
 	q.write("\x05\x15\x1b") // Ctrl+E, Ctrl+U, Escape: clear the draft and interrupt.
 	waitProfileCancellation(t, f)
 	q.waitScreen("interrupted")
@@ -70,6 +67,36 @@ func TestProfileStalled(t *testing.T) {
 	q.finish()
 	f.assertSettled(t, q.drainOutputAfterExit(), 1)
 	checkCaptures(t, f.work, true, []string{heap})
+}
+
+func TestProfileCustomPathStalled(t *testing.T) {
+	if rpcTestBinary() == "" {
+		t.Skip("requires -psi-test-binary")
+	}
+	f := newQuitFixture(t)
+	captures := filepath.Join(f.work, "captures")
+	if err := os.Mkdir(captures, 0700); err != nil {
+		t.Fatal(err)
+	}
+	q := startReviewPTY(t, f.home, f.work, f.agentDir, "--deny-project", "--no-tools", "--cpu-profile", filepath.Join("captures", "custom.pprof"))
+	waitScreenState(q, "ready", semanticEditorReady)
+	q.write("partial work\r")
+	q.waitScreen(quitPartial)
+	dirs := profilePaths(t, f.work, "psi-profile-")
+	if len(dirs) != 1 {
+		t.Fatalf("expected one capture directory, got %v", dirs)
+	}
+	checkRegularFiles(t, dirs[0], "trace.out.partial")
+	checkRegularFiles(t, captures, "custom.pprof.partial")
+	q.write("\x05\x15\x1b")
+	waitProfileCancellation(t, f)
+	q.waitScreen("interrupted")
+	waitScreenState(q, "idle after interrupt", semanticEditorReady)
+	heap := saveProfileHeap(q, nil)
+	q.write("/quit\r")
+	q.finish()
+	f.assertSettled(t, q.drainOutputAfterExit(), 1)
+	checkCustomCaptures(t, f.work, filepath.Join(captures, "custom.pprof"), []string{heap})
 }
 
 func TestProfileSignal(t *testing.T) {

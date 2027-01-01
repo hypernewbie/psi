@@ -169,7 +169,7 @@ Psi natively ports the installed `pi-loop-minimal` and `pi-ac` behaviors; it doe
 
 ## Optional profiling build
 
-The `profile` build tag enables automatic execution traces for interactive and RPC runs. It adds `/heap` only to the idle editor. During a run the command returns to the draft. Default builds treat `/heap` as ordinary input. Neither build adds an RPC command, a model tool or a session entry type. See [Profiling builds](docs/cli.md#profiling-builds) for file handling and comparisons.
+The `profile` build tag enables automatic execution traces and CPU sampling for interactive and RPC runs. It adds `/heap` only to the idle editor and the tagged-only `--cpu-profile <file>` option. Omit `--cpu-profile` to write `cpu.pprof` in `psi-profile-*`. Default builds reject `--cpu-profile` as unknown and treat `/heap` as ordinary input. During a run `/heap` returns to the draft. Neither build adds an RPC command, a model tool or a session entry type. See [Profiling builds](docs/cli.md#profiling-builds) for file handling, path errors and comparisons.
 
 ## Platform
 

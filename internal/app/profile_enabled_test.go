@@ -92,9 +92,16 @@ func testProfileDir(t *testing.T, dir string) *runProfile {
 func TestProfileRPCStartupFailure(t *testing.T) {
 	dir, child := profileChild(t, "")
 	if !child {
+		dirs := profilePaths(t, dir, "psi-profile-")
+		if len(dirs) != 1 {
+			t.Fatalf("expected one profiling directory, got %v", dirs)
+		}
+		checkRegularFiles(t, dirs[0], "trace.out", "cpu.pprof")
+		checkTrace(t, filepath.Join(dirs[0], "trace.out"))
+		checkCPUProfile(t, os.Args[0], filepath.Join(dirs[0], "cpu.pprof"))
 		return
 	}
-	// Settings are the first fallible step after RPC starts the trace.
+	// Settings are the first fallible step after RPC starts the captures.
 	agent := t.TempDir()
 	t.Setenv("PSI_CODING_AGENT_DIR", agent)
 	writeAppFile(t, filepath.Join(agent, "settings.json"), "{")
@@ -109,10 +116,7 @@ func TestProfileRPCStartupFailure(t *testing.T) {
 	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "psi-profile-") {
 		t.Fatalf("expected one profiling directory, got %v, %v", entries, err)
 	}
-	files, err := os.ReadDir(filepath.Join(dir, entries[0].Name()))
-	if err != nil || len(files) != 1 || files[0].Name() != "trace.out" {
-		t.Fatalf("expected one finalized trace, got %v, %v", files, err)
-	}
+	checkRegularFiles(t, filepath.Join(dir, entries[0].Name()), "trace.out", "cpu.pprof")
 }
 
 func TestProfileLifecycle(t *testing.T) {
@@ -178,6 +182,482 @@ func TestProfileLifecycle(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestProfileCPULifecycle(t *testing.T) {
+	dir, child := profileChild(t, "")
+	if !child {
+		heaps := profilePaths(t, dir, "heap-")
+		if len(heaps) != 1 {
+			t.Fatalf("heaps %v", heaps)
+		}
+		profileTool(t, "pprof", "-top", "-inuse_space", os.Args[0], heaps[0])
+		checkCPUProfile(t, os.Args[0], filepath.Join(dir, "cpu.pprof"))
+		if _, err := os.Stat(filepath.Join(dir, "cpu.pprof.partial")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("finalization left a CPU stage: %v", err)
+		}
+		return
+	}
+	p := testProfileDir(t, dir)
+	if err := p.startCPU(p.defaultCPUTarget()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cpu.pprof.partial")); err != nil {
+		p.stop()
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cpu.pprof")); !errors.Is(err, os.ErrNotExist) {
+		p.stop()
+		t.Fatalf("CPU profile published before stop: %v", err)
+	}
+	heapCommand(t, p, 1)
+	second := testProfileDir(t, t.TempDir())
+	secondTarget := second.defaultCPUTarget()
+	if err := second.startCPU(secondTarget); err == nil {
+		second.stop()
+		p.stop()
+		t.Fatal("started a second CPU profiler")
+	}
+	if _, err := os.Stat(secondTarget.final + ".partial"); err != nil {
+		p.stop()
+		t.Fatalf("failed CPU start did not leave its stage: %v", err)
+	}
+	if err := os.Remove(secondTarget.final + ".partial"); err != nil {
+		p.stop()
+		t.Fatalf("failed CPU start left an open stage: %v", err)
+	}
+	second.stop()
+	third := testProfileDir(t, t.TempDir())
+	if err := third.startCPU(third.defaultCPUTarget()); err == nil {
+		third.stop()
+		p.stop()
+		t.Fatal("stopping a failed owner stopped the active CPU profiler")
+	}
+	third.stop()
+	p.stop()
+	if _, err := os.Stat(filepath.Join(dir, "cpu.pprof.partial")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("shutdown left a CPU stage: %v", err)
+	}
+	p.stop()
+	fourth := testProfileDir(t, t.TempDir())
+	if err := fourth.startCPU(fourth.defaultCPUTarget()); err != nil {
+		t.Fatal(err)
+	}
+	p.stop()
+	fifth := testProfileDir(t, t.TempDir())
+	if err := fifth.startCPU(fifth.defaultCPUTarget()); err == nil {
+		fifth.stop()
+		fourth.stop()
+		t.Fatal("repeated shutdown stopped a newer CPU profiler")
+	}
+	fifth.stop()
+	fourth.stop()
+}
+
+func TestProfileTraceStartupFailureKeepsCPU(t *testing.T) {
+	dir, child := profileChild(t, "")
+	if !child {
+		checkRegularFiles(t, dir, "cpu.pprof", "trace.out.partial")
+		if data, err := os.ReadFile(filepath.Join(dir, "trace.out.partial")); err != nil || string(data) != "existing trace stage" {
+			t.Fatalf("existing trace stage changed: %q %v", data, err)
+		}
+		checkCPUProfile(t, os.Args[0], filepath.Join(dir, "cpu.pprof"))
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dir, "trace.out.partial"), []byte("existing trace stage"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := testProfileDir(t, dir)
+	if err := p.startTrace(); !errors.Is(err, os.ErrExist) {
+		p.stop()
+		t.Fatalf("trace start with existing stage: %v", err)
+	}
+	if p.done != nil {
+		p.stop()
+		t.Fatal("trace started despite its stage collision")
+	}
+	if err := p.startCPU(p.defaultCPUTarget()); err != nil {
+		t.Fatal(err)
+	}
+	p.stop()
+}
+
+func TestProfileCPUStartFailureKeepsTrace(t *testing.T) {
+	dir, child := profileChild(t, "")
+	if !child {
+		checkRegularFiles(t, dir, "trace.out", "cpu.pprof")
+		if data, err := os.ReadFile(filepath.Join(dir, "cpu.pprof")); err != nil || string(data) != "existing final cpu" {
+			t.Fatalf("existing CPU destination changed: %q %v", data, err)
+		}
+		checkTrace(t, filepath.Join(dir, "trace.out"))
+		return
+	}
+	p := testProfileDir(t, dir)
+	if err := p.startTrace(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cpu.pprof"), []byte("existing final cpu"), 0600); err != nil {
+		p.stop()
+		t.Fatal(err)
+	}
+	if err := p.startCPU(p.defaultCPUTarget()); !errors.Is(err, os.ErrExist) {
+		p.stop()
+		t.Fatalf("CPU start with existing final: %v", err)
+	}
+	if !trace.IsEnabled() || p.done == nil {
+		p.stop()
+		t.Fatal("CPU start failure stopped tracing")
+	}
+	trace.Log(t.Context(), "profile", "CPU start failure")
+	p.stop()
+	if p.traceErr != nil {
+		t.Fatal(p.traceErr)
+	}
+}
+
+func TestProfileCPUSurvivesTraceSoftStop(t *testing.T) {
+	dir, child := profileChild(t, "")
+	if !child {
+		checkRegularFiles(t, dir, "trace.out", "cpu.pprof")
+		checkTrace(t, filepath.Join(dir, "trace.out"))
+		checkCPUProfile(t, os.Args[0], filepath.Join(dir, "cpu.pprof"))
+		return
+	}
+	p := testProfileDir(t, dir)
+	if err := p.startCPU(p.defaultCPUTarget()); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, "trace.out.partial"))
+	if err != nil {
+		p.stop()
+		t.Fatal(err)
+	}
+	if err := p.record(&capture{file: f}, 1); err != nil {
+		p.stop()
+		t.Fatal(err)
+	}
+	trace.Log(t.Context(), "profile", "soft stop")
+	<-p.done
+	if p.traceErr != nil {
+		p.stop()
+		t.Fatal(p.traceErr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cpu.pprof.partial")); err != nil {
+		p.stop()
+		t.Fatalf("trace soft stop ended CPU sampling: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cpu.pprof")); !errors.Is(err, os.ErrNotExist) {
+		p.stop()
+		t.Fatalf("CPU profile published before orderly stop: %v", err)
+	}
+	other := testProfileDir(t, t.TempDir())
+	if err := other.startCPU(other.defaultCPUTarget()); err == nil {
+		other.stop()
+		p.stop()
+		t.Fatal("trace soft stop released CPU ownership")
+	}
+	other.stop()
+	p.stop()
+}
+
+func TestProfileCPUCustomTarget(t *testing.T) {
+	dir, child := profileChild(t, "")
+	if !child {
+		captures := filepath.Join(dir, "captures")
+		checkRegularFiles(t, captures, "custom.pprof")
+		checkCPUProfile(t, os.Args[0], filepath.Join(captures, "custom.pprof"))
+		absParent := filepath.Join(dir, "abs-parent")
+		checkRegularFiles(t, absParent, "absolute.pprof")
+		checkCPUProfile(t, os.Args[0], filepath.Join(absParent, "absolute.pprof"))
+		heaps := profilePaths(t, dir, "heap-")
+		if len(heaps) != 1 {
+			t.Fatalf("heaps %v", heaps)
+		}
+		profileTool(t, "pprof", "-top", "-inuse_space", os.Args[0], heaps[0])
+		if _, err := os.Stat(filepath.Join(dir, "cpu.pprof")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("default CPU profile created: %v", err)
+		}
+		return
+	}
+	captures := filepath.Join(dir, "captures")
+	if err := os.Mkdir(captures, 0700); err != nil {
+		t.Fatal(err)
+	}
+	absParent := filepath.Join(dir, "abs-parent")
+	if err := os.Mkdir(absParent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := testProfileDir(t, dir)
+	relTarget, err := resolveCPUProfileTarget(dir, filepath.Join("captures", "custom.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if relTarget.final != filepath.Join(captures, "custom.pprof") || relTarget.parent.path != captures {
+		t.Fatalf("relative target: %+v", relTarget)
+	}
+	if err := p.startCPU(relTarget); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(relTarget.final + ".partial"); err != nil {
+		p.stop()
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(relTarget.final); !errors.Is(err, os.ErrNotExist) {
+		p.stop()
+		t.Fatalf("custom final published early: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cpu.pprof.partial")); !errors.Is(err, os.ErrNotExist) {
+		p.stop()
+		t.Fatal("default CPU stage created for custom target")
+	}
+	heapCommand(t, p, 1)
+	p.stop()
+	if _, err := os.Stat(relTarget.final); err != nil {
+		t.Fatal(err)
+	}
+	absFinal := filepath.Join(absParent, "absolute.pprof")
+	absTarget, err := resolveCPUProfileTarget(dir, absFinal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absTarget.final != absFinal || absTarget.parent.path != absParent {
+		t.Fatalf("absolute target: %+v", absTarget)
+	}
+	if err := p.startCPU(absTarget); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(absFinal + ".partial"); err != nil {
+		p.stop()
+		t.Fatal(err)
+	}
+	p.stop()
+	if _, err := os.Stat(absFinal); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// orderedCaptureFile reports its close order without timing assumptions.
+type orderedCaptureFile struct {
+	captureFile
+	events chan<- string
+	label  string
+}
+
+func (f *orderedCaptureFile) Close() error {
+	err := f.captureFile.Close()
+	f.events <- f.label
+	return err
+}
+
+func TestProfileCPUStopsBeforeTrace(t *testing.T) {
+	dir, child := profileChild(t, "")
+	if !child {
+		checkRegularFiles(t, dir, "trace.out", "cpu.pprof")
+		return
+	}
+	p := testProfileDir(t, dir)
+	if err := p.startCPU(p.defaultCPUTarget()); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan string, 2)
+	p.cpu.capture.file = &orderedCaptureFile{captureFile: p.cpu.capture.file, events: events, label: "cpu"}
+	f, err := os.OpenFile(filepath.Join(dir, "trace.out.partial"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		p.stop()
+		t.Fatal(err)
+	}
+	traceFile := &orderedCaptureFile{captureFile: f, events: events, label: "trace"}
+	if err := p.record(&capture{file: traceFile}, traceSoftLimit); err != nil {
+		p.stop()
+		t.Fatal(err)
+	}
+	p.stop()
+	if p.traceErr != nil {
+		t.Fatal(p.traceErr)
+	}
+	if len(events) != 2 {
+		t.Fatalf("capture close events = %d, want 2", len(events))
+	}
+	if first, second := <-events, <-events; first != "cpu" || second != "trace" {
+		t.Fatalf("capture close order = [%s %s], want [cpu trace]", first, second)
+	}
+	checkRegularFiles(t, dir, "trace.out", "cpu.pprof")
+}
+
+func TestProfileCPUPathErrors(t *testing.T) {
+	dir := t.TempDir()
+	p := testProfileDir(t, dir)
+	defer p.stop()
+	for _, operand := range []string{"", "captures" + string(os.PathSeparator)} {
+		if _, err := resolveCPUProfileTarget(dir, operand); !errors.Is(err, errCPUProfilePath) {
+			t.Errorf("resolveCPUProfileTarget(%q) = %v, want errCPUProfilePath", operand, err)
+		}
+	}
+	if _, err := resolveCPUProfileTarget(dir, filepath.Join("missing", "cpu.pprof")); err == nil || !strings.Contains(err.Error(), "inspect capture directory") {
+		t.Fatalf("missing parent error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resolve created a parent: %v", err)
+	}
+	writeAppFile(t, filepath.Join(dir, "not-a-dir"), "parent file")
+	if _, err := resolveCPUProfileTarget(dir, filepath.Join("not-a-dir", "cpu.pprof")); err == nil || !strings.Contains(err.Error(), "inspect capture directory") {
+		t.Fatalf("file parent error = %v", err)
+	}
+	captures := filepath.Join(dir, "captures")
+	if err := os.Mkdir(captures, 0700); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(captures, "cpu.pprof")
+	writeAppFile(t, final, "existing final")
+	target, err := resolveCPUProfileTarget(dir, filepath.Join("captures", "cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.startCPU(target); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing final error = %v", err)
+	}
+	if data, err := os.ReadFile(final); err != nil || string(data) != "existing final" {
+		t.Fatalf("existing final changed: %q %v", data, err)
+	}
+	if _, err := os.Stat(final + ".partial"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("existing final created a stage: %v", err)
+	}
+	finalDir := filepath.Join(captures, "final-dir")
+	if err := os.Mkdir(finalDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target, err = resolveCPUProfileTarget(dir, filepath.Join("captures", "final-dir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.startCPU(target); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing destination directory error = %v", err)
+	}
+	if _, err := os.Stat(finalDir + ".partial"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("existing destination directory created a stage: %v", err)
+	}
+	stageFinal := filepath.Join(captures, "stage.pprof")
+	writeAppFile(t, stageFinal+".partial", "existing stage")
+	target, err = resolveCPUProfileTarget(dir, filepath.Join("captures", "stage.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.startCPU(target); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing stage error = %v", err)
+	}
+	if data, err := os.ReadFile(stageFinal + ".partial"); err != nil || string(data) != "existing stage" {
+		t.Fatalf("existing stage changed: %q %v", data, err)
+	}
+	if _, err := os.Stat(stageFinal); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("existing stage created a final file: %v", err)
+	}
+	replaced := filepath.Join(dir, "replaced")
+	if err := os.Mkdir(replaced, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target, err = resolveCPUProfileTarget(dir, filepath.Join("replaced", "cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replaced, replaced+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(replaced, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.startCPU(target); err == nil || !strings.Contains(err.Error(), "profiling directory changed") {
+		t.Fatalf("replaced parent error = %v", err)
+	}
+	checkRegularFiles(t, replaced)
+}
+
+func TestProfileCPUPublishCollision(t *testing.T) {
+	dir, child := profileChild(t, "")
+	if !child {
+		captures := filepath.Join(dir, "captures")
+		checkRegularFiles(t, captures, "custom.pprof", "custom.pprof.partial")
+		if data, err := os.ReadFile(filepath.Join(captures, "custom.pprof")); err != nil || string(data) != "existing final at publish" {
+			t.Fatalf("existing final changed: %q %v", data, err)
+		}
+		checkCPUProfile(t, os.Args[0], filepath.Join(captures, "custom.pprof.partial"))
+		return
+	}
+	captures := filepath.Join(dir, "captures")
+	if err := os.Mkdir(captures, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := testProfileDir(t, dir)
+	target, err := resolveCPUProfileTarget(dir, filepath.Join("captures", "custom.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.startCPU(target); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(captures, "custom.pprof")
+	writeAppFile(t, final, "existing final at publish")
+	if err := p.stopCPU(); err == nil || !errors.Is(err, os.ErrExist) || !strings.Contains(err.Error(), "publish") {
+		t.Fatalf("publish collision error = %v", err)
+	}
+	if data, err := os.ReadFile(final); err != nil || string(data) != "existing final at publish" {
+		t.Fatalf("existing final changed: %q %v", data, err)
+	}
+	if _, err := os.Stat(final + ".partial"); err != nil {
+		t.Fatalf("failed publish removed its stage: %v", err)
+	}
+	p.stop()
+}
+
+func TestProfileCPUParentChangedBeforePublish(t *testing.T) {
+	dir, child := profileChild(t, "")
+	if !child {
+		captures := filepath.Join(dir, "captures")
+		if goruntime.GOOS == "windows" {
+			checkRegularFiles(t, captures, "custom.pprof.partial")
+			checkCPUProfile(t, os.Args[0], filepath.Join(captures, "custom.pprof.partial"))
+			return
+		}
+		checkRegularFiles(t, captures)
+		old := captures + "-old"
+		checkRegularFiles(t, old, "custom.pprof.partial")
+		checkCPUProfile(t, os.Args[0], filepath.Join(old, "custom.pprof.partial"))
+		return
+	}
+	captures := filepath.Join(dir, "captures")
+	if err := os.Mkdir(captures, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := testProfileDir(t, dir)
+	target, err := resolveCPUProfileTarget(dir, filepath.Join("captures", "custom.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.startCPU(target); err != nil {
+		t.Fatal(err)
+	}
+	if goruntime.GOOS == "windows" {
+		// Windows keeps an open file from being renamed with its parent. Use
+		// another directory's identity to simulate a replaced parent.
+		other, err := os.Stat(t.TempDir())
+		if err != nil {
+			p.stop()
+			t.Fatal(err)
+		}
+		p.cpu.parent.info = other
+	} else {
+		if err := os.Rename(captures, captures+"-old"); err != nil {
+			p.stop()
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(captures, 0700); err != nil {
+			p.stop()
+			t.Fatal(err)
+		}
+	}
+	if err := p.stopCPU(); err == nil || !strings.Contains(err.Error(), "profiling directory changed") {
+		t.Fatalf("replaced parent error = %v", err)
+	}
+	p.stop()
 }
 
 func TestProfileSoftLimitIncludesFinalFlush(t *testing.T) {
@@ -307,7 +787,7 @@ func checkReplacedCapture(t *testing.T, replaceFile bool, want string) {
 		t.Fatal(err)
 	}
 	c := &capture{file: relocatedCapture{File: f, replaceFile: replaceFile}}
-	if name, err := c.finish(p, nil); err == nil || !strings.Contains(err.Error(), want) || name != "" {
+	if name, err := c.finish(p.parent(), nil); err == nil || !strings.Contains(err.Error(), want) || name != "" {
 		t.Fatalf("expected %q, got %q %v", want, name, err)
 	}
 	if _, err := os.Stat(f.Name()); err != nil {
@@ -331,7 +811,7 @@ func TestProfileTruncatedCapture(t *testing.T) {
 		f.Close()
 		t.Fatal(err)
 	}
-	if name, err := c.finish(p, nil); err == nil || name != "" {
+	if name, err := c.finish(p.parent(), nil); err == nil || name != "" {
 		t.Fatalf("published truncated trace: %q %v", name, err)
 	}
 	if _, err := os.Stat(f.Name()); err != nil {
@@ -350,8 +830,8 @@ func TestProfileFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	disabled := startProfile(first, true)
-	if disabled != nil || startProfile("", true) != nil {
+	disabled := startProfile(first, true, "")
+	if disabled != nil || startProfile("", true, "") != nil {
 		t.Fatal("invalid directory accepted")
 	}
 	disabled.stop()
@@ -383,7 +863,7 @@ func TestProfileFailure(t *testing.T) {
 		fake := &failingCapture{File: file, writer: tc.writer, closeErr: tc.closeErr}
 		c := &capture{file: fake}
 		c.Write([]byte("data"))
-		final, err := c.finish(good, nil)
+		final, err := c.finish(good.parent(), nil)
 		if final != "" || !errors.Is(err, tc.want) || fake.closed != 1 {
 			t.Fatalf("%s: %q %v closes=%d", tc.name, final, err, fake.closed)
 		}

@@ -199,11 +199,29 @@ They are not part of CI. From the checkout root:
 mkdir -p temp
 go build -o temp/psi-default ./cmd/psi
 go build -tags profile -o temp/psi-profile ./cmd/psi
-go test -v -count=1 -run '^TestProfile' ./internal/app -psi-test-binary="$PWD/temp/psi-default"
-go test -v -count=1 -tags profile -run '^(TestProfile|TestActualAppQuitReleasesTTYAndPersistsPartial$)' ./internal/app -psi-test-binary="$PWD/temp/psi-profile"
+go test -v -count=1 -run '^(TestProfile|TestHelpLanguage|TestActualLiveReplay|TestActualAppQuitReleasesTTYAndPersistsPartial$)' ./internal/app -psi-test-binary="$PWD/temp/psi-default"
+go test -v -count=1 -tags profile -run '^(TestProfile|TestHelpLanguage|TestActualLiveReplay|TestActualAppQuitReleasesTTYAndPersistsPartial$)' ./internal/app -psi-test-binary="$PWD/temp/psi-profile"
 go test -run '^Test(CommandDocsParity|Profile)' ./internal/terminal
 go test -tags profile -run '^Test(CommandDocsParity|Profile)' ./internal/terminal
 ```
+
+The tagged build also samples CPU until orderly shutdown. Omission writes
+`cpu.pprof` in `psi-profile-*`; `--cpu-profile <file>` writes to an existing
+parent directory without changing trace or heap locations. Check readable
+short-run CPU profiles and traces for both destinations, not a sample count or
+duration. Inspect locally with a loopback viewer and select **Flame Graph**:
+
+```sh
+BIN="$PWD/temp/psi-profile"
+go tool pprof -top -cum "$BIN" CPU
+go tool pprof -http=127.0.0.1:8080 -no_browser "$BIN" CPU
+```
+
+Choose a free loopback port and do not expose the viewer beyond loopback. CPU
+sampling adds overhead and has no time or size limit. Captures can reveal
+paths, stacks and timing; use private directories and keep captures private.
+A custom destination's parent must already exist. Psi never overwrites an
+existing file or `.partial` file; failed stages remain as `.partial` files.
 
 On Windows, build with `.exe` suffixes and pass absolute Windows paths to
 `-psi-test-binary`. Run Windows-sensitive checks on a native Windows host.

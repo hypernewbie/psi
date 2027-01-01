@@ -55,6 +55,7 @@ type Options struct {
 	SessionPath, SessionID, Provider, Model, Thinking, SessionDir, Tools string
 	Name, ExcludeTools, Mode, TUIMode, SystemPrompt, Language            string
 	AppendSystemPrompts                                                  []string
+	CPUProfile                                                           string
 	ListModels                                                           bool
 	ListModelsFilter                                                     string
 	Docs                                                                 bool
@@ -192,6 +193,7 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 		o.Docs, o.DocsTopic = true, value
 		return nil
 	})
+	registerProfileFlag(fs, &o)
 	fs.StringVar(&o.UseTheme, "use-theme", "", "select a Pi theme for this invocation")
 	fs.Func("theme", "load an additional local theme file or directory (repeatable)", func(value string) error {
 		if strings.TrimSpace(value) == "" {
@@ -236,6 +238,15 @@ func Parse(args []string) (Options, *flag.FlagSet, error) {
 			return o, fs, badOption("worker-flag", unrelated)
 		}
 		return o, fs, nil
+	}
+	cpuProfileSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "cpu-profile" {
+			cpuProfileSet = true
+		}
+	})
+	if cpuProfileSet && validateCPUProfilePath(o.CPUProfile) != nil {
+		return o, fs, badOption("cpu-profile")
 	}
 	if o.AllowProj && o.DenyProj {
 		return o, fs, badOption("trust-conflict")
@@ -717,7 +728,7 @@ func Run(args []string, version string) error {
 	if err != nil {
 		return err
 	}
-	profile := startProfile(cwd, false)
+	profile := startProfile(cwd, false, o.CPUProfile)
 	defer profile.stop()
 	tty, _, err := terminal.Acquire()
 	if err != nil {

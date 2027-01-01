@@ -52,7 +52,14 @@ func TestProfileSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := startReviewPTY(t, home, work, agent, "--deny-project", "--no-tools", "--session", store.File())
+	args := []string{"--deny-project", "--no-tools", "--session", store.File()}
+	if expectProfile {
+		if err := os.Mkdir(filepath.Join(work, "captures"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--cpu-profile", filepath.Join("captures", "session-custom.pprof"))
+	}
+	q := startReviewPTY(t, home, work, agent, args...)
 	waitScreenState(q, "ready", semanticEditorReady)
 	var heaps []string
 	if expectProfile {
@@ -84,10 +91,15 @@ func TestProfileSession(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(before.Flat, after.Flat) {
 		t.Fatalf("session messages changed: %v", err)
 	}
-	checkCaptures(t, work, expectProfile, heaps)
 	if !expectProfile {
+		checkCaptures(t, work, false, heaps)
 		checkNoNotice(t, raw)
 		return
+	}
+	custom := filepath.Join(work, "captures", "session-custom.pprof")
+	checkCustomCaptures(t, work, custom, heaps)
+	if _, err := os.Stat(filepath.Join(home, "sessions", "captures")); !os.IsNotExist(err) {
+		t.Fatalf("relative CPU path used the session directory: %v", err)
 	}
 	profileTool(t, "pprof", "-top", "-inuse_space", "-base="+heaps[0], binary, heaps[1])
 }

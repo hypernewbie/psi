@@ -490,13 +490,32 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 
 ## Profiling builds
 
-Build with `go build -tags profile -o psi-profile ./cmd/psi` to enable these captures. The default build does not register `/heap` or record profiles.
+Build with `go build -tags profile -o psi-profile ./cmd/psi` to enable these captures. The default build does not register `/heap` or `--cpu-profile`, rejects `--cpu-profile` as an unknown option, and does not record profiles.
 
-The tagged build starts one execution trace after the editor checks for a terminal or after RPC validates its arguments. Both modes need a working directory. A later startup failure can leave a capture.
+The tagged build starts one execution trace and one CPU profile after the editor checks for a terminal or after RPC validates its arguments. Both modes need a working directory. A later startup failure can leave a capture.
 
-Help, version, documentation, model lists, `psi usage` and MCP management commands do not start a trace.
+Help, version, documentation, model lists, `psi usage` and MCP management commands do not start a trace or CPU profile. A valid `--cpu-profile` path is accepted without opening captures.
 
-Psi reports the `psi-profile-*` directory on stderr. It creates this directory under the launch directory, even for a session from another directory. Session changes do not restart the trace or move captures. RPC stdout stays JSONL. RPC has no heap command.
+Psi reports the `psi-profile-*` directory on stderr. It creates this directory under the launch directory, even for a session from another directory. Session changes do not restart captures or move them. RPC stdout stays JSONL. RPC has no heap command.
+
+### CPU profiles
+
+The tagged build also samples CPU until orderly shutdown. Omission writes `cpu.pprof` in the `psi-profile-*` directory. `--cpu-profile <file>` or `--cpu-profile=<file>` selects another destination without changing the trace or heap location. Sampling adds overhead. The CPU capture has no time or size limit.
+
+Relative paths use the launch directory, not the session directory or the directory that contains a session file. The parent directory must already exist; Psi does not create it. Use a private parent directory. On Unix Psi creates the file with mode `0600`. On Windows access controls come from the parent directory.
+
+The path uses native platform syntax. An empty operand, a trailing separator, a final `.` or `..`, or invalid Windows syntax is a CLI error. Before any filesystem access, Windows rejects device namespaces, drive-relative and drive-less rooted paths, reserved device names, alternate data stream syntax, and components with trailing dots or spaces. Psi never overwrites an existing destination, symlink or `<file>.partial`. A collision, invalid parent or other capture I/O error is nonfatal.
+
+The CPU profile stops before the trace on orderly shutdown. A trace or CPU failure does not disable the other capture. Failed captures remain as adjacent `.partial` files. Writes and collection can pause or delay shutdown. Check free space; see `--docs security` for the identity checks and limits.
+
+To inspect a CPU profile locally:
+
+```sh
+go tool pprof -top -cum BIN CPU
+go tool pprof -http=127.0.0.1:8080 -no_browser BIN CPU
+```
+
+Use the captured executable as `BIN` and the `.pprof` path as `CPU`. Choose a free loopback port, open the printed `127.0.0.1` address and select **Flame Graph**. Do not bind the viewer to a non-loopback address. Psi does not start a viewer automatically.
 
 ### Compare two heap profiles
 
@@ -522,13 +541,13 @@ During a run, `/heap` returns to the draft. In the default build, `/heap` is ord
 
 ### Files and failures
 
-Psi stops the trace at shutdown or requests a stop after writing 64 MiB. The final flush can make `trace.out` larger. The trace never restarts. A trace failure or stop does not prevent manual saves if the directory remains usable.
+Psi stops the trace at shutdown or requests a stop after writing 64 MiB. The final flush can make `trace.out` larger. The trace never restarts. The CPU profile stops at orderly shutdown and never restarts after a failure. A trace or CPU failure or stop does not prevent manual saves if the directory remains usable.
 
-A directory creation failure disables both captures. Capture errors do not end the session or change the exit status. Psi reports startup errors on stderr and heap errors in the editor. Late trace errors go to RPC stderr or redirected editor stderr, not a released terminal.
+A `psi-profile-*` directory creation failure disables the trace and automatic CPU profile. A custom CPU path failure leaves the trace and manual heaps running. Capture errors do not end the session or change the exit status. Psi reports startup errors on stderr and heap errors in the editor. Late trace and CPU errors go to RPC stderr or redirected editor stderr, not a released terminal.
 
 A full or disconnected stderr pipe can lose notices without stopping the session. Unix uses a nonblocking write. On Windows, Psi requests cancellation of a stalled pipe write after one second.
 
-Only successful captures lose the `.partial` suffix. Blocked storage can delay shutdown. Abrupt termination can lose data. Psi sets no count or size limit on manual heaps and does not rotate or delete captures. Check free space and protect these files as described in `--docs security`.
+Only successful captures lose the `.partial` suffix. Blocked storage can delay shutdown. Abrupt termination can lose data. Psi sets no count or size limit on CPU profiles and manual heaps and does not rotate or delete captures. Check free space and protect these files as described in `--docs security`.
 
 ## Documentation
 

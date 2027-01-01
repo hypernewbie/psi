@@ -105,7 +105,7 @@ func TestHelpLanguage(t *testing.T) {
 			if !strings.Contains(output, tc.usage+"psi [options] [messages...]") {
 				t.Errorf("help lacks the %s usage line", tc.language)
 			}
-			for _, notice := range []string{tc.traceWarning, "psi-profile-*", "/heap"} {
+			for _, notice := range []string{tc.traceWarning, "psi-profile-*", "/heap", "--cpu-profile <", "cpu.pprof"} {
 				if strings.Contains(output, notice) != (profileHelp != "") {
 					t.Errorf("help does not match the build for %q", notice)
 				}
