@@ -254,7 +254,7 @@ func (l *Loop) compactWithReason(ctx context.Context, cfg Config, focus, reason 
 		err = evictRetainedToolResults(ctx, l.store, checkpoint, cfg.KeepRecentToolResults, l.store.AppendContextEdit)
 	}
 	if err == nil && overflow {
-		err = pruneOverflowToolResults(ctx, l.store, checkpoint)
+		err = pruneOverflowToolResults(ctx, l.store, checkpoint, cfg.Language)
 	}
 	if evict || overflow {
 		// Even a partial set of replacements invalidates the cached projection.

@@ -452,7 +452,7 @@ Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT si
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
 
 Psi-only options:
-  --language <en|zh>         Language for built-in prompts, tool descriptions, and supported interface text
+  --language <en|zh>         Language for built-in prompts, tool descriptions and notices, and supported interface text
   Without --language, /settings changes the interface immediately and the prompt and tool language on the next run.
   With --language, /settings changes only the saved language default.
   Option errors use the saved user language or English if parsing fails before a valid --language takes effect.
@@ -600,7 +600,7 @@ Pi 兼容选项：
 会话存储（Unix）：新建目录和缺失的父目录使用 0700 权限。已有目录权限保持不变。
 
 Psi 专用选项：
-  --language <en|zh>         设置内置提示词、工具描述和受支持界面文本的语言
+  --language <en|zh>         设置内置提示词、工具描述和通知及受支持界面文本的语言
   未指定 --language 时，/settings 立即更改界面语言，提示词和工具语言从下次运行起更改。
   指定 --language 时，/settings 仅更改保存的默认语言。
   若解析选项时出错且有效的 --language 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。
@@ -2629,7 +2629,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		lifetime, result := pending.lifetime, pending.result
 		appendErr := error(nil)
 		if lifetime == nil || lifetime.generation != r.generation || lifetime.store != r.store {
-			appendErr = fmt.Errorf("the session changed before the shell result could be saved")
+			appendErr = r.localizedError("notice.shell-session-changed")
 		} else if _, err := lifetime.store.AppendMessage(bashExecutionMessage(lifetime.command, result, lifetime.exclude)); err != nil {
 			appendErr = err
 		}
@@ -2659,7 +2659,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		_ = out.AppendDocumentBlock(shellDocumentBlock(lifetime.command, result, lifetime.exclude, r.skillExpanded))
 		if appendErr != nil {
-			notice(terminal.NoticeError, "UNSAVED shell output. Storage is blocked; do not continue this session. "+appendErr.Error())
+			notice(terminal.NoticeError, r.localized("notice.shell-unsaved", appendErr.Error()))
 		} else if !lifetime.exclude {
 			r.bumpContextRev()
 		}
@@ -2676,7 +2676,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			pendingShells = pendingShells[1:]
 			if !settleCompletedShell(pending) {
 				if len(pendingShells) > 0 {
-					notice(terminal.NoticeError, "The remaining shell results are UNSAVED and will not be retried.")
+					notice(terminal.NoticeError, r.localized("notice.shell-remaining-unsaved"))
 					for _, unsaved := range pendingShells {
 						_ = out.AppendDocumentBlock(shellDocumentBlock(unsaved.lifetime.command, unsaved.result, unsaved.lifetime.exclude, r.skillExpanded))
 					}
@@ -5676,7 +5676,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				// Unknown slash text follows the normal prompt path. Native
 				// skills and queue editing do not mutate the session settings.
 				if trimmed == "/" || (known && !strings.HasPrefix(cmd.Name, "skill:")) {
-					notice(terminal.NoticeInfo, "Finish or cancel the shell command before changing the session.")
+					notice(terminal.NoticeInfo, r.localized("notice.shell-session-change-blocked"))
 					console.Editor.RestoreDraft(submittedDraft, submittedCursor)
 					console.RefreshCompletion()
 					r.draw(console)
@@ -5700,17 +5700,17 @@ func (r *runtime) repl(console *terminal.Console) error {
 					r.draw(console)
 				}
 				if shell != nil {
-					refuseShell("Finish or cancel the running shell command before starting another.")
+					refuseShell(r.localized("notice.shell-already-running"))
 					continue
 				}
 				if len(pendingShells) >= maxShellSlots {
-					refuseShell("Wait for the pending shell results to settle before running another shell command.")
+					refuseShell(r.localized("notice.shell-pending"))
 					continue
 				}
 				if compacting || manualCompact != nil || login != nil || exiting || r.state == StateCancelling ||
 					bridge.busy() || r.reloadPending || r.store.WriteError() != nil || r.selector != nil || r.settingsPicker != nil ||
 					(!busy && r.state != StateIdle && r.state != StateOffline) {
-					refuseShell("Finish or cancel the current operation before running a shell command.")
+					refuseShell(r.localized("notice.shell-blocked"))
 					continue
 				}
 				cancelACEndTurn()

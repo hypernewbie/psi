@@ -521,7 +521,7 @@ func TestWinManagedShellDeadlineAndCancellation(t *testing.T) {
 		if !strings.Contains(run.Output, "ready pid=") {
 			t.Fatalf("deadline run lost readiness output: %q", run.Output)
 		}
-		if formatted := formatShellResult("bash", run); !formatted.IsError || !strings.Contains(formatted.Content[0].Text, "Command timed out after 42 seconds") {
+		if formatted := formatShellResult(run, "en"); !formatted.IsError || !strings.Contains(formatted.Content[0].Text, "Command timed out after 42 seconds") {
 			t.Fatalf("deadline formatted result = %+v", formatted)
 		}
 		assertWinManagedHelperExit(t, helper)

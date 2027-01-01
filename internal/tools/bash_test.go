@@ -70,7 +70,7 @@ func TestBashModelPreview(t *testing.T) {
 			details := res.Details.(map[string]any)
 			path, _ := details["fullOutputPath"].(string)
 			if tc.spill {
-				preview, _, ok := strings.Cut(text, ShellSpillNotice(path))
+				preview, _, ok := strings.Cut(text, ShellSpillNotice(path, "en"))
 				if !ok || path == "" || filepath.Dir(path) != tmp {
 					t.Fatal("preview lacks its fixture-owned recovery path")
 				}
@@ -83,6 +83,7 @@ func TestBashModelPreview(t *testing.T) {
 						t.Fatal("line-only truncation did not preserve the last 2000 lines including the final empty line")
 					}
 				} else {
+					const shellPreviewGap = "\n[... output omitted ...]\n"
 					front, back, gap := strings.Cut(preview, shellPreviewGap)
 					if !gap || strings.Contains(back, shellPreviewGap) || strings.Count(front, "\n") >= 1000 || strings.Count(back, "\n") >= 1000 {
 						t.Fatal("expected one gap and at most 1000 lines per end")
@@ -132,6 +133,17 @@ func TestBashRunStreamsFullSpill(t *testing.T) {
 	}
 }
 
+func TestChineseShellPreviewReservesNoticeAndTimeoutBytes(t *testing.T) {
+	const path = "目录/完整输出"
+	run := BashRunResult{Output: strings.Repeat("界", ModelResultMaxBytes/3+1), TimedOut: true, Timeout: 2 * time.Second}
+	result, keep := formatModelShellResult(run, "", path, "zh")
+	text := result.Content[0].Text
+	if !result.IsError || !keep || !utf8.ValidString(text) || len(text) > ModelResultMaxBytes ||
+		!strings.Contains(text, "已省略部分输出") || !strings.HasSuffix(text, "[输出已截断。完整输出："+path+"]\n\n命令在 2 秒后超时") {
+		t.Fatalf("invalid Chinese timeout preview: bytes=%d, error=%v, retained=%v", len(text), result.IsError, keep)
+	}
+}
+
 func TestModelShellPreviewStatus(t *testing.T) {
 	body := strings.Repeat("x", 50080)
 	for _, tc := range []struct {
@@ -143,7 +155,7 @@ func TestModelShellPreviewStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run.Output = body
-			res, keep := formatModelShellResult(tc.run, "", "synthetic-spill")
+			res, keep := formatModelShellResult(tc.run, "", "synthetic-spill", "en")
 			text := res.Content[0].Text
 			if !res.IsError || !keep || len(text)/4+5 > 12500 || !strings.Contains(text, tc.status) {
 				t.Fatalf("unexpected status preview: error=%t spill=%t bytes=%d", res.IsError, keep, len(text))
@@ -151,16 +163,16 @@ func TestModelShellPreviewStatus(t *testing.T) {
 		})
 	}
 	partial := BashRunResult{Output: body + "tail", TotalBytes: int64(len(body)) * 2}
-	fallback, keep := formatModelShellResult(partial, "", "synthetic-spill")
-	if text := fallback.Content[0].Text; fallback.IsError || !keep || len(text)/4+5 > 12500 || !strings.HasSuffix(text, "tail"+ShellSpillNotice("synthetic-spill")) {
+	fallback, keep := formatModelShellResult(partial, "", "synthetic-spill", "en")
+	if text := fallback.Content[0].Text; fallback.IsError || !keep || len(text)/4+5 > 12500 || !strings.HasSuffix(text, "tail"+ShellSpillNotice("synthetic-spill", "en")) {
 		t.Fatal("failed prefix read did not leave a bounded tail with a recovery notice")
 	}
 	diskErr := errors.New(strings.Repeat("e", ModelResultMaxBytes+1))
-	oversizedError, keep := formatModelShellResult(BashRunResult{InfraErr: diskErr}, "", "synthetic-spill")
+	oversizedError, keep := formatModelShellResult(BashRunResult{InfraErr: diskErr}, "", "synthetic-spill", "en")
 	if text := oversizedError.Content[0].Text; !oversizedError.IsError || keep || len(text)/4+5 > 12500 || strings.Contains(text, "Full output:") {
 		t.Fatal("oversized infrastructure error must remain bounded and advertise no spill")
 	}
-	tooLong, keep := formatModelShellResult(partial, "", strings.Repeat("p", ModelResultMaxBytes))
+	tooLong, keep := formatModelShellResult(partial, "", strings.Repeat("p", ModelResultMaxBytes), "en")
 	if text := tooLong.Content[0].Text; !tooLong.IsError || keep || len(text)/4+5 > 12500 || strings.Contains(text, "Full output:") {
 		t.Fatal("oversized recovery metadata must fail without exposing a partial path")
 	}
@@ -179,7 +191,7 @@ func TestBashTimeoutReportsShellExitBeforeDeadline(t *testing.T) {
 		{"exit not observed", time.Time{}, "Command timed out after 2 seconds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := bashTimeoutStatus(2*time.Second, started, deadline, tc.exited, 7); got != tc.want {
+			if got := bashTimeoutStatus("en", 2*time.Second, started, deadline, tc.exited, 7); got != tc.want {
 				t.Fatalf("timeout status = %q, want %q", got, tc.want)
 			}
 		})
