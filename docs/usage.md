@@ -195,7 +195,7 @@ wait until the full account name appears before pressing Enter. The active
 model and footer do not change.
 
 A custom inference endpoint requires separate confirmation. A gateway key
-can belong to another service. Select **Send once** only to send the credential
+can belong to another service. Select **Send once** (**仅发送一次** in Chinese mode) only to send the credential
 directly to the named official provider. Press Enter to confirm. The default
 is **Cancel**. A clipped warning or a resize before the new selection is drawn
 cancels the request. For the active account, psi checks the selected model's

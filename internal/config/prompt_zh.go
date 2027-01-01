@@ -87,7 +87,7 @@ var chineseFixedRules = []string{
 	"回复保持简洁。",
 	"操作文件时清晰显示文件路径。",
 	chineseCredentialRule,
-	"要查看提供商账户用量，请引导用户在交互式编辑器中使用 /usage [provider]。详情下方的 Accounts 区域列出符合条件的 Z.AI、DeepSeek、OpenAI Codex、MiniMax 和 Kimi For Coding 账户。按上键或下键高亮账户。按 Enter 加载完整可见的选项，不会切换当前模型。面板不会将用量数据发送给模型。只有用户本人可以实时查询账户用量。要查询 zai、deepseek、openai-codex、minimax 和 kimi-coding，用户可以运行 psi usage --provider <id> [--json]。使用自定义推理端点时，每次查询都需要选择 Send once 或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。不要索要凭据或账户用量数值。",
+	"要查看提供商账户用量，请引导用户在交互式编辑器中使用 /usage [provider]。详情下方的账户区域列出符合条件的 Z.AI、DeepSeek、OpenAI Codex、MiniMax 和 Kimi For Coding 账户。按上键或下键高亮账户。按 Enter 加载完整可见的选项，不会切换当前模型。面板不会将用量数据发送给模型。只有用户本人可以实时查询账户用量。要查询 zai、deepseek、openai-codex、minimax 和 kimi-coding，用户可以运行 psi usage --provider <id> [--json]。使用自定义推理端点时，每次查询都需要选择“仅发送一次”或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。不要索要凭据或账户用量数值。",
 	chineseReplyRule,
 }
 

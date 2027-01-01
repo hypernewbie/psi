@@ -87,7 +87,7 @@ const usageConsentTitle = "Custom inference endpoint"
 const sendOnceChoice = 1 // Cancel is the default (index zero).
 
 func usageConsentWarning(id string) string {
-	return "Send this credential directly to " + usageProviderName(id) + ", not the gateway?"
+	return usageText(false, "consent.warning", usageProviderName(id))
 }
 
 // Pending state must not retain the capture, catalog or any credentials.
@@ -100,17 +100,20 @@ type usageConfirmation struct {
 	active                          bool
 }
 
-func newUsageConfirmation(c usageCapture, fromPicker bool) *usageConfirmation {
+func newUsageConfirmation(c usageCapture, fromPicker, chinese bool) *usageConfirmation {
 	return &usageConfirmation{
 		id: c.providerID, fromPicker: fromPicker, routes: c.routes, active: c.models == nil,
 		installed:  c.installed.keySHA,
 		configured: sha256.Sum256([]byte(c.keyInput.Value)),
 		authPath:   sha256.Sum256([]byte(c.authPath)),
 		picker: terminal.ChoicePicker{
-			Title:   usageConsentTitle,
-			Context: usageConsentWarning(c.providerID),
-			Hint:    "↑↓ select · Enter confirm · Esc cancel",
-			Options: []terminal.ChoiceOption{{Label: "Cancel"}, {Label: "Send once"}},
+			Title:   usageText(chinese, "consent.title"),
+			Context: usageText(chinese, "consent.warning", usageProviderName(c.providerID)),
+			Hint:    usageText(chinese, "consent.hint"),
+			Options: []terminal.ChoiceOption{
+				{Label: usageText(chinese, "consent.cancel")},
+				{Label: usageText(chinese, "consent.send-once")},
+			},
 		},
 	}
 }
