@@ -48,6 +48,7 @@ psi 读取两个文件：
 - `url` 选择可流式传输的 HTTP。`headers` 适用于 HTTP。
 - `type` 可选。使用与连接字段匹配的 `stdio`、`http` 或 `streamable-http`。不支持 `sse`。
 - `enabled` 默认 `true`。禁用条目仍在 `/mcp` 中显示，但 psi 不插值也不启动。配置中的 `enabled:false` 对所有项目强制关闭，优先于项目禁用设置。
+- `timeout` 是单次请求的空闲时限，以秒为单位，必须为正数，默认 60。只有该调用的有效数字进度向前推进才重置空闲时限。硬截止时间始终为 `timeout` 的十倍。
 - `exposure` 默认 `codemode`，接受 `direct`、`codemode`、`deferred` 和 `hidden`。当前实现直接声明 `codemode` 工具；`deferred` 和 `hidden` 工具不会声明或执行。
 - `toolExposure` 将原始工具名映射到公开策略。首先使用精确名称，否则按 JSON 顺序使用首个匹配的通配项。唯一的特殊字符是 `*`。
 - 服务器名必须匹配 `^[A-Za-z0-9_-]+$`。名称仅以 `-` 和 `_` 区分时共用工具命名空间，后面的冲突条目被拒绝。
@@ -111,7 +112,7 @@ Esc 或 Ctrl+C 请求取消。结果未经确认，并不表示授权已保存�
 `env` 和 `headers` 的值支持两种形式：
 
 - `${NAME}` 从 psi 进程的环境中展开。变量未设置时解析失败。
-- 以 `!` 开头的完整值会执行 shell 命令。解析器优先使用已设置的 `PSI_SHELL`，否则使用 Pi 的平台 shell 查找规则：Windows 上先查找 `ProgramFiles` 中的 Git Bash，再查找 `PATH` 中的 `bash.exe`；Unix 上依次查找 `/bin/bash`、`PATH` 中的 `bash` 和 `sh`。通常用 `-c` 传递命令；Windows 上如果解析到 `System32` 或 `Sysnative` 下的旧式 WSL `bash.exe` 启动器，则用 `-s` 从 stdin 传递。每个命令最多运行 10 秒，stdout 上限 64 KiB，stderr 仅保留最后 64 KiB。移除结尾的 CR 和 LF。启动前取消时不运行。shell 退出或调用被取消后，开始一秒的输出排空等待，不会重置。此时取消会立即停止受管理的进程组或作业。排空时间结束后，输出管道仍打开时，解析失败并显示固定诊断 `interpolation command output pipes stayed open`。Unix 上取消会停止 shell 的进程组。Windows 上每次插值启动都在创建进程时建立一个关闭即停止成员的 Job Object。正常完成、取消、排空超时或 psi 退出时终止剩余的作业成员。
+- 以 `!` 开头的完整值会执行 shell 命令。解析器使用 `PSI_SHELL`，不读取 `shellPath`。未设置时，按[环境变量指南](env.md#shell)中的平台默认顺序查找：Unix 上优先使用继承的 `SHELL`，再查找 `PATH` 中的 `sh`；Windows 上忽略 `SHELL`，先查找 Git Bash 安装路径，再查找 `PATH` 中的 `bash.exe`。通常用 `-c` 传递命令；Windows 上如果解析到 `System32` 或 `Sysnative` 下的旧式 WSL `bash.exe` 启动器，则用 `-s` 从 stdin 传递。每个命令最多运行 10 秒，stdout 上限 64 KiB，stderr 仅保留最后 64 KiB。移除结尾的 CR 和 LF。启动前取消时不运行。shell 退出或调用被取消后，开始一秒的输出排空等待，不会重置。此时取消会立即停止受管理的进程组或作业。排空时间结束后，输出管道仍打开时，解析失败并显示固定诊断 `interpolation command output pipes stayed open`。Unix 上取消会停止 shell 的进程组。Windows 上每次插值启动都在创建进程时建立一个关闭即停止成员的 Job Object。正常完成、取消、排空超时或 psi 退出时终止剩余的作业成员。
   外层作业必须允许嵌套作业。准备启动或配置作业失败时，解析失败并显示固定诊断 `cannot start interpolation command`，而不是无监管启动。作业之外的进程，包括 WSL 的 Linux 端进程，不在管理范围内。Windows 上的 10 秒截止时间不能中断可执行文件查找和进程创建。psi 在创建前后检查取消；启动太晚的进程会关闭而不使用。
 
 加载器拒绝无效的 HTTP 请求头名称和值。解析器也拒绝插值后无效的请求头值。
@@ -142,7 +143,7 @@ psi 复制服务器提供的输入架构。只有根类型缺失或为 null 时�
 
 结果转换将 MCP 的文本、图像、内嵌资源、资源链接、错误和结构化输出映射为 psi 工具结果。支持 PNG、JPEG、GIF 和 WebP，解码后最多 3 MiB。不受支持或过大的图像显示文本通知。没有文字的错误附上备用消息。音频和未知内容使用文本占位符。资源链接仅作文本返回，psi 不抓取其 URI。有效的 UTF-8 内嵌文本、JSON 和 XML 数据以文本返回。`charset` 等媒体类型参数不改变分类。内嵌二进制资源写入权限为 0600 的 `psi-mcp-resource-*` 文件，不自动删除。该权限模式适用于 Linux 和 macOS；Windows 按操作系统规则设置文件权限。
 
-合并后的文本超过 20 KiB 时，结果保留开头和结尾。psi 将全文写入与二进制资源文件权限相同的 `psi-mcp-*` 文件。`read` 可用时，psi 告诉模型使用它及 offset、limit 分页读取。该文件留在磁盘上供后续读取和会话历史使用。写入失败时，结果会说明，不显示虚假路径。
+合并后的文本超过 20 KiB 时，结果保留开头和结尾。psi 将全文写入与二进制资源文件权限相同的 `psi-mcp-*` 文件。`read` 可用时，psi 告诉模型使用它及 `offset`、`limit` 分页读取。通知使用本次请求语言，保留文件内容不变。该文件留在磁盘上供后续读取和会话历史使用。写入失败时，结果会说明，不显示虚假路径。
 
 限制：
 
@@ -191,7 +192,7 @@ mcp:
 
 命令读取用户文件和项目文件。只有配置、当前目录的禁用设置，以及与交互应用相同的信任、命令插值和传输策略都允许时，才连接服务器。如果 `<agentDir>/trust.json` 存在但不可读或无效，命令会在检查任何服务器前以非零状态退出。每个服务器的初始化预算最多 30 秒，如果自己的 `timeout` 更短，则按较短值。已禁用的条目只列出，不启动。服务器失败时报告安全错误类别，不使整个命令失败；已加载作用域发生配置读取错误时，以非零状态退出。未信任项目的文件不可读时报告警告。检查中断时，取消初始化并等待管理器清理，然后以非零状态退出并报告未完成。每个服务器从取得工作槽位后开始计算 30 秒初始化上限，不包含等待槽位的时间。
 
-未信任的项目条目显示为 `untrusted (not checked)`。psi 读取其名称、作用域和传输方式供显示，但不解析值也不启动服务器。要检查这些条目，请先在交互应用信任项目。部分覆盖不会单独生成列表项。列表不输出命令、参数、URL、请求头或环境变量值。
+未信任的项目条目标记为未检查（英文为 `untrusted (not checked)`）。psi 读取其名称、作用域和传输方式供显示，但不解析值也不启动服务器。要检查这些条目，请先在交互应用信任项目。部分覆盖不会单独生成列表项。列表不输出命令、参数、URL、请求头或环境变量值。
 
 与交互应用一样，解析被检查服务器的 `env` 和 `headers` 时可能执行完整值 `!command`。项目提供的 `!command` 仍需要用户显式启用 `mcp.allowProjectCommands`。
 
@@ -259,7 +260,7 @@ psi mcp remove --scope user demo
 
 ### 移除服务器
 
-面板的移除操作从显示的 `Source` 作用域删除服务器名，不按 `enabled` 的作用域删除。确认标题仍为 `Remove <name>?`，移除排在第一项，默认选中取消。上下文显示作用域、说明也会尝试清除此项目对该名称的禁用偏好，并警告可能启用其他作用域的同名服务器。如果放不下完整标题、作用域和警告，psi 拒绝确认并要求扩大终端。调整大小后按 Enter 会重新检查。不会根据截断的名称前缀移除服务器。操作前重新检查当前管理器、名称和已知作用域；拒绝状态已变或作用域未知的目标。`/mcp remove` 仍先选择作用域，然后进入同一确认界面。
+面板的移除操作从显示的 `Source` 作用域删除服务器名，不按 `enabled` 的作用域删除。确认标题为 `移除 <name>？`（英文为 `Remove <name>?`），移除排在第一项，默认选中取消。上下文显示作用域、说明也会尝试清除此项目对该名称的禁用偏好，并警告可能启用其他作用域的同名服务器。如果放不下完整标题、作用域和警告，psi 拒绝确认并要求扩大终端。调整大小后按 Enter 会重新检查。不会根据截断的名称前缀移除服务器。操作前重新检查当前管理器、名称和已知作用域；拒绝状态已变或作用域未知的目标。`/mcp remove` 仍先选择作用域，然后进入同一确认界面。
 
 成功从配置中移除后，尝试清理偏好，只清理记录的工作目录中相应的名称。清理是单独写入，不是同一事务。清理失败时先显示固定警告，不撤销移除，也不将移除报告为失败；已接受的同名备用条目仍对此项目禁用。清理成功时移除活动偏好，可能启动另一作用域的同名备用服务器。配置编辑失败时不清理也不重载。移除过程中，如果列表仍接管输入，列表直接处理异步结果，显示完成通知或错误。不关闭列表即可继续下一步。等待期间 Esc 和关闭仍可用，其他更改和子菜单不可用。
 
@@ -308,70 +309,27 @@ Windows 上的可执行文件查找、环境和命令行准备、`CreateProcessW
 - JSON 重复键是严格错误，不采用最后一个值。
 - psi 不重放已中断的工具调用。如果副作用是否发生不明确，请检查外部状态。
 
-## Failure regression checks
+## 故障回归检查
 
-Unix tests use controlled launcher processes and loopback providers. They do
-not run `npx`, download packages, or use real provider credentials.
+Unix 测试使用受控的启动进程和回环提供商。不运行 `npx`，不下载软件包，也不使用真实的提供商凭据。
 
-The default suite covers a launcher that exits before initialization and one
-that stalls initialization. Chat and `/mcp` remain usable. Quit stops the
-stalled process before the fixture releases its gate. A deterministic SDK
-regression also checks that cancellation returns while a handler ignores it,
-and that another call on the same connection succeeds. Native Unix subprocess
-regressions check that a same-group child cannot survive when its launcher
-exits before cleanup or exits after stdin closes. A subprocess regression also
-checks that final replies can be read after process exit, followed by EOF or
-an error for an incomplete trailing frame.
+默认测试覆盖启动进程在初始化前退出或卡在初始化的情况。聊天和 `/mcp` 仍可使用；即使测试尚未解除阻塞，退出应用也会停止卡住的进程。SDK 回归测试验证服务端忽略取消时调用仍能返回，而且同一连接上的下一次调用可以成功。Unix 原生子进程测试验证启动进程提前退出或在 stdin 关闭后退出时，同一进程组的子进程仍被清理。另一个子进程测试验证退出后仍能读取完整回复，随后收到 EOF，或在尾部帧不完整时收到错误。
 
-Native Windows checks use a synthetic leader, child, grandchild, and separate
-control helper. The default Windows suite covers `TestWinMCPCloseTree`,
-`TestWinMCPLaunch`, `TestWinMCPLifetime`, `TestWinMCPReplyCancellation`,
-`TestWinMCPReload`, and `TestWinMCPFailurePolicy` with the selector
-`^(TestWinMCP|TestStdio|TestManagerStdioEndToEnd|TestManagerStderrFloodDoesNotContaminateStdout|TestCallCancellationDoesNotWaitForUncooperativeServer)`.
-These checks require job membership, tree exit on close, cancellation, reload,
-launcher exit, and last-handle close, launch parity, unrelated-handle
-exclusion, and non-retry of job-setup and stdio-launch failures.
-Configuration interpolation and managed shell launches use the same ownership
-boundary: `TestWinManagedInterpolation` exercises separate stderr, output
-limits, inherited output with a successful or failing leader, cancellation
-during drain, and live-tree cancellation; `TestWinManagedShellLifecycle`
-exercises normal completion and RPC abort over the actual application. The real
-launch-rejection check is the acceptance-tagged `TestWinMCPJobRejection` in
-`internal/app/mcp_job_acceptance_windows_test.go`. It runs on a Windows host
-that accepts a test-owned nested job with `-tags acceptance` and selector
-`^(TestWinMCP(JobRejection|SessionReplacement)|TestSessionReplacementOwnsFreshMCPManager|TestMCPListCLIReportsHealthWithoutValues)$`.
+Windows 原生测试使用合成的主进程、子进程、孙进程和独立控制程序。默认测试选择式为 `^(TestWinMCP|TestStdio|TestManagerStdioEndToEnd|TestManagerStderrFloodDoesNotContaminateStdout|TestCallCancellationDoesNotWaitForUncooperativeServer)`。测试检查作业成员关系，以及在关闭、取消、重新加载、启动进程退出和最后一个句柄关闭时清理进程树。测试也检查启动行为一致、不继承无关句柄，以及作业设置和 stdio 启动故障不重试。
 
-Fake-time SDK checks cover progress-renewed idle deadlines, the hard deadline,
-and admission fairness between servers. Queued-call checks cover cancellation,
-caller deadlines, idle deadlines, and connection withdrawal at both admission
-stages. Exposure-reload checks require withdrawn tools to send no request,
-re-enabled tools to work on the same connection, and pending setup to publish
-the latest policy. Cross-server name-collision checks require ambiguous routes
-to disappear, captured and queued calls to send no request, healthy tools to
-remain usable, and resolved routes to recover without reconnecting. Reload
-checks distinguish environment values from HTTP headers. Real HTTP/SSE checks
-preserve notifications that arrive before discovery completes. Fake-time SDK
-checks cover coalesced notifications after failed refreshes, retained catalogs,
-and warning clearance. Result checks preserve embedded-resource omission
-notices beside other text and read the complete saved output with `read`.
-A gated SDK check retires a connection before callers consume
-their completed replies. A separate check requires Stop to release an unfinished
-call while its handler ignores cancellation. HTTP checks verify that routes are
-withdrawn while a stateful session's `DELETE` is in flight. Invalid SSE streams
-fail after a finite allowance. SSE ping replies verify that the size limit
-applies per event, not per connection.
+配置插值和受管理的 shell 启动使用相同的所有权边界。`TestWinManagedInterpolation` 检查独立的 stderr、输出上限、主进程成功或失败后继承的输出管道，以及排空时和进程树仍运行时的取消。`TestWinManagedShellLifecycle` 在实际应用中检查正常完成和 RPC 中止。实际的启动拒绝测试是 `internal/app/mcp_job_acceptance_windows_test.go` 中带 `acceptance` 标签的 `TestWinMCPJobRejection`。在允许测试创建嵌套作业的 Windows 主机上，使用 `-tags acceptance` 和选择式 `^(TestWinMCP(JobRejection|SessionReplacement)|TestSessionReplacementOwnsFreshMCPManager|TestMCPListCLIReportsHealthWithoutValues)$` 运行。
 
-The tagged acceptance suite covers a mid-call crash, a handler that ignores
-cancellation, and a server that exits immediately after its complete reply.
-It checks cancellation, continued chat, durable error or success results,
-no replay during a gated reconnect, and process cleanup. This check polls
-`/mcp status` for initial catalog readiness. It runs in `stress.yml`, not routine CI.
+SDK 测试用模拟时钟检查空闲时限随进度重置、硬截止时间及服务器间的准入公平性。排队测试检查两级准入中的取消、调用方时限、空闲时限及连接撤下。重载测试验证撤下的工具不发送请求、重新启用的工具可复用连接、未完成的初始化使用最新策略。名称冲突测试验证歧义路由撤下、已捕获或排队的调用不发送请求、其他工具仍可用，以及冲突解决后无需重连。测试也区分环境值和 HTTP 请求头的重载。
 
-Run both checks against a built executable:
+回环 HTTP/SSE 测试确认保留发现完成前到达的通知。模拟时钟测试确认刷新失败后合并通知、保留目录，并在恢复后清除警告。结果测试确认内嵌资源的省略通知与其他文本一同保留，完整的落盘输出可用 `read` 读取。SDK 测试确认连接在调用方读取回复前撤下时，已完成的回复仍可读；即使处理程序忽略取消，停止连接也会解除未完成的调用。HTTP 测试确认有状态会话的 `DELETE` 尚未完成时已撤下路由。无效 SSE 流在有限额度用尽后失败；大小上限按单个事件而不是连接计算。
+
+带标签的验收测试覆盖调用中崩溃、处理程序忽略取消及完整回复后服务器立即退出。它检查取消、继续聊天、持久保存成功或错误结果、在受控重连期间不重放及进程清理。测试轮询 `/mcp status` 等待初始目录就绪，只在 `stress.yml` 运行，不属于常规 CI。
+
+构建实际程序后运行两项检查：
 
 ```sh
 mkdir -p .mcp-work
-go build -o .mcp-work/psi .
+go build -o .mcp-work/psi ./cmd/psi
 go test ./internal/app \
   -run '^TestActualAppMCPLauncherFailureDoesNotBlockChat$' -count=1 \
   -args -psi-test-binary="$PWD/.mcp-work/psi"
