@@ -308,7 +308,7 @@ func formatModelTokenCount(count int) string {
 }
 
 // printDocs writes one docs topic, or the topic list when topic is empty or
-// "list". It reads embedded bytes only: no terminal, settings, or network.
+// "list". It reads embedded bytes in the language selected by the caller.
 func printDocs(w io.Writer, topic, language string) error {
 	if topic == "" || topic == "list" {
 		_, err := io.WriteString(w, docs.ListForLanguage(language))
@@ -316,10 +316,7 @@ func printDocs(w io.Writer, topic, language string) error {
 	}
 	body, ok := docs.GetForLanguage(topic, language)
 	if !ok {
-		if language == config.LanguageChinese {
-			return fmt.Errorf("未知文档主题 %q\n%s", topic, docs.ListForLanguage(language))
-		}
-		return fmt.Errorf("unknown docs topic %q\n%s", topic, docs.ListForLanguage(language))
+		return startupError(language, "docs.unknown-topic", topic, docs.ListForLanguage(language))
 	}
 	_, err := io.WriteString(w, body)
 	return err
@@ -445,6 +442,7 @@ Pi-compatible options:
   --list-models [search]     List cached, bundled, and models.json models without network access (no credential filter)
   Model list labels follow --language or your user settings. Provider and model IDs stay unchanged.
   --docs [topic]             Print psi documentation (no topic prints the list)
+                            Uses --language, then the saved user language, then English.
   --help, -h                 Show this help
   --version, -v              Show version, commit, and build
 
@@ -594,6 +592,7 @@ Pi 兼容选项：
   --list-models [search]     离线列出缓存、内置和 models.json 中的模型（不按凭据筛选）
   模型列表的标签使用 --language 或用户设置指定的语言，提供方和模型 ID 保持不变。
   --docs [topic]             输出 psi 文档；省略主题时列出主题
+                            优先使用 --language，其次使用已保存的用户语言，否则使用英文。
   --help, -h                 显示此帮助
   --version, -v              显示版本、提交和构建信息
 

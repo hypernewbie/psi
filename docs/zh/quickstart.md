@@ -136,4 +136,4 @@ MCP 服务器使用 `<agentDir>/mcp.json` 和受信任的 `.pi/mcp.json`。见 [
 
 已固定的兼容性基准见[兼容性](../../COMPATIBILITY.zh.md)，按键优先级见[按键和命令](keyboard.md)，界面测试证据和剩余检查见[界面验收报告](../ui-acceptance.md)（英文）。
 
-初次使用？从 [psi 文档索引](index.md)开始。本页是仓库中的中文指南。`./psi --docs` 列出二进制文件内嵌的英文主题；`./psi --docs quickstart` 输出英文版。
+初次使用？从 [psi 文档索引](index.md)开始。`./psi --language zh --docs` 列出内嵌的中文主题；`./psi --language zh --docs quickstart` 输出本页。

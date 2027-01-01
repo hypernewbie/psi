@@ -10,25 +10,27 @@ Psi 是用 Go 编写的编程智能体。编辑器内联运行于终端中。智
 
 从[发布页](https://github.com/hypernewbie/psi/releases)下载对应系统和架构的归档。日常使用选名称不含 `_debug` 的 `.tar.gz` 或 `.zip`。调试需要 DWARF 信息时选 `_debug` 归档。
 
-从 Psi v0.5.0 起，可用 Go 1.27 或更高版本安装：
+安装包含 `cmd/psi` 的发行版需要 Go 1.27 或更高版本：
 
 ```sh
-go install github.com/hypernewbie/psi@latest
+go install github.com/hypernewbie/psi/cmd/psi@latest
 ```
+
+若安装命令仍在模块根目录的旧版，请指定旧版版本，例如 `go install github.com/hypernewbie/psi@v0.6.3`。
 
 用 `go env GOBIN` 查看二进制所在目录。如果输出为空，使用 `go env GOPATH` 列出的第一个目录下的 `bin`。将该目录加入 `PATH` 后，运行 `psi --help`。
 
 也可以用 Go 1.27 或更高版本从检出目录构建。在仓库根目录运行：
 
 ```sh
-go build -o psi .
+go build -o psi ./cmd/psi
 ./psi --help
 ```
 
 Windows 上改用：
 
 ```powershell
-go build -o psi.exe .
+go build -o psi.exe ./cmd/psi
 .\psi.exe --help
 ```
 
@@ -68,7 +70,7 @@ Psi 从内置目录和 Pi 本地缓存读取模型元数据，不通过网络刷
 
 ### 工具和会话
 
-- 内置文件和 shell 工具有 `read`、`write`、`edit` 和 `bash`。可选的 `powershell` 只在 Windows 上可用，默认关闭。
+- 内置文件和 shell 工具有 `read`、`read_many`、`write`、`edit` 和 `bash`。可选的 `powershell` 只在 Windows 上可用，默认关闭。
 - [网页工具](docs/zh/web.md)有 `web_search`、`fetch_content` 和 `get_search_content`。
 - [MCP 工具](docs/zh/mcp.md)来自 `<agentDir>/mcp.json` 和受信任项目的 `.pi/mcp.json` 中配置的服务器，支持 stdio 和 Streamable HTTP。
 - 编辑器中 `!command` 运行本地命令并显示实时输出。`!!command` 运行命令，但保存的命令和输出不进入模型上下文。`Ctrl+O` 展开保留的输出。

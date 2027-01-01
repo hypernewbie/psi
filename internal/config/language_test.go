@@ -142,7 +142,7 @@ func TestBuildPromptSectionsChinese(t *testing.T) {
 			"使用 read 查看文件，不要使用 cat 或 sed。",
 			chineseReplyRule,
 			chineseCredentialRule,
-			"<docs>\n" + chineseDocsIntro + "\n- 运行 `psi --docs` 列出主题。\n- 运行 `psi --docs <topic>` 输出指定主题。\n- 主题：",
+			"<docs>\n" + chineseDocsIntro + "\n- 运行 `psi --language zh --docs` 列出主题。\n- 运行 `psi --language zh --docs <topic>` 输出指定主题。\n- 主题：",
 			"<addendum>\nextra rules\n</addendum>",
 			"<project_context>\n" + chineseProjectContextIntro + "\n\n" + `<project_instructions path="/workspace/AGENTS.md">` + "\nproject context\n</project_instructions>",
 			"<skills>\n" + skillsDesc + "\n</skills>",

@@ -238,7 +238,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 		"<tools>\n- read: 读取文件内容\n- bash: 在选定的 shell 中执行命令（工具名不保证使用 Bash 语法）\n- read_session: 从较早的原始会话历史中读取一小段摘录\n</tools>",
 		"默认使用简体中文回复，除非用户明确要求使用其他语言。代码、命令、路径和标识符保持原样。",
 		"<docs>\nPsi 文档：",
-		"运行 `psi --docs` 列出主题。",
+		"运行 `psi --language zh --docs` 列出主题。",
 		"<project_context>\n项目专用指令与指南：",
 		"PROJECT_CONTEXT_MARKER",
 		"APPEND_SYSTEM_MARKER",

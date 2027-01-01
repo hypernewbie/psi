@@ -93,8 +93,8 @@ var chineseFixedRules = []string{
 
 const (
 	chineseDocsIntro           = "Psi 文档：仅当用户询问 psi 本身、CLI、设置、技能、会话、上下文压缩、配额或页脚指标时阅读："
-	chineseDocsListCommand     = "运行 `psi --docs` 列出主题。"
-	chineseDocsTopicCommand    = "运行 `psi --docs <topic>` 输出指定主题。"
+	chineseDocsListCommand     = "运行 `psi --language zh --docs` 列出主题。"
+	chineseDocsTopicCommand    = "运行 `psi --language zh --docs <topic>` 输出指定主题。"
 	chineseDocsTopicPrefix     = "主题："
 	chineseDocsReadWhole       = "回答前阅读整个主题。"
 	chineseProjectContextIntro = "项目专用指令与指南："

@@ -88,9 +88,9 @@ MCP tool declarations from servers are not translated. Active loop guidance,
 continuation prompts, and loop tool responses use the captured run language.
 RPC does not expose loop tools. Psi's MCP guidance
 uses the request language, and a custom preamble suppresses that guidance.
-Terminal chrome
-(including notice kind labels), replay and offline banners, and error details
-from lower layers remain English. A custom preamble is not translated and does
+Replay and offline headings and selected terminal labels, including notice
+kinds, also use the selected language. Lower-layer error details stay as
+received. A custom preamble is not translated and does
 not receive the Chinese reply rule. The interactive
 terminal displays reasoning text when the model emits it, unless hidden with
 `Ctrl+T` or `hideThinkingBlock`. The language setting does not force the

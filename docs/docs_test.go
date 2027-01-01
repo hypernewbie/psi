@@ -22,7 +22,7 @@ func TestEveryTopicResolves(t *testing.T) {
 				continue
 			}
 			body, ok := GetForLanguage(topic.Name, language)
-			if !ok || body != string(source) || !strings.Contains(body, other) {
+			if !ok || strings.TrimSpace(body) == "" || body != string(source) || !strings.Contains(body, other) {
 				t.Errorf("topic %q (%s) did not resolve to its paired source", topic.Name, language)
 			}
 		}

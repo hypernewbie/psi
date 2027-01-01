@@ -11,6 +11,7 @@ import (
 )
 
 var startupCatalog = i18n.Catalog{
+	"docs.unknown-topic":           {English: "unknown docs topic %q\n%s", Chinese: "未知文档主题 %q\n%s"},
 	"startup.no-terminal":          {English: "noninteractive input: psi needs a terminal (no print/RPC mode)", Chinese: "输入不是交互式终端：psi 需要终端（当前不在 RPC 模式，且 psi 不支持打印模式）"},
 	"trust.title":                  {English: "Trust project folder?", Chinese: "是否信任项目文件夹？"},
 	"trust.context":                {English: "Psi can start project MCP servers and load project settings and resources.", Chinese: "信任后，psi 可启动项目 MCP 服务器，加载项目设置和资源。"},

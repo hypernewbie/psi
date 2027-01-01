@@ -26,8 +26,8 @@
 
 <docs>
 Psi 文档：仅当用户询问 psi 本身、CLI、设置、技能、会话、上下文压缩、配额或页脚指标时阅读：
-- 运行 `psi --docs` 列出主题。
-- 运行 `psi --docs <topic>` 输出指定主题。
+- 运行 `psi --language zh --docs` 列出主题。
+- 运行 `psi --language zh --docs <topic>` 输出指定主题。
 - 主题：index, quickstart, usage, cli, config, web, mcp, providers, sessions, compaction, skills, security, env, how-psi-works, keyboard, limitations, recovery, bridge
 - 回答前阅读整个主题。
 </docs>
