@@ -160,6 +160,30 @@ func TestUsageDetailReporting(t *testing.T) {
 	})
 }
 
+func TestUsageCodexChinesePanel(t *testing.T) {
+	const plan = "Fixture-Plan"
+	allowed := true
+	fiveHours := int64(5 * 60 * 60)
+	report := usageReport{providerID: "openai-codex", codex: &provider.CodexUsageDetail{
+		Plan: plan,
+		RateLimit: &provider.CodexUsageRateLimit{
+			Allowed: &allowed,
+			Windows: []provider.CodexUsageWindow{{Name: "primary", UsedPercent: 25, WindowSeconds: &fiveHours}},
+		},
+	}}
+	rows := report.panelRows(true)
+	var text strings.Builder
+	for _, row := range rows {
+		text.WriteString(row.text)
+		text.WriteByte('\n')
+	}
+	for _, want := range []string{"计划：" + plan, "5 小时", "剩余 75%"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("Chinese Codex panel missing %q: %q", want, text.String())
+		}
+	}
+}
+
 func TestUsageCodexThroughREPL(t *testing.T) {
 	for _, tc := range codexUsageCases {
 		t.Run(tc.name, func(t *testing.T) {

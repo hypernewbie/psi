@@ -131,7 +131,7 @@ func (report usageReport) readingRows(chinese bool) []usageRow {
 			usageWindowRow(chinese, usageText(chinese, "window.five-hour"), report.plan.FiveHour),
 			usageWindowRow(chinese, usageText(chinese, "window.weekly"), report.plan.Weekly))
 	case "openai-codex":
-		return codexUsageRows(report.codex)
+		return codexUsageRows(chinese, report.codex)
 	case "minimax", "kimi-coding":
 		return usageDetailRows(chinese, report.detail)
 	case "deepseek":
