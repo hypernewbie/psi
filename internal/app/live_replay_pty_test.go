@@ -33,14 +33,37 @@ type replayVT struct {
 }
 
 func newReplayVT(t *testing.T) *replayVT {
+	t.Helper()
 	e := vt.NewEmulator(80, 40)
+	input, ok := e.InputPipe().(io.Closer)
+	if !ok {
+		t.Fatal("replay emulator input pipe cannot be closed")
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_, _ = io.Copy(io.Discard, e)
 	}()
-	t.Cleanup(func() { _ = e.Close(); <-done })
+	t.Cleanup(func() {
+		// vt.Read checks the flag that vt.Close sets. Signal EOF through
+		// the pipe first so the reader exits before Close changes the flag.
+		_ = input.Close()
+		<-done
+		_ = e.Close()
+	})
 	return &replayVT{emulator: e}
+}
+
+func TestReplayVTDrainsReplyBeforeClose(t *testing.T) {
+	e := newReplayVT(t).emulator
+	// CSI 6 n requests a cursor position report. Replay must drain the reply
+	// locally, render the next cell and shut down without racing the reader.
+	if _, err := e.WriteString("\x1b[6nX"); err != nil {
+		t.Fatal(err)
+	}
+	if cell := e.CellAt(0, 0); cell == nil || cell.Content != "X" {
+		t.Fatal("missing text after cursor position request")
+	}
 }
 
 func (v *replayVT) sync(q *reviewPTY) {
