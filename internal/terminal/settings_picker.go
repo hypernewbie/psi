@@ -35,6 +35,7 @@ func (i SettingsItem) Current() (SettingsValue, bool) {
 type SettingsPicker struct {
 	Items        []SettingsItem
 	Index        int
+	Language     string
 	visibleCount int
 }
 
@@ -178,7 +179,7 @@ func (p *SettingsPicker) Rows(width, rowBudget int, noColor bool, palette ...*pi
 		appendRow("  "+TruncateToWidth(descText, max(1, width-3)), TokenMuted)
 	}
 	if help {
-		hint := FitHint(width, "Enter/Space change · Esc close", "Enter change · Esc")
+		hint := FitHint(width, pickerText(p.Language, "settings.hint"), pickerText(p.Language, "settings.short-hint"))
 		appendRow(hint, TokenMuted)
 	}
 	return rows

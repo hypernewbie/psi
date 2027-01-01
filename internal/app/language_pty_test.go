@@ -266,13 +266,34 @@ func (l *languageRequestLog) body(t *testing.T, index int) []byte {
 	return l.bodies[index]
 }
 
-func (l *languageRequestLog) system(t *testing.T, index int) string {
+func (l *languageRequestLog) request(t *testing.T, index int) map[string]any {
 	t.Helper()
 	var request map[string]any
 	if err := json.Unmarshal(l.body(t, index), &request); err != nil {
 		t.Fatal(err)
 	}
-	return anthropicSystemText(t, request)
+	return request
+}
+
+func (l *languageRequestLog) system(t *testing.T, index int) string {
+	t.Helper()
+	return anthropicSystemText(t, l.request(t, index))
+}
+
+func assertReadDescription(t *testing.T, request map[string]any, prefix string) {
+	t.Helper()
+	tools, _ := request["tools"].([]any)
+	for _, entry := range tools {
+		tool, _ := entry.(map[string]any)
+		if tool["name"] == "read" {
+			description, _ := tool["description"].(string)
+			if !strings.HasPrefix(description, prefix) {
+				t.Fatalf("read description = %q, want prefix %q", description, prefix)
+			}
+			return
+		}
+	}
+	t.Fatal("request has no read tool")
 }
 
 func newLanguageProvider(t *testing.T) (*httptest.Server, *languageRequestLog) {
@@ -411,6 +432,144 @@ func TestIdleReloadFailureKeepsDiagnostic(t *testing.T) {
 			writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultThinkingLevel":"invalid-fixture"}`)
 			q.write("/reload\r")
 			waitLanguageScreenMatch(t, q, regexp.MustCompile(tc.prefix+detail))
+			q.write("/quit\r")
+			q.finish()
+		})
+	}
+}
+
+func openLanguageRow(t *testing.T, q *reviewPTY, language string) {
+	t.Helper()
+	first, target := `Auto-compact`, `Language\s+English`
+	if language == config.LanguageChinese {
+		first, target = `自\s*动\s*压\s*缩`, `语\s*言\s+(English|简\s*体\s*中\s*文)`
+	}
+	q.write("/settings\r")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`→ `+first))
+	// Up wraps to model thinking, then language. Wait for the complete
+	// selected value instead of interpreting intermediate redraws as rows.
+	q.write("\x1b[A\x1b[A")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`→ `+target))
+}
+
+func closeLanguageRow(t *testing.T, q *reviewPTY, language string) {
+	t.Helper()
+	hint := `Enter/Space change`
+	if language == config.LanguageChinese {
+		hint = `Enter/空\s*格`
+	}
+	q.write("\x03")
+	waitLanguageScreenGone(t, q, regexp.MustCompile(hint))
+	waitLanguageEditorReady(t, q)
+}
+
+func TestActualAppLanguageSettings(t *testing.T) {
+	t.Run("menu switches and persists", func(t *testing.T) {
+		home, work := t.TempDir(), t.TempDir()
+		agentDir := filepath.Join(home, "agent")
+		server, requests := newLanguageProvider(t)
+		reviewSettings(t, agentDir, server.URL)
+		first := startReviewPTY(t, home, work, agentDir, "--deny-project", "--tools", "read")
+		waitLanguageEditorReady(t, first)
+		openLanguageRow(t, first, config.LanguageEnglish)
+		first.write("\r")
+		waitLanguageScreenMatch(t, first, regexp.MustCompile(`→ 语\s*言\s+简\s*体\s*中\s*文`))
+		closeLanguageRow(t, first, config.LanguageChinese)
+		first.write("/set")
+		waitLanguageScreenMatch(t, first, regexp.MustCompile(`/settings\s+打\s*开\s*设\s*置\s*菜\s*单`))
+		first.write("\x03")
+		waitLanguageScreenGone(t, first, regexp.MustCompile(`打\s*开\s*设\s*置\s*菜\s*单`))
+		waitLanguageEditorReady(t, first)
+		if got := readStoredSettings(t, agentDir)["language"]; got != config.LanguageChinese {
+			t.Fatalf("stored language = %q, want zh", got)
+		}
+		first.write("hello\r")
+		waitLanguageReply(first, "LANG_DONE_1")
+		request := requests.request(t, 0)
+		assertPromptLanguage(t, anthropicSystemText(t, request), config.LanguageChinese)
+		assertReadDescription(t, request, "读取文件。")
+		first.write("/quit\r")
+		first.finish()
+
+		second := startReviewPTY(t, home, work, agentDir, "--deny-project")
+		waitLanguageEditorReady(t, second)
+		openLanguageRow(t, second, config.LanguageChinese)
+		waitLanguageScreenMatch(t, second, regexp.MustCompile(`→ 语\s*言\s+简\s*体\s*中\s*文`))
+		waitLanguageScreenMatch(t, second, regexp.MustCompile(`Enter/空\s*格`))
+		if strings.Contains(second.screen.Text(), "Enter/Space change") {
+			t.Fatalf("English settings hint kept in Chinese mode:\n%s", second.screen.Text())
+		}
+		closeLanguageRow(t, second, config.LanguageChinese)
+		second.write("/quit\r")
+		second.finish()
+		server.Close()
+		if got := requests.count(); got != 1 {
+			t.Fatalf("provider requests = %d, want 1", got)
+		}
+	})
+
+	t.Run("cli override notice", func(t *testing.T) {
+		home, work := t.TempDir(), t.TempDir()
+		agentDir := filepath.Join(home, "agent")
+		server, requests := newLanguageProvider(t)
+		reviewSettings(t, agentDir, server.URL)
+		writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","language":"zh","compaction":{"enabled":false}}`)
+		q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--language", "zh")
+		waitLanguageEditorReady(t, q)
+		openLanguageRow(t, q, config.LanguageChinese)
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`→ 语\s*言\s+简\s*体\s*中\s*文`))
+		q.write("\r")
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`已\s*保\s*存\s*默\s*认\s*语\s*言`))
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`→ 语\s*言\s+English`))
+		if regexp.MustCompile(`Saved for this session only|仅\s*本\s*会\s*话\s*有\s*效`).MatchString(q.screen.Text()) {
+			t.Fatalf("stored-default notice was replaced by session-only:\n%s", q.screen.Text())
+		}
+		closeLanguageRow(t, q, config.LanguageChinese)
+		if got := readStoredSettings(t, agentDir)["language"]; got != config.LanguageEnglish {
+			t.Fatalf("stored language = %q, want en", got)
+		}
+		q.write("after saving the default\r")
+		waitLanguageReply(q, "LANG_DONE_1")
+		q.write("/quit\r")
+		q.finish()
+		server.Close()
+		if got := requests.count(); got != 1 {
+			t.Fatalf("provider requests = %d, want 1", got)
+		}
+		assertPromptLanguage(t, requests.system(t, 0), config.LanguageChinese)
+	})
+
+	for _, tc := range []struct {
+		name, language string
+		args           []string
+	}{
+		{"corrupt file stays session only", config.LanguageEnglish, []string{"--deny-project"}},
+		{"cli override with corrupt file shows only session-only", config.LanguageChinese, []string{"--deny-project", "--language", "zh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, work := t.TempDir(), t.TempDir()
+			agentDir := filepath.Join(home, "agent")
+			reviewSettings(t, agentDir, "http://127.0.0.1:9")
+			settingsPath := filepath.Join(agentDir, "settings.json")
+			const corrupt = `{"broken":`
+			q := startReviewPTY(t, home, work, agentDir, tc.args...)
+			waitLanguageEditorReady(t, q)
+			writeAppFile(t, settingsPath, corrupt)
+			openLanguageRow(t, q, tc.language)
+			q.write("\r")
+			waitLanguageScreenMatch(t, q, regexp.MustCompile(`仅\s*本\s*会\s*话\s*有\s*效`))
+			waitLanguageScreenMatch(t, q, regexp.MustCompile(`→ 语\s*言\s+简\s*体\s*中\s*文`))
+			if regexp.MustCompile(`Stored the default language|已\s*保\s*存\s*默\s*认\s*语\s*言`).MatchString(q.screen.Text()) {
+				t.Fatalf("false stored-default notice with corrupt settings:\n%s", q.screen.Text())
+			}
+			closeLanguageRow(t, q, config.LanguageChinese)
+			after, err := os.ReadFile(settingsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != corrupt {
+				t.Fatalf("corrupt file changed: %q", after)
+			}
 			q.write("/quit\r")
 			q.finish()
 		})

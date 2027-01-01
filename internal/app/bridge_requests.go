@@ -809,10 +809,9 @@ func (h *bridgeHandler) finishPreparation(runBusy bool) {
 		discard("")
 		return
 	}
-	// Settings saves replace the published map instead of mutating it, so the
-	// candidate holds an immutable snapshot. A change after the worker started
-	// makes the candidate's defaults stale.
-	if h.r.models != cand.models ||
+	// The picker can open and close while the worker runs. Do not install
+	// a candidate with an obsolete prompt, tool language or thinking defaults.
+	if h.r.models != cand.models || h.r.prompt != cand.prompt || h.r.cfg.Language != cand.cfg.Language ||
 		!maps.Equal(h.r.settings.ModelThinkingLevels, cand.settings.ModelThinkingLevels) ||
 		h.r.settings.DefaultThinking != cand.settings.DefaultThinking ||
 		h.r.settings.DefaultThinkingSet != cand.settings.DefaultThinkingSet {

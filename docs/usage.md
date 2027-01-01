@@ -388,7 +388,9 @@ submission cancels the confirmation and follows its normal path.
   The current model uses a new default at once; other models use theirs on the
   next switch.
 - `/model`, `/thinking`, and `/settings` work during a run. The run is
-  not cancelled; request settings apply to the next request. `/session`,
+  not cancelled. Model and thinking changes apply to the next request.
+  The interface can switch languages immediately, but the current run keeps
+  its original prompt and tool language. `/session`,
   `/hotkeys`, and `/name` also run immediately without cancelling the run.
   Unknown slash text queues like ordinary prompt text: `Enter` for steering
   and `Alt+Enter` for follow-up.
