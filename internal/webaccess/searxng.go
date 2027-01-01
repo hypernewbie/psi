@@ -26,7 +26,7 @@ type searchHit struct {
 	Engines   string
 	Date      string
 	Content   string
-	Error     string
+	Failure   retainedFailure
 	Truncated bool
 }
 

@@ -254,8 +254,8 @@ func formatOverview(language, provider, query string, results []searchHit, unres
 		if result.Date != "" {
 			meta = append(meta, "date: "+clipMeta(result.Date, 64))
 		}
-		if result.Error != "" {
-			b.WriteString("   fetch-error: " + clipMeta(result.Error, 200) + "\n")
+		if detail := result.Failure.text(language); detail != "" {
+			b.WriteString("   fetch-error: " + clipMeta(detail, 200) + "\n")
 		}
 		if result.Truncated {
 			b.WriteString("   " + resultText(language, "source-cap"))

@@ -401,7 +401,7 @@ func (c *Client) handleSearch(ctx context.Context, inv tools.Invocation) tools.R
 		fetchWG.Wait()
 		for i, ref := range refs {
 			if childErrs[i] != nil {
-				outcomes[ref.q].results[ref.r].Error = diagnosticText(inv.Language, childErrs[i])
+				outcomes[ref.q].results[ref.r].Failure = retainFailure(childErrs[i])
 				incomplete = true
 				continue
 			}
@@ -436,7 +436,7 @@ func (c *Client) handleSearch(ctx context.Context, inv tools.Invocation) tools.R
 		resultCount += len(response.results)
 		for _, hit := range response.results {
 			entry.Results = append(entry.Results, storedResult{
-				Title: hit.Title, URL: hit.URL, Snippet: hit.Snippet, Content: hit.Content, Engines: hit.Engines, Date: hit.Date, Error: hit.Error, Truncated: hit.Truncated,
+				Title: hit.Title, URL: hit.URL, Snippet: hit.Snippet, Content: hit.Content, Engines: hit.Engines, Date: hit.Date, Failure: hit.Failure, Truncated: hit.Truncated,
 			})
 		}
 	}
