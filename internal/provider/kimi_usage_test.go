@@ -2,6 +2,7 @@ package provider
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -12,13 +13,20 @@ func TestKimiUsageDetail(t *testing.T) {
 	}{
 		{"number and string ratio", `{"usages":{"limit_5h":{"used_ratio":0.93},"limit_7d":{"used_ratio":"0.07"},"limit_month_total":{"used_ratio":0.25001}}}`, []*float64{new(93.0), new(7.0), new(25.001)}},
 		{"exact range before float conversion", `{"usages":{"limit_5h":{"used_ratio":0},"limit_7d":{"used_ratio":"1.00000000000000000"},"limit_month_total":{"used_ratio":1.00000000000000001}}}`, []*float64{new(0.0), new(100.0), nil}},
-		{"small remaining quota is not exhaustion", `{"usages":{"limit_5h":{"used_ratio":"0.999999999999999999"},"limit_7d":{"used_ratio":1}}}`, []*float64{new(math.Nextafter(100, 0)), new(100.0), nil}},
+		// The weekly ratio (1e-324) rounds to zero before scaling, but not after.
+		// The monthly ratio (1e-326) would round to zero even after scaling.
+		{"interior ratios never become exhausted or unused", `{"usages":{
+			"limit_5h":{"used_ratio":"0.999999999999999999"},
+			"limit_7d":{"used_ratio":0.` + strings.Repeat("0", 323) + `1},
+			"limit_month_total":{"used_ratio":0.` + strings.Repeat("0", 325) + `1}
+		}}`, []*float64{new(math.Nextafter(100, 0)), new(1e-322), new(math.SmallestNonzeroFloat64)}},
 		{"either side of one percent left", `{"usages":{
 			"limit_5h":{"used_ratio":0.990000000000000001},
 			"limit_7d":{"used_ratio":"0.989999999999999999"},
 			"limit_month_total":{"used_ratio":0.99}
 		}}`, []*float64{new(math.Nextafter(99, 100)), new(math.Nextafter(99, 0)), new(99.0)}},
 		{"invalid and missing siblings", `{"usages":{"limit_5h":{"used_ratio":"5e-1"},"limit_month_total":{"used_ratio":0.5},"limit_month_code":{"used_ratio":1}}}`, []*float64{nil, nil, new(50.0)}},
+		{"no valid ratios", `{"usages":{"limit_5h":{"used_ratio":-0.01},"limit_7d":{"used_ratio":null},"limit_month_total":{"used_ratio":"1/2"}}}`, nil},
 		{"missing envelope", `{"limit_5h":{"used_ratio":1}}`, nil},
 		{"ignored breakdown cannot supply a reading", `{"usages":{"limit_month_code":{"used_ratio":1}},"boosterWallet":{"used_ratio":1}}`, nil},
 		{"duplicate key in ignored breakdown", `{"usages":{"limit_5h":{"used_ratio":1},"limit_month_code":{"used_ratio":1,"used_ratio":0}}}`, nil},

@@ -62,28 +62,35 @@ func fetchKeyUsageDetail(ctx context.Context, endpoint, agent, key string, notBe
 	return fetchQuotaWith(ctx, endpoint, headers, newUsageHTTPClient(transport), strictUsageJSON, func(body []byte) quotaSample { return quotaSample{detail: parse(body)} })
 }
 
-// usageBoundedDecimal checks the exact decimal range before conversion, so
-// a value just above the maximum cannot round down to an accepted float64.
-// Only ASCII digits and an optional fractional part are allowed.
-func usageBoundedDecimal(raw json.RawMessage, upper uint64) (float64, bool) {
-	token := usageDecimalToken(raw)
+// usageBoundedDecimalToken accepts ASCII digits and an optional fractional
+// part in [0, upper]. It returns empty text for invalid input. The interior
+// flag distinguishes exact endpoints from values that round to them.
+func usageBoundedDecimalToken(raw json.RawMessage, upper uint64) (token string, interior bool) {
+	token = usageDecimalToken(raw)
 	whole, fraction, hasFraction := strings.Cut(token, ".")
 	wholeValue, err := strconv.ParseUint(whole, 10, 64)
 	if err != nil || wholeValue > upper || (hasFraction && !isAllDigits(fraction)) {
-		return 0, false
+		return "", false
 	}
 	nonzeroFraction := strings.TrimLeft(fraction, "0") != ""
 	if wholeValue == upper && nonzeroFraction {
+		return "", false
+	}
+	return token, wholeValue < upper && (wholeValue != 0 || nonzeroFraction)
+}
+
+func usageBoundedDecimal(raw json.RawMessage, upper uint64) (float64, bool) {
+	token, interior := usageBoundedDecimalToken(raw, upper)
+	if token == "" {
 		return 0, false
 	}
 	value, err := strconv.ParseFloat(token, 64)
 	if err != nil {
 		return 0, false
 	}
-	// Keep interior values from rounding to exact zero or the upper limit.
-	if value == 0 && nonzeroFraction {
+	if interior && value == 0 {
 		value = math.SmallestNonzeroFloat64
-	} else if value == float64(upper) && wholeValue < upper {
+	} else if interior && value == float64(upper) {
 		value = math.Nextafter(value, 0)
 	}
 	return value, true

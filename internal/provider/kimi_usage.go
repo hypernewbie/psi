@@ -40,12 +40,9 @@ func parseKimiUsageDetail(body []byte) *UsageDetail {
 func kimiUsedPercent(raw json.RawMessage) *float64 {
 	fields := usageObject(raw)
 	defer releaseRawEntries(fields)
-	if _, ok := usageBoundedDecimal(fields["used_ratio"], 1); !ok {
-		return nil
-	}
-	// Convert the decimal ratio directly to percent so 0.07 becomes 7, not
-	// 7.000000000000001, which would reduce the displayed remaining percent.
-	exact, ok := new(big.Rat).SetString(usageDecimalToken(fields["used_ratio"]))
+	// Scale before rounding so 0.07 becomes exactly 7% used, not slightly more.
+	token, _ := usageBoundedDecimalToken(fields["used_ratio"], 1)
+	exact, ok := new(big.Rat).SetString(token)
 	if !ok {
 		return nil
 	}
