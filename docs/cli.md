@@ -445,10 +445,11 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
   project and user settings, survives `/reload`, and applies to a resumed
   session instead of its stored prompt. It localizes prompt text, supported
   Psi tool and parameter descriptions (see [Configuration](config.md)), the
-  `/settings` labels, descriptions, prose value labels, and key hint,
-  command-completion descriptions, app-authored terminal notices, command usage
-  errors, the `error:` prefix, login, logout, OAuth sign-in text, CLI help, and
-  model-list labels. It also localizes selected terminal labels. It does not change
+  `/settings` labels, descriptions, prose value labels, and key hints,
+  command-completion descriptions, selected terminal notices and command errors,
+  the `error:` prefix, login, logout, OAuth sign-in text, CLI help, and model-list
+  labels. It also applies to `/hotkeys`, `/ac`, `/fast`, editor limits, and
+  the thinking and automatic compaction labels. It does not change
   user files, skill metadata or bodies, protocol fields, or lower-layer error details.
   If option parsing fails before a valid `--language` takes effect, errors use
   the saved user language or English. Project settings do not select this language.
