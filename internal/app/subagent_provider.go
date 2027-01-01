@@ -18,7 +18,7 @@ type subagentProfile struct {
 	cwd, agentDir, language string
 	settings                config.Settings
 	context                 []subagentContextFile
-	read                    bool
+	tools                   []string
 }
 
 type subagentSelection struct {
@@ -35,8 +35,12 @@ func (r *runtime) subagentProfile() subagentProfile {
 	return subagentProfile{
 		cwd: r.store.Cwd(), agentDir: dir, language: effectivePromptLanguage(r.options, r.settings),
 		settings: r.settings, context: r.subagentContext,
-		read: slices.Contains(r.settings.DefaultTools, "read"),
+		tools: slices.Clone(r.settings.DefaultTools),
 	}
+}
+
+func (s subagentSelection) hasTool(name string) bool {
+	return slices.Contains(s.tools, name)
 }
 
 func (c *liveConfig) subagentSelection() subagentSelection {

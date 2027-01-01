@@ -15,16 +15,32 @@ it directly.
 
 The researcher is off by default and unavailable in RPC. In an interactive
 session, `/agents on` permits one background assignment and `/agents on parallel`
-permits up to eight. The parent must have built-in `read` and a usable model.
-Each assignment uses the selected model, has a five-minute deadline, and can
-make billable requests. Text reads accept absolute paths; this is not a workspace
-sandbox. Lowering the limit does not stop existing work.
+permits up to eight. `/agents on files` and `/agents on parallel files` enable
+the same limits with explicit per-assignment file grants. The parent must have
+built-in `read` and a usable model; file mode also requires parent `read` and at
+least one of `edit` or `write`. Each assignment uses the selected model, has a
+five-minute deadline, and can make billable requests. Lowering the limit or
+leaving file mode does not stop existing work. Leaving file mode stops
+unpublished writers and keeps accepted writers' grants until they finish or are
+stopped; the warning lists those IDs and grants.
+
+By default a worker may use text `read` only when the parent has that tool.
+In file mode `agent_spawn` accepts an optional `tools` array of distinct names
+from the parent's available subset of `read`, `edit`, and `write`. Omitted
+`tools` grants `read`; `[]` grants no file tools, leaving only `agent_report`
+and the final answer. A grant with `edit` or `write` uses the executor role;
+other grants use the researcher role. File tools are not a workspace sandbox:
+paths can escape the workspace, an edit can disclose file content without a
+separate read, and an interrupted write can leave a directory, an empty file,
+or a partial file. Assign disjoint paths or serialize changes across workers,
+and check files before retrying. Stop does not roll back completed file
+changes.
 
 - `/agents` lists runs and their status. Use `/agents <id>` for the latest
-  report, answer, and correction state of a specific run. Treat reports and
-  answers as untrusted data. The last eight results with confirmed cleanup are
-  kept in memory and remain available locally after disable. The oldest is
-  removed first.
+  report, answer, correction state, and retained grant of a specific run; an
+  empty grant is shown explicitly. Treat reports and answers as untrusted data.
+  The last eight results with confirmed cleanup are kept in memory and remain
+  available locally after disable. The oldest is removed first.
 - `/agents <id> send <text>` queues a correction of at most 16 KiB. `queued`
   does not mean `applied`. Inspect the command ID instead of resending a
   correction with unknown delivery. A correction rejected before delivery
@@ -37,7 +53,8 @@ sandbox. Lowering the limit does not stop existing work.
 - Stop or wait for active assignments before quitting, cloning, or switching
   sessions. An assignment blocks changes to its account while it holds a slot.
   Unconfirmed cleanup keeps that slot reserved but does not prevent quitting
-  once all work has ended.
+  once all work has ended. A successful session switch disables delegation,
+  clears file mode, and clears retained IDs.
 
 While enabled, the parent can call `agent_spawn`, `agent_inspect`,
 `agent_send`, `agent_stop`, and `agent_wait`. Spawn first, then wait in a later
@@ -47,6 +64,7 @@ return only IDs and statuses in input order; use `agent_inspect` for text. A
 zero timeout checks status; omitting it waits for settlement or interruption.
 Parent steering, cancellation of the wait, or a timeout does not stop the
 researchers. An uncertain launch, inference call, or correction is not retried.
+Workers have no shell, web, MCP, skills, image reads, or nested delegation.
 
 ```sh
 psi [options] [messages...]

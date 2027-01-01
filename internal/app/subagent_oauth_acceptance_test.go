@@ -34,10 +34,10 @@ func TestSubagentStopDuringOAuthRotation(t *testing.T) {
 			settings := agent.LiveSettings{Model: providerModel(account, meta), Thinking: "off", Provider: subagentBenchmarkProvider{},
 				Overrides: config.StartupOverrides{Provider: account, Model: model}}
 			live := newLiveConfig()
-			live.publish(settings, models, subagentProfile{cwd: dirs.work, agentDir: dirs.agentDir, read: true})
+			live.publish(settings, models, subagentProfile{cwd: dirs.work, agentDir: dirs.agentDir, tools: []string{"read"}})
 			controller := newSubagentController(live)
 			controller.enable(1)
-			ctx, run, selection, err := controller.reserve(t.Context())
+			ctx, run, selection, err := controller.reserve(t.Context(), subagentGrantRequest{})
 			if err != nil {
 				t.Fatal(err)
 			}

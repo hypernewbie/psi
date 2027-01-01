@@ -15,6 +15,7 @@ import (
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
+	"github.com/hypernewbie/psi/internal/tools"
 )
 
 const (
@@ -133,6 +134,49 @@ var subagentIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 func validSubagentID(id string) bool { return subagentIDPattern.MatchString(id) }
 
+// subagentFileToolNames is the exact set a file-mode researcher can receive,
+// in the order used for parent schema enums and file-mode notices.
+var subagentFileToolNames = []string{tools.Read, tools.Edit, tools.Write}
+
+func subagentFileTools(toolNames []string) []string {
+	allowed := make([]string, 0, len(subagentFileToolNames))
+	for _, name := range subagentFileToolNames {
+		if slices.Contains(toolNames, name) {
+			allowed = append(allowed, name)
+		}
+	}
+	return allowed
+}
+
+func validateSubagentGrant(toolNames []string) error {
+	if toolNames == nil {
+		return errors.New("tool grant must be an explicit list")
+	}
+	seen := make(map[string]struct{}, len(toolNames))
+	for _, name := range toolNames {
+		switch name {
+		case tools.Read, tools.Edit, tools.Write:
+		default:
+			return errors.New("worker tool grants are not supported")
+		}
+		if _, duplicate := seen[name]; duplicate {
+			return errors.New("worker tool grant is duplicated")
+		}
+		seen[name] = struct{}{}
+	}
+	return nil
+}
+
+func subagentGrantMutates(toolNames []string) bool {
+	return slices.Contains(toolNames, tools.Edit) || slices.Contains(toolNames, tools.Write)
+}
+
+func cloneSubagentGrant(toolNames []string) []string {
+	grant := make([]string, len(toolNames))
+	copy(grant, toolNames)
+	return grant
+}
+
 func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if start.Type != subagentFrameStart {
 		return provider.ModelMeta{}, errors.New("start frame type is invalid")
@@ -152,17 +196,23 @@ func validateSubagentStart(start subagentStart) (provider.ModelMeta, error) {
 	if start.DeadlineMs <= 0 || start.DeadlineMs > subagentMaxDeadline.Milliseconds() {
 		return provider.ModelMeta{}, errors.New("deadline must be positive and at most five minutes")
 	}
-	if start.Role.Name != "researcher" {
+	if err := validateSubagentGrant(start.Policy.Tools); err != nil {
+		return provider.ModelMeta{}, errors.New("worker tool grant is invalid: " + err.Error())
+	}
+	switch start.Role.Name {
+	case "researcher":
+		if subagentGrantMutates(start.Policy.Tools) {
+			return provider.ModelMeta{}, errors.New("researcher role cannot mutate files")
+		}
+	case "executor":
+		if !subagentGrantMutates(start.Policy.Tools) {
+			return provider.ModelMeta{}, errors.New("executor role requires edit or write")
+		}
+	default:
 		return provider.ModelMeta{}, errors.New("role name is invalid")
 	}
 	if strings.TrimSpace(start.Role.Instructions) == "" {
 		return provider.ModelMeta{}, errors.New("role instructions are empty")
-	}
-	if start.Policy.Tools == nil {
-		return provider.ModelMeta{}, errors.New("tool policy must be an explicit list")
-	}
-	if len(start.Policy.Tools) != 0 && !slices.Equal(start.Policy.Tools, []string{"read"}) {
-		return provider.ModelMeta{}, errors.New("worker tool grants are not supported")
 	}
 	for _, file := range start.Context {
 		if strings.TrimSpace(file.Path) == "" {

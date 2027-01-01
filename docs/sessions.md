@@ -179,9 +179,12 @@ parent become part of that parent's normal transcript. Psi keeps active runs
 and the last eight published results with confirmed cleanup in memory, evicting
 the oldest settled result first. A run with unconfirmed cleanup keeps its slot
 reserved and is tracked separately. Psi blocks cloning and session replacement
-while any slot remains reserved. A successful session switch clears the
-retained IDs and disables delegation. Old tool results in a resumed transcript
-do not restore assignments.
+while any slot remains reserved. A successful session switch disables
+delegation, clears file mode, and clears the retained IDs. Old tool results in
+a resumed transcript do not restore assignments. Worker file grants are
+decided at spawn: omitted tools grant `read`, `[]` grants no file tools, and
+file-capable grants can change files outside the workspace until the run ends
+or is stopped.
 
 ## Format
 

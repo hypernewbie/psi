@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -27,24 +28,53 @@ func TestSubagentParentGuidanceIsBoundedAndLocalized(t *testing.T) {
 		}
 		views = append(views, subagentView{ID: fmt.Sprintf("fixture-%02d", i), Status: status, Report: strings.Repeat(report, 512), Answer: strings.Repeat(answer, 512)})
 	}
-	for _, tc := range []struct{ language, marker string }{
-		{config.LanguageEnglish, "Researcher status"},
-		{config.LanguageChinese, "研究任务状态"},
+	for _, tc := range []struct {
+		name, language, marker, fileMarker string
+		files                              bool
+		parentTools, allowed               []string
+	}{
+		{"english read-only", config.LanguageEnglish, "Researcher status", "File mode is enabled", false, nil, nil},
+		{"chinese read-only", config.LanguageChinese, "研究任务状态", "文件模式已启用", false, nil, nil},
+		{"english file mode", config.LanguageEnglish, "Researcher status", "File mode is enabled", true, []string{tools.Read, tools.Edit}, []string{tools.Read, tools.Edit}},
+		{"chinese file mode", config.LanguageChinese, "研究任务状态", "文件模式已启用", true, []string{tools.Read, tools.Edit}, []string{tools.Read, tools.Edit}},
 	} {
-		section, tools := subagentParentTools(tc.language, views)
-		if !strings.Contains(section.Body, tc.marker) || strings.Contains(section.Body, report) || strings.Contains(section.Body, answer) {
-			t.Fatalf("unexpected researcher context for %s", tc.language)
-		}
-		for _, view := range views {
-			if !strings.Contains(section.Body, view.Status+" ("+view.ID+")") {
-				t.Errorf("guidance in %s omitted the status for %s", tc.language, view.ID)
+		t.Run(tc.name, func(t *testing.T) {
+			section, defs := subagentParentTools(tc.language, views, tc.files, tc.parentTools)
+			if !strings.Contains(section.Body, tc.marker) || strings.Contains(section.Body, report) || strings.Contains(section.Body, answer) {
+				t.Fatalf("unexpected researcher context for %s", tc.language)
 			}
-		}
-		for _, tool := range tools {
-			if !strings.Contains(section.Body, tool.Name) {
-				t.Errorf("guidance in %s omitted %s", tc.language, tool.Name)
+			if tc.files != strings.Contains(section.Body, tc.fileMarker) {
+				t.Fatalf("file guidance presence = %v for %s", tc.files, tc.name)
 			}
-		}
+			for _, view := range views {
+				if !strings.Contains(section.Body, view.Status+" ("+view.ID+")") {
+					t.Errorf("guidance in %s omitted the status for %s", tc.language, view.ID)
+				}
+			}
+			for _, def := range defs {
+				if !strings.Contains(section.Body, def.Name) {
+					t.Errorf("guidance in %s omitted %s", tc.language, def.Name)
+				}
+			}
+			spawn := slices.IndexFunc(defs, func(def provider.ToolDef) bool { return def.Name == subagentSpawnTool })
+			if spawn < 0 {
+				t.Fatal("parent tools lack agent_spawn")
+			}
+			properties, _ := defs[spawn].Schema["properties"].(map[string]any)
+			toolsProperty, hasTools := properties["tools"]
+			if !tc.files {
+				if hasTools {
+					t.Fatalf("read-only agent_spawn exposes tools: %+v", toolsProperty)
+				}
+				return
+			}
+			property, _ := toolsProperty.(map[string]any)
+			items, _ := property["items"].(map[string]any)
+			enum, _ := items["enum"].([]string)
+			if !slices.Equal(enum, tc.allowed) {
+				t.Fatalf("file-mode tools enum = %v, want %v", enum, tc.allowed)
+			}
+		})
 	}
 }
 
@@ -110,7 +140,7 @@ func TestSubagentWaitAnyAndAll(t *testing.T) {
 		assertSubagentWaitStatuses(t, <-allResult, ids, "", subagentStatusCompleted, subagentStatusFailed)
 		assertSubagentWaitStatuses(t, controller.wait(t.Context(), anyRun, noSteering), ids, "", subagentStatusCompleted, subagentStatusFailed)
 
-		_, unpublished, _, err := controller.reserve(t.Context())
+		_, unpublished, _, err := controller.reserve(t.Context(), subagentGrantRequest{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,10 +337,114 @@ func TestSubagentAdmissionNeedsParentRead(t *testing.T) {
 	if controller.available() {
 		t.Fatal("researcher tools advertised without parent read")
 	}
-	if _, run, _, err := controller.reserve(t.Context()); err == nil {
+	if _, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{}); err == nil {
 		run.cancel()
 		t.Fatal("researcher was admitted without parent read")
 	}
+
+	t.Run("write outside parent tools rejected", func(t *testing.T) {
+		controller := newSubagentToolController("read", "edit")
+		change, ok := controller.enableFiles(1)
+		if !ok || !slices.Equal(change.allowed, []string{"read", "edit"}) || !controller.available() {
+			t.Fatalf("parent read and edit did not enable file mode: %+v", change)
+		}
+		if _, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{present: true, tools: []string{"write"}}); err == nil {
+			run.cancel()
+			t.Fatal("write beyond the parent tool set was reserved")
+		} else if !strings.Contains(err.Error(), "not available to the parent") {
+			t.Fatalf("wrong permission refusal: %v", err)
+		}
+		ctx, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{present: true, tools: []string{"edit"}})
+		if err != nil {
+			t.Fatalf("valid file call did not reserve the free slot: %v", err)
+		}
+		if !slices.Equal(run.view.Tools, []string{"edit"}) {
+			t.Fatalf("reserved grant = %v", run.view.Tools)
+		}
+		if _, another, _, err := controller.reserve(t.Context(), subagentGrantRequest{}); err == nil {
+			another.cancel()
+			t.Fatal("permission refusal consumed the slot")
+		}
+		controller.settle(run, true, subagentFrame{Status: subagentStatusFailed})
+		if ctx.Err() == nil {
+			t.Fatal("settling did not cancel the reservation context")
+		}
+	})
+
+	t.Run("read only refuses file mode without changing it", func(t *testing.T) {
+		controller := newSubagentToolController("read")
+		if change, ok := controller.enableFiles(1); ok || len(change.allowed) != 0 {
+			t.Fatalf("file mode enabled without a mutation tool: %+v", change)
+		}
+		if views, limit, files := controller.snapshot(); limit != 0 || files || len(views) != 0 {
+			t.Fatalf("refused file enablement changed mode: limit=%d files=%v views=%d", limit, files, len(views))
+		}
+		controller.enable(1)
+		if change, ok := controller.enableFiles(subagentParallelLimit); ok || len(change.allowed) != 0 {
+			t.Fatalf("parallel file mode enabled without a mutation tool: %+v", change)
+		}
+		if _, limit, files := controller.snapshot(); limit != 1 || files {
+			t.Fatalf("refused file enablement changed the existing mode: limit=%d files=%v", limit, files)
+		}
+		if _, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{present: true, tools: []string{"edit"}}); err == nil {
+			run.cancel()
+			t.Fatal("read-only controller reserved file tools")
+		}
+	})
+
+	t.Run("malformed spawn tools leave the slot free", func(t *testing.T) {
+		controller := newSubagentToolController("read", "edit", "write")
+		if _, ok := controller.enableFiles(1); !ok {
+			t.Fatal("file mode did not enable")
+		}
+		for _, tc := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"null tools", map[string]any{"task": "task marker", "tools": nil}},
+			{"wrong tools type", map[string]any{"task": "task marker", "tools": "read"}},
+			{"null tool item", map[string]any{"task": "task marker", "tools": []any{nil}}},
+			{"wrong tool item", map[string]any{"task": "task marker", "tools": []any{"edit", 1}}},
+			{"duplicate tools", map[string]any{"task": "task marker", "tools": []any{"read", "read"}}},
+			{"unsupported tool", map[string]any{"task": "task marker", "tools": []any{"bash"}}},
+			{"settings syntax", map[string]any{"task": "task marker", "tools": []any{"+edit"}}},
+			{"extra field", map[string]any{"task": "task marker", "tools": []any{"edit"}, "extra": true}},
+			{"extra field without tools", map[string]any{"task": "task marker", "extra": true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if result := controller.spawn(t.Context(), tools.Invocation{Arguments: tc.args}); !result.IsError {
+					t.Fatalf("malformed tools accepted: %+v", result)
+				}
+			})
+		}
+		_, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{present: true, tools: []string{"edit"}})
+		if err != nil {
+			t.Fatalf("rejected spawns consumed the slot: %v", err)
+		}
+		controller.settle(run, true, subagentFrame{Status: subagentStatusFailed})
+	})
+
+	t.Run("tools field rejected in read-only mode", func(t *testing.T) {
+		controller := newSubagentToolController("read", "edit", "write")
+		controller.enable(1)
+		result := controller.spawn(t.Context(), tools.Invocation{Arguments: map[string]any{
+			"task": "task marker", "tools": []any{"read"},
+		}})
+		if !result.IsError || !strings.Contains(result.Content[0].Text, "require file mode") {
+			t.Fatalf("read-only tools field was not refused: %+v", result)
+		}
+		_, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{})
+		if err != nil {
+			t.Fatalf("refused read-only tools call consumed the slot: %v", err)
+		}
+		controller.settle(run, true, subagentFrame{Status: subagentStatusFailed})
+	})
+}
+
+func newSubagentToolController(toolNames ...string) *subagentController {
+	live := newLiveConfig()
+	live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: "fixture"}}, nil, subagentProfile{tools: toolNames})
+	return newSubagentController(live)
 }
 
 func TestSubagentAccountTransitionAdmission(t *testing.T) {
@@ -318,7 +452,7 @@ func TestSubagentAccountTransitionAdmission(t *testing.T) {
 	controller.enable(subagentParallelLimit)
 	controller.live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{
 		Provider: "fixture-codex-route", API: "openai-codex-responses",
-	}}, nil, subagentProfile{read: true})
+	}}, nil, subagentProfile{tools: []string{"read"}})
 	ctxB, codex := acceptedSubagentFixture(t, controller)
 	for _, account := range []string{running.account, "openai-codex"} {
 		if _, err := controller.beginAccountChange(account, false); err == nil || !strings.Contains(err.Error(), "before changing this account") {
@@ -351,7 +485,7 @@ func TestSubagentAccountTransitionAdmission(t *testing.T) {
 	if err := r.cloneSession(func(string) {}); err == nil || !strings.Contains(err.Error(), "before cloning") {
 		t.Fatal("clone did not refuse the reserved slot")
 	}
-	controller.live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: running.account}}, nil, subagentProfile{read: true})
+	controller.live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: running.account}}, nil, subagentProfile{tools: []string{"read"}})
 	change, err := controller.beginAccountChange(running.account, false)
 	if err != nil {
 		t.Fatal(err)
@@ -359,12 +493,12 @@ func TestSubagentAccountTransitionAdmission(t *testing.T) {
 	if _, err := controller.beginAccountChange("unrelated-fixture", true); err == nil || err.Error() != "请先完成当前账号操作。" {
 		t.Fatalf("unexpected Chinese refusal during account change: %v", err)
 	}
-	if ctx, run, _, err := controller.reserve(t.Context()); err == nil {
+	if ctx, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{}); err == nil {
 		run.cancel()
 		t.Fatalf("admitted an assignment during its account transition: %v", ctx.Err())
 	}
 	change()
-	if _, run, _, err := controller.reserve(t.Context()); err != nil {
+	if _, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{}); err != nil {
 		t.Fatalf("account change did not release admission: %v", err)
 	} else {
 		run.cancel()
@@ -374,7 +508,7 @@ func TestSubagentAccountTransitionAdmission(t *testing.T) {
 func TestSubagentInteractiveAccountEntryPoints(t *testing.T) {
 	const account = "deepseek"
 	live := newLiveConfig()
-	live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: account}}, nil, subagentProfile{read: true})
+	live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: account}}, nil, subagentProfile{tools: []string{"read"}})
 	controller := newSubagentController(live)
 	controller.enable(1)
 	r := testRuntime(t)
@@ -383,12 +517,12 @@ func TestSubagentInteractiveAccountEntryPoints(t *testing.T) {
 	if err := r.loginCommand(account, console); err != nil {
 		t.Fatal(err)
 	}
-	if _, run, _, err := controller.reserve(t.Context()); err == nil {
+	if _, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{}); err == nil {
 		run.cancel()
 		t.Fatal("same-account assignment slipped through after login opened")
 	}
 	r.cancelLogin(console)
-	ctx, run, _, err := controller.reserve(t.Context())
+	ctx, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{})
 	if err != nil {
 		t.Fatalf("cancelled login did not release admission: %v", err)
 	}
@@ -545,7 +679,7 @@ func TestSubagentCorrectionDeliveryUnconfirmed(t *testing.T) {
 func subagentWaitFixture(t *testing.T) (*subagentController, context.Context, *subagentRun) {
 	t.Helper()
 	live := newLiveConfig()
-	live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: "fixture"}}, nil, subagentProfile{read: true})
+	live.publish(agent.LiveSettings{Provider: subagentBenchmarkProvider{}, Model: provider.ModelMeta{Provider: "fixture"}}, nil, subagentProfile{tools: []string{"read"}})
 	controller := newSubagentController(live)
 	controller.enable(1)
 	ctx, run := acceptedSubagentFixture(t, controller)
@@ -554,7 +688,7 @@ func subagentWaitFixture(t *testing.T) (*subagentController, context.Context, *s
 
 func acceptedSubagentFixture(t *testing.T, controller *subagentController) (context.Context, *subagentRun) {
 	t.Helper()
-	ctx, run, _, err := controller.reserve(t.Context())
+	ctx, run, _, err := controller.reserve(t.Context(), subagentGrantRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

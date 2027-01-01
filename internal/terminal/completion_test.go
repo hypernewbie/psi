@@ -37,7 +37,7 @@ func TestLocalizedCommandDescriptionsKeepHints(t *testing.T) {
 	if !strings.Contains(en["/minicompact"], "about half") || !strings.Contains(zh["/minicompact"], "约一半") {
 		t.Errorf("minicompact lost the approximate retention target: %q / %q", en["/minicompact"], zh["/minicompact"])
 	}
-	if !strings.HasPrefix(zh["/agents"], "[on [parallel]|off [finish|cancel]|[<id>] [stop|send <text>]] — ") {
+	if !strings.HasPrefix(zh["/agents"], "[on [parallel] [files]|off [finish|cancel]|[<id>] [stop|send <text>]] — ") {
 		t.Errorf("researcher completion = %q", zh["/agents"])
 	}
 }
