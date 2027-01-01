@@ -81,7 +81,13 @@ func (c *Client) Send(ctx context.Context, req Request, onDelta func(Delta)) (*R
 	if err != nil {
 		return nil, err
 	}
-	result, err := sendWithRetryObserved(ctx, c.MaxRetry, c.RetryObserver, func() (*Response, error) { return c.doOnce(ctx, raw, onDelta, req) })
+	return c.sendAnthropic(ctx, req, func() (*Response, error) {
+		return c.doOnce(ctx, raw, onDelta, req)
+	})
+}
+
+func (c *Client) sendAnthropic(ctx context.Context, req Request, attempt func() (*Response, error)) (*Response, error) {
+	result, err := sendWithRetryObserved(ctx, c.MaxRetry, c.RetryObserver, attempt)
 	if err == nil && result != nil {
 		result.ThinkingLevel = ""
 		if req.Model.AdaptiveThinking && req.Model.MidConvoEffort {
@@ -154,6 +160,11 @@ func (c *Client) doOnce(ctx context.Context, raw []byte, onDelta func(Delta), re
 	if err != nil {
 		return nil, fmt.Errorf("invalid provider endpoint")
 	}
+	return c.doAnthropicRequest(httpReq, onDelta, req)
+}
+
+func (c *Client) doAnthropicRequest(httpReq *http.Request, onDelta func(Delta), req Request) (*Response, error) {
+	ctx := httpReq.Context()
 	httpReq.Header.Set("Content-Type", "application/json")
 	if c.APIKey != "" {
 		httpReq.Header.Set("x-api-key", c.APIKey)
