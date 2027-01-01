@@ -208,6 +208,18 @@ func TestResultPreservesEmbeddedResourceOmissionNotices(t *testing.T) {
 	}
 }
 
+func TestResultLocalizesNoticeWithoutChangingServerText(t *testing.T) {
+	const serverText = "MCP embedded image omitted: server-authored sentinel"
+	result := &sdk.CallToolResult{Content: []sdk.Content{
+		&sdk.EmbeddedResource{Resource: &sdk.ResourceContents{MIMEType: "image/bmp", Blob: []byte("fixture")}},
+		&sdk.TextContent{Text: serverText},
+	}}
+	converted := Convert(result, ConvertOptions{Language: "zh"})
+	if converted.IsError || len(converted.Content) != 2 || !strings.HasPrefix(converted.Content[0].Text, "已省略 MCP 嵌入图像：") || converted.Content[1].Text != serverText {
+		t.Fatalf("localized result changed server data or omitted the notice: %+v", converted)
+	}
+}
+
 func TestResultTruncatesAndSavesReadableFullOutput(t *testing.T) {
 	// The product writes to os.TempDir(), which ignores TMPDIR outside Unix-like
 	// systems. Assert the parent os.TempDir() reports instead of redirecting the
@@ -329,7 +341,7 @@ func TestEmbeddedBinaryResourceFileIsPrivate(t *testing.T) {
 		URI:      "file:///tmp/example.bin",
 		MIMEType: "application/octet-stream",
 		Blob:     []byte("resource-bytes"),
-	})
+	}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}

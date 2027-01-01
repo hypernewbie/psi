@@ -376,6 +376,11 @@ setup.
 
 ## List and check servers
 
+Standalone `psi mcp` commands use the language saved in user settings for
+usage, confirmations, and status labels. Project settings do not select the
+language for these commands. The interactive `/mcp` uses the current session
+language. Server names, command syntax, and status codes are unchanged.
+
 `psi mcp` and `psi mcp list` print every saved server and check its health:
 
 ```text
@@ -478,7 +483,9 @@ If a server exits before its tool reply is complete, the call produces an error
 and warns that the outcome can be unknown. Once the SDK has settled its pending
 replies, session shutdown does not discard them. Connection cleanup
 does not turn a crash into caller cancellation. Stop still cancels unfinished
-calls. A stalled call waits for its timeout or caller cancellation.
+calls. A stalled call waits for its timeout or caller cancellation. After
+dispatch, an idle timeout or hard deadline can leave the server outcome
+unknown. Check the external state before repeating an operation.
 The editor remains usable while that turn waits.
 
 ## Server list and project disables
