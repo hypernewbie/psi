@@ -966,6 +966,67 @@ func TestApplyLanguageSetting(t *testing.T) {
 	})
 }
 
+func TestLanguageChangeDuringCompactorSelection(t *testing.T) {
+	r := testSettingsRuntime(t)
+	r.models = writeOptionalKeyModels(t, r.agentDir, "https://provider.example/v1", "")
+	r.authErr = nil
+	r.publishLive()
+	// A separate compactor resolves its client on the agent goroutine while
+	// the REPL replaces the prompt. Only the launch settings belong to it.
+	settings := r.settings
+	done := make(chan error, 1)
+	go func() {
+		_, model, cleanup, err := r.compactionProvider("local-openai/qwen2.5-coder", settings)
+		if cleanup != nil {
+			cleanup()
+		}
+		if err == nil && model.ID != "qwen2.5-coder" {
+			err = fmt.Errorf("unexpected compactor %q", model.ID)
+		}
+		done <- err
+	}()
+	_, err := r.applySetting("language", terminal.SettingsValue{Value: config.LanguageChinese}, nil)
+	if compactorErr := <-done; compactorErr != nil {
+		t.Fatal(compactorErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPromptLanguage(t, r.prompt, config.LanguageChinese)
+}
+
+func TestLanguageChangeKeepsResearcherProfileUntilNextRun(t *testing.T) {
+	r := testSettingsRuntime(t)
+	path := filepath.Join(r.agentDir, "AGENTS.md")
+	writeAppFile(t, path, "first instructions")
+	if err := r.reloadResources(); err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, path, "next instructions")
+	if _, err := r.applySetting("language", terminal.SettingsValue{Value: config.LanguageChinese}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func(language, instructions string) {
+		t.Helper()
+		s := r.live.subagentSelection()
+		if s.language != language || len(s.context) != 1 || !strings.Contains(s.context[0].Content, instructions) {
+			t.Errorf("researcher language = %q, context = %v; want %q and %q", s.language, s.context, language, instructions)
+		}
+	}
+	check(config.LanguageEnglish, "first instructions")
+	if _, err := r.applySetting("auto-compact", terminal.SettingsValue{Value: false}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(config.LanguageEnglish, "first instructions")
+	r.setServiceTier(provider.ServiceTierFast)
+	check(config.LanguageEnglish, "first instructions")
+	if live, _ := r.live.snapshot(); live.AutoCompact || live.ServiceTier != provider.ServiceTierFast {
+		t.Fatal("live controls did not reach the current run")
+	}
+	r.publishLive() // Next run starts.
+	check(config.LanguageChinese, "next instructions")
+}
+
 func TestApplyLanguageFailureKeepsState(t *testing.T) {
 	r := testSettingsRuntime(t)
 	r.settings.DefaultTools = []string{"read"}

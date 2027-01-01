@@ -17,6 +17,19 @@ func completionConsole() (*Console, *testutil.VTModel) {
 	return c, vt
 }
 
+func TestLocalizedCommandDescriptionsKeepHints(t *testing.T) {
+	en, zh := CommandDescriptions(), CommandDescriptionsForLanguage("zh")
+	for _, spec := range CommandMetadata() {
+		name := "/" + spec.Name
+		if en[name] == zh[name] || zh[name] == "" || !strings.HasPrefix(zh[name], spec.ArgumentHint) {
+			t.Errorf("%s completion: English %q, Chinese %q", name, en[name], zh[name])
+		}
+	}
+	if !strings.HasPrefix(zh["/agents"], "[on|off [finish|cancel]|stop|send <text>] — ") {
+		t.Errorf("researcher completion = %q", zh["/agents"])
+	}
+}
+
 func TestMCPCompletionDescribesManagement(t *testing.T) {
 	description := CommandDescriptions()["/mcp"]
 	if !strings.Contains(description, "[status|add|remove|enable|disable|reconnect|login|logout]") || !strings.Contains(description, "manage MCP servers") {

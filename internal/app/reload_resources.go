@@ -25,23 +25,29 @@ func (r *runtime) reloadResources() error {
 	if err != nil {
 		return err
 	}
-	r.skills, r.prompt, r.sections = prepared.skills, prepared.prompt, prepared.sections
-	r.subagentContext = prepared.instructions
-	r.settings.Language = candidate.Language
+	r.installPromptResources(prepared, candidate.Language)
 	r.settings.Skills = candidate.Skills
 	// newLoop applies these to every loop built after the reload.
 	r.settings.SteeringMode = candidate.SteeringMode
 	r.settings.FollowUpMode = candidate.FollowUpMode
 	r.settings.MCPAllowProjectCommands = candidate.MCPAllowProjectCommands
 	r.settings.MCPOAuthTimeouts = candidate.MCPOAuthTimeouts
-	r.cfg.System = prepared.prompt
-	r.cfg.Sections = prepared.sections
-	r.cfg.Language = effectivePromptLanguage(r.options, r.settings)
-	r.cfg.Tools = r.selectedToolDefinitions(r.cfg.Language)
 	r.syncBridge()
 	r.reloadMCP()
 	r.publishLive()
 	return nil
+}
+
+// installPromptResources keeps the parent and researcher inputs together.
+// A language change during a run must not publish them until the next run.
+func (r *runtime) installPromptResources(prepared preparedPromptResources, language string) {
+	r.skills, r.prompt, r.sections = prepared.skills, prepared.prompt, prepared.sections
+	r.subagentContext = prepared.instructions
+	r.settings.Language = language
+	r.cfg.System = prepared.prompt
+	r.cfg.Sections = prepared.sections
+	r.cfg.Language = effectivePromptLanguage(r.options, r.settings)
+	r.cfg.Tools = r.selectedToolDefinitions(r.cfg.Language)
 }
 
 // reloadModels re-reads models.json and installs the result. A malformed file

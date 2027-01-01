@@ -123,9 +123,13 @@ func (r *runtime) settingsEntries() []settingsEntry {
 				// configure() derives this field, so keep both in step.
 				r.cfg.AutoCompact = enabled
 				r.footerKey = ""
-				// Publish so a change during a run reaches the loop's next
-				// adaptive-compaction check.
-				r.publishLive()
+				// Update the next compaction check without publishing the
+				// next run's researcher language and instructions.
+				if r.live != nil {
+					r.live.mu.Lock()
+					r.live.live.AutoCompact = enabled
+					r.live.mu.Unlock()
+				}
 				return nil
 			},
 		},
@@ -356,12 +360,7 @@ func (r *runtime) settingsEntries() []settingsEntry {
 				if err != nil {
 					return err
 				}
-				r.settings.Language = language
-				r.skills, r.prompt, r.sections = prepared.skills, prepared.prompt, prepared.sections
-				r.cfg.System = prepared.prompt
-				r.cfg.Sections = prepared.sections
-				r.cfg.Language = effectivePromptLanguage(r.options, r.settings)
-				r.cfg.Tools = r.selectedToolDefinitions(r.cfg.Language)
+				r.installPromptResources(prepared, language)
 				return nil
 			},
 		},
