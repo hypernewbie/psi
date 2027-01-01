@@ -96,9 +96,9 @@ func TestStartupErrorLanguage(t *testing.T) {
 }
 
 func TestHelpLanguage(t *testing.T) {
-	for _, tc := range []struct{ language, usage, traceWarning string }{
-		{"en", "Usage: ", "--no-session does not disable tracing"},
-		{"zh", "用法：", "--no-session 不会关闭跟踪"},
+	for _, tc := range []struct{ language, usage, traceWarning, consentLabel string }{
+		{"en", "Usage: ", "--no-session does not disable tracing", "Send once"},
+		{"zh", "用法：", "--no-session 不会关闭跟踪", "仅发送一次"},
 	} {
 		t.Run(tc.language, func(t *testing.T) {
 			output := localizedHelpText("test", tc.language)
@@ -117,7 +117,7 @@ func TestHelpLanguage(t *testing.T) {
 			}
 			for _, syntax := range []string{
 				"--language <en|zh>", "--docs [topic]", "--list-models [search]", "--name=--version",
-				"psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]", "Send once",
+				"psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]", tc.consentLabel,
 				"/loop [items]", "loop_next", "loop_pause",
 				"read_session", "entryId", "nextOffset", "--docs sessions", "--docs compaction",
 				"providers.<provider>.compat.supportsCacheControlOnTools",
