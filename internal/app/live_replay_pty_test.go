@@ -74,33 +74,113 @@ func checkTranscriptOrder(t *testing.T, text string, markers ...string) {
 	}
 }
 
+func (v *replayVT) cellAt(x, y int) *uv.Cell {
+	if y < 0 {
+		return v.emulator.ScrollbackCellAt(x, y+v.emulator.ScrollbackLen())
+	}
+	return v.emulator.CellAt(x, y)
+}
+
+func (v *replayVT) rowText(y int) string {
+	var line strings.Builder
+	for x := 0; x < v.emulator.Width(); x++ {
+		if cell := v.cellAt(x, y); cell != nil {
+			line.WriteString(cell.Content)
+		} else {
+			line.WriteByte(' ')
+		}
+	}
+	return strings.TrimRight(line.String(), " ")
+}
+
+func (v *replayVT) waitStyledReply(q *reviewPTY, marker, source string) replyStyle {
+	q.t.Helper()
+	waitScreenState(q, "settled reply "+marker, func(screen *testutil.VTModel) bool {
+		if !settledEditor(screen) {
+			return false
+		}
+		top, _, _, _, ok := wrapEditorLayout(screen)
+		if !ok {
+			return false
+		}
+		// A preview can leave the editor ready, but only a settled reply
+		// has both blank rows between its last line and the editor.
+		rows := strings.Split(screen.Text(), "\n")
+		y := top - 1
+		for y >= 0 && strings.TrimSpace(rows[y]) == "" {
+			y--
+		}
+		return y >= 0 && top-y-1 >= 2 && strings.Contains(rows[y], marker)
+	})
+	return v.styledReply(q, marker, source)
+}
+
+type replyStyle struct {
+	column int
+	cells  []uv.Style
+}
+
+func (v *replayVT) styledReply(q *reviewPTY, marker, source string) replyStyle {
+	q.t.Helper()
+	v.sync(q)
+	want := strings.ReplaceAll(source, "**", "")
+	const bold = "BOLD"
+	boldStart := strings.Index(want, bold)
+	var result replyStyle
+	for y := -v.emulator.ScrollbackLen(); y < v.emulator.Height(); y++ {
+		row := v.rowText(y)
+		if !strings.Contains(row, marker) {
+			continue
+		}
+		if result.cells != nil {
+			q.t.Fatalf("duplicate reply row for %s", marker)
+		}
+		text := strings.TrimLeft(row, " ")
+		if text != want {
+			q.t.Fatalf("reply %s: got %q, want %q", marker, row, want)
+		}
+		result.column = len(row) - len(text) // Only ASCII spaces precede the ASCII reply.
+		result.cells = make([]uv.Style, len(text))
+		for i := range result.cells {
+			cell := v.cellAt(result.column+i, y)
+			wantBold := i >= boldStart && i < boldStart+len(bold)
+			if cell == nil || (cell.Style.Attrs&uv.AttrBold != 0) != wantBold {
+				q.t.Fatalf("reply %s: cell %d did not have bold=%t", marker, i, wantBold)
+			}
+			result.cells[i] = cell.Style
+		}
+	}
+	if result.cells == nil {
+		q.t.Fatalf("missing reply row for %s", marker)
+	}
+	return result
+}
+
+func (s replyStyle) check(t *testing.T, marker string, baseline replyStyle) {
+	t.Helper()
+	if s.column != baseline.column || len(s.cells) != len(baseline.cells) {
+		t.Fatalf("reply %s: column=%d, cells=%d; BASE column=%d, cells=%d", marker, s.column, len(s.cells), baseline.column, len(baseline.cells))
+	}
+	for i, style := range s.cells {
+		if !style.Equal(&baseline.cells[i]) {
+			t.Fatalf("reply %s: cell %d style %+v differs from BASE style %+v", marker, i, style, baseline.cells[i])
+		}
+	}
+}
+
 func (v *replayVT) check(q *reviewPTY, markers []string, attributes map[string]uint8, settled bool) {
 	q.t.Helper()
 	v.sync(q)
 	e := v.emulator
 	var lines []string
 	for y := -e.ScrollbackLen(); y < e.Height(); y++ {
-		cellAt := func(x int) *uv.Cell {
-			if y < 0 {
-				return e.ScrollbackCellAt(x, y+e.ScrollbackLen())
-			}
-			return e.CellAt(x, y)
-		}
-		var line strings.Builder
-		for x := 0; x < e.Width(); x++ {
-			if cell := cellAt(x); cell != nil {
-				line.WriteString(cell.Content)
-			} else {
-				line.WriteByte(' ')
-			}
-		}
-		row := strings.TrimRight(line.String(), " ")
+		row := v.rowText(y)
 		lines = append(lines, row)
 		for marker, attr := range attributes {
 			if i := strings.Index(row, marker); i >= 0 {
 				// Each marked span is ASCII and starts after an ASCII margin.
 				for x := i; x < i+len(marker); x++ {
-					if cell := cellAt(x); cell == nil || cell.Style.Attrs&attr == 0 {
+					if cell := v.cellAt(x, y); cell == nil || cell.Style.Attrs&attr == 0 {
 						q.t.Fatalf("styled emulator lost the expected attribute on %q", marker)
 					}
 				}

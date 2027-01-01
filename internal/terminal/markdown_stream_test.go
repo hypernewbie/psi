@@ -242,58 +242,62 @@ func TestMarkdownStreamMalformedAndSplitEscapeInputIsSafe(t *testing.T) {
 	}
 }
 
-func TestLivePropertyDecode(t *testing.T) {
-	check := func(t *testing.T, raw, known string, cuts []int) {
-		t.Helper()
-		var filter Sanitizer
-		var decoded strings.Builder
-		var wire bytes.Buffer
-		stream := NewStreamer(&wire, true)
-		start := 0
-		for _, end := range cuts {
-			delta := raw[start:end]
-			decoded.WriteString(filter.Feed(delta))
-			stream.Delta(delta)
-			stream.Flush()
-			stream.Delta("")
-			stream.Flush()
-			start = end
-		}
-		want := Sanitize(raw)
-		if decoded.String() != want || known != "" && want != known || strings.Contains(want, "CONTROL_PAYLOAD") || !utf8.ValidString(want) {
-			t.Fatalf("decode raw=%q cuts=%v: got %q, one-shot %q, known %q", raw, cuts, decoded.String(), want, known)
-		}
-		stream.Close()
-		stream.Close()
-		if want != "" && !strings.HasSuffix(want, "\n") {
-			want += "\n"
-		}
-		stream.Delta("NEXT_RUN")
-		stream.Close()
-		if stream.err != nil || wire.String() != want+"NEXT_RUN\n" {
-			t.Fatalf("stream raw=%q cuts=%v: got %q, want %q (err %v)", raw, cuts, wire.String(), want+"NEXT_RUN\n", stream.err)
-		}
+const liveDecodeClean = "Hello 界🌍\nworld"
+
+var liveDecodeControls = []string{"", "\x1b[1m", "\x1b]CONTROL_PAYLOAD\x1b\\"}
+
+func checkLiveDecode(t markdownPropertyTest, raw, known string, cuts []int, rejectControlPayload bool) {
+	t.Helper()
+	var filter Sanitizer
+	var decoded strings.Builder
+	var wire bytes.Buffer
+	stream := NewStreamer(&wire, true)
+	start := 0
+	for _, end := range cuts {
+		delta := raw[start:end]
+		decoded.WriteString(filter.Feed(delta))
+		stream.Delta(delta)
+		stream.Flush()
+		stream.Delta("")
+		stream.Flush()
+		start = end
 	}
+	want := Sanitize(raw)
+	if decoded.String() != want || known != "" && want != known ||
+		rejectControlPayload && strings.Contains(want, "CONTROL_PAYLOAD") || !utf8.ValidString(want) {
+		t.Fatalf("decode raw=%q cuts=%v: got %q, one-shot %q, known %q", raw, cuts, decoded.String(), want, known)
+	}
+	stream.Close()
+	stream.Close()
+	if want != "" && !strings.HasSuffix(want, "\n") {
+		want += "\n"
+	}
+	stream.Delta("NEXT_RUN")
+	stream.Close()
+	if stream.err != nil || wire.String() != want+"NEXT_RUN\n" {
+		t.Fatalf("stream raw=%q cuts=%v: got %q, want %q (err %v)", raw, cuts, wire.String(), want+"NEXT_RUN\n", stream.err)
+	}
+}
+
+func TestLivePropertyDecode(t *testing.T) {
 	for _, raw := range []string{"a\x1b[1mb\r\nc", "a\x1b]CONTROL_PAYLOAD\ab", "x\x1b]CONTROL_PAYLOAD", "A\xff界\xf0\x9f", "\x1b[12;"} {
 		for cut := 0; cut <= len(raw); cut++ {
-			check(t, raw, "", []int{cut, len(raw)})
+			checkLiveDecode(t, raw, "", []int{cut, len(raw)}, true)
 		}
 	}
 	for _, sourceSeed := range []int64{4107, 92031} {
 		source := rand.New(rand.NewSource(sourceSeed))
-		const clean = "Hello 界🌍\nworld"
 		var decorated strings.Builder
-		for _, r := range clean {
-			controls := []string{"", "\x1b[1m", "\x1b]CONTROL_PAYLOAD\x1b\\"}
-			decorated.WriteString(controls[source.Intn(len(controls))])
+		for _, r := range liveDecodeClean {
+			decorated.WriteString(liveDecodeControls[source.Intn(len(liveDecodeControls))])
 			decorated.WriteRune(r)
 		}
 		raw := make([]byte, 96)
 		for i := range raw {
 			raw[i] = byte(source.Intn(256))
 		}
-		for _, input := range []struct{ name, raw, known string }{{"controls", decorated.String(), clean}, {"bytes", string(raw), ""}} {
-			check(t, input.raw, input.known, []int{len(input.raw)})
+		for _, input := range []struct{ name, raw, known string }{{"controls", decorated.String(), liveDecodeClean}, {"bytes", string(raw), ""}} {
+			checkLiveDecode(t, input.raw, input.known, []int{len(input.raw)}, true)
 			for _, scheduleSeed := range []int64{17, 257} {
 				t.Run(fmt.Sprintf("%s/%d/%d", input.name, sourceSeed, scheduleSeed), func(t *testing.T) {
 					schedule := rand.New(rand.NewSource(scheduleSeed))
@@ -302,7 +306,7 @@ func TestLivePropertyDecode(t *testing.T) {
 						offset = min(len(input.raw), offset+5+schedule.Intn(12))
 						cuts = append(cuts, offset)
 					}
-					check(t, input.raw, input.known, cuts)
+					checkLiveDecode(t, input.raw, input.known, cuts, true)
 				})
 			}
 		}
