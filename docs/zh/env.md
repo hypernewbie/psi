@@ -2,7 +2,7 @@
 
 [English](../env.md)
 
-本页说明提供商凭据、目录、shell 选择和显示设置。Phi 桥接专用变量见[桥接](../bridge.md)。
+本页说明提供商凭据、目录、shell 选择和显示设置。Phi 桥接专用变量见[桥接](bridge.md)。
 
 ## 提供商凭据
 
@@ -58,7 +58,7 @@
 | `CRAWL4AI_API_TOKEN` | 覆盖配置中的字面 Crawl4AI 令牌；空值或只有空白时使用文件值 |
 | `PI_WEB_ACCESS_ALLOW_HTTP_BASE_URLS` | `true`、`false`、`1` 或 `0`；是否允许普通 HTTP 提供商 URL |
 
-这些变量仅影响 `web-search.json` 的配置，文件不存在时也生效。见[网页访问](../web.md)。
+这些变量仅影响 `web-search.json` 的配置，文件不存在时也生效。见[网页访问](web.md)。
 
 先解析配置中的 Crawl4AI 令牌 `$NAME` 或 `${NAME}`，再考虑 `CRAWL4AI_API_TOKEN`。引用缺失或为空时禁用提取，不能用环境变量补救。如果 `CRAWL4AI_API_TOKEN` 为空或只有空白，则使用文件中的字面令牌。两个来源都没有令牌时，psi 调用服务不发送 `Authorization` 请求头。
 
@@ -85,7 +85,7 @@ Windows 上，每次启动 shell（Bash、PowerShell 或交互式 `!command`）�
 
 stdio MCP 服务器只接收自身 `env` 设置解析后的值，不继承 psi 的环境。在 Windows 上，如果配置没有 `SYSTEMROOT`，stdio 启动器会加入该变量；显式空值保持不变。这是 Windows 专用例外。与 Pi 的 stdio 子进程不同，psi 的 MCP 服务器不继承父进程的环境。
 
-单独执行 `!command` 插值的 shell 保留正常的父进程环境。插值使用 `PSI_SHELL`；未设置时，按上文的平台默认顺序选择，不读取 `shellPath`。配置只使用其解析后的输出。见 [MCP 服务器](../mcp.md)。
+单独执行 `!command` 插值的 shell 保留正常的父进程环境。插值使用 `PSI_SHELL`；未设置时，按上文的平台默认顺序选择，不读取 `shellPath`。配置只使用其解析后的输出。见 [MCP 服务器](mcp.md)。
 
 ## 显示
 

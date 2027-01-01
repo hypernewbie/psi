@@ -179,7 +179,7 @@ RPC 模式提供显式 `bash` 命令和 `abort_bash`。`bash` 接受 `command`�
 
 ## 网页访问
 
-`web_search` 通过 SearXNG 或 Exa 查找页面。`fetch_content` 抓取一个 URL，或批量抓取最多 20 个。`get_search_content` 使用 `responseId` 分页读取保留的文本。网页工具读取 `web-search.json`。配置、限制和网络防护见[网页访问](../web.md)。
+`web_search` 通过 SearXNG 或 Exa 查找页面。`fetch_content` 抓取一个 URL，或批量抓取最多 20 个。`get_search_content` 使用 `responseId` 分页读取保留的文本。网页工具读取 `web-search.json`。配置、限制和网络防护见[网页访问](web.md)。
 
 ## 使用 MCP 工具
 
@@ -189,7 +189,7 @@ MCP 服务器在 `<agentDir>/mcp.json` 和受信任项目的 `.pi/mcp.json` 中�
 
 重新连接和全面重新加载可能为符合条件的服务器再次执行 `!command` 插值，并报告 `scheduled`，而不是已连接。编辑不受信任的项目时只保存配置，不启动服务器，也不授予信任；仅报告 `.pi/mcp.json` 存在，不读取内容。批准后需重新启动。安全详情只包含 psi 自带的固定消息，不包含 URL、请求头、值、服务器文本和 stderr。手动编辑文件后使用 `/reload` 或 `/mcp reconnect all`。
 
-在应用之外，`psi mcp` 和 `psi mcp list` 启动符合条件的服务器以检查状态。已禁用和不受信任的服务器只列出，不启动。`psi mcp add` 和 `psi mcp remove` 修改文件而不连接。`--no-mcp` 禁用本次运行的客户端。这些操作由用户执行，不是模型能力。见 [MCP 服务器](../mcp.md)。
+在应用之外，`psi mcp` 和 `psi mcp list` 启动符合条件的服务器以检查状态。已禁用和不受信任的服务器只列出，不启动。`psi mcp add` 和 `psi mcp remove` 修改文件而不连接。`--no-mcp` 禁用本次运行的客户端。这些操作由用户执行，不是模型能力。见 [MCP 服务器](mcp.md)。
 
 对于配置了 `oauth` 的用户 HTTP 服务器，当状态显示 `auth: login-required` 时，使用 `/mcp login <name>` 或 `psi mcp login <name>`。终端提供掩码输入框，用于粘贴完整的重定向 URL。`/mcp logout <name>` 和 `psi mcp logout <name>` 删除本地授权。
 
