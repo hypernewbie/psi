@@ -1,5 +1,7 @@
 # Recovery
 
+[简体中文](zh/recovery.md)
+
 Automatic retry: when a model response fails with a transient error, psi
 retries the response before the turn ends, as Pi does. Transient errors are
 rate limits, provider overload, server and gateway failures, connection

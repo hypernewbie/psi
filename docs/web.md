@@ -1,5 +1,7 @@
 # Web access
 
+[简体中文](zh/web.md)
+
 psi has native web tools. They read the `pi-web-access` plugin configuration
 file, `web-search.json`, so the same settings apply to Pi and psi. psi does not
 host the TypeScript extension, an MCP server, or a browser renderer. A

@@ -1,5 +1,7 @@
 # CLI and configuration
 
+[简体中文](zh/config.md)
+
 CLI (exact spelling, no hidden flags):
 
 ```text
@@ -35,7 +37,8 @@ ancestor folders.
 `psi --docs` lists the topics embedded in the binary and `psi --docs <topic>`
 prints one. Those same topics appear in the `<docs>` system-prompt section, so
 the agent can read this page when you ask about psi itself. Project settings
-never change `--docs`; it reads embedded bytes only.
+never change `--docs`. It uses an explicit `--language`, then the saved user
+language, otherwise English. It does not require a terminal or network.
 
 | Area | Keys | Notes |
 |---|---|---|

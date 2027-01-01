@@ -1,5 +1,7 @@
 # Use psi in the terminal
 
+[简体中文](zh/usage.md)
+
 Run `psi` from the folder you want to work in. psi uses that folder to discover
 instructions, configuration, and skills, and to group saved sessions. If the
 binary is not built yet, follow the [Quickstart](quickstart.md).
@@ -97,8 +99,8 @@ definitions come from recorded declarations or current configuration. An
 invalid or missing schema omits the tool definition cost and marks the estimate
 incomplete. Close and reopen the panel to refresh the snapshot. The command
 takes no argument; `/context all` is ordinary prompt text. The panel uses the
-current session language for its labels but preserves entry IDs and names. If
-the active path cannot be read, psi shows a local notice.
+current session language for its labels but preserves entry IDs and names. If the active path
+cannot be read, psi shows a local notice.
 
 - The headline matches the footer and compaction number for the same inputs.
   It uses the newest usable provider-reported usage plus an estimated tail, or

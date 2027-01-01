@@ -240,8 +240,8 @@ func rulesSection(tools []string, language string) string {
 // them with `psi --docs` instead of guessing.
 func docsSection(language string) string {
 	intro := "Psi documentation, read only when the user asks about psi itself, its CLI, settings, skills, sessions, compaction, quota, or footer indicators:"
-	listCommand := "Run `psi --docs` to list topics."
-	topicCommand := "Run `psi --docs <topic>` to print one topic."
+	listCommand := "Run `psi --language en --docs` to list topics."
+	topicCommand := "Run `psi --language en --docs <topic>` to print one topic."
 	topicPrefix := "Topics: "
 	readWhole := "Read the whole topic before answering."
 	if language == LanguageChinese {

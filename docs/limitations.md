@@ -1,5 +1,7 @@
 # Limitations
 
+[简体中文](zh/limitations.md)
+
 ## Permanent product boundaries
 
 psi is an inline terminal agent, not a visual Pi clone.

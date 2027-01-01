@@ -1,5 +1,7 @@
 # Psi
 
+[简体中文](README.zh.md)
+
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 Psi is a coding agent written in Go. Its editor runs inline in the terminal.

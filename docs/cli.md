@@ -1,5 +1,7 @@
 # Command line
 
+[简体中文](zh/cli.md)
+
 psi runs interactively in a terminal by default. `--mode rpc` selects the
 headless interface. It has no general subcommand interface; `psi usage` is a
 fixed read-only usage command, and MCP server management is available as
@@ -150,6 +152,7 @@ configuration or credentials or contact a provider.
 ```sh
 psi
 psi "review the diff in this folder"
+psi --language zh
 psi --continue
 psi --mode rpc
 ```
@@ -209,7 +212,9 @@ message events carry the authored text only. The provider receives the text
 followed by any loaded skill instructions. When a skill is unavailable, a
 successful `started` or `queued` response includes a `data.warnings` array of
 strings next to `data.disposition`. A prompt without warnings omits the array.
-RPC mode has no terminal UI, theme, or picker.
+RPC mode has no terminal UI, theme, or picker. RPC events carry visible assistant
+text and tool calls; reasoning/thinking deltas are not emitted. Reasoning
+remains available in the interactive terminal and in persisted session records.
 
 Print mode (`--print/-p`), Pi's JSON event mode, HTML export, and `@file`
 arguments are not supported.
@@ -453,9 +458,12 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
   `/settings` labels, descriptions, prose value labels, and key hints,
   command-completion descriptions, selected terminal notices and command errors,
   the `error:` prefix, login, logout, OAuth sign-in text, CLI help, and model-list
-  labels. It also applies to `/hotkeys`, `/ac`, `/fast`, editor limits, and
-  the thinking and automatic compaction labels. It does not change
+  labels, and embedded documentation. It also applies to `/hotkeys`, `/ac`,
+  `/fast`, editor limits, compaction instructions, replay and offline headings,
+  and the thinking and automatic compaction labels. It does not change theme
+  names, config values,
   user files, skill metadata or bodies, protocol fields, or lower-layer error details.
+  Some lower-layer diagnostics and tool status details still use English.
   If option parsing fails before a valid `--language` takes effect, errors use
   the saved user language or English. Project settings do not select this language.
   Pi has no such flag; it is Psi-only.
@@ -541,7 +549,10 @@ Only successful captures lose the `.partial` suffix. Blocked storage can delay s
 psi --docs             # list every topic
 psi --docs cli         # print one topic
 psi --docs=cli         # same
+psi --language zh --docs security
 ```
 
-`--docs` reads the documentation embedded in the binary. It needs no settings
-file, no terminal, and no network. An unknown topic fails with the topic list.
+`--docs` reads the documentation embedded in the binary, without a terminal or
+network. Like `--help`, it uses an explicit `--language`, then the saved user
+setting, otherwise English. It does not load project settings. Topic IDs do
+not change. An unknown topic fails with the topic list in the selected language.
