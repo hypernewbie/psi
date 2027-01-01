@@ -145,24 +145,13 @@ func TestAnthropicPreparedHistoryDoesNotPublishRejectedTail(t *testing.T) {
 			{Role: "user", Content: []Block{{Type: "image", MimeType: "image/png"}}},
 		},
 	}
-	client := &Client{}
-	var prefix AnthropicPreparedPrefix
-	if _, err := client.PrepareAnthropic(req, prefix, 1); err == nil {
-		t.Fatal("accepted unsupported image in tail")
+	prepared, err := (&Client{}).PrepareAnthropic(req, AnthropicPreparedPrefix{}, 1)
+	_, ordinaryErr := BuildAnthropicRequest(req)
+	if err == nil || ordinaryErr == nil || err.Error() != ordinaryErr.Error() {
+		t.Fatalf("rejected tail error = %v, ordinary = %v; want matching refusal", err, ordinaryErr)
 	}
-
-	// The successful request after the failure must contain the assistant only once.
-	req.Messages = req.Messages[:1]
-	prepared, err := client.PrepareAnthropic(req, prefix, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(&anthropicPreparedReader{body: prepared.Request})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := bytes.Count(body, []byte(`"text":"final"`)); got != 1 {
-		t.Fatalf("assistant block count = %d, want 1", got)
+	if !reflect.DeepEqual(prepared, AnthropicPreparation{}) {
+		t.Fatal("rejected tail returned a send snapshot or new prefix")
 	}
 }
 

@@ -34,34 +34,15 @@ func anthropicReplayPolicyForResolved(model ModelMeta, managed bool) AnthropicRe
 // or clamping messages. False means ordinary preparation must report the
 // compatibility or effort settings error at its original stage.
 func ResolveAnthropicReplayPolicy(model ModelMeta, thinking string) (AnthropicReplayPolicy, bool) {
-	if model.API != "" && model.API != "anthropic-messages" {
+	req := Request{Model: model, Thinking: thinking}
+	if _, err := resolveAnthropicModel(&req); err != nil {
 		return AnthropicReplayPolicy{}, false
 	}
-	if err := validateProviderAPI(model, "anthropic-messages"); err != nil {
-		return AnthropicReplayPolicy{}, false
-	}
-	if model.ID == "" {
-		return AnthropicReplayPolicy{}, false
-	}
-	resolved, err := resolveAdditionalAnthropicCompat(model)
+	effort, err := anthropicEffort(req.Model, req.Thinking)
 	if err != nil {
 		return AnthropicReplayPolicy{}, false
 	}
-	if thinking == "" {
-		thinking = "off"
-	}
-	if _, err := ThinkingBudget(thinking); err != nil {
-		return AnthropicReplayPolicy{}, false
-	}
-	if thinking != "off" && !resolved.Reasoning {
-		return AnthropicReplayPolicy{}, false
-	}
-	effort, err := anthropicEffort(resolved, thinking)
-	if err != nil {
-		return AnthropicReplayPolicy{}, false
-	}
-	managed := resolved.AdaptiveThinking && resolved.MidConvoEffort && effort != ""
-	return anthropicReplayPolicyForResolved(resolved, managed), true
+	return anthropicReplayPolicyForResolved(req.Model, usesManagedAnthropicEffort(req.Model, effort)), true
 }
 
 // AnthropicPreparedPrefix is one immutable prepared history. It owns encoded
@@ -73,9 +54,6 @@ type AnthropicPreparedPrefix struct {
 	tokens   int // per-message token estimate for the prefix
 	policy   AnthropicReplayPolicy
 }
-
-// Policy returns the replay policy this prefix was encoded for.
-func (p AnthropicPreparedPrefix) Policy() AnthropicReplayPolicy { return p.policy }
 
 // RetainedBytes returns the retained encoded backing capacity.
 func (p AnthropicPreparedPrefix) RetainedBytes() int { return p.capacity }

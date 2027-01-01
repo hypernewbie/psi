@@ -30,20 +30,21 @@ func BuildAnthropicRequest(req Request) (map[string]any, error) {
 	return anthropicRequestMap(req, settings, messages), nil
 }
 
-// priorTokens accounts for normalized messages already prepared in an earlier request.
-func prepareAnthropicRequest(req *Request, priorTokens int) (anthropicRequestSettings, error) {
+// resolveAnthropicModel resolves model compatibility and the thinking budget
+// without inspecting messages or computing an output limit.
+func resolveAnthropicModel(req *Request) (int, error) {
 	if req.Model.API != "" && req.Model.API != "anthropic-messages" {
-		return anthropicRequestSettings{}, fmt.Errorf("unsupported API %q: first release supports anthropic-messages only", req.Model.API)
+		return 0, fmt.Errorf("unsupported API %q: first release supports anthropic-messages only", req.Model.API)
 	}
 	if err := validateProviderAPI(req.Model, "anthropic-messages"); err != nil {
-		return anthropicRequestSettings{}, err
+		return 0, err
 	}
 	if req.Model.ID == "" {
-		return anthropicRequestSettings{}, fmt.Errorf("model is required")
+		return 0, fmt.Errorf("model is required")
 	}
 	model, err := resolveAdditionalAnthropicCompat(req.Model)
 	if err != nil {
-		return anthropicRequestSettings{}, err
+		return 0, err
 	}
 	req.Model = model
 	if req.Thinking == "" {
@@ -51,10 +52,19 @@ func prepareAnthropicRequest(req *Request, priorTokens int) (anthropicRequestSet
 	}
 	budget, err := ThinkingBudget(req.Thinking)
 	if err != nil {
-		return anthropicRequestSettings{}, err
+		return 0, err
 	}
 	if req.Thinking != "off" && !req.Model.Reasoning {
-		return anthropicRequestSettings{}, fmt.Errorf("model %q does not support thinking level %q", req.Model.ID, req.Thinking)
+		return 0, fmt.Errorf("model %q does not support thinking level %q", req.Model.ID, req.Thinking)
+	}
+	return budget, nil
+}
+
+// priorTokens accounts for normalized messages already prepared in an earlier request.
+func prepareAnthropicRequest(req *Request, priorTokens int) (anthropicRequestSettings, error) {
+	budget, err := resolveAnthropicModel(req)
+	if err != nil {
+		return anthropicRequestSettings{}, err
 	}
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
@@ -79,8 +89,12 @@ func prepareAnthropicRequest(req *Request, priorTokens int) (anthropicRequestSet
 	}
 	return anthropicRequestSettings{
 		maxTokens: maxTokens, budget: budget, effort: effort,
-		managed: req.Model.AdaptiveThinking && req.Model.MidConvoEffort && effort != "",
+		managed: usesManagedAnthropicEffort(req.Model, effort),
 	}, nil
+}
+
+func usesManagedAnthropicEffort(model ModelMeta, effort string) bool {
+	return model.AdaptiveThinking && model.MidConvoEffort && effort != ""
 }
 
 func convertAnthropicHistory(req Request, managed bool, priorMessages int) ([]map[string]any, error) {

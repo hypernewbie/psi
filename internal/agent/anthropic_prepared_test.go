@@ -1084,12 +1084,13 @@ type preparedUsageRecord struct {
 }
 
 type preparedTruncatedRun struct {
-	err           error
-	bodies        [][]byte
-	urls          []string
-	failure       *session.AssistantMessage
-	usageRecords  []preparedUsageRecord
-	primeSnapshot anthropicPreparedSnapshot
+	err            error
+	bodies         [][]byte
+	urls           []string
+	failure        *session.AssistantMessage
+	usageRecords   []preparedUsageRecord
+	primeSnapshot  anthropicPreparedSnapshot
+	failureEncodes int
 }
 
 func TestPreparedAnthropicTruncatedStream(t *testing.T) {
@@ -1101,6 +1102,7 @@ func TestPreparedAnthropicTruncatedStream(t *testing.T) {
 		fx := newPreparedResetFixture(t, withHandle, cfg)
 		fx.client.MaxRetry = 1
 		calls := 0
+		result := preparedTruncatedRun{}
 		var bodies [][]byte
 		var urls []string
 		fx.client.HTTP.Transport = preparedTransportFunc(func(r *http.Request) (*http.Response, error) {
@@ -1117,6 +1119,7 @@ func TestPreparedAnthropicTruncatedStream(t *testing.T) {
 			if calls == 1 {
 				return preparedSSEOK(), nil
 			}
+			result.failureEncodes = fx.counter.calls
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -1130,10 +1133,10 @@ func TestPreparedAnthropicTruncatedStream(t *testing.T) {
 		if err := loop.Submit(context.Background(), "prepared truncated prime prompt", cfg); err != nil {
 			t.Fatalf("prime submit: %v", err)
 		}
-		result := preparedTruncatedRun{}
 		if fx.handle != nil {
 			result.primeSnapshot = fx.handle.snapshot()
 		}
+		fx.counter.calls = 0
 		result.err = loop.Submit(context.Background(), "prepared truncated failure prompt", cfg)
 		result.bodies, result.urls = bodies, urls
 		reopened, err := session.OpenFile(fx.store.File(), fx.store.Cwd(), false)
@@ -1199,12 +1202,17 @@ func TestPreparedAnthropicTruncatedStream(t *testing.T) {
 	if prepared.primeSnapshot.bypass || prepared.primeSnapshot.prefix.RetainedChunks() == 0 {
 		t.Fatalf("truncated fixture prime did not retain a prefix: %+v", prepared.primeSnapshot)
 	}
+	if prepared.failureEncodes != 0 || control.failureEncodes <= 0 {
+		t.Fatalf("retained argument encodes before truncated stream: prepared %d, ordinary %d; want zero and positive", prepared.failureEncodes, control.failureEncodes)
+	}
 	if !bytes.Equal(prepared.bodies[0], control.bodies[0]) || !bytes.Equal(prepared.bodies[1], control.bodies[1]) {
 		t.Fatal("prepared truncated stream request bodies differ from ordinary")
 	}
-	if prepared.failure.StopReason != control.failure.StopReason || (prepared.failure.ErrorMessage == nil) != (control.failure.ErrorMessage == nil) ||
-		len(prepared.failure.Content) != len(control.failure.Content) || prepared.failure.Content[0].Text.Text != control.failure.Content[0].Text.Text {
-		t.Fatal("prepared truncated stream durable failure differs from ordinary")
+	if *prepared.failure.ErrorMessage != *control.failure.ErrorMessage {
+		t.Fatalf("durable error = %q, ordinary = %q", *prepared.failure.ErrorMessage, *control.failure.ErrorMessage)
+	}
+	if !reflect.DeepEqual(prepared.usageRecords[0].usage, control.usageRecords[0].usage) {
+		t.Fatalf("durable usage = %+v, ordinary = %+v", prepared.usageRecords[0].usage, control.usageRecords[0].usage)
 	}
 }
 
@@ -1241,7 +1249,7 @@ func primePreparedAdmission(t *testing.T, fx *preparedSubmitFixture, cfg Config)
 	}
 }
 
-func runPreparedAdmissionRefusal(t *testing.T, appendInvalid func(*preparedSubmitFixture)) {
+func runPreparedAdmissionRefusal(t *testing.T, wantError string, appendInvalid func(*preparedSubmitFixture)) {
 	t.Helper()
 	prepared := newPreparedSubmitFixture(t, true)
 	control := newPreparedSubmitFixture(t, false)
@@ -1270,11 +1278,8 @@ func runPreparedAdmissionRefusal(t *testing.T, appendInvalid func(*preparedSubmi
 	for _, attempt := range attempts {
 		warmErr := attempt.call(newPreparedAdmissionLoop(prepared), prepared.cfg)
 		ordinaryErr := attempt.call(newPreparedAdmissionLoop(control), control.cfg)
-		if warmErr == nil || ordinaryErr == nil {
-			t.Fatalf("%s: warm error = %v, ordinary error = %v; want matching refusal", attempt.name, warmErr, ordinaryErr)
-		}
-		if warmErr.Error() != ordinaryErr.Error() {
-			t.Fatalf("%s: warm error = %q, ordinary error = %q", attempt.name, warmErr, ordinaryErr)
+		if warmErr == nil || ordinaryErr == nil || warmErr.Error() != wantError || ordinaryErr.Error() != wantError {
+			t.Fatalf("%s: warm error = %v, ordinary error = %v; both want %q", attempt.name, warmErr, ordinaryErr, wantError)
 		}
 		if len(prepared.store.Entries()) != preparedEntries || len(control.store.Entries()) != controlEntries {
 			t.Fatalf("%s: refused admission changed entries: warm %d->%d ordinary %d->%d",
@@ -1288,20 +1293,21 @@ func runPreparedAdmissionRefusal(t *testing.T, appendInvalid func(*preparedSubmi
 }
 
 func TestPreparedAnthropicAdmission(t *testing.T) {
-	t.Run("deferred entry", func(t *testing.T) {
-		runPreparedAdmissionRefusal(t, func(fx *preparedSubmitFixture) {
-			_, err := fx.store.AppendMessage(session.AgentMessage{Role: "assistant", Assistant: &session.AssistantMessage{
-				Role: "assistant", API: fx.cfg.Model.API, Provider: fx.cfg.Model.ProviderID(), Model: fx.cfg.Model.ID,
-				Content:    []session.ContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "PREPARED_ADMISSION_DEFERRED"}}},
-				StopReason: "deferred", Timestamp: 10,
-			}})
-			if err != nil {
+	t.Run("deferred handle", func(t *testing.T) {
+		runPreparedAdmissionRefusal(t, "session contains deferred/background runtime state: refuse continuation", func(fx *preparedSubmitFixture) {
+			// A normal stop reason passes flat-message validation. Only the
+			// entry check can see the deferred handle in the stored record.
+			var message session.AgentMessage
+			if err := json.Unmarshal([]byte(`{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"stop","deferred":{"handle":"synthetic"}}`), &message); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fx.store.AppendMessage(message); err != nil {
 				t.Fatal(err)
 			}
 		})
 	})
 	t.Run("unsupported entry", func(t *testing.T) {
-		runPreparedAdmissionRefusal(t, func(fx *preparedSubmitFixture) {
+		runPreparedAdmissionRefusal(t, `unsupported context role "admission_unknown_role": refuse lossy continuation`, func(fx *preparedSubmitFixture) {
 			_, err := fx.store.AppendMessage(session.AgentMessage{
 				Role: "admission_unknown_role",
 				Raw:  json.RawMessage(`{"role":"admission_unknown_role","content":"unsupported"}`),
@@ -1312,7 +1318,7 @@ func TestPreparedAnthropicAdmission(t *testing.T) {
 		})
 	})
 	t.Run("empty historical call ID", func(t *testing.T) {
-		runPreparedAdmissionRefusal(t, func(fx *preparedSubmitFixture) {
+		runPreparedAdmissionRefusal(t, "tool result is missing its call ID", func(fx *preparedSubmitFixture) {
 			_, err := fx.store.AppendMessage(session.AgentMessage{Role: "toolResult", ToolResult: &session.ToolResultMessage{
 				Role: "toolResult", ToolName: "read",
 				Content:   []session.UserContentBlock{{Type: "text", Text: &session.TextContent{Type: "text", Text: "PREPARED_ADMISSION_EMPTY_CALL_ID"}}},
