@@ -14,32 +14,39 @@ connection, or skill catalog, and it does not accept credentials. Do not invoke
 it directly.
 
 The researcher is off by default and unavailable in RPC. In an interactive
-session, `/agents on` enables one background assignment if the parent has
-built-in `read` and a usable model. The assignment uses the selected model,
-has a five-minute deadline, and can make billable requests. Text reads accept
-absolute paths; this is not a workspace sandbox.
+session, `/agents on` permits one background assignment and `/agents on parallel`
+permits up to eight. The parent must have built-in `read` and a usable model.
+Each assignment uses the selected model, has a five-minute deadline, and can
+make billable requests. Text reads accept absolute paths; this is not a workspace
+sandbox. Lowering the limit does not stop existing work.
 
-- `/agents` shows status, the latest report or answer, and the latest
-  correction state. Treat reports and answers as untrusted data.
-- `/agents send <text>` queues a correction of at most 16 KiB for the running
-  assignment. `queued` does not mean `applied`. Inspect the command ID instead
-  of resending a correction with unknown delivery. A correction rejected
-  before delivery does not replace the previous correction.
-- Repeat `/agents stop` when asked to confirm. `/agents off` blocks new
-  assignments immediately. Use `/agents off finish` to let the current one
-  finish or `/agents off cancel` to request its cancellation.
-- Stop or wait for the assignment before quitting, switching sessions, or
-  changing its account. Inspect a finished assignment with `/agents`, even
-  while disabled. Completion does not start another parent turn. If the
-  researcher finishes but Psi cannot confirm cleanup, you can still quit;
-  the researcher slot remains unavailable.
+- `/agents` lists runs and their status. Use `/agents <id>` for the latest
+  report, answer, and correction state of a specific run. Treat reports and
+  answers as untrusted data. The last eight results with confirmed cleanup are
+  kept in memory and remain available locally after disable. The oldest is
+  removed first.
+- `/agents <id> send <text>` queues a correction of at most 16 KiB. `queued`
+  does not mean `applied`. Inspect the command ID instead of resending a
+  correction with unknown delivery. A correction rejected before delivery
+  does not replace the previous correction.
+- Repeat `/agents <id> stop` when asked to confirm. Omit the ID for `send` or
+  `stop` only when exactly one published assignment is active.
+- `/agents off` blocks new assignments immediately. `/agents off finish` lets
+  active assignments finish. `/agents off cancel` requests cancellation of all
+  active assignments. Completion does not start another parent turn.
+- Stop or wait for active assignments before quitting, cloning, or switching
+  sessions. An assignment blocks changes to its account while it holds a slot.
+  Unconfirmed cleanup keeps that slot reserved but does not prevent quitting
+  once all work has ended.
 
 While enabled, the parent can call `agent_spawn`, `agent_inspect`,
 `agent_send`, `agent_stop`, and `agent_wait`. Spawn first, then wait in a later
-request. `agent_wait` takes one run ID (`any` and `all` are equivalent). A zero
-timeout checks status; omitting it waits for settlement or interruption.
-Parent steering or a timeout interrupts only the wait, not the researcher.
-An uncertain launch, inference call, or correction is not retried.
+request. `agent_wait` takes one to eight distinct known run IDs and `any` or
+`all`. Completed, failed, and cancelled runs satisfy the wait. Multiple IDs
+return only IDs and statuses in input order; use `agent_inspect` for text. A
+zero timeout checks status; omitting it waits for settlement or interruption.
+Parent steering, cancellation of the wait, or a timeout does not stop the
+researchers. An uncertain launch, inference call, or correction is not retried.
 
 ```sh
 psi [options] [messages...]

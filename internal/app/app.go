@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -454,8 +455,8 @@ Interactive Enter submits; an empty Enter retries an unfinished turn when idle, 
 A bare quit or exit asks for confirmation; submit either word again to leave. Any other submission cancels. Use /quit to exit immediately or when the confirmation cannot fit.
 During a run, /session, /hotkeys, /name, /dequeue, /usage, and /context work without cancelling it. /dequeue restores whole messages up to the draft limit. Unknown slash text queues like ordinary input.
 /loop [items] <prompt with {}> runs one task at a time in the current session. Quote items with commas. The tenth tool-free reply on one item stops the list unfinished. /loop-stop stops the list without retrying the item or starting another. Ctrl+X also aborts the active turn. See --docs quickstart.
-Use /agents on to enable one background researcher. /agents shows the report and result; /agents stop asks for confirmation. Text read accepts absolute paths and is not sandboxed.
-If researcher cleanup cannot be confirmed, you can still quit, but cannot reuse the slot.
+Use /agents on for one background researcher or /agents on parallel for up to eight. Use /agents [<id>] to inspect, /agents [<id>] send <text> to correct, or repeat /agents [<id>] stop to confirm cancellation. Omit the ID for stop or send only when one assignment is active. Text read accepts absolute paths and is not sandboxed.
+If researcher cleanup cannot be confirmed, you can quit after all work ends, but cannot reuse that slot. The parent can use agent_wait for any or all of one to eight known IDs; multiple IDs return only statuses. See --docs cli.
 /reload interrupts a native run and waits for it to settle before reloading resources. It can retry the original prompt once as a new turn. After queued input or a list task is saved, it resumes from history instead. If /reload stops the run after psi saves a checkpoint but before it continues, psi does not replay the turn. Bridge reload requires an idle pane. See --docs keyboard.
 Interactive /usage [provider] shows the active or named eligible Z.AI, DeepSeek, OpenAI Codex, or MiniMax account. Up/Down highlights an account. Enter loads a fully visible choice. Page Up/Page Down scroll the detail. Esc closes the panel. The model and footer do not change.
 For custom inference endpoints, Send once or --allow-custom-endpoint sends the credential directly to the official provider, not the gateway. Consent applies to one lookup.
@@ -501,7 +502,7 @@ Project disable preferences are stored per canonical working directory in <agent
 MCP login requires a terminal and honors project disables. A project override cannot enable a user-disabled MCP server. Esc or Ctrl+C requests cancellation but does not undo a saved grant.
 MCP logout removes the local grant first, then attempts remote revocation when supported and credentials are available.
 Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
-Interactive only: /agents on enables one billable, text-only researcher for up to five minutes. Text read is not a workspace sandbox. /agents inspects; /agents send <text> corrects; /agents stop confirms cancellation; /agents off [finish|cancel] blocks new assignments.
+Interactive only and off by default: /agents on enables one researcher; /agents on parallel enables up to eight. Each assignment can incur model charges and has a five-minute deadline. Text read is not a workspace sandbox. /agents off [finish|cancel] blocks new assignments; cancel requests stops for all active assignments. Use /agents <id> to inspect a result; Psi retains the last eight cleanly settled results until you switch sessions or quit.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC reports write failures during checkpoint edits or their interruption as extension_error before agent_settled, even after abort.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
@@ -600,8 +601,8 @@ Psi 专用选项：
 运行期间，/session、/hotkeys、/name、/dequeue、/usage 和 /context 不会取消运行。/dequeue 将完整的排队消息退回编辑器，不超过草稿容量。未知的斜杠命令会作为普通输入排队。命令和队列行为见 --docs keyboard。
 交互式 /usage [provider] 检查当前或指定的 Z.AI、DeepSeek、OpenAI Codex 或 MiniMax 账户。账户列表位于详情下方。用上键或下键高亮账户，等选项完整显示后按 Enter 加载。Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型和页脚不变。
 使用自定义推理端点时，每次查询都需要选择 Send once 或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。
-用 /agents on 启用一个后台研究子代理。/agents 显示报告和结果；/agents stop 需要确认。文本读取接受绝对路径，不受沙箱限制。
-若无法确认研究子代理已清理，仍可退出，但不能再次使用该槽位。
+用 /agents on 启用一个后台研究子代理，或用 /agents on parallel 同时启用最多八个。用 /agents [<ID>] 查看，/agents [<ID>] send <文本> 更正，重复 /agents [<ID>] stop 确认取消。只有一个活动任务时，取消或更正才可省略 ID。文本读取接受绝对路径，不受沙箱限制。
+若无法确认子代理已完成清理，所有任务结束后仍可退出，但该名额不能复用。父代理可用 agent_wait 等待一至八个已知 ID 中的任一个或全部；多个 ID 只返回状态。见 --docs cli。
 交互式 /context 打开本地只读上下文快照。它显示概要和估算依据、各类开销（包括有用的零开销记录和窄终端的纵向布局）、提示词组成、工具定义（各 MCP 服务器和工具的开销）、消息类别和图像、原生自动压缩的预留量、阈值与余量、编辑内容以及隐藏或未发送的条数。上键和下键选择；Enter 或右键打开类别、组或条目；左键或 Backspace 返回；Page Up 和 Page Down 滚动；Esc、Ctrl+C 或 Ctrl+D 仅关闭面板。面板不会向提供商或 MCP 发出请求、写入会话条目或打断运行及 shell 命令。关闭后重新打开即可刷新。/context <text> 仍作为普通提示词处理。
 消息以连字符开头时，请在它前面加 --。-- 之后的参数都是提示词，不按选项解析。若单独使用 --docs 或 --list-models，仅当下一个值不以 - 或 @ 开头时，才将其作为参数。单连字符形式不能单独使用，但支持 -docs=cli 等内联形式。
 工具选择选项只影响 --tools 中列出的工具。
@@ -644,7 +645,7 @@ MCP 管理：psi mcp add --scope user|project --transport stdio <name> -- <comma
 MCP 登录需要终端，并遵守项目禁用设置。项目配置不能启用用户已禁用的 MCP 服务器。Esc 或 Ctrl+C 请求取消，但不会撤销已保存的授权。
 MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭据，再尝试撤销。
 在用户 settings.json 的 timeouts.mcpOAuth 中设置 MCP OAuth 超时。
-仅限交互模式：/agents on 启用一个仅处理文本的研究任务，最长五分钟，模型请求可能收费。文本读取不受工作区限制。/agents 查看，/agents send <文本> 更正，/agents stop 确认取消，/agents off [finish|cancel] 禁止新任务。
+仅限交互模式，默认关闭：/agents on 启用一个研究任务，/agents on parallel 同时启用最多八个。每个任务最长五分钟，模型请求可能收费。文本读取不受工作区限制。/agents off [finish|cancel] 禁止新任务；cancel 请求取消所有活动任务。用 /agents <ID> 查看结果；Psi 保留最近八个已完成清理的结果，直到切换会话或退出。
 交互式编辑器：!command 运行本地 shell 命令，实时显示输出并支持召回命令。!!command 还会将保存的命令和输出排除在模型上下文之外。Ctrl+O 展开保留的输出。shell 命令可与一次普通模型运行重叠；完成的结果在模型运行边界追加。
 RPC 模式下，compaction_end 成功只表示已保存检查点，不表示工具输出已全部更新。若更新工具输出或记录中断时写入失败，RPC 会在 agent_settled 之前发送 extension_error，即使已收到 abort 也会报告。
 RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
@@ -2346,8 +2347,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 		researchers.close()
 		r.researchers = nil
 	}()
-	var stopResearcherID string
-	var shownResearcher subagentView
+	var stopResearcherID, stopResearcherArg string
+	shownResearchers := make(map[string]subagentView)
 	// Some embedded callers construct runtime directly instead of going through
 	// Run. Keep the loop feature safe for those callers as well.
 	if r.ac == nil {
@@ -3475,7 +3476,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				sections = append(append([]config.PromptSection(nil), sections...), config.PromptSection{Name: "loop", Body: "<loop>\n" + addition + "\n</loop>"})
 			}
 			if researchers.available() {
-				section, tools := subagentParentTools(language, researchers.view())
+				views, _ := researchers.snapshot()
+				section, tools := subagentParentTools(language, views)
 				sections = append(append([]config.PromptSection(nil), sections...), section)
 				definitions = append(definitions, tools...)
 			}
@@ -4287,22 +4289,24 @@ func (r *runtime) repl(console *terminal.Console) error {
 				checkAndStartEndTurnCompact()
 			}
 		case <-researchers.updates:
-			view := researchers.view()
-			if view.ID == "" {
-				shownResearcher = subagentView{}
-			} else if view != shownResearcher {
-				switch view.Status {
-				case subagentStatusCompleted, subagentStatusFailed, subagentStatusCancelled:
-					notice(terminal.NoticeInfo, "Researcher "+view.Status+" ("+view.ID+"). Use /agents to inspect.")
-				case subagentRunning:
-					if view.Report != "" && (view.ID != shownResearcher.ID || view.Report != shownResearcher.Report) {
-						notice(terminal.NoticeInfo, "Researcher report (untrusted): "+terminal.Sanitize(view.Report))
-					}
+			views, _ := researchers.snapshot()
+			for id := range shownResearchers {
+				if !slices.ContainsFunc(views, func(view subagentView) bool { return view.ID == id }) {
+					delete(shownResearchers, id)
 				}
-				if view.Correction != nil && (view.ID != shownResearcher.ID || view.Correction != shownResearcher.Correction) {
-					notice(terminal.NoticeInfo, fmt.Sprintf("Correction %d: %s", view.Correction.Command, view.Correction.State))
+			}
+			for _, view := range views {
+				shown := shownResearchers[view.ID]
+				if view.Status != shown.Status && subagentTerminal(view.Status) {
+					notice(terminal.NoticeInfo, subagentStatusLine(view)+". Use /agents to inspect.")
 				}
-				shownResearcher = view
+				if view.Status == subagentRunning && view.Report != "" && view.Report != shown.Report {
+					notice(terminal.NoticeInfo, "Researcher report ("+view.ID+", untrusted): "+terminal.Sanitize(view.Report))
+				}
+				if view.Correction != nil && view.Correction != shown.Correction {
+					notice(terminal.NoticeInfo, fmt.Sprintf("Correction %d: %s (%s)", view.Correction.Command, view.Correction.State, view.ID))
+				}
+				shownResearchers[view.ID] = view
 			}
 		case <-themeChanges:
 			if err := r.reloadTheme(); err != nil {
@@ -5487,6 +5491,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if abort && operationActive() {
 				cancelActive()
 			}
+			if !submitted && !quit {
+				continue
+			}
+			// Only the next submission can confirm a stop, and only for the
+			// same command and run. Consume the hint even on early returns.
+			previousStopID, previousStopArg := stopResearcherID, stopResearcherArg
+			if previousStopID != "" {
+				stopResearcherID, stopResearcherArg = "", ""
+				console.SetExitHint("")
+			}
 			if quit {
 				if researchers.quitBlocked() {
 					notice(terminal.NoticeWarning, "Stop the researcher or wait for it to finish before quitting.")
@@ -5498,9 +5512,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 					continue
 				}
 				return nil
-			}
-			if !submitted {
-				continue
 			}
 			if terminal.IsExitKeyword(text) {
 				if !exitPending {
@@ -5525,77 +5536,116 @@ func (r *runtime) repl(console *terminal.Console) error {
 				r.draw(console)
 				continue
 			}
-			if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "quit" && researchers.quitBlocked() {
+			cmd, known := terminal.ParseCommand(text)
+			if known && cmd.Name == "quit" && researchers.quitBlocked() {
 				notice(terminal.NoticeWarning, "Stop the researcher or wait for it to finish before quitting.")
 				continue
 			}
 			trimmed := strings.TrimSpace(text)
-			if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "agents" {
-				view := researchers.view()
+			if known && cmd.Name == "agents" {
+				const readWarning = "Researcher assignments can incur model charges.\nText read is not a workspace sandbox. Absolute paths are allowed."
 				switch cmd.Arg {
-				case "on":
-					researchers.enable()
-					notice(terminal.NoticeInfo, "Researcher enabled for this session.\nText read is not a workspace sandbox. Absolute paths are allowed.")
+				case "on", "on parallel":
+					limit, enabled := 1, "Researcher enabled"
+					if cmd.Arg == "on parallel" {
+						limit, enabled = subagentParallelLimit, "Parallel researchers enabled"
+					}
+					researchers.enable(limit)
+					notice(terminal.NoticeInfo, fmt.Sprintf("%s for this session. Limit: %d.\n%s", enabled, limit, readWarning))
 				case "off", "off finish", "off cancel":
 					active := researchers.disable(cmd.Arg == "off cancel")
 					switch {
 					case cmd.Arg == "off cancel" && active:
-						notice(terminal.NoticeInfo, "Researcher disabled; active assignment stop requested.")
+						notice(terminal.NoticeInfo, "Researchers disabled; active assignment stops requested.")
 					case cmd.Arg == "off" && active:
-						notice(terminal.NoticeInfo, "New assignments disabled. Use /agents off cancel to stop or /agents off finish to let the assignment finish.")
+						notice(terminal.NoticeInfo, "New assignments disabled. Use /agents off cancel to stop or /agents off finish to let assignments finish.")
 					default:
 						notice(terminal.NoticeInfo, "Researcher disabled; existing results remain available in /agents.")
 					}
 				case "":
-					if view.ID == "" {
+					views, limit := researchers.snapshot()
+					if len(views) == 0 {
 						notice(terminal.NoticeInfo, "No researcher assignment. Use /agents on to enable.")
-					} else {
-						print("Researcher " + view.Status + " (" + view.ID + ")")
-						if view.Report != "" {
-							print("Untrusted report: " + view.Report)
-						}
-						if view.Answer != "" {
-							print("Untrusted answer: " + view.Answer)
-						}
-						if view.Correction != nil {
-							print(fmt.Sprintf("Correction %d: %s", view.Correction.Command, view.Correction.State))
-						}
-					}
-				case "stop":
-					if view.Status != subagentStarting && view.Status != subagentRunning && view.Status != subagentSettling {
-						notice(terminal.NoticeInfo, "No researcher to stop.")
-					} else if stopResearcherID == view.ID {
-						researchers.stop(view.ID)
-					} else if console.SetExitHint("Stop researcher? Repeat /agents stop to confirm.") {
-						stopResearcherID = view.ID
 						continue
 					}
+					// In single mode keep showing the current assignment or,
+					// when idle, the newest result alongside the other IDs.
+					live, count := subagentLive(views)
+					for i, view := range views {
+						current := count == 1 && view.ID == live.ID || count == 0 && i == 0
+						if len(views) == 1 || limit == 1 && current {
+							printSubagentView(print, view)
+						} else {
+							print(subagentStatusLine(view))
+						}
+					}
 				default:
-					if correction, found := strings.CutPrefix(cmd.Arg, "send "); found {
-						result := researchers.send(context.Background(), view.ID, correction)
+					id, action := "", cmd.Arg
+					if cmd.Arg != "stop" && !strings.HasPrefix(cmd.Arg, "send ") {
+						id, action, _ = strings.Cut(cmd.Arg, " ")
+						if !validSubagentID(id) {
+							notice(terminal.NoticeWarning, "Invalid researcher run ID.")
+							continue
+						}
+					}
+					correction, send := strings.CutPrefix(action, "send ")
+					if id != "" && action == "" {
+						view := researchers.view(id)
+						if view.ID == "" {
+							notice(terminal.NoticeWarning, "Unknown researcher run ID.")
+						} else {
+							printSubagentView(print, view)
+						}
+						continue
+					}
+					if action != "stop" && !send {
+						notice(terminal.NoticeWarning, "Use /agents [<id>], /agents on [parallel], /agents off [finish|cancel], /agents [<id>] stop, or /agents [<id>] send <text>.")
+						continue
+					}
+					if id == "" {
+						views, _ := researchers.snapshot()
+						live, count := subagentLive(views)
+						switch count {
+						case 0:
+							notice(terminal.NoticeWarning, "No running researcher.")
+							continue
+						case 1:
+							id = live.ID
+						default:
+							verb := "stop"
+							if send {
+								verb = "send"
+							}
+							notice(terminal.NoticeWarning, "Multiple researchers are running; use /agents <id> "+verb+".")
+							continue
+						}
+					}
+					if send {
+						result := researchers.send(context.Background(), id, correction)
 						kind := terminal.NoticeInfo
 						if result.IsError {
 							kind = terminal.NoticeWarning
 						}
 						notice(kind, result.Content[0].Text)
+					} else if previousStopID != "" && cmd.Arg == previousStopArg {
+						if id != previousStopID || !researchers.stop(id) {
+							notice(terminal.NoticeWarning, "No running researcher with that ID.")
+						}
+					} else if view := researchers.view(id); view.ID == "" || subagentTerminal(view.Status) {
+						notice(terminal.NoticeWarning, "No running researcher with that ID.")
+					} else if console.SetExitHint("Stop researcher? Repeat to confirm.") {
+						stopResearcherID, stopResearcherArg = id, cmd.Arg
 					} else {
-						notice(terminal.NoticeWarning, "Use /agents, /agents on, /agents off [finish|cancel], /agents stop, or /agents send <text>.")
+						notice(terminal.NoticeWarning, "Cannot show confirmation. Enlarge the terminal and try again.")
 					}
 				}
-				stopResearcherID = ""
-				console.SetExitHint("")
 				continue
 			}
-			if stopResearcherID != "" {
-				stopResearcherID = ""
-				console.SetExitHint("")
-			}
-			if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "context" {
+			if known && cmd.Name == "context" {
 				openContext()
 				continue
 			}
 			if r.shellActive && strings.HasPrefix(trimmed, "/") {
-				cmd, known := terminal.ParseCommand(text)
 				if known {
 					switch cmd.Name {
 					case "quit":

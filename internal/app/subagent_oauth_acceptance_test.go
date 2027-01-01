@@ -36,7 +36,7 @@ func TestSubagentStopDuringOAuthRotation(t *testing.T) {
 			live := newLiveConfig()
 			live.publish(settings, models, subagentProfile{cwd: dirs.work, agentDir: dirs.agentDir, read: true})
 			controller := newSubagentController(live)
-			controller.enable()
+			controller.enable(1)
 			ctx, run, selection, err := controller.reserve(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -91,15 +91,13 @@ data: {"type":"response.completed","response":{"id":"fixture-response","status":
 				t.Fatal(err)
 			}
 			go func() {
-				accepted := false
 				final, settled := serveSubagent(ctx, proc, client, request, func(frame subagentFrame) bool {
 					if frame.Type == subagentFrameAccepted {
-						accepted = controller.accept(ctx, t.Context(), run)
-						return accepted
+						return controller.accept(ctx, t.Context(), run)
 					}
 					return true
 				})
-				controller.settle(run, accepted, settled, final)
+				controller.settle(run, settled, final)
 			}()
 			defer func() {
 				run.cancel()
@@ -116,7 +114,7 @@ data: {"type":"response.completed","response":{"id":"fixture-response","status":
 			}
 			finish()
 			waitSubagentInteractiveEvent(t, run.done, "settlement after token rotation")
-			if controller.occupied() || controller.view().Status != subagentStatusCancelled || submissions.Load() != 0 {
+			if controller.occupied() || controller.view(run.view.ID).Status != subagentStatusCancelled || submissions.Load() != 0 {
 				t.Fatal("stopped researcher did not cleanly settle without a model submission")
 			}
 			var parent provider.Provider
