@@ -78,13 +78,13 @@ ChatGPT 登录不需要已有凭据。它在浏览器打开授权页并在 `127.
 
 ChatGPT 登录凭据仅适用于官方 OpenAI 端点 `https://api.openai.com/v1`。API 密钥仍可使用已配置的端点。内置 OpenAI 请求使用任一凭据类型时均不跟随重定向。
 
-当前内置 `openai-codex` 模型使用 `openai-codex-responses` API 时，psi 定期从固定端点 `https://chatgpt.com/backend-api/wham/usage` 读取账户已使用的主配额，在页脚空余处以十格进度条显示剩余百分比，每格 10%。从满格开始，随配额消耗递减。接近限额时提高轮询频率，失败后指数退避，遵守 `Retry-After`。服务器要求等待超过 24 小时时，本会话不再轮询。查询可能失败，只使用本地有效的 Codex OAuth 条目，不登录、不刷新或写入凭据、不创建凭据租约，也不回退到 API 密钥。自定义模型、非官方端点、配置了 `Authorization` 请求头或 `authHeader` 时，不显示此指示。直连 `openai` 凭据不提供此读数，可到 `https://chatgpt.com/settings/usage` 管理 ChatGPT 计划用量。
+当前内置 `openai-codex` 模型使用 `openai-codex-responses` API 时，psi 定期从固定端点 `https://chatgpt.com/backend-api/wham/usage` 读取账户已使用的主配额，在页脚空余处显示剩余百分比。配额条从满格开始，随配额消耗递减。配额条与上下文条同步缩放，各占 4 至 10 格；空间不足时只显示标签。剩余量为零时显示空条。接近限额时提高轮询频率，失败后指数退避，遵守 `Retry-After`。服务器要求等待超过 24 小时时，本会话不再轮询。查询可能失败，只使用本地有效的 Codex OAuth 条目，不登录、不刷新或写入凭据、不创建凭据租约，也不回退到 API 密钥。自定义模型、非官方端点、配置了 `Authorization` 请求头或 `authHeader` 时，不显示此指示。直连 `openai` 凭据不提供此读数，可到 `https://chatgpt.com/settings/usage` 管理 ChatGPT 计划用量。
 
-当前模型为内置 `zai` 时，psi 从 `https://api.z.ai/api/monitor/usage/quota/limit` 读取五小时模型计划配额，在十格进度条旁显示 `GLM 5h <remaining>% Left`。对于 `opencode-go`，从 `https://opencode.ai/zen/go/v1/usage` 读取并显示 `Go R<remaining>% W<remaining>% M<remaining>%`，分别对应滚动（五小时）、每周和每月窗口。所有百分比是服务器报告的剩余配额，向下取整；正数低于 1% 时显示 `<1%`。本地估算用量或假定美元额度不替代服务端数据。
+当前模型为内置 `zai` 时，psi 从 `https://api.z.ai/api/monitor/usage/quota/limit` 读取五小时模型计划配额，按与 Codex 相同的规则显示进度条及标签 `GLM 5 小时剩余 <remaining>%`（英文为 `GLM 5h <remaining>% Left`）。对于 `opencode-go`，从 `https://opencode.ai/zen/go/v1/usage` 读取并显示 `Go R<remaining>% W<remaining>% M<remaining>%`，分别对应滚动（五小时）、每周和每月窗口。所有百分比是服务器报告的剩余配额，向下取整；正数低于 1% 时显示 `<1%`。本地估算用量或假定美元额度不替代服务端数据。
 
 当前内置 `deepseek` 模型使用官方端点时，psi 读取 `https://api.deepseek.com/user/balance`。读取成功后五分钟再次轮询。读数在请求开始后六分钟过期。轮询重新解析凭据，并在成功请求前后与活动提供商客户端使用的密钥核对。
 
-这些指示与当前提供商客户端使用同一账户，遵守 psi 的常规凭据优先级。不查找 OpenCode 的身份验证文件，不刷新或写入凭据。只适用于内置模型和已识别的官方推理端点，并且不得有覆盖身份验证或 API 密钥的请求头。配额 GET 使用固定 HTTPS 端点，不走代理、不跟随重定向，限制响应大小和超时，不在界面显示响应正文。只轮询当前提供商。各提供商有独立的退避和 `Retry-After` 停止状态。缺少密钥、响应失败或不受支持、样本过期、提供商切换或页脚空间不足时隐藏指示，不阻塞推理。指示仅在交互模式显示，不保证能取得读数。
+这些指示与当前提供商客户端使用同一账户，遵守 psi 的常规凭据优先级。不查找 OpenCode 的身份验证文件，不刷新或写入凭据。只适用于内置模型和已识别的官方推理端点，并且不得有覆盖身份验证或 API 密钥的请求头。配额 GET 使用固定 HTTPS 端点，不走代理、不跟随重定向，限制响应大小和超时，不在界面显示响应正文。只轮询当前提供商。各提供商有独立的退避和 `Retry-After` 停止状态。缺少密钥、响应失败或不受支持、样本过期或切换提供商时隐藏指示。页脚变窄时，依次隐藏进度条、提供商名称、输出速度及配额标签。查询不阻塞推理。指示仅在交互模式显示，不保证能取得读数。
 
 `models.json` 中的凭据值接受 `$VAR`、`${VAR}`、`$$` 和 `$!` 转义。拒绝 `!command`，不执行其中的命令。
 
@@ -94,9 +94,17 @@ ChatGPT 登录凭据仅适用于官方 OpenAI 端点 `https://api.openai.com/v1`
 
 ## 查询提供商用量
 
-`/usage [provider]` 和 `psi usage --provider <id> [--json]` 都支持 `zai`。交互面板还支持 DeepSeek。每次手动查询 Z.AI 用量时，psi 最多向 `https://api.z.ai/api/monitor/usage/quota/limit` 发送一次 GET 请求。API 密钥依次取自已存凭据、配置和环境变量。
+`/usage [provider]` 和 `psi usage --provider <id> [--json] [--allow-custom-endpoint]` 均支持以下五个提供商。每次手动查询最多发送一次 GET 请求。
 
-如果配置覆盖了身份验证请求头，或 API 不兼容，psi 会在读取凭据前拒绝查询。报告格式和错误码见[从命令行查询用量](usage.md#从命令行查询用量)。
+| ID | 查询端点 | 本地凭据 |
+|---|---|---|
+| `zai` | `https://api.z.ai/api/monitor/usage/quota/limit` | 按已保存凭据、配置、环境变量的顺序选择 API 密钥 |
+| `deepseek` | `https://api.deepseek.com/user/balance` | 按同一顺序选择 API 密钥 |
+| `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | 未过期的本地 Codex OAuth 凭据，不改用 API 密钥 |
+| `minimax` | `https://api.minimax.io/v1/token_plan/remains` | 国际版 M Plan API 密钥 |
+| `kimi-coding` | `https://api.kimi.com/coding/v1/usages` | Kimi For Coding API 密钥 |
+
+自定义推理端点需要为每次查询单独确认。凭据直接发送给官方提供商，不发给网关。无效 URL、身份验证请求头覆盖或不兼容的 API 会阻止查询，确认也不能绕过。报告格式和错误码见[从命令行查询用量](usage.md#从命令行查询用量)。
 
 ## 选择模型
 

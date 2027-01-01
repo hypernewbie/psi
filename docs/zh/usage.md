@@ -74,7 +74,7 @@ Z.AI 分别显示五小时和每周计划配额。DeepSeek 显示账户可用状
 
 使用 `psi usage --provider <id> [--json] [--allow-custom-endpoint]` 查询一个账户。支持 `zai`、`deepseek`、`openai-codex`、`minimax` 和 `kimi-coding`，例如 `psi usage --provider zai`。命令不启动会话，不要求终端，也不会提示输入。每次最多向该提供商的固定端点发送一次 GET 请求，时限为 10 秒，响应上限为 64 KiB。命令不使用代理，不跟随重定向，不重试，也不刷新或写入凭据。
 
-自定义推理端点需要每次指定 `--allow-custom-endpoint`。此选项授权将凭据发送给官方提供商，而不是网关。端点及报告字段见[英文用法指南](../usage.md#query-provider-usage-from-the-cli)。
+自定义推理端点需要每次指定 `--allow-custom-endpoint`。此选项授权将凭据发送给官方提供商，而不是网关。端点见[提供商指南](providers.md#查询提供商用量)，报告字段见[英文用法指南](../usage.md#query-provider-usage-from-the-cli)。
 
 独立命令的文本报告使用英文。`unavailable` 表示缺少读数，不表示配额耗尽。剩余量大于零但不足 1% 时显示 `<1%`。文本模式下，成功报告写入标准输出，错误写入标准错误。
 

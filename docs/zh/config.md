@@ -26,14 +26,14 @@ psi --version
 
 `--allow-project` 和 `--deny-project` 仅在本次运行中覆盖项目信任设置。否则，psi 先查找已保存的目录决定，再使用 `defaultProjectTrust`（`ask`、`always` 或 `never`）。提示默认选中**信任**。按 `Enter` 保存决定，按 `Esc` 拒绝且不保存。`/reload` 保留启动时的信任决定；若因目录没有受保护资源而跳过提示，重新加载不会加载新出现的受保护资源。见[安全](security.md)。与 Pi 一样，`AGENTS.md` 等上下文文件单独加载。用户说明来自代理目录和上级目录。
 
-`psi --docs` 列出二进制中内嵌的主题，`psi --docs <topic>` 输出指定主题。内嵌文本使用显式 `--language` 或已保存的用户语言，缺失或无效时回退到英文；不加载项目设置。系统提示词的 `<docs>` 部分列出相同的主题，因此你询问 psi 本身时，智能体可以查阅本页。
+`psi --docs` 列出二进制内嵌的英文主题，`psi --docs <topic>` 输出指定主题。本页是仓库中的中文指南，不包含在当前二进制中。系统提示词的 `<docs>` 部分列出相同的主题。
 
 | 类别 | 设置键 | 说明 |
 |---|---|---|
 | 提供商和模型 | `defaultProvider`, `defaultModel` | `anthropic`, `openai-codex`, `minimax`, `opencode-go`, `deepseek`, `zai`, `google`, `xiaomi`, `xiaomi-token-plan-cn`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-sgp`, `moonshotai`, `kimi-coding`, `qwen-token-plan`, `openrouter`, `xai`, `groq`, `mistral` |
 | 推理 | `defaultThinkingLevel`, `modelThinkingLevels` | off/minimal/low/medium/high/xhigh/max；`modelThinkingLevels` 的键是 `provider/modelId` |
 | 会话 | `sessionDir` | 命令行 > 环境变量（`PI_CODING_AGENT_SESSION_DIR`）> 设置 > 默认值 |
-| 工具 | `defaultTools` | 名称见 `psi --help` 中的 `--tools`；普通名称替换，`+` 和 `-` 修改现有选择（`powershell` 为 Windows 专用可选工具，如 `["-bash", "+powershell"]`） |
+| 工具 | `defaultTools` | 名称见 `psi --help` 中的 `--tools`；普通名称替换，`+` 和 `-` 修改现有选择（`powershell` 为 Windows 专用可选工具，如 `["-bash", "+powershell"]`；`read_many` 需要 `read`） |
 | 技能 | `skills`, `enableSkillCommands` | 技能路径；`enableSkillCommands` 会被解析但不起作用，因此 `/skill:` 仍然注册 |
 | 压缩 | `compaction.enabled,reserveTokens,keepRecentTokens,evictToolResults,keepRecentToolResults,modelOverrides` | 有上限的总结、可恢复的工具结果引用及按模型覆盖的预留量；`/ac` 仅控制当前会话 |
 | 队列 | `steeringMode`, `followUpMode` | `one-at-a-time`（默认）或 `all`，与 Pi 一样 |
@@ -80,7 +80,7 @@ psi --version
 
 `softWrap` 是布尔值，默认 `true`。终端对已提交输出自动换行，因此复制已完成的段落不会在视觉换行处增添换行符。Markdown 软换行变为空格；保留硬换行和块边界。流式输出的活动末尾、表格、工具行、编辑器和页脚仍使用硬换行。超过 64 KiB 活动源文本上限的块也使用硬换行。将 `softWrap` 设为 `false` 可恢复已提交输出的硬换行。拒绝其他类型，包括 `null`。推理块不是需要重排的正文。与 Pi 一样，两种模式都保留推理块原文的换行，让多行推理保持可读，不与下一行连在一起。
 
-`language` 为内置提示词和受支持界面文本选择语言。`en` 为默认值，与早期版本一致。`zh` 翻译提示词开头、工具简介和指南、固定规则、文档部分、项目上下文标题和技能包装文本，也翻译文件、shell、网页、`read_session`、`syncboard` 和交互循环的工具和参数描述，以及系统提示词中的 MCP 指导。工具名、接受的输入及外部 MCP 工具定义不变。文件工具的参数校验和执行结果、文件和 shell 的结果通知、网页工具的参数错误和结果通知、会话历史标题及 MCP 转换通知也使用请求语言。文件写入结果区分写入前取消和文件已更改后取消。文件内容、shell 输出、网页内容、已保存的历史及 MCP 服务器内容均保持原样。它还翻译 `/settings` 的标签、描述、文本型值标签和按键提示、应用提供的终端通知、命令用法错误、`error:` 前缀、登录、退出登录、OAuth 登录文本、命令行帮助和内嵌文档。帮助、模型列表和文档优先使用显式 `--language`，否则使用已保存的用户设置，不加载项目设置。参数错误也采用这个顺序，但只使用报错前已生效的有效语言选项。用户设置缺失、不是常规文件、不可读或无效时，这些启动输出回退到英文。主题名称、配置字面量、工具名、XML 标签、路径、命令名和主题 ID 保持不变。
+`language` 为内置提示词和受支持界面文本选择语言。`en` 为默认值，与早期版本一致。`zh` 翻译提示词开头、工具简介和指南、固定规则、文档部分、项目上下文标题和技能包装文本，也翻译文件、shell、网页、`read_session`、`syncboard` 和交互循环的工具和参数描述，以及系统提示词中的 MCP 指导。工具名、接受的输入及外部 MCP 工具定义不变。文件工具的参数校验和执行结果、文件和 shell 的结果通知、网页工具的参数错误和结果通知、会话历史标题及 MCP 转换通知也使用请求语言。`read_many` 的每次底层读取都使用该语言；批次格式和诊断不变。文件写入结果区分写入前取消和文件已更改后取消。文件内容、shell 输出、网页内容、已保存的历史及 MCP 服务器内容均保持原样。它还翻译 `/settings` 的标签、描述、文本型值标签和按键提示、应用提供的终端通知、命令用法错误、`error:` 前缀、登录、退出登录、OAuth 登录文本、命令行帮助。帮助和模型列表优先使用显式 `--language`，否则使用已保存的用户设置，不加载项目设置。参数错误也采用这个顺序，但只使用报错前已生效的有效语言选项。用户设置缺失、不是常规文件、不可读或无效时，这些启动输出回退到英文。主题名称、配置字面量、工具名、XML 标签、路径、命令名和主题 ID 保持不变。
 
 中文模式还加入一条规则：用简体中文回复，但代码、命令、路径和标识符保持原样。已授权项目的 `.pi/settings.json` 覆盖用户值；`--language` 覆盖两者，经 `/reload` 仍生效。取得项目信任之前，启动确认只使用显式命令行选项或用户偏好。`/trust` 使用当前会话语言。自定义 `SYSTEM.md`、项目 `.pi/SYSTEM.md` 或 `--system-prompt` 仍会替换提示词开头，并隐藏工具、规则和文档部分，因此不会加入中文回复规则。当前项目上下文和技能包装仍可以切换语言。它还翻译启动时的信任和确认对话框、会话和模型选择器、回放标题、启动提示、命令补全说明、`/hotkeys` 及部分终端标签，包括自动压缩标记、推理指示、通知类别、编辑器和退出提示、工具执行结果以及网页卡片的进度和结果标签。不会重写已存的文本。用户文件、技能元数据和正文、工具及提供方输出，以及下层传递的错误详情保持原样。压缩指令使用当前请求语言，必需的标题和标签保持不变。Pi 忽略并保留此 Psi 专用设置键。
 
@@ -125,86 +125,37 @@ Psi 也从 Pi 的 `models-store.json` 缓存读取更新的模型数据。Pi 更
 
 提供商的模型列表会变化。请用 `/model` 从本地目录选择模型，不要假设示例中的模型 ID 仍在列表中或可用。OpenCode Go 模型选择各自注册的 API 和目录端点。
 
-### Catalog bake (developer)
+### 生成模型目录（开发者）
 
-A separate, manually run developer command produces a candidate embedded
-catalog. It requires network access and explicit catalog review; no build,
-install, or startup step runs it, and the agent has no tool for it.
+开发者可以手动生成候选模型目录。此操作需要访问网络，生成结果必须单独审查。构建、安装和启动都不会执行它，智能体也没有对应的工具。
 
-From the checkout root, use the repo-local developer command:
+从检出目录的根目录运行：
 
 ```sh
 go tool dev bake <new-output-directory>
 ```
 
-The direct Go command remains available:
+也可以直接运行 Go 命令：
 
 ```sh
 go run ./cmd/catalog-bake <new-output-directory>
 ```
 
-Each bake applies reviewed token-limit overrides and warns when an override
-target is missing. A missing target or a warning write failure does not block
-an otherwise valid candidate. On refresh, review missing keys. Compare reviewed
-context with usable source `limit.input`, not total `limit.context`, and compare
-reviewed output with `limit.output`. Record missing or unusable `limit.input`
-separately from a numeric disagreement.
+每次生成都应用经过审查的词元限制覆盖。覆盖目标不存在时发出警告。目标缺失或警告写入失败，不会阻止其他方面有效的候选目录生成。更新时请检查缺失的键。用来源中有效的 `limit.input` 核对审查过的上下文限制，不要使用总量 `limit.context`；用 `limit.output` 核对输出限制。分别记录 `limit.input` 缺失或不可用的情况，以及有效数值不一致的情况。
 
-The command fetches two unauthenticated public inputs, in this order:
-`https://models.dev/experimental/v2.0/api.json` and
-`https://openrouter.ai/api/v1/models`. It sends no project content or
-credentials and ignores ambient proxy settings. The total budget is 120 seconds,
-with at most 30 seconds per attempt. Each input allows at most three attempts,
-32 MiB after decompression, and one complete JSON document. It
-retries only transient failures and HTTP 408, 429, 500, 502, 503, and 504.
-Redirects, TLS certificate failures, other HTTP statuses, malformed or oversized
-bodies, and invalid shapes fail immediately. Invalid data is never replaced with
-a stale copy.
+命令依次读取 `https://models.dev/experimental/v2.0/api.json` 和 `https://openrouter.ai/api/v1/models` 两个无需身份验证的公开来源。不发送项目内容或凭据，也不使用环境代理。总时限为 120 秒，每次尝试最多 30 秒。每个来源最多尝试三次，只接受一个完整的 JSON 文档，解压后不超过 32 MiB。只在临时故障或 HTTP 408、429、500、502、503、504 时重试。重定向、TLS 证书错误、其他 HTTP 状态、格式错误或过大的响应，以及不符合要求的数据结构都会立即导致失败。不会用过期副本代替无效数据。
 
-`<new-output-directory>` is one path. Its parent must already exist, and the
-target must not exist, including as a symlink or empty directory. The command
-validates the complete catalog first, then writes `catalog.json` and
-`catalog-source.json` into a sibling staging directory and publishes that
-directory with one rename. A failure removes only its own staging directory and
-leaves the requested path untouched. Errors name the failing source and HTTP
-status or error category; response bodies are not printed. Help works without
-network access.
+`<new-output-directory>` 指定一个路径。父目录必须存在；目标不能已存在，即使它是符号链接或空目录。命令先验证完整目录，再将 `catalog.json` 和 `catalog-source.json` 写入同级暂存目录，通过一次重命名发布。失败时只删除本次的暂存目录，不改动指定路径。错误说明发生故障的来源及 HTTP 状态或错误类别，不打印响应正文。查看帮助不需要网络。
 
-`catalog-source.json` records the generator, the catalog rule revision, the
-separate session-protocol reference, UTC generation and fetch times, both input
-URLs and SHA-256 digests, each provider's source kind, and the catalog digest.
-The two files are byte-identical when the input bytes and provenance values are
-identical. A live run uses new timestamps.
+`catalog-source.json` 记录生成器、目录规则版本、单独的会话协议参考版本、UTC 生成和抓取时间、两个来源的 URL 和 SHA-256 摘要、各提供商的来源类型以及目录摘要。输入字节和来源记录相同时，生成的两个文件逐字节相同。通过网络生成时使用新的时间戳。
 
-For Chat Completions rows that use the DeepSeek thinking format, the baker
-reads the upstream effort levels where the adapter permits effort control. It
-handles the separate on/off toggle independently. A missing value can use a
-reviewed fallback; a supplied toggle or usable effort list takes precedence.
-OpenRouter keeps its own fallback because it uses a different request format.
-For OpenCode Go Kimi K3 rows, the model's system-update flag and the selected
-Chat Completions route's tool-update list take precedence over family defaults.
-An empty tool-update list means the route cannot add tools.
+对于采用 DeepSeek 推理格式的 Chat Completions 条目，若适配器允许配置推理级别，生成器会读取来源中的级别列表，并单独处理推理开关。缺少值时可使用审查过的备用值；已有的开关值或有效级别列表优先。OpenRouter 使用不同的请求格式，因此保留自己的备用值。对于 OpenCode Go 的 Kimi K3 条目，模型是否支持更新系统提示词，以及所选 Chat Completions 路由的工具更新列表，都优先于模型系列默认值。列表为空表示路由不能添加工具。
 
-The command does not modify `internal/config/data/`. Replacing the embedded
-catalog is a separate reviewed change that checks the generated output,
-resolved defaults, and the tracked data diff.
+命令不会修改 `internal/config/data/`。替换内嵌目录需要单独审查生成结果、生效的默认值及数据文件的改动。
 
-The embedded catalog is a live bake (see `generatedAt` in
-`catalog-source.json`) with the reviewed limit overrides from
-`cmd/catalog-bake/overrides.go` applied by the generator. `catalogRuleRevision`
-names the commit whose rules produced it. The generator also applies family
-rules to every row; the Gemini rule records `compat.thinkingConfig`,
-`requiresToolCallId`, and `supportsStrictMode` on each `google-generative-ai`
-model from its thinking levels and model ID (see [providers](../providers.md)). Models
-that upstream marks deprecated
-leave the snapshot on the providers that skip deprecated rows, including
-OpenCode Go `hy3` in the December 2026 refresh.
+内嵌目录来自实际的网络抓取（时间见 `catalog-source.json` 的 `generatedAt`）。生成器应用 `cmd/catalog-bake/overrides.go` 中经过审查的限制覆盖。`catalogRuleRevision` 记录生成时使用的规则所在的提交。生成器也逐条应用模型系列规则。例如，Gemini 规则根据思考级别和模型 ID，为每个 `google-generative-ai` 模型设置 `compat.thinkingConfig`、`requiresToolCallId` 和 `supportsStrictMode`（见[提供商](providers.md)）。对于会跳过弃用条目的提供商，来源标为弃用的模型会从快照移除，例如 2026 年 12 月更新时移除的 OpenCode Go `hy3`。
 
-Those reviewed limits include one family rule: every `openai` and
-`openai-codex` GPT row carries a 1,000,000-token window. A rule raises the
-authored or source limit and never lowers a row that already reports more, so
-`gpt-4.1` keeps 1,047,576. A reviewed limit is psi's budget for compaction,
-output room, and the summary budget; it is not a verified provider limit.
+`openai` 和 `openai-codex` 的 GPT 条目使用至少 1,000,000 词元的窗口。这条规则只提高较低的窗口限制，不降低已报告的较大值，因此 `gpt-4.1` 保留 1,047,576。审查过的限制是 psi 用于压缩、输出和总结的预算，不是已验证的提供商限制。
 
 已有的 `modelOverrides` 不需要在 `models[]` 中重复定义模型即可生效。
 
