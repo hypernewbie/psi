@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/event"
 	"github.com/hypernewbie/psi/internal/tools"
 )
 
@@ -171,19 +172,12 @@ func extractorRedirect(req *http.Request, via []*http.Request) error {
 // Dispatch runs one web tool invocation. Handlers recheck enablement so a
 // fabricated internal call cannot bypass the advertised set.
 func (c *Client) Dispatch(ctx context.Context, inv tools.Invocation) tools.Result {
-	if err := ctx.Err(); err != nil {
-		err = wrapClass(ctx, classCancelled, "tool cancelled")
-		switch inv.Name {
-		case ToolSearch:
-			return searchError(err)
-		case ToolContent:
-			return contentError(err)
-		case ToolFetch:
-			return fetchError(err)
-		default:
-			text, _ := boundResult(fmt.Sprintf("web access failed: %v", err))
-			return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: text}}}
+	if ctx.Err() != nil {
+		name := inv.Name
+		if !event.IsWebTool(name) {
+			name = webErrorText(inv.Language, "web-access")
 		}
+		return webToolFailure(inv.Language, name, diagnosticText(inv.Language, interruptedResult(ctx, "interrupted-tool")))
 	}
 	switch inv.Name {
 	case ToolSearch:
@@ -193,7 +187,6 @@ func (c *Client) Dispatch(ctx context.Context, inv tools.Invocation) tools.Resul
 	case ToolContent:
 		return c.handleContent(ctx, inv)
 	default:
-		text, _ := boundResult(fmt.Sprintf("unknown web tool %q", inv.Name))
-		return tools.Result{IsError: true, Content: []tools.Block{{Type: "text", Text: text}}}
+		return webToolError(webErrorText(inv.Language, "unknown-tool", inv.Name))
 	}
 }

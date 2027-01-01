@@ -24,7 +24,7 @@ type storedPage struct {
 	Title     string
 	Text      string
 	Truncated bool
-	Error     string
+	Failure   retainedFailure
 }
 
 // storedResult is one ordered search result. Content is optional inline page
@@ -36,7 +36,7 @@ type storedResult struct {
 	Content   string
 	Engines   string
 	Date      string
-	Error     string
+	Failure   retainedFailure
 	Truncated bool
 }
 
@@ -64,7 +64,8 @@ func (e *storedEntry) clip() {
 		page.URL = clip(page.URL)
 		page.FinalURL = clip(page.FinalURL)
 		page.Title = clip(page.Title)
-		page.Error = clip(page.Error)
+		page.Failure.english = clip(page.Failure.english)
+		page.Failure.chinese = clip(page.Failure.chinese)
 	}
 	for i := range e.Results {
 		result := &e.Results[i]
@@ -73,7 +74,8 @@ func (e *storedEntry) clip() {
 		result.Snippet = clip(result.Snippet)
 		result.Engines = clip(result.Engines)
 		result.Date = clip(result.Date)
-		result.Error = clip(result.Error)
+		result.Failure.english = clip(result.Failure.english)
+		result.Failure.chinese = clip(result.Failure.chinese)
 	}
 	e.Overview = clipOverview(e.Overview)
 	for i := range e.Queries {
@@ -90,7 +92,8 @@ func (e *storedEntry) computeSize() int64 {
 		add(page.FinalURL)
 		add(page.Title)
 		add(page.Text)
-		add(page.Error)
+		add(page.Failure.english)
+		add(page.Failure.chinese)
 	}
 	for _, result := range e.Results {
 		add(result.Title)
@@ -99,7 +102,8 @@ func (e *storedEntry) computeSize() int64 {
 		add(result.Content)
 		add(result.Engines)
 		add(result.Date)
-		add(result.Error)
+		add(result.Failure.english)
+		add(result.Failure.chinese)
 	}
 	add(e.Overview)
 	for _, query := range e.Queries {
