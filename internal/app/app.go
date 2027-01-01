@@ -452,7 +452,7 @@ Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT si
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
 
 Psi-only options:
-  --language <en|zh>         Language for built-in prompts, tool descriptions, and supported interface text
+  --language <en|zh>         Language for built-in prompts, tool descriptions and notices, and supported interface text
   Without --language, /settings changes the interface immediately and the prompt and tool language on the next run.
   With --language, /settings changes only the saved language default.
   Option errors use the saved user language or English if parsing fails before a valid --language takes effect.
@@ -600,7 +600,7 @@ Pi 兼容选项：
 会话存储（Unix）：新建目录和缺失的父目录使用 0700 权限。已有目录权限保持不变。
 
 Psi 专用选项：
-  --language <en|zh>         设置内置提示词、工具描述和受支持界面文本的语言
+  --language <en|zh>         设置内置提示词、工具描述和通知及受支持界面文本的语言
   未指定 --language 时，/settings 立即更改界面语言，提示词和工具语言从下次运行起更改。
   指定 --language 时，/settings 仅更改保存的默认语言。
   若解析选项时出错且有效的 --language 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。

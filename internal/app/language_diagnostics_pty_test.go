@@ -91,6 +91,41 @@ func TestActualAppChineseRunActivity(t *testing.T) {
 	q.finish()
 }
 
+func TestActualAppChineseBuiltInResults(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	writeAppFile(t, filepath.Join(work, "说明.txt"), "unchanged file bytes\n")
+	writeAppFile(t, filepath.Join(work, "empty.txt"), "")
+	provider := newWebCardProviderFunc(t, func(index int, _ map[string]any) webCardTurn {
+		switch index {
+		case 0:
+			return webCardTurn{toolName: "read_many", args: `{"files":[{"path":"说明.txt"},{"path":"empty.txt"}]}`}
+		case 1:
+			return webCardTurn{toolName: "bash", args: `{"command":"printf 'shell fixture'; exit 7"}`}
+		default:
+			return webCardTurn{text: "TOOLS_DONE"}
+		}
+	})
+	webCardHome(t, agentDir, provider)
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--language", "zh", "--tools", "read,read_many,bash")
+	waitLanguageEditorReady(t, q)
+	q.write("run fixtures\r")
+	waitLanguageReply(q, "TOOLS_DONE")
+	q.write("/quit\r")
+	q.finish()
+
+	reads := webCardLastToolResult(provider.body(1))
+	for _, want := range []string{"说明.txt", "unchanged file bytes", "（空文件）"} {
+		if !strings.Contains(reads, want) {
+			t.Errorf("read_many result missing %q: %q", want, reads)
+		}
+	}
+	shell := webCardLastToolResult(provider.body(2))
+	if !strings.HasPrefix(shell, "shell fixture\n命令失败（退出码 7）：") {
+		t.Errorf("shell result lost original output or localized status: %q", shell)
+	}
+}
+
 func TestActualAppChineseStartupDiagnostics(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
