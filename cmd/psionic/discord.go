@@ -129,7 +129,7 @@ var nativeCommands = []*discordgo.ApplicationCommand{
 	{Name: "new", Description: "Start a fresh conversation"},
 	{Name: "reset", Description: "Reset this conversation"},
 	{Name: "stop", Description: "Stop the active response"},
-	{Name: "status", Description: "Show the current model and session state"},
+	{Name: "status", Description: "Show context usage and the current model"},
 	{Name: "model", Description: "Show or switch the model (provider/model)", Options: []*discordgo.ApplicationCommandOption{{
 		Name: "model", Description: "provider/model reference", Type: discordgo.ApplicationCommandOptionString, Required: false,
 	}}},
@@ -228,7 +228,7 @@ func (r *runtime) handleInteraction(ctx context.Context, d *discordTransport, ev
 			d.respond(event, "Nothing to stop.", true)
 		}
 	case "status":
-		d.respond(event, fmt.Sprintf("Model: %s\nStatus: %s", r.agent.Model, chat.status()), true)
+		d.respond(event, chat.statusReport(msg), true)
 	case "new", "reset":
 		if chat.busy() {
 			d.respond(event, "Busy; stop the active run first.", true)

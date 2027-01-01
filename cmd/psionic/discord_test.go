@@ -739,6 +739,8 @@ func newGuildTestRuntime(t *testing.T, settings *fileSettings, botID, wantReply 
 	rt := newRuntime(settings, selectedAgent{Workspace: t.TempDir(), Model: "demo/large-model"}, nil,
 		agentDir, filepath.Join(agentDir, "auth.json"), state, configDefaults(), tr, log.New(io.Discard, "", 0))
 	rt.clients = factory.build
+	// The status report reads the model's context window from the catalogue.
+	rt.models = testModels(t)
 	rt.setBotID(botID)
 	t.Cleanup(func() {
 		rt.close()
@@ -833,7 +835,9 @@ func checkGuildQueuedRoute(t *testing.T, turn sourceTurn, route inboundMessage, 
 	}
 }
 
-const guildTestStatus = "Model: demo/large-model\nStatus: no session"
+const guildTestStatus = "**Context:** 128k token window\n" +
+	"**Model:** demo/large-model\n" +
+	"New chat — send a message to start."
 
 func checkGuildNativeResponse(t *testing.T, responses []discordgo.InteractionResponse, want string) {
 	t.Helper()

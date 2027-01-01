@@ -233,7 +233,7 @@ ignores the event. Mention gating does not apply inside a group direct message.
 | `/new` | Retire the current conversation and start a new session. |
 | `/reset` | Same effect as `/new`; the reply differs. |
 | `/stop` | Cancel the active turn, including Discord reads and the wait for a model slot. Queued turns stay in the queue. |
-| `/status` | Report the effective model and the conversation status. |
+| `/status` | Show context usage, the effective model, and any work in progress. |
 | `/model` | With no argument, list the models Psi can resolve for the route's provider. With `provider/model`, switch the route to that model. |
 | `/compact` | Run Psi's compaction on the current conversation. |
 
@@ -246,6 +246,17 @@ provider and model IDs and no other values.
 with ordinary turns, and it answers with one of four fixed phrases: compacted,
 nothing to compact, compaction stopped, or compaction failed. A failed
 compaction leaves the transcript unchanged.
+
+`/status` puts estimated context usage first (`~15.5k / 128k tokens (12.1%)`),
+then shows the model and turn count. It shows activity and queue depth only
+when there is work. A new chat shows the model's window instead of guessing
+its usage. The native reply is ephemeral; the text command replies in the
+conversation. Both can inspect the saved chat after a restart without starting
+or resetting a session. If the next message would start a new chat because of
+a scope change or reset policy, the report says so without using the old
+history. If the transcript cannot be read, the report shows the window when
+known and says the chat history is unavailable. It never shows message text,
+Discord or session IDs, or paths.
 
 ## Prompt and memory
 

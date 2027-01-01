@@ -85,10 +85,7 @@ func (c *conversation) handleCommand(turn sourceTurn, command, arg string) bool 
 		}
 		return true
 	case "/status":
-		c.mu.Lock()
-		model := c.modelRef()
-		c.mu.Unlock()
-		c.replyCommand(turn, fmt.Sprintf("Model: %s\nStatus: %s", model, c.status()))
+		c.replyCommand(turn, c.statusReport(turn.message))
 		return true
 	case "/model":
 		c.handleModel(turn, arg)
@@ -248,6 +245,7 @@ func (c *conversation) handleCompact(turn sourceTurn) {
 	c.running = true
 	c.runStop = cancel
 	loop := c.loop
+	c.lastConfig = cfg
 	c.mu.Unlock()
 	err = loop.Compact(ctx, cfg, "")
 	c.mu.Lock()

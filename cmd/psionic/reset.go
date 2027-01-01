@@ -87,6 +87,19 @@ func dailyResetAt(now time.Time, atHour int) time.Time {
 	return today
 }
 
+// sessionTimes supplies the same defaults to a normal turn and a status read.
+func (s routeState) sessionTimes(now time.Time) (started, last time.Time) {
+	started = now
+	if s.StartedAt != 0 {
+		started = time.UnixMilli(s.StartedAt)
+	}
+	last = started
+	if s.LastInteraction != 0 {
+		last = time.UnixMilli(s.LastInteraction)
+	}
+	return started, last
+}
+
 // sessionFresh reports whether a stored conversation is still current.
 // Daily reset compares the session start, while idle reset compares the last
 // interaction, as the existing behavior does.

@@ -298,6 +298,10 @@ type conversation struct {
 	running       bool
 	runStop       context.CancelFunc
 	closed        bool
+	// lastConfig is the agent configuration of the most recent turn or
+	// compaction in this process. The status report estimates context the
+	// same way that turn did. It is never carried over a reset.
+	lastConfig agent.Config
 }
 
 // modelRef returns the effective model reference for this conversation: the
@@ -413,14 +417,7 @@ func (c *conversation) prepare(msg inboundMessage) error {
 		state, found = routeState{}, false
 	}
 	if found && state.SessionID != "" {
-		started = time.UnixMilli(state.StartedAt)
-		last = time.UnixMilli(state.LastInteraction)
-		if state.StartedAt == 0 {
-			started = now
-		}
-		if state.LastInteraction == 0 {
-			last = started
-		}
+		started, last = state.sessionTimes(now)
 		if fresh, _ := sessionFresh(started, last, now, policy); !fresh {
 			if err := c.rt.state.deleteRoute(c.key); err != nil {
 				return err
@@ -492,6 +489,7 @@ func (c *conversation) retireLocked() {
 		c.store.Unlock()
 	}
 	c.store, c.clients, c.loop = nil, nil, nil
+	c.lastConfig = agent.Config{}
 }
 
 // resetOverride prefers a channel-specific entry, then the Discord provider
@@ -607,6 +605,9 @@ func (c *conversation) handle(turn sourceTurn) {
 		c.rt.sendNotice(turn, "The workspace files are temporarily unavailable.")
 		return
 	}
+	c.mu.Lock()
+	c.lastConfig = cfg
+	c.mu.Unlock()
 
 	projection, err := c.store.Projection()
 	if err != nil {
@@ -670,15 +671,6 @@ func (c *conversation) handle(turn sourceTurn) {
 	if err := c.rt.deliver(turn, answer); err != nil {
 		c.rt.logger.Printf("conversation %s: delivery failed (%T)", shortKey(c.key), err)
 	}
-}
-
-func (c *conversation) status() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.store == nil {
-		return "no session"
-	}
-	return "session active"
 }
 
 func (c *conversation) persistActivity() {

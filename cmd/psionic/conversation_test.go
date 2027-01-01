@@ -123,6 +123,9 @@ func testRuntime(t *testing.T, workspace string, state *stateStore, tr transport
 	agentDir := t.TempDir()
 	rt := newRuntime(settings, selectedAgent{Workspace: workspace, Model: "demo/large-model"}, nil, agentDir, filepath.Join(agentDir, "auth.json"), state, configDefaults(), tr, log.New(io.Discard, "", 0))
 	rt.clients = factory.build
+	// Production always has a catalogue; the status report reads the model's
+	// context window from it.
+	rt.models = testModels(t)
 	return rt
 }
 

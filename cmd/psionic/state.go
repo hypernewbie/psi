@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hypernewbie/psi/internal/session"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -121,6 +122,10 @@ func ensureRouteDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	return checkRouteDir(dir)
+}
+
+func checkRouteDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -210,6 +215,22 @@ func (s *stateStore) pruneEvents(before time.Time) error {
 		}
 		return nil
 	})
+}
+
+// inspectSession uses the normal persistent-session file checks, but never
+// locks or modifies the transcript.
+func (s *stateStore) inspectSession(key, id, workspace string) (*session.Store, error) {
+	dir := s.routeDir(key)
+	for _, parent := range []string{s.session, dir} {
+		if err := checkRouteDir(parent); err != nil {
+			return nil, err
+		}
+	}
+	path, err := s.checkSessionPath(dir, id)
+	if err != nil {
+		return nil, err
+	}
+	return session.OpenFile(path, workspace, true)
 }
 
 // checkSessionPath refuses a pointer that escapes this state directory or is
