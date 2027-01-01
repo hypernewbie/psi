@@ -53,3 +53,17 @@ Keep a loop on a hot path only if measurements show that it is necessary.
 - **Make failures easy to reproduce.** Run the affected package or test first.
   To reproduce the main [CI check](../.github/workflows/ci.yml) locally, run
   `go tool dev check` on Linux or `go tool dev check --skip-race` on macOS or Windows.
+
+### Markdown properties
+
+The `live-markdown` stress job requires 100 completed checks each for
+`TestRapidLayout` and `TestRapidDecode`. It logs `GITHUB_RUN_ID` as the seed, so
+reruns of the same workflow run use the same inputs. Run one property locally:
+
+```sh
+go test -count=1 -v -tags rapidtrial -run '^TestRapidLayout$' ./internal/terminal -args -rapid.seed=4107 -rapid.checks=100 -rapid.failfile= -rapid.nofailfile
+```
+
+To replay a failure, select the failing property and use the failing seed that
+Rapid reports with `-rapid.checks=1`. Run that command directly, not through the
+stress step, which rejects a run with fewer than 100 checks.

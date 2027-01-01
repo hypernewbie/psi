@@ -24,7 +24,12 @@ func liveLayoutTheme(t *testing.T) *pitheme.Theme {
 	return palette
 }
 
-func checkPreviewSuffix(t *testing.T, m *MarkdownStream, height int, cold []string) []string {
+type markdownPropertyTest interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
+func checkPreviewSuffix(t markdownPropertyTest, m *MarkdownStream, height int, cold []string) []string {
 	t.Helper()
 	rows := m.previewWindow(height)
 	got, want := rows[max(0, len(rows)-height):], cold[max(0, len(cold)-height):]
@@ -146,6 +151,35 @@ func literalTestRows(text string, width int, indent string) []string {
 	return rows
 }
 
+var liveLayoutWords = []string{"world", "⌚︎", "1️⃣", "Café", "👩🏽‍🚀", "世界", strings.Repeat("x", 43)}
+
+func checkLiveLayoutPrefix(t markdownPropertyTest, live *MarkdownStream, palette *pitheme.Theme, text string, start, end, width, height int) {
+	t.Helper()
+	live.feedStable(text[start:end])
+	live.SetWidth(width)
+	if end%2 == 0 {
+		live.SetTheme(palette)
+	} else {
+		live.SetTheme(nil)
+	}
+	if end%3 == 0 {
+		live.layout = nil // Simulate loss of the resumable cursor.
+	}
+	cold := NewMarkdownStream(width, false)
+	cold.SetTheme(live.palette)
+	cold.feedStable(text[:end])
+	got := checkPreviewSuffix(t, live, height, cold.DisplayTail())
+	want := literalTestRows(cold.Source(), width, cold.display.transcriptIndent())
+	want = want[max(0, len(want)-height):]
+	plain := make([]string, len(got))
+	for i, row := range got {
+		plain[i] = Sanitize(row)
+	}
+	if !slices.Equal(plain, want) {
+		t.Fatalf("literal breaks differ: %q != %q", plain, want)
+	}
+}
+
 func TestLivePropertyLayout(t *testing.T) {
 	palette := liveLayoutTheme(t)
 	for _, sample := range []struct {
@@ -176,9 +210,8 @@ func TestLivePropertyLayout(t *testing.T) {
 		var source strings.Builder
 		source.WriteString("Start")
 		for range 9 {
-			words := []string{"world", "⌚︎", "1️⃣", "Café", "👩🏽‍🚀", "世界", strings.Repeat("x", 43)}
 			source.WriteString(strings.Repeat(" ", 1+gen.Intn(4)))
-			source.WriteString(words[gen.Intn(len(words))])
+			source.WriteString(liveLayoutWords[gen.Intn(len(liveLayoutWords))])
 		}
 		text := source.String()
 		for _, scheduleSeed := range []int64{17, 257} {
@@ -190,30 +223,8 @@ func TestLivePropertyLayout(t *testing.T) {
 					end := min(len(text), start+1+schedule.Intn(24))
 					height := 1 + schedule.Intn(8)
 					width := 8 + schedule.Intn(22)
-					live.feedStable(text[start:end])
-					live.SetWidth(width)
-					if end%2 == 0 {
-						live.SetTheme(palette)
-					} else {
-						live.SetTheme(nil)
-					}
-					if end%3 == 0 {
-						live.layout = nil // Simulate loss of the resumable cursor.
-					}
-					cold := NewMarkdownStream(width, false)
-					cold.SetTheme(live.palette)
-					cold.feedStable(text[:end])
 					t.Logf("offset=%d next=%d width=%d height=%d evicted=%t", start, end, width, height, end%3 == 0)
-					got := checkPreviewSuffix(t, live, height, cold.DisplayTail())
-					want := literalTestRows(cold.Source(), width, cold.display.transcriptIndent())
-					want = want[max(0, len(want)-height):]
-					plain := make([]string, len(got))
-					for i, row := range got {
-						plain[i] = Sanitize(row)
-					}
-					if !slices.Equal(plain, want) {
-						t.Fatalf("literal breaks differ: %q != %q", plain, want)
-					}
+					checkLiveLayoutPrefix(t, live, palette, text, start, end, width, height)
 					start = end
 				}
 			})
