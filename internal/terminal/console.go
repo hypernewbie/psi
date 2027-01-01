@@ -1563,7 +1563,9 @@ func (c *Console) emitComposed(appendText string) error {
 		fragmentRows = append(append([]string(nil), fragmentRows...), formatThinkingRow(width, c.presentation.NoColor, c.presentation.Display, c.presentation.Language, c.presentation.Theme))
 	}
 	if c.toolCard != nil {
-		rows := FormatWebCardRows(c.toolCard.Name, c.toolCard.State, c.toolCard.Web, c.toolCard.Progress, width, c.presentation.NoColor, c.presentation.Display, c.presentation.Theme)
+		card := c.toolCard
+		rows := formatWebCardRows(card.Web.Call, card.Web.Result, card.Name, card.State, card.Progress, width,
+			c.presentation.NoColor, c.presentation.Display, c.presentation.Language, c.presentation.Theme)
 		fragmentRows = append(append([]string(nil), fragmentRows...), clipWebCardRows(rows, EditorComponentRowBudget(height)-len(c.completionRows))...)
 	} else if c.toolRow != "" {
 		fragmentRows = append(append([]string(nil), fragmentRows...), c.toolRow)

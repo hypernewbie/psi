@@ -73,7 +73,7 @@ func TestSkillBlockReplay(t *testing.T) {
 	if !replayActivationDocument(func(block terminal.DocumentBlock) bool {
 		blocks = append(blocks, block)
 		return true
-	}, activation, true, "") {
+	}, activation, true, "", "en") {
 		t.Fatal("activation replay stopped early")
 	}
 	if len(blocks) != len(items)+1 || blocks[0].Kind != terminal.DocumentBoundary {
@@ -145,6 +145,16 @@ func TestSkillBlockReplay(t *testing.T) {
 			t.Fatalf("second skill missing after the tool group: %q", rows)
 		}
 	}
+	localized := terminal.PresentationSnapshot{Language: "zh", Display: terminal.DefaultDisplaySettings(), NoColor: true}
+	collapsed := strings.Join(terminal.FormatDocument(docBlocks, 80, localized), "\n")
+	if !strings.Contains(collapsed, "[技能] first（按 Ctrl+O 展开）") || !strings.Contains(collapsed, "› first-args") || strings.Contains(collapsed, "FIRST_BODY") {
+		t.Fatalf("Chinese skill label, arguments or collapse state changed: %q", collapsed)
+	}
+	localized.Display.ExpandSkills = true
+	expanded := strings.Join(terminal.FormatDocument(docBlocks, 80, localized), "\n")
+	if !strings.Contains(expanded, "[技能]") || !strings.Contains(expanded, "FIRST_BODY") || strings.Contains(expanded, "按 Ctrl+O 展开") {
+		t.Fatalf("Chinese expanded skill lost its label or body: %q", expanded)
+	}
 	after, err := os.ReadFile(store.File())
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +168,7 @@ func TestSkillBlockReplay(t *testing.T) {
 	if replayActivationDocument(func(block terminal.DocumentBlock) bool {
 		partial = append(partial, block)
 		return len(partial) < 2
-	}, activation, true, "") {
+	}, activation, true, "", "en") {
 		t.Fatal("retained replay ignored callback refusal")
 	}
 	if len(partial) != 2 || partial[1].Kind != terminal.DocumentUser || !strings.Contains(partial[1].Text, "FIRST_BODY") {

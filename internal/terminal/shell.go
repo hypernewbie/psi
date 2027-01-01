@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -22,6 +21,7 @@ const (
 // ShellDisplay is the display-safe source for an active, settled, or replayed
 // shell block. Command and Output are untrusted; formatting sanitizes both.
 type ShellDisplay struct {
+	Language       string // presentation language; not stored with the shell result
 	Command        string
 	Output         string
 	State          string
@@ -59,7 +59,7 @@ func FormatShellBlock(display ShellDisplay, width int, noColor bool, palette ...
 		hidden := max(0, len(lines)-shellCollapsedLogicalLines)
 		lines = lines[hidden:]
 		if hidden > 0 {
-			notice := "… " + itoa(hidden) + " earlier lines (Ctrl+O to expand)"
+			notice := chromeText(display.Language, "shell.earlier", hidden)
 			rows = append(rows, shellStyledRow(notice, TokenDim, width, noColor, palette...))
 		}
 	}
@@ -75,26 +75,26 @@ func FormatShellBlock(display ShellDisplay, width int, noColor bool, palette ...
 
 	switch display.State {
 	case "running":
-		rows = append(rows, shellStyledRow("Running...", TokenAccent, width, noColor, palette...))
+		rows = append(rows, shellStyledRow(chromeText(display.Language, "shell.running"), TokenAccent, width, noColor, palette...))
 	case "cancelled":
-		rows = append(rows, shellStyledRow("(cancelled)", TokenMuted, width, noColor, palette...))
+		rows = append(rows, shellStyledRow(chromeText(display.Language, "shell.cancelled"), TokenMuted, width, noColor, palette...))
 	case "interrupted":
-		rows = append(rows, shellStyledRow("(interrupted)", TokenWarning, width, noColor, palette...))
+		rows = append(rows, shellStyledRow(chromeText(display.Language, "shell.interrupted"), TokenWarning, width, noColor, palette...))
 	case "failed":
-		marker := "(failed)"
+		marker := chromeText(display.Language, "shell.failed")
 		if display.ExitCode != nil {
-			marker = fmt.Sprintf("(exit %d)", *display.ExitCode)
+			marker = chromeText(display.Language, "shell.exit", *display.ExitCode)
 		}
 		rows = append(rows, shellStyledRow(marker, TokenWarning, width, noColor, palette...))
 	default:
 		if len(lines) == 0 && !truncated {
-			rows = append(rows, shellStyledRow("(no output)", TokenMuted, width, noColor, palette...))
+			rows = append(rows, shellStyledRow(chromeText(display.Language, "shell.no-output"), TokenMuted, width, noColor, palette...))
 		}
 	}
 	if truncated {
-		notice := "[Output truncated]"
+		notice := chromeText(display.Language, "shell.truncated")
 		if path := SanitizeStatusRow(display.FullOutputPath); path != "" {
-			notice = "[Output truncated. Full output: " + path + "]"
+			notice = chromeText(display.Language, "shell.full-output", path)
 		}
 		rows = append(rows, shellStyledRow(notice, TokenWarning, width, noColor, palette...))
 	}

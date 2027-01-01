@@ -78,11 +78,15 @@ func FormatUserMessage(source string, width int, noColor bool, palette ...*pithe
 // FormatUserMessageWithDisplay renders Pi's skill invocation group when the
 // complete message is a skill block, and the ordinary user surface otherwise.
 func FormatUserMessageWithDisplay(source string, width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) []string {
+	return formatUserMessage(source, width, noColor, display, "", palette...)
+}
+
+func formatUserMessage(source string, width int, noColor bool, display DisplaySettings, language string, palette ...*pitheme.Theme) []string {
 	if strings.TrimSpace(source) == "" {
 		return nil
 	}
 	if block, ok := skills.ParseBlock(source); ok {
-		return formatSkillInvocation(block, width, noColor, display, palette...)
+		return formatSkillInvocation(block, width, noColor, display, language, palette...)
 	}
 	return formatPlainUserMessage(source, width, noColor, display, palette...)
 }
