@@ -1068,7 +1068,7 @@ func TestCrawl4AIBatch(t *testing.T) {
 	if !ok || !entry.Incomplete || len(entry.Pages) != 3 {
 		t.Fatalf("stored batch = %+v", entry)
 	}
-	if entry.Pages[0].Text != "DIRECT-ONE" || entry.Pages[1].Text != "EXTRACTED-TWO" || !strings.Contains(entry.Pages[2].Error, "http status: 403") {
+	if entry.Pages[0].Text != "DIRECT-ONE" || entry.Pages[1].Text != "EXTRACTED-TWO" || !strings.Contains(entry.Pages[2].Failure.text("en"), "http status: 403") {
 		t.Fatal("stored batch text or original per-URL error changed")
 	}
 	if got := extractorCalls.Load(); got != 2 {
