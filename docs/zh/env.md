@@ -85,7 +85,7 @@ Windows 上，每次启动 shell（Bash、PowerShell 或交互式 `!command`）�
 
 stdio MCP 服务器只接收自身 `env` 设置解析后的值，不继承 psi 的环境。在 Windows 上，如果配置没有 `SYSTEMROOT`，stdio 启动器会加入该变量；显式空值保持不变。这是 Windows 专用例外。与 Pi 的 stdio 子进程不同，psi 的 MCP 服务器不继承父进程的环境。
 
-单独执行 `!command` 插值的 shell 保留正常的父进程环境。配置只使用其解析后的输出。见 [MCP 服务器](../mcp.md)。
+单独执行 `!command` 插值的 shell 保留正常的父进程环境。插值使用 `PSI_SHELL`；未设置时，按上文的平台默认顺序选择，不读取 `shellPath`。配置只使用其解析后的输出。见 [MCP 服务器](../mcp.md)。
 
 ## 显示
 
@@ -99,4 +99,4 @@ stdio MCP 服务器只接收自身 `env` 设置解析后的值，不继承 psi �
 
 ## 不支持的功能
 
-Pi 读取 `PI_OFFLINE`、`PI_PACKAGE_DIR`、`PI_SELF_UPDATE_COMMAND`、`PI_EXTENSION_*` 等变量，psi 不读取。`PSI_SHELL` 选择 MCP `!command` 插值的 shell，默认 `bash`。`--offline` 只用于兼容本次运行，不改变行为，因为 psi 从不抓取模型目录。没有开启打印模式、扩展或全屏模式的环境变量；`--mode rpc` 是命令行选项，不是变量。
+Pi 读取 `PI_OFFLINE`、`PI_PACKAGE_DIR`、`PI_SELF_UPDATE_COMMAND`、`PI_EXTENSION_*` 等变量，psi 不读取。`--offline` 只用于兼容本次运行，不改变行为，因为 psi 从不抓取模型目录。没有开启打印模式、扩展或全屏模式的环境变量；`--mode rpc` 是命令行选项，不是变量。
