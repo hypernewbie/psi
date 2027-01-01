@@ -2363,7 +2363,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		researchers.close()
 		r.researchers = nil
 	}()
-	var stopResearcherID, stopResearcherArg string
+	var stopResearcher subagentStopConfirmation
 	shownResearchers := make(map[string]subagentView)
 	// Some embedded callers construct runtime directly instead of going through
 	// Run. Keep the loop feature safe for those callers as well.
@@ -5510,9 +5510,9 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			// Only the next submission can confirm a stop, and only for the
 			// same command and run. Consume the hint even on early returns.
-			previousStopID, previousStopArg := stopResearcherID, stopResearcherArg
-			if previousStopID != "" {
-				stopResearcherID, stopResearcherArg = "", ""
+			previousStop := stopResearcher
+			if previousStop.runID != "" {
+				stopResearcher = subagentStopConfirmation{}
 				console.SetExitHint("")
 			}
 			if quit {
@@ -5559,36 +5559,45 @@ func (r *runtime) repl(console *terminal.Console) error {
 			if known && cmd.Name == "agents" {
 				const readWarning = "Researcher assignments can incur model charges.\nText read is not a workspace sandbox. Absolute paths are allowed."
 				const fileWarning = "Each assignment can incur model charges and has a five-minute deadline.\nFile tools are not a workspace sandbox: absolute paths and files outside the workspace can be read, edited, or written. An edit can disclose file content without a separate read.\nAn interrupted write can leave a directory, an empty file, or a partial file. Check the files before retrying. Assign disjoint paths or serialize changes across workers."
-				switch cmd.Arg {
-				case "on", "on parallel":
-					limit, enabled := 1, "Researcher enabled"
-					if cmd.Arg == "on parallel" {
-						limit, enabled = subagentParallelLimit, "Parallel researchers enabled"
+				command, err := parseSubagentCommand(cmd.Arg)
+				if err != nil {
+					notice(terminal.NoticeWarning, err.Error())
+					continue
+				}
+				switch command.action {
+				case subagentEnable:
+					if !command.files {
+						enabled := "Researcher enabled"
+						if command.limit == subagentParallelLimit {
+							enabled = "Parallel researchers enabled"
+						}
+						change := researchers.enable(command.limit)
+						notice(terminal.NoticeInfo, fmt.Sprintf("%s for this session. Limit: %d.\n%s%s", enabled, command.limit, readWarning, change.writerWarning()))
+						break
 					}
-					change := researchers.enable(limit)
-					notice(terminal.NoticeInfo, fmt.Sprintf("%s for this session. Limit: %d.\n%s%s", enabled, limit, readWarning, change.writerWarning()))
-				case "on files", "on parallel files":
-					enabled, limit := "File researchers enabled", 1
-					if cmd.Arg == "on parallel files" {
-						enabled, limit = "Parallel file researchers enabled", subagentParallelLimit
+					enabled := "File researchers enabled"
+					if command.limit == subagentParallelLimit {
+						enabled = "Parallel file researchers enabled"
 					}
-					change, ok := researchers.enableFiles(limit)
+					change, ok := researchers.enableFiles(command.limit)
 					if !ok {
 						notice(terminal.NoticeWarning, "File researchers require parent tools read and at least one of edit or write.")
 						break
 					}
-					notice(terminal.NoticeInfo, fmt.Sprintf("%s for this session. Limit: %d. Allowed tools: %s.\n%s%s", enabled, limit, strings.Join(change.allowed, ", "), fileWarning, change.writerWarning()))
-				case "off", "off finish", "off cancel":
-					active, change := researchers.disable(cmd.Arg == "off cancel")
+					notice(terminal.NoticeInfo, fmt.Sprintf("%s for this session. Limit: %d. Allowed tools: %s.\n%s%s", enabled, command.limit, strings.Join(change.allowed, ", "), fileWarning, change.writerWarning()))
+				case subagentDisable:
+					active, change := researchers.disable(command.off == subagentOffCancel)
 					message := "Researcher disabled; existing results remain available in /agents."
-					switch {
-					case cmd.Arg == "off cancel" && active:
-						message = "Researchers disabled; active assignment stops requested."
-					case cmd.Arg == "off" && active:
-						message = "New assignments disabled. Use /agents off cancel to stop or /agents off finish to let assignments finish."
+					if active {
+						switch command.off {
+						case subagentOffCancel:
+							message = "Researchers disabled; active assignment stops requested."
+						case subagentOffDefault:
+							message = "New assignments disabled. Use /agents off cancel to stop or /agents off finish to let assignments finish."
+						}
 					}
 					notice(terminal.NoticeInfo, message+change.writerWarning())
-				case "":
+				case subagentList:
 					views, limit, _ := researchers.snapshot()
 					if len(views) == 0 {
 						notice(terminal.NoticeInfo, "No researcher assignment. Use /agents on [parallel] [files] to enable.")
@@ -5605,29 +5614,16 @@ func (r *runtime) repl(console *terminal.Console) error {
 							print(subagentStatusLine(view))
 						}
 					}
-				default:
-					id, action := "", cmd.Arg
-					if cmd.Arg != "stop" && !strings.HasPrefix(cmd.Arg, "send ") {
-						id, action, _ = strings.Cut(cmd.Arg, " ")
-						if !validSubagentID(id) {
-							notice(terminal.NoticeWarning, "Invalid researcher run ID.")
-							continue
-						}
+				case subagentInspect:
+					view := researchers.view(command.runID)
+					if view.ID == "" {
+						notice(terminal.NoticeWarning, "Unknown researcher run ID.")
+					} else {
+						printSubagentView(print, view)
 					}
-					correction, send := strings.CutPrefix(action, "send ")
-					if id != "" && action == "" {
-						view := researchers.view(id)
-						if view.ID == "" {
-							notice(terminal.NoticeWarning, "Unknown researcher run ID.")
-						} else {
-							printSubagentView(print, view)
-						}
-						continue
-					}
-					if action != "stop" && !send {
-						notice(terminal.NoticeWarning, "Use /agents [<id>], /agents on [parallel] [files], /agents off [finish|cancel], /agents [<id>] stop, or /agents [<id>] send <text>.")
-						continue
-					}
+				case subagentStop, subagentSend:
+					id := command.runID
+					send := command.action == subagentSend
 					if id == "" {
 						views, _, _ := researchers.snapshot()
 						live, count := subagentLive(views)
@@ -5647,20 +5643,20 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 					}
 					if send {
-						result := researchers.send(context.Background(), id, correction)
+						result := researchers.send(context.Background(), id, command.correction)
 						kind := terminal.NoticeInfo
 						if result.IsError {
 							kind = terminal.NoticeWarning
 						}
 						notice(kind, result.Content[0].Text)
-					} else if previousStopID != "" && cmd.Arg == previousStopArg {
-						if id != previousStopID || !researchers.stop(id) {
+					} else if previousStop.runID != "" && command.runID == previousStop.requestedID {
+						if id != previousStop.runID || !researchers.stop(id) {
 							notice(terminal.NoticeWarning, "No running researcher with that ID.")
 						}
 					} else if view := researchers.view(id); view.ID == "" || subagentTerminal(view.Status) {
 						notice(terminal.NoticeWarning, "No running researcher with that ID.")
 					} else if console.SetExitHint("Stop researcher? Repeat to confirm.") {
-						stopResearcherID, stopResearcherArg = id, cmd.Arg
+						stopResearcher = subagentStopConfirmation{requestedID: command.runID, runID: id}
 					} else {
 						notice(terminal.NoticeWarning, "Cannot show confirmation. Enlarge the terminal and try again.")
 					}
