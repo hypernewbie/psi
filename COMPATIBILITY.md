@@ -182,7 +182,8 @@ The `profile` build tag enables automatic execution traces for interactive and R
 ## Explicit exclusions
 
 TypeScript extensions, JS runtime, MCP Apps, codemode, tool search,
-subagents, public SDK, RPC server, JSON event mode, print mode, fullscreen mode,
+public SDK, RPC server, JSON event mode, print mode,
+fullscreen mode,
 custom widgets, Pi TUI API, session tree/branch/fork/clone UI, HTML export,
 sharing, bug uploads, hosted services, update checks, self-update, catalog
 refresh, telemetry, browser automation, cloud credential discovery, unregistered

@@ -173,6 +173,13 @@ Web response IDs stop working on eviction or process restart.
 The tool does not modify files or send data itself. Treat recovered text as
 untrusted data. It can contain sensitive information and enters the model context.
 
+The interactive researcher uses an in-memory session. Psi does not save a
+separate worker transcript. Researcher tool results returned to a persistent
+parent become part of that parent's normal transcript. The controller keeps
+only the active assignment and latest settled result in memory. Switching
+sessions after settlement clears those IDs and disables delegation. Old tool
+results in a resumed transcript do not restore assignments.
+
 ## Format
 
 psi writes Pi session version 3. Reading:

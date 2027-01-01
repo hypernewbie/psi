@@ -31,6 +31,9 @@ type CodexAuth struct {
 	HTTP     *http.Client
 	TokenURL string // tests can use a local server; never read from model config
 	mu       sync.Mutex
+	// FinishStartedRefresh is for a host-owned assignment client. Its bounded
+	// token exchange and save can outlive cancellation of the assignment.
+	FinishStartedRefresh bool
 	// fs seams for deterministic fault schedules (nil = os defaults).
 	Chmod  func(string, os.FileMode) error
 	Rename func(string, string) error
@@ -199,7 +202,14 @@ func (a *CodexAuth) Get(ctx context.Context) (string, string, error) {
 	if endpoint == "" {
 		endpoint = codexTokenURL
 	}
-	refreshCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	exchangeParent := ctx
+	if a.FinishStartedRefresh {
+		exchangeParent = context.WithoutCancel(ctx)
+	}
+	refreshCtx, cancel := context.WithTimeout(exchangeParent, 20*time.Second)
 	defer cancel()
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {entry.Refresh}, "client_id": {codexClientID}}
 	req, err := http.NewRequestWithContext(refreshCtx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))

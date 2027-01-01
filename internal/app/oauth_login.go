@@ -23,8 +23,9 @@ const oauthLoginBrowserTimeout = 5 * time.Second
 // the login context and channels, and sends exactly one terminal result to
 // the buffered done channel.
 type oauthLoginSession struct {
-	cancel context.CancelFunc
-	done   chan oauthLoginResult
+	cancel         context.CancelFunc
+	done           chan oauthLoginResult
+	releaseAccount func()
 	// store is the admitting session. Activation is fenced to it: a save
 	// that settles after a session change is reported but not installed.
 	store *session.Store

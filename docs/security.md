@@ -104,6 +104,20 @@ There is no per-tool approval, no permission-policy language, and no automatic
 Git checkpoint. Use a container, a dedicated user, or a throwaway checkout for
 untrusted or unattended work.
 
+## Interactive researcher
+
+The researcher is off by default. `/agents on` allows text `read` only if the
+parent has that tool. The grant is not a filesystem sandbox: `read` accepts
+absolute paths and uses the same OS account. Do not delegate work that would
+expose sensitive local data. The parent sends approved instruction files and
+the assignment, not its conversation. The parent holds credentials and makes
+model requests, including requests that contain worker tool results. A separate
+worker process does not receive credentials or open a profile. The researcher
+cannot use shell, write, image reads, web, MCP, skills, or nested delegation.
+Once a token refresh starts, the host gives the bounded exchange and save a
+chance to finish before releasing the run. This does not protect against host
+crashes or changes to the profile by another process.
+
 ## MCP servers
 
 MCP servers are separate programs or network endpoints. psi does not sandbox
