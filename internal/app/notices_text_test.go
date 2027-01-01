@@ -1,18 +1,15 @@
 package app
 
 import (
-	"io"
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
-	"github.com/hypernewbie/psi/internal/terminal"
 )
 
 func TestLocalizedFollowsStoredLanguage(t *testing.T) {
-	r := testSettingsRuntime(t)
+	var r runtime
 	r.settings.Language = config.LanguageChinese
 	if got, want := r.localized("notice.models-json-error", "boom"), "models.json 错误：boom"; got != want {
 		t.Fatalf("localized notice = %q, want %q", got, want)
@@ -28,9 +25,7 @@ func TestLocalizedFollowsStoredLanguage(t *testing.T) {
 }
 
 func TestLocalizedFallsBackToEnglish(t *testing.T) {
-	r := testSettingsRuntime(t)
-	r.settings.Language = ""
-	r.options.Language = ""
+	var r runtime
 	if got, want := r.localized("notice.request-cancelled"), "Request cancelled."; got != want {
 		t.Fatalf("localized notice = %q, want %q", got, want)
 	}
@@ -41,8 +36,7 @@ func TestAuthFailureTextFollowsLanguage(t *testing.T) {
 	if !missingAPIKey(missing) {
 		t.Fatalf("missing key error = %T, want typed absence", missing)
 	}
-	r := testSettingsRuntime(t)
-	r.authErr = missing
+	r := &runtime{authErr: missing}
 	r.settings.Language = config.LanguageChinese
 	if got, want := r.authFailureText(), "缺少 DeepSeek 凭据：请设置 DEEPSEEK_API_KEY、在 auth.json 中添加 API 密钥条目，或在 models.json 中配置 providers.deepseek.apiKey"; got != want {
 		t.Fatalf("Chinese missing-key notice = %q, want %q", got, want)
@@ -73,13 +67,7 @@ func TestAuthFailureTextFollowsLanguage(t *testing.T) {
 // reaches the console snapshot that renders notice prefixes and picker hints.
 func TestRefreshPresentationTracksLanguage(t *testing.T) {
 	r := testSettingsRuntime(t)
-	input, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer input.Close()
-	console := terminal.NewConsole(input, io.Discard)
-	defer console.Close()
+	console := authCommandConsole(t)
 
 	r.settings.Language = config.LanguageEnglish
 	r.refreshPresentation(console)

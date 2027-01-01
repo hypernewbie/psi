@@ -19,6 +19,7 @@ import (
 
 	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func TestChineseHelpDocsBinary(t *testing.T) {
@@ -114,6 +115,14 @@ func waitLanguageEditorReady(t *testing.T, q *reviewPTY) {
 	waitScreenState(q, "editor ready", semanticEditorReady)
 }
 
+// A streamed reply can appear while the app still treats /reload as an interruption.
+func waitLanguageReply(q *reviewPTY, marker string) {
+	q.t.Helper()
+	waitScreenState(q, "settled reply "+marker, func(screen *testutil.VTModel) bool {
+		return settledEditor(screen) && strings.Contains(screen.Text(), marker)
+	})
+}
+
 // TestActualAppLanguageMVP proves the shipped app sends the Chinese built-in
 // prompt from settings in its first provider request.
 func TestActualAppLanguageMVP(t *testing.T) {
@@ -128,8 +137,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project")
 	waitLanguageEditorReady(t, q)
 	q.write("hello\r")
-	q.wait("LANG_DONE_1")
-	waitLanguageEditorReady(t, q)
+	waitLanguageReply(q, "LANG_DONE_1")
 	q.write("/quit\r")
 	q.finish()
 	server.Close()
@@ -293,8 +301,7 @@ func TestActualAppLanguageControls(t *testing.T) {
 		waitLanguageEditorReady(t, q)
 
 		q.write("first\r")
-		q.wait("LANG_DONE_1")
-		waitLanguageEditorReady(t, q)
+		waitLanguageReply(q, "LANG_DONE_1")
 		first := requests.system(t, 0)
 		assertPromptLanguage(t, first, config.LanguageChinese)
 		assertChinesePromptGuidance(t, first, true)
@@ -304,8 +311,7 @@ func TestActualAppLanguageControls(t *testing.T) {
 		waitLanguageScreenMatch(t, q, regexp.MustCompile(`已\s*重\s*新\s*加\s*载\s*主\s*题`))
 		waitLanguageEditorReady(t, q)
 		q.write("second\r")
-		q.wait("LANG_DONE_2")
-		waitLanguageEditorReady(t, q)
+		waitLanguageReply(q, "LANG_DONE_2")
 		second := requests.system(t, 1)
 		assertPromptLanguage(t, second, config.LanguageChinese)
 		assertChinesePromptGuidance(t, second, true)
@@ -327,8 +333,7 @@ func TestActualAppLanguageControls(t *testing.T) {
 		waitLanguageEditorReady(t, q)
 
 		q.write("first\r")
-		q.wait("LANG_DONE_1")
-		waitLanguageEditorReady(t, q)
+		waitLanguageReply(q, "LANG_DONE_1")
 		assertPromptLanguage(t, requests.system(t, 0), config.LanguageEnglish)
 
 		writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","language":"zh","compaction":{"enabled":false}}`)
@@ -339,8 +344,7 @@ func TestActualAppLanguageControls(t *testing.T) {
 		waitLanguageScreenMatch(t, q, regexp.MustCompile(`错\s*误\s*[：:]\s*Anthropic\s*登\s*录\s*不\s*可\s*用`))
 		waitLanguageEditorReady(t, q)
 		q.write("second\r")
-		q.wait("LANG_DONE_2")
-		waitLanguageEditorReady(t, q)
+		waitLanguageReply(q, "LANG_DONE_2")
 		second := requests.system(t, 1)
 		assertPromptLanguage(t, second, config.LanguageChinese)
 		assertChinesePromptGuidance(t, second, false)
@@ -373,8 +377,7 @@ func TestActualAppLanguageControls(t *testing.T) {
 		q.waitScreen("old question")
 		waitLanguageEditorReady(t, q)
 		q.write("new question\r")
-		q.wait("LANG_DONE_1")
-		waitLanguageEditorReady(t, q)
+		waitLanguageReply(q, "LANG_DONE_1")
 		system := requests.system(t, 0)
 		assertPromptLanguage(t, system, config.LanguageChinese)
 		if strings.Contains(system, "Stored English prompt") {
@@ -423,10 +426,13 @@ func TestChineseLoginPicker(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--language", "zh")
 	waitLanguageEditorReady(t, q)
 	q.write("/login\r")
-	waitLanguageScreenMatch(t, q, regexp.MustCompile(`提\s*供\s*方`))
+	providers := regexp.MustCompile(`提\s*供\s*方\s*·`)
+	waitLanguageScreenMatch(t, q, providers)
+	q.write("chatgpt")
+	q.waitScreen("chatgpt")
 	waitLanguageScreenMatch(t, q, regexp.MustCompile(`ChatGPT\s*浏\s*览\s*器\s*登\s*录`))
 	q.write("\x03")
-	waitLanguageScreenGone(t, q, regexp.MustCompile(`提\s*供\s*方`))
+	waitLanguageScreenGone(t, q, providers)
 	q.write("/quit\r")
 	q.finish()
 }

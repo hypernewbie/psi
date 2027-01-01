@@ -9,25 +9,36 @@ import (
 )
 
 func TestLoginSelectorFollowsLanguage(t *testing.T) {
-	r := testSettingsRuntime(t)
+	r := &runtime{}
 	r.settings.Language = config.LanguageChinese
 
-	loginRows := strings.Join(loginSelector(r).RenderPickerRows(100, 15, true), "\n")
+	login := loginSelector(r)
+	login.SetFilter("openai-codex")
+	loginRows := strings.Join(login.RenderPickerRows(100, 15, true), "\n")
 	if !strings.Contains(loginRows, "浏览器或设备代码登录") {
 		t.Fatalf("login picker missing Chinese Codex method summary:\n%s", loginRows)
 	}
 
+	login.SetFilter("no-such-provider")
+	if rows := strings.Join(login.RenderPickerRows(80, 10, true), "\n"); !strings.Contains(rows, "没有匹配的提供方") {
+		t.Fatalf("missing Chinese provider search result:\n%s", rows)
+	}
+
 	methodRows := strings.Join(r.codexLoginMethodSelector().RenderPickerRows(80, 10, true), "\n")
-	for _, want := range []string{"选择 OpenAI Codex 登录方式：", "浏览器登录（默认）", "设备代码登录（无头）"} {
+	for _, want := range []string{"选择 OpenAI Codex 登录方式：", "浏览器登录（默认）", "设备代码登录（无头）", "Enter 确认 · Esc 取消"} {
 		if !strings.Contains(methodRows, want) {
 			t.Fatalf("Codex method picker missing %q:\n%s", want, methodRows)
 		}
 	}
 
+	r.ov.Provider = "openai"
 	logout := r.logoutSelector([]provider.StoredCredential{
 		{ProviderID: "anthropic", Kind: provider.CredentialAPIKey},
 		{ProviderID: "openai", Kind: provider.CredentialOAuth},
-	}, "anthropic")
+	})
+	if selected := logout.SelectedItem(); selected == nil || selected.ID != "openai" {
+		t.Fatal("logout picker did not preselect the active provider")
+	}
 	logoutRows := strings.Join(logout.RenderPickerRows(80, 10, true), "\n")
 	for _, want := range []string{"已存凭据", "Anthropic · API 密钥", "OpenAI · OAuth 凭据"} {
 		if !strings.Contains(logoutRows, want) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/terminal"
@@ -130,7 +131,7 @@ func authFailureText(language string, err error) string {
 		return missing.Display(language)
 	}
 	if err == provider.ErrCodexLoginRequired {
-		return noticesCatalog.Text(language == "zh", "auth.codex-login-required")
+		return noticesCatalog.Text(language == config.LanguageChinese, "auth.codex-login-required")
 	}
 	return err.Error()
 }

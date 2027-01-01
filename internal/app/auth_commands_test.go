@@ -229,7 +229,8 @@ func TestActiveAPIKeyChangesReachProviderRequests(t *testing.T) {
 				APIKey: configuredKey,
 				Models: []config.ModelMeta{{ID: "synthetic-deepseek", API: "openai-completions", BaseURL: server.URL, MaxTokens: 1234, Input: []string{"text"}}},
 			}}}
-			writeAppFile(t, filepath.Join(r.agentDir, "auth.json"), `{"deepseek":{"type":"api_key","key":"stored-key"}}`)
+			authPath := filepath.Join(r.agentDir, "auth.json")
+			writeAppFile(t, authPath, `{"deepseek":{"type":"api_key","key":"stored-key"}}`)
 			if err := r.configure(config.StartupOverrides{Provider: "deepseek", Model: "synthetic-deepseek", Thinking: "off"}); err != nil {
 				t.Fatal(err)
 			}
@@ -260,6 +261,7 @@ func TestActiveAPIKeyChangesReachProviderRequests(t *testing.T) {
 				}
 			}
 			send("before login", "stored-key")
+			r.options.Language = config.LanguageChinese
 			selection := r.ov
 			if err := r.loginCommand("deepseek", console); err != nil {
 				t.Fatal(err)
@@ -270,7 +272,11 @@ func TestActiveAPIKeyChangesReachProviderRequests(t *testing.T) {
 			if submitted, cancelled, err := console.HandleSecret(terminal.Input{Key: []byte{'\r'}}); err != nil || !submitted || cancelled {
 				t.Fatal("could not submit replacement key")
 			}
-			r.finishLogin(console, io.Discard)
+			var status strings.Builder
+			r.finishLogin(console, &status)
+			if status.String() != "已保存 DeepSeek 的 API 密钥。凭据已保存到 "+terminal.Sanitize(authPath)+"。\n" {
+				t.Fatal("active-key replacement did not report only the provider and save path in Chinese")
+			}
 			if r.ov != selection {
 				t.Fatal("replacing the active key changed the model selection")
 			}

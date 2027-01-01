@@ -3716,7 +3716,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if r.queuedInputs != nil && r.queuedInputs() > 0 {
 			return r.localizedError("login.finish-queued")
 		}
-		releaseAccount, err := researchers.beginAccountChange(account)
+		releaseAccount, err := researchers.beginAccountChange(account, r.chineseUI())
 		if err != nil {
 			return err
 		}
