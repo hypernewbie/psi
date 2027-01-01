@@ -446,6 +446,8 @@ Session storage (Unix): new directories and missing parents use mode 0700. Exist
 
 Psi-only options:
   --language <en|zh>         Language for built-in prompts, tool descriptions, and supported interface text
+  Without --language, /settings changes the interface immediately and the prompt and tool language on the next run.
+  With --language, /settings changes only the saved language default.
   Option errors use the saved user language or English if parsing fails before a valid --language takes effect.
 
 Prompts can include /skill:<name> at the start or within the text. Psi sends the original prompt, then each available skill's instructions. An unavailable skill produces a warning and does not block the prompt. See --docs skills.
@@ -591,6 +593,8 @@ Pi 兼容选项：
 
 Psi 专用选项：
   --language <en|zh>         设置内置提示词、工具描述和受支持界面文本的语言
+  未指定 --language 时，/settings 立即更改界面语言，提示词和工具语言从下次运行起更改。
+  指定 --language 时，/settings 仅更改保存的默认语言。
   若解析选项时出错且有效的 --language 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。
 
 提示可在开头或正文中引用 /skill:<name>。Psi 先发送原始提示，再发送各项可用技能的指令。技能不可用时发出警告，不阻止提示提交。参见 --docs skills。
@@ -1517,7 +1521,9 @@ func (r *runtime) compactionProvider(reference string, settings config.Settings)
 	next := live.Overrides
 	next.Provider, next.Model, next.Thinking = parts[0], parts[1], "off"
 	next.ThinkingExplicit = true
-	candidate := &runtime{store: r.store, models: models, settings: settings, prompt: r.prompt, sections: r.sections, agentDir: r.agentDir}
+	// Only the client and model are needed. The REPL can replace its prompt
+	// and sections while this run resolves a separate compactor.
+	candidate := &runtime{store: r.store, models: models, settings: settings, agentDir: r.agentDir}
 	if err := candidate.configure(next); err != nil {
 		return nil, provider.ModelMeta{}, nil, fmt.Errorf("compactor model %s: %w", reference, err)
 	}
@@ -2942,20 +2948,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		r.draw(console)
 	}
 	console.Commands = terminal.CommandNames()
-	console.CompletionDescriptions = terminal.CommandDescriptions()
-	for command, description := range map[string]string{
-		"help": "show AC help and session status", "status": "show context and compaction settings",
-		"compact": "compact; resume unfinished work", "threshold": "set the adaptive target",
-		"end-turn": "set the completed-run threshold", "end-turn-delay": "set the delay in minutes",
-		"compactor": "select or clear the summary model", "enable": "enable proactive compaction",
-		"disable": "disable proactive compaction",
-	} {
-		console.CompletionDescriptions[command] = description
-	}
-	for _, skill := range r.skills {
-		console.Skills = append(console.Skills, skill.Name)
-		console.CompletionDescriptions["/skill:"+skill.Name] = skill.Description
-	}
+	r.refreshCompletion(console)
 	emitReplayBlock := func(block terminal.DocumentBlock) bool {
 		for checked := 0; checked < 64; checked++ {
 			select {
@@ -5195,15 +5188,19 @@ func (r *runtime) repl(console *terminal.Console) error {
 					path, err := r.applySetting(item.ID, value, console)
 					if err != nil {
 						notice(terminal.NoticeError, err.Error())
-						index := r.settingsPicker.Index
-						r.settingsPicker = r.newSettingsPicker()
-						r.settingsPicker.Index = index
+						r.refreshSettingsPicker()
 					} else if path != nil {
 						if err := r.persistSettingsValue(path, value.Value); err != nil {
-							notice(terminal.NoticeError, "Saved for this session only: "+err.Error())
+							notice(terminal.NoticeError, r.localized("notice.saved-session-only", err.Error()))
+						} else if item.ID == "language" && r.options.Language != "" {
+							notice(terminal.NoticeInfo, r.localized("notice.language-default-stored"))
 						}
 					}
 					if err == nil {
+						if item.ID == "language" && r.options.Language == "" {
+							r.refreshCompletion(console)
+							r.refreshSettingsPicker()
+						}
 						if item.ID == "theme" || item.ID == "color-mode" {
 							if watch != nil {
 								watch.SetSelected(r.selectedUserThemePath())
@@ -5760,7 +5757,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "settings" {
 						if strings.TrimSpace(cmd.Arg) != "" {
-							notice(terminal.NoticeError, "use /settings")
+							notice(terminal.NoticeError, r.localized("error.use-settings"))
 						} else {
 							openSettings()
 						}
@@ -6026,7 +6023,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				if cmd.Name == "settings" {
 					if strings.TrimSpace(cmd.Arg) != "" {
-						notice(terminal.NoticeError, "use /settings")
+						notice(terminal.NoticeError, r.localized("error.use-settings"))
 						r.draw(console)
 						continue
 					}
@@ -6212,7 +6209,9 @@ func (r *runtime) handleReloadCommand(arg string, out io.Writer) (bool, error) {
 	if err := r.reloadResources(); err != nil {
 		return false, err
 	}
+	r.refreshSettingsPicker()
 	if r.lifecycle != nil && r.lifecycle.console != nil {
+		r.refreshCompletion(r.lifecycle.console)
 		r.lifecycle.console.SetTerminalColorSchemeNotifications(r.themeFollowsAppearance() && !noColorEnvironment())
 	}
 	status := r.localized("notice.reloaded-resources")

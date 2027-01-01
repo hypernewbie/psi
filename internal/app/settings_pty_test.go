@@ -349,8 +349,8 @@ func TestActualAppModelThinkingDefaults(t *testing.T) {
 
 	openLastSettingsRow := func(session *settingsAppSession) {
 		session.write("/settings\r")
-		session.wait("Auto-compact")
-		session.write(strings.Repeat("\x1b[B", 11))
+		session.waitScreen("→ Auto-compact")
+		session.write("\x1b[A") // Wrap to the last row.
 		session.waitScreen("→ Default thinking level per model")
 		session.write("\r")
 	}
@@ -368,7 +368,8 @@ func TestActualAppModelThinkingDefaults(t *testing.T) {
 	session.write("\x1b[B\r")
 	// Saving reopens settings at the first row; return to the last row to read
 	// its updated summary.
-	session.write(strings.Repeat("\x1b[B", 11))
+	session.waitScreen("→ Auto-compact")
+	session.write("\x1b[A")
 	session.waitScreen("1 configured")
 	session.write("\x03")
 	session.waitEditor()
@@ -485,16 +486,17 @@ func TestActualAppSaveThinkingDefault(t *testing.T) {
 	// The per-model level picker shares the Thinking rendering flag but must
 	// not honor Ctrl+S. Cancel returns to settings.
 	session.write("/settings\r")
-	session.wait("Auto-compact")
-	session.write(strings.Repeat("\x1b[B", 11))
+	session.waitScreen("→ Auto-compact")
+	session.write("\x1b[A")
 	session.waitScreen("→ Default thinking level per model")
 	session.write("\r")
 	session.waitScreen("local-model")
 	session.write("\r")
 	session.waitScreen("Thinking levels")
 	session.write("\x13\x03")
-	session.write(strings.Repeat("\x1b[B", 11))
-	session.waitScreen("Default thinking level per model")
+	session.waitScreen("→ Auto-compact")
+	session.write("\x1b[A")
+	session.waitScreen("→ Default thinking level per model")
 	session.write("\x03")
 	session.waitEditor()
 	session.write("/session\r")

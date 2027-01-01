@@ -66,6 +66,14 @@ var noticesCatalog = i18n.Catalog{
 	"notice.reload-too-large":  {English: "Reload cannot interrupt input that is too large to recover in the editor.", Chinese: "输入过长，无法在编辑器中恢复，不能中断以重新加载。"},
 	"notice.reload-cancelling": {English: "Cancelling the run for reload.", Chinese: "正在取消当前任务以重新加载。"},
 	"error.wait-reload":        {English: "wait for the pending reload before compacting", Chinese: "请等待重新加载完成后再压缩"},
+	"notice.saved-session-only": {
+		English: "Saved for this session only: %s",
+		Chinese: "仅本会话有效：%s",
+	},
+	"notice.language-default-stored": {
+		English: "Stored the default language; --language keeps the current prompt language.",
+		Chinese: "已保存默认语言；--language 保持当前提示词语言。",
+	},
 	"notice.unsupported-login-provider": {
 		English: "unsupported login provider: %s",
 		Chinese: "不支持的登录提供方：%s",
@@ -97,6 +105,10 @@ var noticesCatalog = i18n.Catalog{
 	"error.use-model": {
 		English: "use /model [provider/]model",
 		Chinese: "使用 /model [provider/]model",
+	},
+	"error.use-settings": {
+		English: "use /settings",
+		Chinese: "使用 /settings",
 	},
 }
 

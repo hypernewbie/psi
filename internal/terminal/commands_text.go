@@ -1,0 +1,35 @@
+package terminal
+
+import "github.com/hypernewbie/psi/internal/i18n"
+
+var commandCatalog = i18n.Catalog{
+	"settings":    {English: "Open settings menu", Chinese: "打开设置菜单"},
+	"model":       {English: "Select model (opens selector UI)", Chinese: "打开模型选择器"},
+	"thinking":    {English: "Set thinking level", Chinese: "设置推理级别"},
+	"name":        {English: "Set session display name", Chinese: "设置会话显示名称"},
+	"session":     {English: "Show session info and stats", Chinese: "显示会话信息和统计数据"},
+	"usage":       {English: "Show provider usage with account choices", Chinese: "选择账户并查看提供方用量"},
+	"context":     {English: "Show what is using the context window", Chinese: "查看上下文窗口的用量构成"},
+	"agents":      {English: "Manage session researchers", Chinese: "管理本会话的研究助手"},
+	"hotkeys":     {English: "Show all keyboard shortcuts", Chinese: "显示所有快捷键"},
+	"clone":       {English: "Duplicate the current session at the current position", Chinese: "从当前位置复制当前会话"},
+	"trust":       {English: "Save project trust decision for future sessions", Chinese: "保存项目信任决定，供后续会话使用"},
+	"login":       {English: "Configure provider authentication", Chinese: "配置提供方身份验证"},
+	"logout":      {English: "Remove a stored API key or OAuth credential", Chinese: "移除已保存的 API 密钥或 OAuth 凭据"},
+	"new":         {English: "Start a new session", Chinese: "开始新会话"},
+	"compact":     {English: "Manually compact the session context", Chinese: "手动压缩会话上下文"},
+	"minicompact": {English: "Compact with a retained tail of about half the context", Chinese: "压缩上下文，尽量保留最近约一半的内容"},
+	"b":           {English: "Request another response without a new prompt", Chinese: "不输入新提示，继续请求回复"},
+	"bump":        {English: "Request another response without a new prompt", Chinese: "不输入新提示，继续请求回复"},
+	"dequeue":     {English: "Restore whole queued messages to the editor", Chinese: "将排队的消息逐条完整恢复到编辑器"},
+	"resume":      {English: "Resume another session", Chinese: "恢复另一个会话"},
+	"reload":      {English: "Reload local resources, interrupting an active run first", Chinese: "重新加载本地资源，先中断正在执行的任务"},
+	"mcp":         {English: "Show status or manage MCP servers", Chinese: "查看状态或管理 MCP 服务器"},
+	"quit":        {English: "Quit " + AppName, Chinese: "退出 " + AppName},
+	"ac":          {English: "adaptive automatic compaction controls", Chinese: "控制自适应自动压缩"},
+	"autocompact": {English: "alias for /ac", Chinese: "/ac 的别名"},
+	"loop":        {English: "run a list of tasks, work toward a goal, repeat N passes, or run until stopped", Chinese: "执行任务列表、朝目标推进、重复 N 轮或运行至用户停止"},
+	"loop-stop":   {English: "stop the active loop", Chinese: "停止当前循环"},
+	"fast":        {English: "toggle OpenAI Fast mode (faster replies, about twice the token price)", Chinese: "切换 OpenAI Fast 模式（回复更快，词元价格约为两倍）"},
+	"heap":        {English: "Save a heap profile (pauses for garbage collection)", Chinese: "保存堆分析文件（保存时暂停以执行垃圾回收）"},
+}

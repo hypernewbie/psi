@@ -21,26 +21,36 @@ func (r *runtime) reloadResources() error {
 	// The active run keeps its tool loadout; reload only refreshes files and
 	// the settings that new loops read.
 	candidate.DefaultTools = r.settings.DefaultTools
-	prepared, err := preparePromptResources(r.options, cwd, r.agentDir, candidate, promptToolNames(candidate.DefaultTools, r.web), consent)
-	if err != nil {
+	if err := r.refreshPromptResources(candidate, consent); err != nil {
 		return err
 	}
-	r.skills, r.prompt, r.sections = prepared.skills, prepared.prompt, prepared.sections
-	r.subagentContext = prepared.instructions
-	r.settings.Language = candidate.Language
 	r.settings.Skills = candidate.Skills
 	// newLoop applies these to every loop built after the reload.
 	r.settings.SteeringMode = candidate.SteeringMode
 	r.settings.FollowUpMode = candidate.FollowUpMode
 	r.settings.MCPAllowProjectCommands = candidate.MCPAllowProjectCommands
 	r.settings.MCPOAuthTimeouts = candidate.MCPOAuthTimeouts
+	r.syncBridge()
+	r.reloadMCP()
+	r.publishLive()
+	return nil
+}
+
+// refreshPromptResources prepares the parent and researcher inputs together.
+// A language change during a run must not publish them until the next run.
+func (r *runtime) refreshPromptResources(candidate config.Settings, consent bool) error {
+	tools := promptToolNames(candidate.DefaultTools, r.web)
+	prepared, err := preparePromptResources(r.options, r.store.Cwd(), r.agentDir, candidate, tools, consent)
+	if err != nil {
+		return err
+	}
+	r.skills, r.prompt, r.sections = prepared.skills, prepared.prompt, prepared.sections
+	r.subagentContext = prepared.instructions
+	r.settings.Language = candidate.Language
 	r.cfg.System = prepared.prompt
 	r.cfg.Sections = prepared.sections
 	r.cfg.Language = effectivePromptLanguage(r.options, r.settings)
 	r.cfg.Tools = r.selectedToolDefinitions(r.cfg.Language)
-	r.syncBridge()
-	r.reloadMCP()
-	r.publishLive()
 	return nil
 }
 

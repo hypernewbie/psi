@@ -372,14 +372,40 @@ func TestBridgeSetModelWithoutCredentialRefuses(t *testing.T) {
 func TestBridgeSetModelRejectsCandidateIfRunStateChanges(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(*runtime, *bridgeHandler)
+		change func(*testing.T, *runtime, *bridgeHandler)
 	}{
-		{"cancellation despite a late delta", func(_ *runtime, h *bridgeHandler) { h.runCancelling = true }},
-		{"settings picker took focus", func(r *runtime, _ *bridgeHandler) { r.settingsPicker = r.newSettingsPicker() }},
-		{"auto-compaction changed", func(r *runtime, _ *bridgeHandler) { r.settings.Compaction.Enabled = !r.settings.Compaction.Enabled }},
+		{"cancellation despite a late delta", func(_ *testing.T, _ *runtime, h *bridgeHandler) { h.runCancelling = true }},
+		{"settings picker took focus", func(_ *testing.T, r *runtime, _ *bridgeHandler) { r.settingsPicker = r.newSettingsPicker() }},
+		{"auto-compaction changed", func(_ *testing.T, r *runtime, _ *bridgeHandler) {
+			r.settings.Compaction.Enabled = !r.settings.Compaction.Enabled
+		}},
+		{"tool language changed with unchanged custom prompt", func(t *testing.T, r *runtime, _ *bridgeHandler) {
+			before := r.prompt
+			if _, err := r.applySetting("language", terminal.SettingsValue{Value: config.LanguageChinese}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if r.prompt != before || r.cfg.Language != config.LanguageChinese {
+				t.Fatal("language change must leave the custom prompt intact")
+			}
+		}},
+		{"prompt changed after switching back to English", func(t *testing.T, r *runtime, _ *bridgeHandler) {
+			writeAppFile(t, filepath.Join(r.agentDir, "APPEND_SYSTEM.md"), "updated instructions")
+			for _, language := range []string{config.LanguageChinese, config.LanguageEnglish} {
+				if _, err := r.applySetting("language", terminal.SettingsValue{Value: language}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !strings.Contains(r.prompt, "updated instructions") || r.cfg.Language != config.LanguageEnglish {
+				t.Fatal("switching back did not refresh the English prompt")
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := testRuntime(t)
+			r.options.SystemPrompt = "custom instructions"
+			if err := r.reloadResources(); err != nil {
+				t.Fatal(err)
+			}
 			addModel(r, "anthropic", config.ModelMeta{ID: "m2", Reasoning: true, MaxTokens: 16384})
 			t.Setenv("ANTHROPIC_API_KEY", "sk-ant-synthetic-bridge-test")
 			f, h := startBridgeRuntime(t, r)
@@ -400,7 +426,7 @@ func TestBridgeSetModelRejectsCandidateIfRunStateChanges(t *testing.T) {
 			if h.prep.err != nil || h.prep.cand.authErr != nil {
 				t.Fatalf("candidate failed: configure=%v auth=%v", h.prep.err, h.prep.cand.authErr)
 			}
-			tc.change(r, h)
+			tc.change(t, r, h)
 			h.finishPreparation(true)
 			ack := f.waitFrame(t, "candidate refusal", func(frame *pibridgepb.PiToPhi) bool {
 				return frame.GetSetModelAck().GetRequestId() == "req-live"

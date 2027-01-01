@@ -17,6 +17,31 @@ func completionConsole() (*Console, *testutil.VTModel) {
 	return c, vt
 }
 
+func TestLocalizedCommandDescriptionsKeepHints(t *testing.T) {
+	en, zh := CommandDescriptions(), CommandDescriptionsForLanguage("zh")
+	for _, spec := range CommandMetadata() {
+		name := "/" + spec.Name
+		prefix := spec.ArgumentHint
+		if prefix != "" {
+			prefix += " — "
+		}
+		for _, text := range []string{en[name], zh[name]} {
+			if prose, ok := strings.CutPrefix(text, prefix); !ok || strings.TrimSpace(prose) == "" {
+				t.Errorf("%s completion %q needs hint %q followed by a description", name, text, prefix)
+			}
+		}
+		if en[name] == zh[name] {
+			t.Errorf("%s completion not translated: %q", name, en[name])
+		}
+	}
+	if !strings.Contains(en["/minicompact"], "about half") || !strings.Contains(zh["/minicompact"], "约一半") {
+		t.Errorf("minicompact lost the approximate retention target: %q / %q", en["/minicompact"], zh["/minicompact"])
+	}
+	if !strings.HasPrefix(zh["/agents"], "[on [parallel]|off [finish|cancel]|[<id>] [stop|send <text>]] — ") {
+		t.Errorf("researcher completion = %q", zh["/agents"])
+	}
+}
+
 func TestMCPCompletionDescribesManagement(t *testing.T) {
 	description := CommandDescriptions()["/mcp"]
 	if !strings.Contains(description, "[status|add|remove|enable|disable|reconnect|login|logout]") || !strings.Contains(description, "manage MCP servers") {

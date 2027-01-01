@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -96,7 +98,7 @@ func TestSettingsPickerRows(t *testing.T) {
 	for i, item := range picker.Items {
 		labels[i] = item.Label
 	}
-	want := []string{"Auto-compact", "Editor padding", "Output padding", "Hide thinking", "Soft wrap", "Autocomplete max items", "Code block indent", "Quiet startup", "Theme", "Color mode", "Context usage", "Default thinking level per model"}
+	want := []string{"Auto-compact", "Editor padding", "Output padding", "Hide thinking", "Soft wrap", "Autocomplete max items", "Code block indent", "Quiet startup", "Theme", "Color mode", "Context usage", "Language", "Default thinking level per model"}
 	if strings.Join(labels, "|") != strings.Join(want, "|") {
 		t.Fatalf("labels = %v", labels)
 	}
@@ -106,6 +108,96 @@ func TestSettingsPickerRows(t *testing.T) {
 	}
 	if last.Description != "Override the default thinking level for specific models" {
 		t.Fatalf("model thinking description = %q", last.Description)
+	}
+	language := picker.Items[len(picker.Items)-2]
+	if language.ID != "language" {
+		t.Fatalf("language item ID = %q", language.ID)
+	}
+	wantValues := []terminal.SettingsValue{{Label: "English", Value: "en"}, {Label: "简体中文", Value: "zh"}}
+	if !reflect.DeepEqual(language.Values, wantValues) {
+		t.Fatalf("language values = %v, want %v", language.Values, wantValues)
+	}
+}
+
+func settingsItemsByID(picker *terminal.SettingsPicker) map[string]terminal.SettingsItem {
+	items := make(map[string]terminal.SettingsItem, len(picker.Items))
+	for _, item := range picker.Items {
+		items[item.ID] = item
+	}
+	return items
+}
+
+func TestSettingsEntriesUseStoredLanguage(t *testing.T) {
+	r := testSettingsRuntime(t)
+	r.settings.Language = config.LanguageChinese
+	picker := r.newSettingsPicker()
+	items := settingsItemsByID(picker)
+
+	if got := items["auto-compact"].Label; got != "自动压缩" {
+		t.Fatalf("auto-compact label = %q", got)
+	}
+	if got := items["auto-compact"].Description; got != "上下文将满时自动压缩。" {
+		t.Fatalf("auto-compact description = %q", got)
+	}
+	if got := items["auto-compact"].Values[0].Label; got != "关" {
+		t.Fatalf("off label = %q", got)
+	}
+	if got := items["auto-compact"].Values[1].Label; got != "开" {
+		t.Fatalf("on label = %q", got)
+	}
+	if got := items["context-usage"].Values[0].Label; got != "百分比" {
+		t.Fatalf("percent label = %q", got)
+	}
+	if got := items["model-thinking"].Values[0].Label; got != "未设置" {
+		t.Fatalf("model thinking summary = %q", got)
+	}
+	if got := items["language"].Description; got != "界面语言立即更改，提示词和工具描述从下次运行起更改。" {
+		t.Fatalf("language description = %q", got)
+	}
+	for width, want := range map[int]string{80: "Enter/空格 更改 · Esc 关闭", 20: "Enter 更改 · Esc"} {
+		rows := picker.Rows(width, 8, true)
+		if got := rows[len(rows)-1]; !strings.Contains(got, want) {
+			t.Errorf("hint at width %d = %q, want %q", width, got, want)
+		}
+	}
+
+	// A CLI override changes the UI language, not the stored default.
+	r.options.Language = config.LanguageEnglish
+	items = settingsItemsByID(r.newSettingsPicker())
+	if got := items["auto-compact"].Label; got != "Auto-compact" {
+		t.Fatalf("CLI override label = %q", got)
+	}
+	if got := items["language"].Description; got != "Only the default changes. --language stays active for this session." {
+		t.Fatalf("CLI override description = %q", got)
+	}
+	if current, ok := items["language"].Current(); !ok || current.Value != config.LanguageChinese {
+		t.Fatalf("language row shows %v instead of the stored default", current)
+	}
+}
+
+// TestSettingsLocalizationCoversEveryRow fails when a settings row is added
+// without a Chinese label or description, or when a catalog key is missing.
+func TestSettingsLocalizationCoversEveryRow(t *testing.T) {
+	r := testSettingsRuntime(t)
+	english := settingsItemsByID(r.newSettingsPicker())
+	r.settings.Language = config.LanguageChinese
+	chinese := settingsItemsByID(r.newSettingsPicker())
+	for id, en := range english {
+		zh, ok := chinese[id]
+		if !ok {
+			t.Fatalf("row %q missing in Chinese entries", id)
+		}
+		for _, text := range []string{en.Label, en.Description, zh.Label, zh.Description} {
+			if text == "" || strings.Contains(text, "settings.") {
+				t.Errorf("row %q has missing text: %q", id, text)
+			}
+		}
+		if zh.Label == en.Label {
+			t.Errorf("row %q label is not translated", id)
+		}
+		if zh.Description == en.Description {
+			t.Errorf("row %q description is not translated", id)
+		}
 	}
 }
 
@@ -753,4 +845,274 @@ func TestModelThinkingLevelItemsIncludeClearRow(t *testing.T) {
 	if clear.FirstMessage != "Revert to global default (off)" {
 		t.Fatalf("empty clear description = %q", clear.FirstMessage)
 	}
+}
+
+func readStoredSettings(t *testing.T, agentDir string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(agentDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func TestApplyLanguageSetting(t *testing.T) {
+	r := testSettingsRuntime(t)
+	r.settings.Language = config.LanguageEnglish
+	r.settings.DefaultTools = []string{"read"}
+	r.prompt, r.sections = "OLD_PROMPT", []config.PromptSection{{Name: "old", Body: "OLD"}}
+	r.cfg.System, r.cfg.Sections = "OLD_CFG", []config.PromptSection{{Name: "old-cfg", Body: "OLD_CFG"}}
+	settingsPath := filepath.Join(r.agentDir, "settings.json")
+	writeAppFile(t, settingsPath, `{"unknown":{"keep":true},"language":"en"}`)
+
+	path, err := r.applySetting("language", terminal.SettingsValue{Label: "简体中文", Value: config.LanguageChinese}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(path, ".") != "language" {
+		t.Fatalf("path = %v", path)
+	}
+	assertPromptLanguage(t, r.prompt, config.LanguageChinese)
+	if r.cfg.System != r.prompt || !reflect.DeepEqual(r.cfg.Sections, r.sections) {
+		t.Fatal("cfg prompt fields were not rebuilt with the prompt")
+	}
+	if strings.Join(r.settings.DefaultTools, ",") != "read" {
+		t.Fatalf("tools changed: %v", r.settings.DefaultTools)
+	}
+	if err := r.persistSettingsValue(path, config.LanguageChinese); err != nil {
+		t.Fatal(err)
+	}
+	stored := readStoredSettings(t, r.agentDir)
+	if stored["language"] != config.LanguageChinese {
+		t.Fatalf("language not persisted: %v", stored)
+	}
+	unknown, _ := stored["unknown"].(map[string]any)
+	if unknown["keep"] != true {
+		t.Fatalf("unknown key lost: %v", stored)
+	}
+
+	t.Run("consented project override returns after reload", func(t *testing.T) {
+		r := testSettingsRuntime(t)
+		r.projectTrust = approvedProject(t, r.store.Cwd())
+		r.settings.Language = config.LanguageChinese
+		r.settings.DefaultTools = []string{"read"}
+		userPath := filepath.Join(r.agentDir, "settings.json")
+		projectPath := filepath.Join(r.store.Cwd(), ".pi", "settings.json")
+		writeAppFile(t, userPath, `{"language":"zh","defaultTools":["read"]}`)
+		writeAppFile(t, projectPath, `{"language":"zh"}`)
+		if err := r.reloadResources(); err != nil {
+			t.Fatal(err)
+		}
+		assertPromptLanguage(t, r.prompt, config.LanguageChinese)
+
+		path, err := r.applySetting("language", terminal.SettingsValue{Label: "English", Value: config.LanguageEnglish}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPromptLanguage(t, r.prompt, config.LanguageEnglish)
+		if err := r.persistSettingsValue(path, config.LanguageEnglish); err != nil {
+			t.Fatal(err)
+		}
+		if got := readStoredSettings(t, r.agentDir)["language"]; got != config.LanguageEnglish {
+			t.Fatalf("user language after menu change = %v, want en", got)
+		}
+		projectData, err := os.ReadFile(projectPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(projectData) != `{"language":"zh"}` {
+			t.Fatalf("project file changed: %s", projectData)
+		}
+		if err := r.reloadResources(); err != nil {
+			t.Fatal(err)
+		}
+		assertPromptLanguage(t, r.prompt, config.LanguageChinese)
+	})
+
+	t.Run("invalid values keep state", func(t *testing.T) {
+		for _, override := range []string{"", config.LanguageChinese} {
+			r := testSettingsRuntime(t)
+			r.options.Language = override
+			r.settings.Language = config.LanguageEnglish
+			r.prompt, r.sections = "OLD_PROMPT", []config.PromptSection{{Name: "old", Body: "OLD"}}
+			r.cfg.System, r.cfg.Sections = "OLD_CFG", []config.PromptSection{{Name: "old-cfg", Body: "OLD_CFG"}}
+			before := r.settings
+			for _, value := range []terminal.SettingsValue{{Label: "fr", Value: "fr"}, {Label: "true", Value: true}, {Label: "ZH", Value: "ZH"}} {
+				path, err := r.applySetting("language", value, nil)
+				if err == nil || path != nil {
+					t.Fatalf("override %q accepted %v: path=%v err=%v", override, value, path, err)
+				}
+			}
+			if r.prompt != "OLD_PROMPT" || r.cfg.System != "OLD_CFG" || !reflect.DeepEqual(r.settings, before) {
+				t.Fatalf("invalid value changed state: %+v", r.settings)
+			}
+			if _, err := os.Stat(filepath.Join(r.agentDir, "settings.json")); !os.IsNotExist(err) {
+				t.Fatalf("invalid value wrote a file: %v", err)
+			}
+		}
+	})
+}
+
+func TestLanguageChangeDuringCompactorSelection(t *testing.T) {
+	r := testSettingsRuntime(t)
+	r.models = writeOptionalKeyModels(t, r.agentDir, "https://provider.example/v1", "")
+	r.authErr = nil
+	r.publishLive()
+	// A separate compactor resolves its client on the agent goroutine while
+	// the REPL replaces the prompt. Only the launch settings belong to it.
+	settings := r.settings
+	done := make(chan error, 1)
+	go func() {
+		_, model, cleanup, err := r.compactionProvider("local-openai/qwen2.5-coder", settings)
+		if cleanup != nil {
+			cleanup()
+		}
+		if err == nil && model.ID != "qwen2.5-coder" {
+			err = fmt.Errorf("unexpected compactor %q", model.ID)
+		}
+		done <- err
+	}()
+	_, err := r.applySetting("language", terminal.SettingsValue{Value: config.LanguageChinese}, nil)
+	if compactorErr := <-done; compactorErr != nil {
+		t.Fatal(compactorErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPromptLanguage(t, r.prompt, config.LanguageChinese)
+}
+
+func TestLanguageChangeKeepsResearcherProfileUntilNextRun(t *testing.T) {
+	r := testRuntime(t)
+	path := filepath.Join(r.agentDir, "AGENTS.md")
+	writeAppFile(t, path, "first instructions")
+	if err := r.reloadResources(); err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, path, "next instructions")
+	if _, err := r.applySetting("language", terminal.SettingsValue{Value: config.LanguageChinese}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func(language, instructions string) {
+		t.Helper()
+		s := r.live.subagentSelection()
+		if s.language != language || len(s.context) != 1 || !strings.Contains(s.context[0].Content, instructions) {
+			t.Errorf("researcher language = %q, context = %v; want %q and %q", s.language, s.context, language, instructions)
+		}
+	}
+	check(config.LanguageEnglish, "first instructions")
+	before, _ := r.live.snapshot()
+	if _, err := r.applySetting("auto-compact", terminal.SettingsValue{Value: !before.AutoCompact}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if live, _ := r.live.snapshot(); live.AutoCompact == before.AutoCompact {
+		t.Fatal("auto-compact did not change for the current run")
+	}
+	check(config.LanguageEnglish, "first instructions")
+	r.setServiceTier(provider.ServiceTierFast)
+	check(config.LanguageEnglish, "first instructions")
+	if live, _ := r.live.snapshot(); live.AutoCompact == before.AutoCompact || live.ServiceTier != provider.ServiceTierFast {
+		t.Fatal("live controls did not reach the current run")
+	}
+	r.publishLive() // Next run starts.
+	check(config.LanguageChinese, "next instructions")
+}
+
+func TestApplyLanguageFailureKeepsState(t *testing.T) {
+	r := testSettingsRuntime(t)
+	writeAppFile(t, filepath.Join(r.agentDir, "AGENTS.md"), "original instructions")
+	settingsPath := filepath.Join(r.agentDir, "settings.json")
+	writeAppFile(t, settingsPath, `{"language":"en","defaultTools":["read"]}`)
+	if err := r.reloadResources(); err != nil {
+		t.Fatal(err)
+	}
+	beforeSettingsData, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforePrompt, beforeSections, beforeSkills := r.prompt, r.sections, r.skills
+	beforeConfig, beforeContext := r.cfg, r.subagentContext
+	beforeSettings := r.settings
+
+	if err := os.Mkdir(filepath.Join(r.agentDir, "AGENTS.override.md"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path, err := r.applySetting("language", terminal.SettingsValue{Label: "简体中文", Value: config.LanguageChinese}, nil)
+	if err == nil || path != nil {
+		t.Fatalf("instruction read error accepted: path=%v err=%v", path, err)
+	}
+	afterSettingsData, readErr := os.ReadFile(settingsPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(afterSettingsData) != string(beforeSettingsData) {
+		t.Fatalf("settings file changed on failure: %s", afterSettingsData)
+	}
+	if r.prompt != beforePrompt || !reflect.DeepEqual(r.sections, beforeSections) || !reflect.DeepEqual(r.skills, beforeSkills) ||
+		r.cfg.System != beforeConfig.System || !reflect.DeepEqual(r.cfg.Sections, beforeConfig.Sections) || !reflect.DeepEqual(r.settings, beforeSettings) {
+		t.Fatal("failed language change modified live state")
+	}
+	if r.cfg.Language != beforeConfig.Language || !reflect.DeepEqual(r.cfg.Tools, beforeConfig.Tools) || !reflect.DeepEqual(r.subagentContext, beforeContext) {
+		t.Fatal("failed language change modified tools or researcher instructions")
+	}
+}
+
+func TestApplyLanguageCLIOverride(t *testing.T) {
+	r := testSettingsRuntime(t)
+	r.settings.Language = config.LanguageEnglish
+	r.options.Language = config.LanguageEnglish
+	r.prompt, r.sections = "OLD_PROMPT", []config.PromptSection{{Name: "old", Body: "OLD"}}
+	r.cfg.System = "OLD_CFG"
+	if err := os.Mkdir(filepath.Join(r.agentDir, "AGENTS.override.md"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path, err := r.applySetting("language", terminal.SettingsValue{Label: "简体中文", Value: config.LanguageChinese}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(path, ".") != "language" {
+		t.Fatalf("path = %v", path)
+	}
+	if r.settings.Language != config.LanguageChinese {
+		t.Fatalf("stored default = %q", r.settings.Language)
+	}
+	if r.prompt != "OLD_PROMPT" || r.cfg.System != "OLD_CFG" {
+		t.Fatal("CLI override rebuilt the active prompt")
+	}
+	if effectivePromptLanguage(r.options, r.settings) != config.LanguageEnglish {
+		t.Fatal("CLI override no longer effective")
+	}
+}
+
+func TestLanguagePersistenceFailureKeepsSession(t *testing.T) {
+	r := testSettingsRuntime(t)
+	r.settings.DefaultTools = []string{"read"}
+	settingsPath := filepath.Join(r.agentDir, "settings.json")
+	writeAppFile(t, settingsPath, `{"language":"en","defaultTools":["read"]}`)
+	if err := r.reloadResources(); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := []byte(`{"broken":`)
+	if err := os.WriteFile(settingsPath, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := r.applySetting("language", terminal.SettingsValue{Label: "简体中文", Value: config.LanguageChinese}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.persistSettingsValue(path, config.LanguageChinese); err == nil {
+		t.Fatal("corrupt settings file was overwritten")
+	}
+	after, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(corrupt) {
+		t.Fatalf("corrupt file changed: %q", after)
+	}
+	assertPromptLanguage(t, r.prompt, config.LanguageChinese)
 }

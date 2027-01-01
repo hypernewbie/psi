@@ -444,9 +444,10 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
   `en` is the default; `zh` means Simplified Chinese. The flag overrides
   project and user settings, survives `/reload`, and applies to a resumed
   session instead of its stored prompt. It localizes prompt text, supported
-  Psi tool and parameter descriptions (see [Configuration](config.md)), CLI
-  help, login, logout, OAuth sign-in text, and selected startup messages and
-  terminal notices. It does not change
+  Psi tool and parameter descriptions (see [Configuration](config.md)), the
+  `/settings` labels, descriptions, prose value labels, key hints, and command
+  completion descriptions, CLI help, login, logout, OAuth sign-in text, and
+  selected startup messages and terminal notices. It does not change
   user files, skill metadata or bodies, protocol fields, or lower-layer error details.
   If option parsing fails before a valid `--language` takes effect, errors use
   the saved user language or English. Project settings do not select this language.
