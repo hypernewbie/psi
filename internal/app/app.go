@@ -1093,7 +1093,7 @@ func (r *runtime) liveToolRow(console *terminal.Console) (string, bool) {
 		return "", false
 	}
 	active := r.activeTools[len(r.activeTools)-1]
-	return terminal.FormatToolRowWithDisplay(active.summary, active.name, "running", console.StatusWidth(), noColorEnvironment(), presentationDisplay(r.settings), r.theme), true
+	return terminal.FormatToolRowForPresentation(active.summary, active.name, "running", console.StatusWidth(), console.GetPresentation()), true
 }
 
 // liveToolCard reports the newest active web call's structured card. Web
@@ -1170,11 +1170,11 @@ func (r *runtime) applyWebProgress(console *terminal.Console, ev event.Event) {
 
 // webPhaseRank orders the web partial phases so a late worker cannot move the
 // card back to an earlier operation.
-func webPhaseRank(phase string) int {
+func webPhaseRank(phase event.WebProgressPhase) int {
 	switch phase {
-	case "fetching pages":
+	case event.WebProgressFetchPages:
 		return 2
-	case "searching", "fetching page", "fetching URLs":
+	case event.WebProgressSearch, event.WebProgressFetchPage, event.WebProgressFetchURLs:
 		return 1
 	}
 	return 0
@@ -2595,13 +2595,15 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 	}
 	buildShellPreview := func() {
+		language := effectivePromptLanguage(r.options, r.settings)
 		rows := []string{}
 		for i, pending := range pendingShells {
 			if i > 0 {
 				rows = append(rows, "")
 			}
 			rows = append(rows, terminal.FormatShellBlock(terminal.ShellDisplay{
-				Command: pending.lifetime.command, Output: pending.result.output,
+				Language: language,
+				Command:  pending.lifetime.command, Output: pending.result.output,
 				State: shellOutcome(pending.result), ExitCode: pending.result.exitCode,
 				Excluded: pending.lifetime.exclude, Truncated: pending.result.truncated,
 				FullOutputPath: pending.result.fullOutputPath, Expanded: r.skillExpanded,
@@ -2614,7 +2616,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				rows = append(rows, "")
 			}
 			rows = append(rows, terminal.FormatShellBlock(terminal.ShellDisplay{
-				Command: shell.command, Output: text, State: "running",
+				Language: language,
+				Command:  shell.command, Output: text, State: "running",
 				Excluded: shell.exclude, Expanded: r.skillExpanded,
 			}, console.StatusWidth(), noColorEnvironment(), r.theme)...)
 		}
@@ -2655,7 +2658,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		if lifetime != nil {
 			summary := tools.SummarizeArguments("bash", map[string]any{"command": lifetime.command}, lifetime.store.Cwd(), "")
-			status.UpdateSummary("bash", lifetime.callID, summary, state, presentationDisplay(r.settings), r.theme, noColorEnvironment())
+			status.UpdateSummary("bash", lifetime.callID, summary, state, console.GetPresentation())
 		}
 		_ = out.AppendDocumentBlock(shellDocumentBlock(lifetime.command, result, lifetime.exclude, r.skillExpanded))
 		if appendErr != nil {
@@ -3020,7 +3023,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	// Startup activation: display current view before the next editable prompt (P2-035).
 	// Same projector + replay engine as /resume (P2-036).
 	if act, err := PrepareActivation(r.store); err == nil {
-		replayActivationDocument(emitReplayBlock, act, true, "")
+		replayActivationDocument(emitReplayBlock, act, true, "", effectivePromptLanguage(r.options, r.settings))
 		r.renderProjectTrustWarningIfNeeded(console)
 		if count := r.store.CompactionCount(); count > 0 {
 			times := "1 time"
@@ -3244,11 +3247,10 @@ func (r *runtime) repl(console *terminal.Console) error {
 			closeStreams()
 			r.state = StateRunningTool
 			r.activeTools = append(r.activeTools, activeTool{name: ev.ToolName, callID: ev.ToolCallID, summary: ev.Summary})
-			display := presentationDisplay(r.settings)
 			r.syncLiveTool(console)
 			console.Draw()
 			setWorking()
-			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, "running", display, r.theme, noColorEnvironment())
+			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, "running", console.GetPresentation())
 		case event.ToolEnd:
 			for i, active := range r.activeTools {
 				if active.callID == ev.ToolCallID {
@@ -3264,7 +3266,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			} else {
 				console.ClearToolRow()
 			}
-			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, ev.State, presentationDisplay(r.settings), r.theme, noColorEnvironment())
+			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, ev.State, console.GetPresentation())
 			if loop.IsTool(ev.ToolName) && r.loops != nil {
 				console.SetLoopStatus(r.loops.StatusLine())
 			}
@@ -4607,7 +4609,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			for _, active := range r.activeTools {
 				// A result append can fail after execution. Keep its identity,
 				// but never claim success or leave a queued start running.
-				status.UpdateSummary(active.name, active.callID, active.summary, "interrupted", presentationDisplay(r.settings), r.theme, noColorEnvironment())
+				status.UpdateSummary(active.name, active.callID, active.summary, "interrupted", console.GetPresentation())
 			}
 			if len(r.activeTools) > 0 {
 				toolSpacing.pending = true
@@ -4663,7 +4665,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				var noWork *agent.CompactionNoWorkError
 				// Retries that ended in failure report their own outcome, like
 				// Pi's auto_retry_end message.
-				failureText := err.Error()
+				detail := r.responseFailureText(err)
+				failureText := detail
 				if retryFailure != "" {
 					failureText = retryFailure
 				}
@@ -4688,7 +4691,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				case runOutcome == event.OutcomeInterrupted && visibleRunText:
 					notice(terminal.NoticeError, failureText)
 				case visibleRunText && runOutcome == event.OutcomeDurable:
-					notice(terminal.NoticeWarning, "The visible response was saved, but the operation did not complete. "+err.Error())
+					notice(terminal.NoticeWarning, r.localized("notice.visible-saved-incomplete", detail))
 				default:
 					notice(terminal.NoticeError, failureText)
 				}
@@ -5415,7 +5418,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 						}
 						print("resumed " + r.store.Header().ID)
 						r.generation++
-						replayActivationDocument(emitReplayBlock, act, false, oldID)
+						replayActivationDocument(emitReplayBlock, act, false, oldID, effectivePromptLanguage(r.options, r.settings))
 						closeSelector(false)
 						continue
 					}

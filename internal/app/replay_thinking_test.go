@@ -37,7 +37,7 @@ func TestActivationReplayKeepsThinkingBeforeText(t *testing.T) {
 	if !replayActivationDocument(func(block terminal.DocumentBlock) bool {
 		blocks = append(blocks, block)
 		return true
-	}, activation, true, "") {
+	}, activation, true, "", "en") {
 		t.Fatal("activation replay stopped")
 	}
 	var thinking, assistant string

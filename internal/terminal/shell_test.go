@@ -91,6 +91,18 @@ func TestBangShellLiveAndReplay(t *testing.T) {
 		}
 	})
 
+	t.Run("Chinese wrappers preserve the command, output and exit code", func(t *testing.T) {
+		code := 7
+		shell := ShellDisplay{Command: "fixture --flag", Output: "opaque output", State: "failed", ExitCode: &code,
+			Truncated: true, FullOutputPath: "fixture output.txt"}
+		block := DocumentBlock{Kind: DocumentShell, Shell: &shell}
+		rows := FormatDocumentBlock(block, 80, PresentationSnapshot{Language: "zh", NoColor: true})
+		want := "$ fixture --flag\n  opaque output\n（退出码 7）\n［输出已截断。完整输出：fixture output.txt］"
+		if got := strings.Join(rows, "\n"); got != want || shell.Language != "" {
+			t.Fatalf("unexpected localized shell block or change to retained source: %q", got)
+		}
+	})
+
 	t.Run("outcomes and truncation stay explicit", func(t *testing.T) {
 		code := 7
 		failed := strings.Join(FormatShellBlock(ShellDisplay{Command: "false", State: "failed", ExitCode: &code}, 80, true), "\n")

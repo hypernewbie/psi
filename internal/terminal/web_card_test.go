@@ -294,14 +294,14 @@ func TestWebCardExpansionAndDuration(t *testing.T) {
 	}
 	display.ExpandWeb = false
 
-	progress := event.WebProgress{Phase: "fetching URLs", Completed: 1, Total: 2}
-	if got := webProgressLine(progress); got != "[█████░░░░░] fetching URLs 1/2" {
+	progress := event.WebProgress{Phase: event.WebProgressFetchURLs, Completed: 1, Total: 2}
+	if got := webProgressLine("en", progress); got != "[█████░░░░░] fetching URLs 1/2" {
 		t.Fatalf("progress line = %q", got)
 	}
-	if got := webProgressLine(event.WebProgress{Phase: "searching", Completed: 9, Total: 2}); !strings.HasPrefix(got, "[██████████]") {
+	if got := webProgressLine("en", event.WebProgress{Phase: event.WebProgressSearch, Completed: 9, Total: 2}); !strings.HasPrefix(got, "[██████████]") {
 		t.Fatalf("progress ratio was not clamped: %q", got)
 	}
-	if got := webProgressLine(event.WebProgress{Phase: "fetching", Total: 0}); !strings.HasPrefix(got, "[░░░░░░░░░░]") {
+	if got := webProgressLine("en", event.WebProgress{Phase: event.WebProgressFetchPage, Total: 0}); !strings.HasPrefix(got, "[░░░░░░░░░░]") {
 		t.Fatalf("zero total filled the bar: %q", got)
 	}
 	pending := strings.Join(FormatWebCardRows("fetch_content", "running", event.WebDisplay{Call: event.WebCall{Title: "fetch 2 URLs"}}, &progress, 60, true, display), "\n")

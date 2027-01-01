@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/hypernewbie/psi/internal/event"
@@ -16,31 +15,40 @@ func FormatToolRow(summary event.ToolSummary, name, state string, width int, noC
 }
 
 func FormatToolRowWithDisplay(summary event.ToolSummary, name, state string, width int, noColor bool, display DisplaySettings, palette ...*pitheme.Theme) string {
+	return formatToolRow(summary, name, state, width, noColor, display, "", palette...)
+}
+
+// FormatToolRowForPresentation renders a live row in the console's language.
+func FormatToolRowForPresentation(summary event.ToolSummary, name, state string, width int, presentation PresentationSnapshot) string {
+	return formatToolRow(summary, name, state, width, presentation.NoColor, presentation.Display, presentation.Language, presentation.Theme)
+}
+
+func formatToolRow(summary event.ToolSummary, name, state string, width int, noColor bool, display DisplaySettings, language string, palette ...*pitheme.Theme) string {
 	display = display.normalized()
 	gutter := TruncateToWidth(display.transcriptIndent()+" ", max(0, width-1))
 	name = SanitizeStatusRow(name)
 	if name == "" {
-		name = "tool"
+		name = chromeText(language, "tool.name")
 	}
 	name = TruncateToWidth(name, 16)
 
-	marker, markerToken, surface, outcome, outcomeToken := "?", TokenWarning, ThemeToken(""), "outcome unknown", TokenWarning
+	marker, markerToken, surface, outcome, outcomeToken := "?", TokenWarning, ThemeToken(""), chromeText(language, "tool.unknown-outcome"), TokenWarning
 	switch state {
 	case "running":
-		marker, markerToken, surface, outcome, outcomeToken = "◌", TokenMuted, TokenToolPendingBg, "running", TokenMuted
+		marker, markerToken, surface, outcome, outcomeToken = "◌", TokenMuted, TokenToolPendingBg, chromeText(language, "tool.running"), TokenMuted
 	case "done":
 		marker, markerToken, surface, outcome, outcomeToken = "•", TokenSuccess, TokenToolSuccessBg, "", TokenSuccess
 	case "failed":
-		marker, markerToken, surface, outcome, outcomeToken = "×", TokenError, TokenToolErrorBg, "failed", TokenError
+		marker, markerToken, surface, outcome, outcomeToken = "×", TokenError, TokenToolErrorBg, chromeText(language, "tool.failed"), TokenError
 		if summary.ExitCode != nil {
-			outcome += fmt.Sprintf(" (exit %d)", *summary.ExitCode)
+			outcome = chromeText(language, "tool.failed-exit", *summary.ExitCode)
 		}
 	case "cancelled", "canceled":
-		marker, markerToken, surface, outcome, outcomeToken = "–", TokenWarning, TokenToolPendingBg, "cancelled", TokenWarning
+		marker, markerToken, surface, outcome, outcomeToken = "–", TokenWarning, TokenToolPendingBg, chromeText(language, "tool.cancelled"), TokenWarning
 	case "not started":
-		marker, markerToken, surface, outcome, outcomeToken = "○", TokenWarning, TokenToolPendingBg, "not started", TokenWarning
+		marker, markerToken, surface, outcome, outcomeToken = "○", TokenWarning, TokenToolPendingBg, chromeText(language, "tool.not-started"), TokenWarning
 	case "interrupted":
-		marker, markerToken, surface, outcome, outcomeToken = "?", TokenWarning, TokenToolPendingBg, "outcome unknown", TokenWarning
+		marker, markerToken, surface = "?", TokenWarning, TokenToolPendingBg
 	}
 
 	body, bodyToken := "", TokenToolOutput
@@ -60,7 +68,7 @@ func FormatToolRowWithDisplay(summary event.ToolSummary, name, state string, wid
 		}
 	}
 	if body == "" && !summary.Available {
-		body = "summary unavailable"
+		body = chromeText(language, "tool.no-summary")
 		if summary.Note != "" {
 			body = summary.Note
 		}

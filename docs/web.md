@@ -161,6 +161,10 @@ Result rows:
 
 While a web call runs, the card shows a ten-cell filled/unfilled bar built from
 completed attempts and the phase (and, for search, the redacted current query).
+The examples above show English display labels. In Chinese mode, call, result,
+and progress labels use Simplified Chinese, while URLs, queries, parameter
+names, and source titles and content stay unchanged. Reopening an old session
+does not rewrite its stored text.
 It never estimates bytes, elapsed time, or assumed successes. `get_content` has
 no partial result. Cancelled, not-started, and unknown outcomes stay explicit
 text even when color is off; a failed call never shows success data.

@@ -55,7 +55,7 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 	noColor, display, theme := presentation.NoColor, presentation.Display, presentation.Theme
 	switch block.Kind {
 	case DocumentUser:
-		return FormatUserMessageWithDisplay(block.Text, width, noColor, display, theme)
+		return formatUserMessage(block.Text, width, noColor, display, presentation.Language, theme)
 	case DocumentAssistant:
 		if block.Streaming {
 			return RenderMarkdownWithDisplay(block.Text, width, noColor, display, theme)
@@ -80,7 +80,7 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 		if summary.Kind == "" {
 			summary.Kind = name
 		}
-		return FormatToolRowsWithDisplay(summary, name, state, width, noColor, display, theme)
+		return formatToolRows(summary, name, state, width, noColor, display, presentation.Language, theme)
 	case DocumentMetadata:
 		return FormatMetadataMessage(block.Label, block.Text, width, noColor, display, theme)
 	case DocumentBoundary:
@@ -100,6 +100,7 @@ func FormatDocumentBlock(block DocumentBlock, width int, presentation Presentati
 			return nil
 		}
 		shell := *block.Shell
+		shell.Language = presentation.Language
 		shell.Expanded = display.ExpandShell
 		return FormatShellBlock(shell, width, noColor, theme)
 	case DocumentRaw:
