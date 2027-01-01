@@ -30,22 +30,22 @@ func TestLoopApprovalRequiresAnAdvertisedCheckTurn(t *testing.T) {
 	cfg := Config{
 		Model: modelMeta(),
 		DynamicConfig: func() (string, []config.PromptSection, []provider.ToolDef) {
-			return "", nil, loopctl.ToolDefinitions(controller.Snapshot())
+			return "", nil, loopctl.ToolDefinitions(controller.Snapshot(), "en")
 		},
 		InternalTools: map[string]InternalToolHandler{
 			loopctl.DoneToolName: func(_ context.Context, inv tools.Invocation) tools.Result {
-				result := controller.HandleDone(inv.Arguments)
+				result := controller.HandleDone(inv.Arguments, "en")
 				return tools.Result{IsError: result.Error, Content: []tools.Block{{Type: "text", Text: result.Text}}}
 			},
 			loopctl.ApproveToolName: func(_ context.Context, inv tools.Invocation) tools.Result {
 				approvals++
-				result := controller.HandleApprove(inv.Arguments)
+				result := controller.HandleApprove(inv.Arguments, "en")
 				return tools.Result{IsError: result.Error, Content: []tools.Block{{Type: "text", Text: result.Text}}}
 			},
 		},
 		AfterToolCall: func(_ context.Context, inv tools.Invocation, result tools.Result) error {
 			if inv.Name == loopctl.DoneToolName && !result.IsError {
-				if prompt, ok := controller.EvaluationPrompt(); ok {
+				if prompt, ok := controller.EvaluationPrompt("en"); ok {
 					_, err := store.AppendCustomMessage(loopctl.EvaluationMessageType, prompt, false, nil)
 					return err
 				}

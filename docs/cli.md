@@ -387,6 +387,11 @@ Use an ID from a tool-result reference directly. Otherwise use `list` or
 See `psi --docs sessions` for limits. For checkpoint eviction settings, see
 `psi --docs compaction`.
 `syncboard` remains available while the connected Phi bridge accepts that capability.
+Loop instructions and tool notices for loop controls and Syncboard use the
+run language. The list pause and reply-limit notices use the current display
+language. Tool names, operation codes, and Syncboard values are unchanged.
+If a Syncboard write outcome is unknown, reconnect and read the key before
+deciding what to do.
 
 Shell tools and web tools return up to 49,983 bytes of text per result.
 The limit includes status and notices. Direct shell commands and the `read`

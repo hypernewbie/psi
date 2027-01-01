@@ -117,6 +117,35 @@ func TestParseSyncboardResult(t *testing.T) {
 	}
 }
 
+func TestChineseSyncboardUncertainResult(t *testing.T) {
+	call := syncboardCall{opName: "delete", op: pibridgepb.SyncboardOperation_SYNCBOARD_OPERATION_DELETE, key: "fixture"}
+	for _, tc := range []struct {
+		name      string
+		outcome   pibridgepb.SyncboardOutcome
+		want      string
+		uncertain bool
+	}{
+		{"not-sent", pibridgepb.SyncboardOutcome_SYNCBOARD_OUTCOME_NOT_SENT, "请求未发送", false},
+		{"unknown", pibridgepb.SyncboardOutcome_SYNCBOARD_OUTCOME_UNKNOWN, "结果不可用", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseSyncboardResult(pibridge.SyncboardResult{Outcome: tc.outcome, Reason: "opaque sentinel"}, call)
+			if err == nil {
+				t.Fatal("expected failure")
+			}
+			for _, text := range []string{
+				syncboardErrorText("zh", err),
+				syncboardCallErrorText("zh", &pibridge.SyncboardError{Outcome: tc.name, Reason: "opaque sentinel"}),
+			} {
+				if !strings.Contains(text, tc.want) || !strings.Contains(text, "invalid-response") || strings.Contains(text, "opaque sentinel") ||
+					strings.Contains(text, syncboardUncertaintyMsg) != tc.uncertain || strings.Contains(text, "不要自动重试") != tc.uncertain {
+					t.Fatalf("unexpected delivery notice: %q", text)
+				}
+			}
+		})
+	}
+}
+
 func httpSyncboard(status uint32, body string) pibridge.SyncboardResult {
 	return pibridge.SyncboardResult{
 		Outcome:    pibridgepb.SyncboardOutcome_SYNCBOARD_OUTCOME_HTTP_RESPONSE,
@@ -132,21 +161,21 @@ func TestRunSyncboardWithoutBridge(t *testing.T) {
 	if r.syncboardAvailable() {
 		t.Fatal("tool reads available without a bridge")
 	}
-	result := r.runSyncboard(context.Background(), map[string]any{"operation": "list"})
+	result := r.runSyncboard(context.Background(), map[string]any{"operation": "list"}, "en")
 	if !result.IsError || !strings.Contains(result.Content[0].Text, "not connected") {
 		t.Fatalf("result = %+v", result)
 	}
-	result = r.runSyncboard(context.Background(), map[string]any{"operation": "get"})
+	result = r.runSyncboard(context.Background(), map[string]any{"operation": "get"}, "en")
 	if !result.IsError || !strings.Contains(result.Content[0].Text, "requires a key") {
 		t.Fatalf("validation did not run first: %+v", result)
 	}
-	if got := syncboardCallErrorText(context.DeadlineExceeded); got != "Syncboard request failed." {
+	if got := syncboardCallErrorText("en", context.DeadlineExceeded); got != "Syncboard request failed." {
 		t.Fatalf("non-call error = %q", got)
 	}
-	if got := syncboardCallErrorText(&pibridge.SyncboardError{Outcome: "unknown", Reason: "timeout"}); !strings.Contains(got, "Do not retry") {
+	if got := syncboardCallErrorText("en", &pibridge.SyncboardError{Outcome: "unknown", Reason: "timeout"}); !strings.Contains(got, "Do not retry") {
 		t.Fatalf("unknown call error = %q", got)
 	}
-	if got := syncboardCallErrorText(&pibridge.SyncboardError{Outcome: "not-sent", Reason: "busy"}); !strings.Contains(got, "not sent (busy)") {
+	if got := syncboardCallErrorText("en", &pibridge.SyncboardError{Outcome: "not-sent", Reason: "busy"}); !strings.Contains(got, "not sent (busy)") {
 		t.Fatalf("not-sent call error = %q", got)
 	}
 }
