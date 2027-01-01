@@ -97,7 +97,7 @@ func writeSyntheticAssetsTo(t *testing.T, dir, version, revision, toolchain stri
 func syntheticBuildInfo(assets *syntheticAssets, target sizeTarget) *debug.BuildInfo {
 	return &debug.BuildInfo{
 		GoVersion: assets.toolchain,
-		Path:      modulePath,
+		Path:      modulePath + "/cmd/psi",
 		Main:      debug.Module{Path: modulePath},
 		Settings: []debug.BuildSetting{
 			{Key: "GOOS", Value: target.os},
@@ -134,12 +134,15 @@ func syntheticCheckoutRoot(t *testing.T, version string) string {
 	if err := os.MkdirAll(filepath.Join(root, "cmd", "dev"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(root, "cmd", "psi"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	files := map[string]string{
 		"go.mod":          "module " + modulePath + "\n\ngo 1.27\n",
-		"main.go":         "package main\n\nvar version = \"" + version + "\"\n",
+		"cmd/psi/main.go": "package main\n\nvar version = \"" + version + "\"\n",
 		"cmd/dev/main.go": "package main\n",
 	}
 	for name, content := range files {
@@ -162,8 +165,8 @@ func candidateScript(t *testing.T, revision string) suiteScript {
 		revAfter:      revision,
 		baseValue:     100,
 		adaptiveBase:  2,
-		lsFilesBefore: []byte("H go.mod\x00H main.go\x00"),
-		lsFilesAfter:  []byte("H go.mod\x00H main.go\x00"),
+		lsFilesBefore: []byte("H go.mod\x00H cmd/psi/main.go\x00"),
+		lsFilesAfter:  []byte("H go.mod\x00H cmd/psi/main.go\x00"),
 	}
 }
 
@@ -468,10 +471,14 @@ func TestStrictCheckoutRejectsInvalidGitfileCheckouts(t *testing.T) {
 func TestCandidateRunRejectsChangedLinkedRegistrationBeforePublication(t *testing.T) {
 	const version = "0.6.1"
 	f := newStrictCheckoutFixture(t, false)
-	if err := os.WriteFile(filepath.Join(f.root, "main.go"), []byte("package main\n\nvar version = \""+version+"\"\n"), 0o600); err != nil {
+	commandDir := filepath.Join(f.root, "cmd", "psi")
+	if err := os.MkdirAll(commandDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f.git(t, f.root, "add", "main.go")
+	if err := os.WriteFile(filepath.Join(commandDir, "main.go"), []byte("package main\n\nvar version = \""+version+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(t, f.root, "add", "cmd/psi/main.go")
 	f.git(t, f.root, "-c", "user.name=Perf Fixture", "-c", "user.email=perf@example.invalid", "commit", "-qm", "version")
 	root := f.linked(t, "linked with spaces")
 	backlink := filepath.Join(f.git(t, root, "rev-parse", "--absolute-git-dir"), "gitdir")
@@ -540,13 +547,13 @@ func TestCandidateRunRejectsStrictCheckoutAndFinalSnapshot(t *testing.T) {
 		},
 		{
 			name:       "unknown index flag after measurement",
-			configure:  func(s *suiteScript) { s.lsFilesAfter = []byte("X main.go\x00") },
+			configure:  func(s *suiteScript) { s.lsFilesAfter = []byte("X cmd/psi/main.go\x00") },
 			wantStderr: "git ls-files",
 		},
 		{
 			name: "hidden assume-unchanged flag",
 			configure: func(s *suiteScript) {
-				s.lsFilesBefore = []byte("h main.go\x00")
+				s.lsFilesBefore = []byte("h cmd/psi/main.go\x00")
 			},
 			wantStderr: "assume-unchanged or skip-worktree",
 			skipAssets: true,
@@ -554,7 +561,7 @@ func TestCandidateRunRejectsStrictCheckoutAndFinalSnapshot(t *testing.T) {
 		{
 			name: "hidden skip-worktree flag",
 			configure: func(s *suiteScript) {
-				s.lsFilesBefore = []byte("S main.go\x00")
+				s.lsFilesBefore = []byte("S cmd/psi/main.go\x00")
 			},
 			wantStderr: "assume-unchanged or skip-worktree",
 			skipAssets: true,
@@ -994,7 +1001,7 @@ func TestCheckCandidateBuildInfoRejectsContractViolations(t *testing.T) {
 		mutate func(*debug.BuildInfo)
 	}{
 		{name: "wrong Go version", mutate: func(i *debug.BuildInfo) { i.GoVersion = "go1.0.0" }},
-		{name: "wrong package path", mutate: func(i *debug.BuildInfo) { i.Path = "example.invalid/other" }},
+		{name: "legacy root package path", mutate: func(i *debug.BuildInfo) { i.Path = modulePath }},
 		{name: "wrong module path", mutate: func(i *debug.BuildInfo) { i.Main.Path = "example.invalid/other" }},
 		{name: "wrong GOOS", mutate: func(i *debug.BuildInfo) { i.Settings[0].Value = "plan9" }},
 		{name: "wrong GOARCH", mutate: func(i *debug.BuildInfo) { i.Settings[1].Value = "mips" }},
@@ -1245,7 +1252,11 @@ func TestReadMainVersionRequiresSingleAnchoredDeclaration(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			if err := os.WriteFile(filepath.Join(root, "main.go"), []byte(tc.mainGo), 0o600); err != nil {
+			commandDir := filepath.Join(root, "cmd", "psi")
+			if err := os.MkdirAll(commandDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(commandDir, "main.go"), []byte(tc.mainGo), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			got, err := readMainVersion(root)

@@ -22,7 +22,7 @@ manage releases directly through GitHub.
 
 ## Prepare a release
 
-1. Merge the release commit into `main`. Make sure that `version` in `main.go`
+1. Merge the release commit into `main`. Make sure that `version` in `cmd/psi/main.go`
    matches the tag without its `v` prefix.
 2. Before tagging, run the manual [local performance review](performance.md)
    from a clean normal clone or linked worktree at the release commit. Complete
@@ -58,7 +58,8 @@ that it used for the history check: the fetched branch tip for a push, or the
 commit selected at dispatch for a manual run. On a push, the job also checks
 the tag against the push event. It then checks out the tagged source and
 selects the Go toolchain from that source's `go.mod`. The scripts check the
-source version and verify the packages.
+source version and verify the packages. For tags that predate the move to
+`cmd/psi`, the proof uses the root command and checks its package path.
 
 The job has `contents: write`, but only its final step gets `GH_TOKEN`.
 That step checks `SHA256SUMS` against the digest recorded by the proof step,

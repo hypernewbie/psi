@@ -87,14 +87,14 @@ func run(args []string, stdout, stderr io.Writer, runner commandRunner) int {
 
 	switch command {
 	case "build":
-		return runChild(runner, "go", []string{"build", "."}, stdout, stderr, "go build .")
+		return runChild(runner, "go", []string{"build", "./cmd/psi"}, stdout, stderr, "go build ./cmd/psi")
 	case "gen":
 		return runGenTarget(root, bridgeProtobufTarget, verifyOnly, stdout, stderr, runner)
 	case "run":
-		goArguments := append([]string{"run", "."}, arguments...)
-		return runChild(runner, "go", goArguments, stdout, stderr, "go run .")
+		goArguments := append([]string{"run", "./cmd/psi"}, arguments...)
+		return runChild(runner, "go", goArguments, stdout, stderr, "go run ./cmd/psi")
 	case "install":
-		return runChild(runner, "go", []string{"install", "."}, stdout, stderr, "go install .")
+		return runChild(runner, "go", []string{"install", "./cmd/psi"}, stdout, stderr, "go install ./cmd/psi")
 	case "bake":
 		bakeArguments := []string{"run", "./cmd/catalog-bake", arguments[0]}
 		return runChild(runner, "go", bakeArguments, stdout, stderr, "go run ./cmd/catalog-bake")
@@ -163,7 +163,7 @@ func checkoutRoot() (string, error) {
 		return "", fmt.Errorf("cannot determine the current directory: %w", err)
 	}
 
-	for _, expectedFile := range []string{"go.mod", "main.go", "cmd/dev/main.go"} {
+	for _, expectedFile := range []string{"go.mod", "cmd/psi/main.go", "cmd/dev/main.go"} {
 		info, err := os.Stat(filepath.Join(root, expectedFile))
 		if err != nil || !info.Mode().IsRegular() {
 			return "", fmt.Errorf("run this command from the psi checkout root (missing expected file %s)", expectedFile)

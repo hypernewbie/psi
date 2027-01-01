@@ -477,7 +477,7 @@ local removal. Set common deadlines with `timeouts.mcpOAuth` in user
 
 ## Profiling builds
 
-Build with `go build -tags profile -o psi-profile .` to enable these captures. The default build does not register `/heap` or record profiles.
+Build with `go build -tags profile -o psi-profile ./cmd/psi` to enable these captures. The default build does not register `/heap` or record profiles.
 
 The tagged build starts one execution trace after the editor checks for a terminal or after RPC validates its arguments. Both modes need a working directory. A later startup failure can leave a capture.
 

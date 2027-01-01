@@ -92,9 +92,9 @@ func TestRunDispatchesAllDevelopmentCommands(t *testing.T) {
 		executable string
 		arguments  []string
 	}{
-		{name: "build", input: []string{"build"}, executable: "go", arguments: []string{"build", "."}},
-		{name: "run", input: []string{"run", "--help", "--label", "text with spaces"}, executable: "go", arguments: []string{"run", ".", "--help", "--label", "text with spaces"}},
-		{name: "install", input: []string{"install"}, executable: "go", arguments: []string{"install", "."}},
+		{name: "build", input: []string{"build"}, executable: "go", arguments: []string{"build", "./cmd/psi"}},
+		{name: "run", input: []string{"run", "--help", "--label", "text with spaces"}, executable: "go", arguments: []string{"run", "./cmd/psi", "--help", "--label", "text with spaces"}},
+		{name: "install", input: []string{"install"}, executable: "go", arguments: []string{"install", "./cmd/psi"}},
 		{name: "bake", input: []string{"bake", "catalog output with spaces"}, executable: "go", arguments: []string{"run", "./cmd/catalog-bake", "catalog output with spaces"}},
 		{name: "bake help", input: []string{"bake", "--help"}, executable: "go", arguments: []string{"run", "./cmd/catalog-bake", "--help"}},
 	} {
@@ -124,7 +124,7 @@ func enterFakeCheckout(t *testing.T) string {
 	root := t.TempDir()
 	for name, contents := range map[string]string{
 		"go.mod":          "module fixture\n",
-		"main.go":         "package main\n",
+		"cmd/psi/main.go": "package main\n",
 		"cmd/dev/main.go": "package main\n",
 	} {
 		writeCheckoutFile(t, root, name, contents)

@@ -579,7 +579,7 @@ func checkoutRoot() (string, error) {
 		return "", fmt.Errorf("cannot determine the current directory: %w", err)
 	}
 
-	for _, expectedFile := range []string{"go.mod", "main.go", "cmd/dev/main.go"} {
+	for _, expectedFile := range []string{"go.mod", "cmd/psi/main.go", "cmd/dev/main.go"} {
 		info, err := os.Stat(filepath.Join(root, expectedFile))
 		if err != nil || !info.Mode().IsRegular() {
 			return "", fmt.Errorf("run this command from the psi checkout root (missing expected file %s)", expectedFile)

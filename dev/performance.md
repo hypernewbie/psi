@@ -129,7 +129,7 @@ go tool perf -assets /path/to/proof/assets -out /path/to/review/candidate
 
 `size` prints the candidate version, revision, toolchain, and the five
 production executable sizes and SHA-256 digests. It checks the anchored numeric
-`var version` in `main.go`, the exact 15-file asset inventory plus
+`var version` in `cmd/psi/main.go`, the exact 15-file asset inventory plus
 `SHA256SUMS`, bounded lowercase checksums, regular non-symlink entries, and
 each executable's `debug/buildinfo` contract. It hashes assets but never
 builds, fetches, extracts, or executes them. The proof, not this command,
@@ -197,8 +197,8 @@ They are not part of CI. From the checkout root:
 
 ```sh
 mkdir -p temp
-go build -o temp/psi-default .
-go build -tags profile -o temp/psi-profile .
+go build -o temp/psi-default ./cmd/psi
+go build -tags profile -o temp/psi-profile ./cmd/psi
 go test -v -count=1 -run '^TestProfile' ./internal/app -psi-test-binary="$PWD/temp/psi-default"
 go test -v -count=1 -tags profile -run '^(TestProfile|TestActualAppQuitReleasesTTYAndPersistsPartial$)' ./internal/app -psi-test-binary="$PWD/temp/psi-profile"
 go test -run '^Test(CommandDocsParity|Profile)' ./internal/terminal
