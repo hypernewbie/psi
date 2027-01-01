@@ -81,10 +81,13 @@ func legacyAPIKeyInput(value string) APIKeyInput {
 // MissingAPIKeyError reports genuine absence after every configured source was
 // consulted. Callers may grant a keyless request only for this typed result.
 type MissingAPIKeyError struct {
-	Message string
+	providerID   string
+	providerName string
+	environment  string
+	authPath     string
 }
 
-func (e *MissingAPIKeyError) Error() string { return e.Message }
+func (e *MissingAPIKeyError) Error() string { return e.Display("en") }
 
 // resolveAuthPath uses the agent directory when the caller has no path.
 func resolveAuthPath(env map[string]string, authPath string) string {
@@ -216,13 +219,12 @@ func apiKeyFromEntriesInput(env map[string]string, entries map[string]json.RawMe
 			return value, spec.Environment, nil
 		}
 	}
-	if providerID == "anthropic" {
-		return "", "", &MissingAPIKeyError{Message: fmt.Sprintf("no Anthropic credential: set ANTHROPIC_API_KEY or add an API-key entry to %s", authPath)}
+	missing := &MissingAPIKeyError{providerID: providerID, authPath: authPath}
+	if builtin {
+		missing.providerName = spec.Name
+		missing.environment = spec.Environment
 	}
-	if !builtin {
-		return "", "", &MissingAPIKeyError{Message: fmt.Sprintf("no %s credential: add an API-key entry to auth.json or configure providers.%s.apiKey in models.json", providerID, providerID)}
-	}
-	return "", "", &MissingAPIKeyError{Message: fmt.Sprintf("no %s credential: set %s, add an API-key entry to auth.json, or configure providers.%s.apiKey in models.json", spec.Name, spec.Environment, providerID)}
+	return "", "", missing
 }
 
 // CredentialState is one provider's resolved credential.

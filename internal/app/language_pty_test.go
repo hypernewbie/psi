@@ -16,6 +16,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/testutil"
 )
 
 func TestChineseHelpDocsBinary(t *testing.T) {
@@ -59,6 +63,9 @@ func TestChineseHelpDocsBinary(t *testing.T) {
 	if out, _ := run(0, "--language", "en", "--help"); !strings.Contains(out, "Usage: psi [options] [messages...]") {
 		t.Fatal("explicit English did not override saved Chinese help")
 	}
+	if _, stderr := run(1); stderr != "psi: 输入不是交互式终端：psi 需要终端（当前不在 RPC 模式，且 psi 不支持打印模式）\n" {
+		t.Fatalf("unexpected noninteractive diagnostic: %q", stderr)
+	}
 	if _, stderr := run(1, "--no-mcp=invalid-fixture"); stderr != "psi: 选项的值无效。请查看 --help。\n" {
 		t.Fatalf("unexpected option diagnostic: %q", stderr)
 	}
@@ -98,9 +105,22 @@ func waitLanguageScreenMatch(t *testing.T, q *reviewPTY, pattern *regexp.Regexp)
 	q.waitScreenMatch(pattern.String(), pattern.MatchString)
 }
 
+func waitLanguageScreenGone(t *testing.T, q *reviewPTY, pattern *regexp.Regexp) {
+	t.Helper()
+	q.waitScreenMatch("without "+pattern.String(), func(text string) bool { return !pattern.MatchString(text) })
+}
+
 func waitLanguageEditorReady(t *testing.T, q *reviewPTY) {
 	t.Helper()
 	waitScreenState(q, "editor ready", semanticEditorReady)
+}
+
+// A streamed reply can appear while the app still treats /reload as an interruption.
+func waitLanguageReply(q *reviewPTY, marker string) {
+	q.t.Helper()
+	waitScreenState(q, "settled reply "+marker, func(screen *testutil.VTModel) bool {
+		return settledEditor(screen) && strings.Contains(screen.Text(), marker)
+	})
 }
 
 // TestActualAppLanguageMVP proves the shipped app sends the Chinese built-in
@@ -117,8 +137,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project")
 	waitLanguageEditorReady(t, q)
 	q.write("hello\r")
-	q.wait("LANG_DONE_1")
-	waitLanguageEditorReady(t, q)
+	waitLanguageReply(q, "LANG_DONE_1")
 	q.write("/quit\r")
 	q.finish()
 	server.Close()
@@ -270,4 +289,165 @@ func newLanguageProvider(t *testing.T) (*httptest.Server, *languageRequestLog) {
 	}))
 	t.Cleanup(server.Close)
 	return server, log
+}
+
+func TestActualAppLanguageControls(t *testing.T) {
+	t.Run("cli override survives reload", func(t *testing.T) {
+		home, work := t.TempDir(), t.TempDir()
+		agentDir := filepath.Join(home, "agent")
+		server, requests := newLanguageProvider(t)
+		reviewSettings(t, agentDir, server.URL)
+		q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--language", "zh", "--tools", "read,bash")
+		waitLanguageEditorReady(t, q)
+
+		q.write("first\r")
+		waitLanguageReply(q, "LANG_DONE_1")
+		first := requests.system(t, 0)
+		assertPromptLanguage(t, first, config.LanguageChinese)
+		assertChinesePromptGuidance(t, first, true)
+
+		writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","language":"en","compaction":{"enabled":false}}`)
+		q.write("/reload\r")
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`已\s*重\s*新\s*加\s*载\s*主\s*题`))
+		waitLanguageEditorReady(t, q)
+		q.write("second\r")
+		waitLanguageReply(q, "LANG_DONE_2")
+		second := requests.system(t, 1)
+		assertPromptLanguage(t, second, config.LanguageChinese)
+		assertChinesePromptGuidance(t, second, true)
+
+		q.write("/quit\r")
+		q.finish()
+		server.Close()
+		if got := requests.count(); got != 2 {
+			t.Fatalf("provider requests = %d, want 2", got)
+		}
+	})
+
+	t.Run("settings reload changes the next request", func(t *testing.T) {
+		home, work := t.TempDir(), t.TempDir()
+		agentDir := filepath.Join(home, "agent")
+		server, requests := newLanguageProvider(t)
+		reviewSettings(t, agentDir, server.URL)
+		q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--tools", "read")
+		waitLanguageEditorReady(t, q)
+
+		q.write("first\r")
+		waitLanguageReply(q, "LANG_DONE_1")
+		assertPromptLanguage(t, requests.system(t, 0), config.LanguageEnglish)
+
+		writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","language":"zh","compaction":{"enabled":false}}`)
+		q.write("/reload\r")
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`已\s*重\s*新\s*加\s*载\s*主\s*题`))
+		waitLanguageEditorReady(t, q)
+		q.write("/login anthropic\r")
+		waitLanguageScreenMatch(t, q, regexp.MustCompile(`错\s*误\s*[：:]\s*Anthropic\s*登\s*录\s*不\s*可\s*用`))
+		waitLanguageEditorReady(t, q)
+		q.write("second\r")
+		waitLanguageReply(q, "LANG_DONE_2")
+		second := requests.system(t, 1)
+		assertPromptLanguage(t, second, config.LanguageChinese)
+		assertChinesePromptGuidance(t, second, false)
+
+		q.write("/quit\r")
+		q.finish()
+		server.Close()
+		if got := requests.count(); got != 2 {
+			t.Fatalf("provider requests = %d, want 2", got)
+		}
+	})
+
+	t.Run("resume ignores the stored prompt language", func(t *testing.T) {
+		home, work := t.TempDir(), t.TempDir()
+		agentDir := filepath.Join(home, "agent")
+		server, requests := newLanguageProvider(t)
+		reviewSettings(t, agentDir, server.URL)
+		store, err := session.New(session.OpenOptions{Cwd: work, SessionDir: filepath.Join(home, "sessions"), AgentDir: agentDir, Persist: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := "You are psi, a minimal Go coding agent. Stored English prompt."
+		if _, err := store.AppendMessage(session.AgentMessage{Role: "system", System: &session.SystemMessage{Role: "system", Content: "", Sections: map[string]*string{"preamble": &stored}, Timestamp: 1}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AppendMessage(agentMessageUser("old question")); err != nil {
+			t.Fatal(err)
+		}
+		q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--language", "zh", "--session", store.File())
+		q.waitScreen("old question")
+		waitLanguageEditorReady(t, q)
+		q.write("new question\r")
+		waitLanguageReply(q, "LANG_DONE_1")
+		system := requests.system(t, 0)
+		assertPromptLanguage(t, system, config.LanguageChinese)
+		if strings.Contains(system, "Stored English prompt") {
+			t.Fatalf("resume replayed the stored English prompt:\n%s", system)
+		}
+		q.write("/quit\r")
+		q.finish()
+		server.Close()
+		if got := requests.count(); got != 1 {
+			t.Fatalf("provider requests = %d, want 1", got)
+		}
+	})
+}
+
+func TestIdleReloadFailureKeepsDiagnostic(t *testing.T) {
+	const detail = `reload theme settings: unsupported\s+defaultThinkingLevel\s+"invalid-fixture"`
+	for _, tc := range []struct {
+		language string
+		prefix   string
+	}{
+		{config.LanguageEnglish, `(?m)^error: `},
+		{config.LanguageChinese, `错\s*误\s*：\s*资\s*源\s*重\s*新\s*加\s*载\s*失\s*败\s*。\s*`},
+	} {
+		t.Run(tc.language, func(t *testing.T) {
+			home, work := t.TempDir(), t.TempDir()
+			agentDir := filepath.Join(home, "agent")
+			reviewSettings(t, agentDir, "http://127.0.0.1:9")
+			q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--language", tc.language)
+			waitLanguageEditorReady(t, q)
+
+			writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultThinkingLevel":"invalid-fixture"}`)
+			q.write("/reload\r")
+			waitLanguageScreenMatch(t, q, regexp.MustCompile(tc.prefix+detail))
+			q.write("/quit\r")
+			q.finish()
+		})
+	}
+}
+
+// TestChineseLoginPicker proves the sign-in picker uses Chinese provider
+// methods and chrome. Run it against a real binary with -psi-test-binary.
+func TestChineseLoginPicker(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	reviewSettings(t, agentDir, "http://127.0.0.1:9")
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--language", "zh")
+	waitLanguageEditorReady(t, q)
+	q.write("/login\r")
+	providers := regexp.MustCompile(`提\s*供\s*方\s*·`)
+	waitLanguageScreenMatch(t, q, providers)
+	q.write("chatgpt")
+	q.waitScreen("chatgpt")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`ChatGPT\s*浏\s*览\s*器\s*登\s*录`))
+	q.write("\x03")
+	waitLanguageScreenGone(t, q, providers)
+	q.write("/quit\r")
+	q.finish()
+}
+
+// TestChineseLogoutEmptyStatus proves an empty credential store is reported
+// in Chinese instead of English.
+func TestChineseLogoutEmptyStatus(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	agentDir := filepath.Join(home, "agent")
+	writeAppFile(t, filepath.Join(agentDir, "settings.json"), `{"defaultProvider":"anthropic","defaultModel":"m","compaction":{"enabled":false}}`)
+	writeAppFile(t, filepath.Join(agentDir, "models.json"), `{"providers":{"anthropic":{"baseUrl":"http://127.0.0.1:9/v1","models":[{"id":"m","maxTokens":4096,"contextWindow":100000}]}}}`)
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--language", "zh")
+	waitLanguageEditorReady(t, q)
+	q.write("/logout\r")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(`没\s*有\s*可\s*移\s*除\s*的\s*已\s*存\s*凭\s*据`))
+	q.write("/quit\r")
+	q.finish()
 }
