@@ -438,7 +438,7 @@ Pi-compatible options:
   --version, -v              Show version, commit, and build
 
 Non-interactive usage: %s
-Usage IDs: zai, deepseek, openai-codex, minimax
+Usage IDs: %s
 
 Interactive credential setup: /login selects a provider; OpenAI opens ChatGPT sign-in, OpenAI Codex offers browser or device code sign-in in a dedicated panel, and other supported providers use a masked API-key prompt. Codex browser sign-in accepts a masked redirect URL or code; in device code mode, Enter opens the verification page. Esc cancels Codex sign-in, and Ctrl+D cancels and quits. /logout removes the selected stored API key or OAuth credential and attempts OAuth revocation. See docs/security.md for credential handling.
 Session storage (Unix): new directories and missing parents use mode 0700. Existing directory modes are preserved.
@@ -507,7 +507,7 @@ RPC reports write failures during checkpoint edits or their interruption as exte
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
 A successful compaction_end confirms the checkpoint, not the later edits to tool results.
 Not supported: --print/-p, Pi JSON event mode, fullscreen mode, @file, --api-key, --models, --fork, --export, extensions, and prompt templates.
-`, version, config.DefaultToolsCSV(), usageCLICommand) + profileHelp
+`, version, config.DefaultToolsCSV(), usageCLICommand, usageCLIProviderIDs) + profileHelp
 }
 
 // offlineOutputLanguage does not load project settings or initialize the app.
@@ -583,7 +583,7 @@ Pi 兼容选项：
   --version, -v              显示版本、提交和构建信息
 
 非交互式用量查询：%s
-支持的提供商 ID：zai, deepseek, openai-codex, minimax
+支持的提供商 ID：%s
 
 交互式凭据设置：/login 选择提供商。OpenAI 打开 ChatGPT 登录；OpenAI Codex 在专用面板中提供浏览器登录和设备代码登录；其他受支持的提供商使用掩码 API 密钥输入框。Codex 浏览器登录接受掩码输入的重定向 URL 或代码；设备代码模式下按 Enter 打开验证页面。Esc 取消 Codex 登录；Ctrl+D 取消并退出。/logout 删除选定的已保存 API 密钥或 OAuth 凭据，并尝试撤销 OAuth 授权。凭据处理说明见 docs/security.md。
 会话存储（Unix）：新建目录和缺失的父目录使用 0700 权限。已有目录权限保持不变。
@@ -649,7 +649,7 @@ MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭�
 RPC 模式下，compaction_end 成功只表示已保存检查点，不表示工具输出已全部更新。若更新工具输出或记录中断时写入失败，RPC 会在 agent_settled 之前发送 extension_error，即使已收到 abort 也会报告。
 RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
 不支持：--print/-p、Pi 的 JSON 事件模式、全屏模式、@file、--api-key、--models、--fork、--export、扩展和提示词模板。
-`, version, config.DefaultToolsCSV(), usageCLICommand) + profileHelpChinese
+`, version, config.DefaultToolsCSV(), usageCLICommand, usageCLIProviderIDs) + profileHelpChinese
 }
 
 func Run(args []string, version string) error {
