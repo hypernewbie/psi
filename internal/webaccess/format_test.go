@@ -34,7 +34,7 @@ func TestFormatOverviewSanitizesMetadata(t *testing.T) {
 		Snippet: "snippet\x1b[2J",
 		Engines: "engine\nforged: yes",
 		Date:    "date\r\nforged: yes",
-		Error:   "error\r\nforged: yes",
+		Failure: retainedFailure{english: "error\r\nforged: yes"},
 	}}, []string{"unresponsive\nforged: yes"})
 	for _, bad := range []string{"\x1b", "\r", "\nforged"} {
 		if strings.Contains(text, bad) {

@@ -125,6 +125,29 @@ func diagnosticText(language string, err error) string {
 	return err.Error()
 }
 
+// retainedFailure keeps only rendered error detail, not the original error or
+// its arguments. An empty Chinese variant uses English.
+// The store sanitizes, clips and charges both variants against its byte budget.
+type retainedFailure struct {
+	english, chinese string
+}
+
+func retainFailure(err error) retainedFailure {
+	english := err.Error()
+	chinese := diagnosticText(config.LanguageChinese, err)
+	if chinese == english {
+		chinese = ""
+	}
+	return retainedFailure{english: english, chinese: chinese}
+}
+
+func (f retainedFailure) text(language string) string {
+	if language == config.LanguageChinese && f.chinese != "" {
+		return f.chinese
+	}
+	return f.english
+}
+
 func webToolFailure(language, name, detail string) tools.Result {
 	return webToolError(webErrorText(language, "failed", name, detail))
 }

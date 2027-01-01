@@ -217,10 +217,18 @@ func TestChinesePartialBatchRetainsFailedPageWithoutRefetch(t *testing.T) {
 		t.Fatalf("partial batch: %+v", result)
 	}
 	read := toolsInvocation(ToolContent, map[string]any{"responseId": batchDetails(t, result)["responseId"], "urlIndex": 1})
-	read.Language = "zh"
-	page := client.Dispatch(t.Context(), read)
-	if !page.IsError || !strings.Contains(page.Content[0].Text, cause) || requests.Load() != 2 {
-		t.Fatalf("retained failure: %+v, requests=%d", page, requests.Load())
+	for _, tc := range []struct{ language, diagnostic string }{
+		{"zh", cause},
+		{"en", classTimeout + ": deadline exceeded"},
+	} {
+		read.Language = tc.language
+		page := client.Dispatch(t.Context(), read)
+		if !page.IsError || !strings.Contains(page.Content[0].Text, tc.diagnostic) {
+			t.Errorf("retained failure in %s: %+v; want %q", tc.language, page, tc.diagnostic)
+		}
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("fixture requests = %d, want 2", got)
 	}
 }
 
@@ -393,7 +401,7 @@ func TestExaMCPFilterAndRecencyOperators(t *testing.T) {
 	}
 }
 
-func inlineFixture(t *testing.T) (*httptest.Server, *int64) {
+func inlineFixture(t *testing.T, failedPageStatus int) (*httptest.Server, *int64) {
 	t.Helper()
 	var pageHits int64
 	var server *httptest.Server
@@ -407,7 +415,7 @@ func inlineFixture(t *testing.T) (*httptest.Server, *int64) {
 		}
 		atomic.AddInt64(&pageHits, 1)
 		if r.URL.Path == "/page2" {
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(failedPageStatus)
 			return
 		}
 		fmt.Fprint(w, "<html><head><title>Page One</title></head><body><p>full page one</p></body></html>")
@@ -416,7 +424,7 @@ func inlineFixture(t *testing.T) (*httptest.Server, *int64) {
 }
 
 func TestInlineContentStoredAndRetrievable(t *testing.T) {
-	server, pageHits := inlineFixture(t)
+	server, pageHits := inlineFixture(t, http.StatusInternalServerError)
 	cfg := searxConfig(t, server.URL)
 	client := testClient(cfg)
 
@@ -456,6 +464,33 @@ func TestInlineContentStoredAndRetrievable(t *testing.T) {
 	failed := getContent(t, client, map[string]any{"responseId": id, "url": server.URL + "/page2"})
 	if !failed.IsError || !strings.Contains(failed.Content[0].Text, "http status: 500") {
 		t.Fatalf("failed-page retrieval: %s", failed.Content[0].Text)
+	}
+}
+
+func TestInlineContentFailureFollowsRetrievalLanguage(t *testing.T) {
+	server, pageHits := inlineFixture(t, http.StatusNoContent)
+	client := testClient(searxConfig(t, server.URL))
+	defer client.CloseIdle()
+	search := toolsInvocation(ToolSearch, map[string]any{"query": "q", "includeContent": true})
+	result := client.Dispatch(t.Context(), search)
+	if result.IsError || !strings.Contains(result.Content[0].Text, "fetch-error: "+classInvalid+": empty response") {
+		t.Fatalf("search result missing inline failure: %+v", result)
+	}
+	id := extractResponseID(t, result.Content[0].Text)
+	read := toolsInvocation(ToolContent, map[string]any{"responseId": id, "url": server.URL + "/page2"})
+	read.Language = "zh"
+	page := client.Dispatch(t.Context(), read)
+	if !page.IsError || !strings.Contains(page.Content[0].Text, classInvalid+": 响应为空") {
+		t.Fatalf("retrieval lost the localized failure: %+v", page)
+	}
+	overview := toolsInvocation(ToolContent, map[string]any{"responseId": id})
+	overview.Language = "zh"
+	stored := client.Dispatch(t.Context(), overview)
+	if stored.IsError || !strings.Contains(stored.Content[0].Text, "fetch-error: "+classInvalid+": empty response") {
+		t.Fatalf("stored overview changed: %+v", stored)
+	}
+	if got := atomic.LoadInt64(pageHits); got != 2 {
+		t.Fatalf("page requests = %d, want 2", got)
 	}
 }
 

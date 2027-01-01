@@ -22,9 +22,11 @@ func TestWebAccessLoopbackFetchExclusionBinary(t *testing.T) {
 	for _, selection := range []struct {
 		name string
 		args []string
+		want string
 	}{
-		{"replacement", []string{"--tools", "web_search"}},
-		{"exclusion", []string{"--exclude-tools", "fetch_content"}},
+		{"replacement", []string{"--tools", "web_search"}, "includeContent requires fetch_content"},
+		{"exclusion", []string{"--exclude-tools", "fetch_content"}, "includeContent requires fetch_content"},
+		{"Chinese exclusion", []string{"--language", "zh", "--exclude-tools", "fetch_content"}, "includeContent 要求启用 fetch_content"},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -55,7 +57,7 @@ func TestWebAccessLoopbackFetchExclusionBinary(t *testing.T) {
 			if len(turns) != 2 || !contains(turns[0].tools, "web_search") || contains(turns[0].tools, "fetch_content") {
 				t.Fatalf("unexpected advertised tools or turn count: %+v", turns)
 			}
-			if len(turns[1].results) != 1 || !strings.Contains(turns[1].results[0], "includeContent requires fetch_content") {
+			if len(turns[1].results) != 1 || !strings.Contains(turns[1].results[0], selection.want) {
 				t.Fatalf("expected inline-fetch permission error, got %+v", turns[1].results)
 			}
 			if requests.Load() != 0 {

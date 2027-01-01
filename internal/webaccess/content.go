@@ -146,7 +146,7 @@ func (c *Client) handleContent(ctx context.Context, inv tools.Invocation) tools.
 		return fail(validationError("response-unknown"))
 	}
 
-	payload, url, title, pageNumber, pages, truncated, err := selectContent(entry, args)
+	payload, url, title, pageNumber, pages, truncated, err := selectContent(entry, args, inv.Language)
 	if err != nil {
 		return fail(err)
 	}
@@ -212,7 +212,7 @@ func (c *Client) handleContent(ctx context.Context, inv tools.Invocation) tools.
 
 // selectContent resolves the paged text. Fetch entries page one stored page;
 // search entries page the overview or one inline result.
-func selectContent(entry *storedEntry, args contentArgs) (payload, url, title string, pageNumber, pages int, truncated bool, err error) {
+func selectContent(entry *storedEntry, args contentArgs, language string) (payload, url, title string, pageNumber, pages int, truncated bool, err error) {
 	switch entry.Kind {
 	case "search":
 		pages = len(entry.Results)
@@ -236,8 +236,8 @@ func selectContent(entry *storedEntry, args contentArgs) (payload, url, title st
 			}
 			result := entry.Results[index]
 			if result.Content == "" {
-				if result.Error != "" {
-					return "", "", "", 0, 0, false, validationError("stored-page-failed", result.Error)
+				if detail := result.Failure.text(language); detail != "" {
+					return "", "", "", 0, 0, false, validationError("stored-page-failed", detail)
 				}
 				return "", "", "", 0, 0, false, validationError("result-not-stored")
 			}
@@ -271,8 +271,8 @@ func selectContent(entry *storedEntry, args contentArgs) (payload, url, title st
 		}
 		page := entry.Pages[index]
 		if page.Text == "" {
-			if page.Error != "" {
-				return "", "", "", 0, 0, false, validationError("stored-page-failed", page.Error)
+			if detail := page.Failure.text(language); detail != "" {
+				return "", "", "", 0, 0, false, validationError("stored-page-failed", detail)
 			}
 			return "", "", "", 0, 0, false, validationError("page-not-stored")
 		}

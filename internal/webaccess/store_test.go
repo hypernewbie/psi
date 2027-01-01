@@ -56,6 +56,25 @@ func TestStoreOversizedEntryLeavesExisting(t *testing.T) {
 	}
 }
 
+func TestStoreCountsBothFailureLanguages(t *testing.T) {
+	failure := retainFailure(classifiedError(classTimeout, "deadline"))
+	english, chinese := failure.text("en"), failure.text("zh")
+	for _, tc := range []struct {
+		name  string
+		entry *storedEntry
+	}{
+		{"batch page", &storedEntry{Pages: []storedPage{{Failure: failure}}}},
+		{"search result", &storedEntry{Results: []storedResult{{Failure: failure}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newStore(1, int64(len(english)+len(chinese)-1))
+			if _, err := store.Add(tc.entry); !errors.Is(err, errStoreFull) {
+				t.Fatalf("insert exceeded the byte budget: %v", err)
+			}
+		})
+	}
+}
+
 func TestStoreByteEviction(t *testing.T) {
 	s := newStore(10, 300)
 	first, _ := s.Add(entryWith(strings.Repeat("a", 60)))
