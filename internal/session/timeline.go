@@ -243,12 +243,15 @@ func timelineEntry(e *Entry, tools map[string]*displayTool, inputs map[string]st
 			text := timelineUserText(m.User.Content, nil)
 			// A complete Pi skill block is its own display source. Only text
 			// that cannot be rendered that way prefers the typed invocation.
-			if _, ok := skills.ParseBlock(text); !ok {
+			if _, ok := skills.ParseBlock(text); !ok && len(m.User.SkillBlocks) == 0 {
 				if invocation, ok := inputs[e.ID()]; ok {
 					text = invocation
 				}
 			}
 			add(e, KindUser, text)
+			for _, block := range m.User.SkillBlocks {
+				add(e, KindUser, block)
+			}
 		case m.Assistant != nil:
 			var text strings.Builder
 			var thinking strings.Builder

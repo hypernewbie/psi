@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 
@@ -16,8 +15,10 @@ import (
 // recover both queues as short invocations with their arguments intact.
 func TestSkillBlockRecoveryAfterProviderFailure(t *testing.T) {
 	r := testRuntime(t)
-	steerBlock := replayedSkillText("steer", "STEER_BODY", "steer-args")
-	followBlock := replayedSkillText("follow", "FOLLOW_BODY", "follow-args")
+	steerBlock := replayedSkillText("steer", "STEER_BODY", "")
+	followBlock := replayedSkillText("follow", "FOLLOW_BODY", "")
+	const steer = "steer-args (/skill:steer)"
+	const follow = "follow-args (/skill:follow)"
 	streamErr := errors.New("scripted stream failure")
 	fake := &provider.Fake{
 		TextDeltas: [][]string{{"partial answer"}},
@@ -30,8 +31,8 @@ func TestSkillBlockRecoveryAfterProviderFailure(t *testing.T) {
 			return
 		}
 		once.Do(func() {
-			loop.SteerWithProvenance(steerBlock, "/skill:steer steer-args", "skill")
-			loop.FollowUpWithProvenance(followBlock, "/skill:follow follow-args", "skill")
+			loop.SteerContent(agent.UserInput{Content: steer, Display: steer, Invocation: steer, Source: "skill", SkillBlocks: []string{steerBlock}})
+			loop.FollowUpContent(agent.UserInput{Content: follow, Display: follow, Invocation: follow, Source: "skill", SkillBlocks: []string{followBlock}})
 		})
 	})
 	if err := loop.Submit(context.Background(), "initial", r.cfg); err == nil {
@@ -42,8 +43,8 @@ func TestSkillBlockRecoveryAfterProviderFailure(t *testing.T) {
 	}
 	for _, entry := range r.store.Entries() {
 		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.User != nil {
-			if content, ok := entry.Message.Message.User.Content.(string); ok && strings.Contains(content, "<skill name=") {
-				t.Fatalf("failed stream persisted a queued skill: %q", content)
+			if user := entry.Message.Message.User; user.Content != "initial" || len(user.SkillBlocks) > 0 {
+				t.Fatalf("failed stream persisted queued input: %+v", user)
 			}
 		}
 		if entry.Kind == "custom" && entry.Custom != nil && entry.Custom.CustomType == "psi.input" {
@@ -51,10 +52,10 @@ func TestSkillBlockRecoveryAfterProviderFailure(t *testing.T) {
 		}
 	}
 	texts := r.takeSteering(loop)
-	if len(texts) != 1 || texts[0] != "/skill:steer steer-args" {
+	if len(texts) != 1 || texts[0] != steer {
 		t.Fatalf("steering recovery = %q", texts)
 	}
-	if got := loop.ClearFollowUp(); len(got) != 1 || got[0] != "/skill:follow follow-args" {
+	if got := loop.ClearFollowUp(); len(got) != 1 || got[0] != follow {
 		t.Fatalf("follow-up recovery = %q", got)
 	}
 	if pending := loop.PendingSteering(); len(pending) != 0 {

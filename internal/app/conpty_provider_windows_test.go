@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 )
+
+const conptySkillPrompt = "before /skill:demo after"
 
 func startConPTYTestProvider(t *testing.T, agentDir, pageURL string) (*httptest.Server, <-chan struct{}, chan struct{}, <-chan struct{}) {
 	t.Helper()
@@ -19,13 +22,18 @@ func startConPTYTestProvider(t *testing.T, agentDir, pageURL string) (*httptest.
 	releaseStream := make(chan struct{})
 	toolStarted := make(chan struct{})
 	var requests atomic.Int32
+	skillDir := filepath.Join(agentDir, "skills", "demo")
+	skillPath := filepath.Join(skillDir, "SKILL.md")
+	writeAppFile(t, skillPath, "---\nname: demo\ndescription: ConPTY fixture\n---\nDEMO_BODY\n")
+	wantSkill := `<skill name="demo" location="` + skillPath + `">` + "\nReferences are relative to " + skillDir + ".\n\nDEMO_BODY\n</skill>"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/messages" || r.Header.Get("x-api-key") != "conpty-test-key" {
 			t.Errorf("unexpected local provider request: path=%q", r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if _, err := io.ReadAll(r.Body); err != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
 			t.Errorf("read local provider request: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -54,6 +62,34 @@ func startConPTYTestProvider(t *testing.T, agentDir, pageURL string) (*httptest.
 		}
 		switch requests.Add(1) {
 		case 1:
+			var request struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(body, &request); err != nil {
+				t.Errorf("decode skill prompt: %v", err)
+			}
+			var users []string
+			for _, msg := range request.Messages {
+				if msg.Role == "user" {
+					for _, block := range msg.Content {
+						if block.Type == "text" {
+							users = append(users, block.Text)
+						}
+					}
+				}
+			}
+			// The two shell commands earlier in this interaction also project
+			// as user blocks. Require one prompt group at the end of history.
+			if len(users) < 2 || !slices.Equal(users[len(users)-2:], []string{conptySkillPrompt, wantSkill}) ||
+				slices.Contains(users[:len(users)-2], conptySkillPrompt) || slices.Contains(users[:len(users)-2], wantSkill) {
+				t.Errorf("first request has %d user blocks; want one authored prompt and skill after shell history", len(users))
+			}
 			messageStart("stream-1")
 			textBlockStart()
 			emit("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": "STREAM_SENTINEL\n\nACTIVE_STREAM"}})

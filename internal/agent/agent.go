@@ -144,7 +144,7 @@ type Loop struct {
 	// goroutine reads and writes it.
 	retryAttempt int
 	// pendingBytes counts decoded image bytes still owned by queued or
-	// temporarily delivering steering input.
+	// temporarily delivering input.
 	pendingBytes uint64
 }
 
@@ -160,6 +160,8 @@ type UserInput struct {
 	Invocation       string
 	Source           string
 	ImageBytes       uint64
+	// SkillBlocks holds immutable snapshots in prompt order.
+	SkillBlocks []string
 }
 
 // Structured reports whether the content carries blocks rather than text.
@@ -234,20 +236,7 @@ func (l *Loop) SteerWithProvenance(text, invocation, source string) {
 // SteerContent queues one structured or text message. Images stay structured
 // until delivery, so a steered attachment reaches the next model request.
 func (l *Loop) SteerContent(input UserInput) {
-	if input.Empty() {
-		return
-	}
-	if input.Display == "" {
-		input.Display = input.Text()
-	}
-	l.steerMu.Lock()
-	l.steering = append(l.steering, input)
-	if l.steeringWake != nil {
-		close(l.steeringWake)
-		l.steeringWake = nil
-	}
-	l.pendingBytes += input.ImageBytes
-	l.steerMu.Unlock()
+	l.enqueueInput(&l.steering, input)
 }
 
 // SteeringSignal notifies a waiter about pending or newly queued steering.
@@ -285,11 +274,28 @@ func (l *Loop) FollowUp(text string) {
 // FollowUpWithProvenance queues a follow-up plus the invocation that produced
 // it, so a dispatched skill keeps its provenance through late delivery.
 func (l *Loop) FollowUpWithProvenance(text, invocation, source string) {
-	if strings.TrimSpace(text) == "" {
+	l.FollowUpContent(UserInput{Content: text, Display: text, Invocation: invocation, Source: source})
+}
+
+// FollowUpContent retains the whole input until the follow-up is delivered.
+func (l *Loop) FollowUpContent(input UserInput) {
+	l.enqueueInput(&l.followUps, input)
+}
+
+func (l *Loop) enqueueInput(queue *[]UserInput, input UserInput) {
+	if input.Empty() {
 		return
 	}
+	if input.Display == "" {
+		input.Display = input.Text()
+	}
 	l.steerMu.Lock()
-	l.followUps = append(l.followUps, UserInput{Content: text, Display: text, Invocation: invocation, Source: source})
+	*queue = append(*queue, input)
+	if queue == &l.steering && l.steeringWake != nil {
+		close(l.steeringWake)
+		l.steeringWake = nil
+	}
+	l.pendingBytes += input.ImageBytes
 	l.steerMu.Unlock()
 }
 
@@ -359,8 +365,7 @@ func (l *Loop) takeFollowUp() []UserInput {
 	return takeQueued(l.followUpMode, &l.followUps)
 }
 
-// PendingContentBytes is the decoded image total still owned by queued or
-// delivering steering input.
+// PendingContentBytes counts decoded images in inputs waiting for a durable append.
 func (l *Loop) PendingContentBytes() uint64 {
 	l.steerMu.Lock()
 	defer l.steerMu.Unlock()
@@ -400,6 +405,7 @@ func (l *Loop) ClearFollowUp() []string {
 	texts := make([]string, len(out))
 	for i, input := range out {
 		texts[i] = input.RecoveryText()
+		l.pendingBytes -= input.ImageBytes
 	}
 	return texts
 }
@@ -418,62 +424,41 @@ func (l *Loop) releasePending(bytes uint64) {
 	l.steerMu.Unlock()
 }
 
-// deliverQueuedSteering appends queued messages in order and restores the
-// remainder on failure, so a retry cannot duplicate or reorder input.
 func (l *Loop) deliverQueuedSteering() (bool, error) {
-	msgs := l.takeSteering()
-	for i, msg := range msgs {
-		uid, err := l.store.AppendMessage(userMsg(msg.Content))
-		if err != nil {
-			l.steerMu.Lock()
-			l.steering = append(msgs[i:], l.steering...)
-			l.steerMu.Unlock()
-			return false, fmt.Errorf("storage failure, stopping: %w", err)
-		}
-		// The user message is durable from here: release its bytes and report
-		// it even if the provenance append fails.
-		l.releasePending(msg.ImageBytes)
-		if msg.OnSteeringAppend != nil {
-			msg.OnSteeringAppend()
-		}
-		if msg.Invocation != "" {
-			if _, err := l.store.AppendProvenance(uid, msg.Invocation, msg.Source); err != nil {
-				l.steerMu.Lock()
-				l.steering = append(msgs[i+1:], l.steering...)
-				l.steerMu.Unlock()
-				return false, fmt.Errorf("storage failure, stopping: %w", err)
-			}
-		}
-		l.sink(event.Event{Type: event.SteeringDelivered, Text: msg.Display})
-	}
-	return len(msgs) > 0, nil
+	return l.deliverQueuedInputs(&l.steering, l.takeSteering(), event.SteeringDelivered)
 }
 
-// deliverFollowUp persists queued messages at the point when the current run
-// would otherwise finish, honoring the follow-up queue mode.
 func (l *Loop) deliverFollowUp() (bool, error) {
-	msgs := l.takeFollowUp()
-	for i, input := range msgs {
-		uid, err := l.store.AppendMessage(userMsg(input.Content))
+	return l.deliverQueuedInputs(&l.followUps, l.takeFollowUp(), event.FollowUpDelivered)
+}
+
+// deliverQueuedInputs restores only the unsaved remainder on a write error,
+// ahead of any inputs that arrived after this batch was taken.
+func (l *Loop) deliverQueuedInputs(queue *[]UserInput, batch []UserInput, eventType event.Type) (bool, error) {
+	hadInput := len(batch) > 0
+	for len(batch) > 0 {
+		input := batch[0]
+		uid, err := l.store.AppendMessage(input.message())
+		if err == nil {
+			// The input is durable even if its provenance cannot be saved.
+			batch = batch[1:]
+			l.releasePending(input.ImageBytes)
+			if eventType == event.SteeringDelivered && input.OnSteeringAppend != nil {
+				input.OnSteeringAppend()
+			}
+			if input.Invocation != "" {
+				_, err = l.store.AppendProvenance(uid, input.Invocation, input.Source)
+			}
+		}
 		if err != nil {
 			l.steerMu.Lock()
-			l.followUps = append(msgs[i:], l.followUps...)
+			*queue = append(batch, *queue...)
 			l.steerMu.Unlock()
 			return false, fmt.Errorf("storage failure, stopping: %w", err)
 		}
-		// The user message is durable from here. A provenance failure keeps only
-		// the unappended remainder; the durable message is never queued again.
-		if input.Invocation != "" {
-			if _, err := l.store.AppendProvenance(uid, input.Invocation, input.Source); err != nil {
-				l.steerMu.Lock()
-				l.followUps = append(msgs[i+1:], l.followUps...)
-				l.steerMu.Unlock()
-				return false, fmt.Errorf("storage failure, stopping: %w", err)
-			}
-		}
-		l.sink(event.Event{Type: event.FollowUpDelivered, Text: input.Display})
+		l.sink(event.Event{Type: eventType, Text: input.Display, SkillBlocks: input.SkillBlocks})
 	}
-	return len(msgs) > 0, nil
+	return hadInput, nil
 }
 
 func (l *Loop) Running() bool { l.mu.Lock(); defer l.mu.Unlock(); return l.running }
@@ -490,13 +475,7 @@ func (l *Loop) begin() error {
 func (l *Loop) end() { l.mu.Lock(); l.running = false; l.mu.Unlock() }
 
 func (l *Loop) Submit(ctx context.Context, text string, cfg Config) error {
-	return l.submit(ctx, UserInput{Content: text, Display: text}, cfg)
-}
-
-// SubmitContent submits structured text/image content through the same path as
-// text submissions, so session shape and validation stay identical.
-func (l *Loop) SubmitContent(ctx context.Context, input UserInput, cfg Config) error {
-	return l.submit(ctx, input, cfg)
+	return l.SubmitContent(ctx, UserInput{Content: text, Display: text}, cfg)
 }
 
 // SubmitWithProvenance stores the expanded user input plus visible invocation provenance (P2-043, P2-054).
@@ -504,7 +483,7 @@ func (l *Loop) SubmitContent(ctx context.Context, input UserInput, cfg Config) e
 // Provenance is state-only (type "custom"), so model context is unchanged (pi ignores "custom").
 func (l *Loop) SubmitWithProvenance(ctx context.Context, text, invocation, source string, cfg Config) error {
 	input := UserInput{Content: text, Display: text, Invocation: invocation, Source: source}
-	return l.submit(ctx, input, cfg)
+	return l.SubmitContent(ctx, input, cfg)
 }
 
 // Bump requests another response from the current context without appending a
@@ -557,8 +536,9 @@ func validateProviderRequest(prov provider.Provider, request provider.Request) e
 	return err
 }
 
-// submit owns the one admission path every user message shares.
-func (l *Loop) submit(ctx context.Context, input UserInput, cfg Config) error {
+// SubmitContent admits text or structured input and saves any captured skills
+// with the authored message before starting the run.
+func (l *Loop) SubmitContent(ctx context.Context, input UserInput, cfg Config) error {
 	if err := l.begin(); err != nil {
 		return err
 	}
@@ -597,7 +577,7 @@ func (l *Loop) submit(ctx context.Context, input UserInput, cfg Config) error {
 	if err := ctx.Err(); err != nil && cfg.AfterUserAppend != nil {
 		return err
 	}
-	uid, err := l.store.AppendMessage(userMsg(input.Content))
+	uid, err := l.store.AppendMessage(input.message())
 	if err == nil && input.Invocation != "" {
 		_, err = l.store.AppendProvenance(uid, input.Invocation, input.Source)
 	}
@@ -651,6 +631,12 @@ func applyLiveSettings(cfg *Config, l *Loop) {
 	cfg.KeepRecentTokens = live.KeepRecentTokens
 	cfg.EvictToolResults = live.EvictToolResults
 	cfg.KeepRecentToolResults = live.KeepRecentToolResults
+}
+
+func (in UserInput) message() session.AgentMessage {
+	msg := userMsg(in.Content)
+	msg.User.SkillBlocks = in.SkillBlocks
+	return msg
 }
 
 func userMsg(content any) session.AgentMessage {

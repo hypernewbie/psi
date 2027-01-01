@@ -37,7 +37,8 @@ func TestInlineProjectTrustPickerOffersPiChoices(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home, work := t.TempDir(), t.TempDir()
 			agentDir := filepath.Join(home, "agent")
-			reviewSettings(t, agentDir, "http://127.0.0.1:1")
+			server, requests := newLanguageProvider(t)
+			reviewSettings(t, agentDir, server.URL)
 			writeAppFile(t, filepath.Join(work, ".pi", "SYSTEM.md"), "PROJECT_RESOURCE_CANARY")
 			writeAppFile(t, filepath.Join(work, ".pi", "skills", "project", "SKILL.md"), "---\nname: project\ndescription: synthetic\n---\nPROJECT_SKILL_BODY")
 			store, err := session.New(session.OpenOptions{Cwd: work, SessionDir: filepath.Join(home, "sessions"), AgentDir: agentDir, Persist: true})
@@ -57,20 +58,29 @@ func TestInlineProjectTrustPickerOffersPiChoices(t *testing.T) {
 			if allow {
 				q.write("/skill:pro")
 				q.waitScreen("/skill:project")
-			} else {
-				q.write("/skill:project\r")
-				q.wait("skill \"project\" not found")
-				// A refused idle skill restores the submitted draft; clear it
-				// before quitting so /quit parses as a command.
-				q.waitScreen("/skill:project")
-				if strings.Contains(q.raw.String(), "PROJECT_RESOURCE_CANARY") || strings.Contains(q.raw.String(), "PROJECT_SKILL_BODY") {
-					t.Fatal("project resources escaped the consent boundary")
-				}
+				q.write("\x03")
+				q.waitScreenGone("/skill:pro")
 			}
-			q.write("\x03")
-			q.waitScreenGone("/skill:pro")
+			q.write("/skill:project\r")
+			if !allow {
+				q.wait(`Skill "project" unavailable; skipped.`)
+			}
+			q.wait("LANG_DONE_1")
+			waitLanguageEditorReady(t, q)
 			q.write("/quit\r")
 			q.finish()
+			if requests.count() != 1 {
+				t.Fatalf("provider requests = %d, want one", requests.count())
+			}
+			body := string(requests.body(t, 0))
+			if !strings.Contains(body, "/skill:project") || strings.Contains(body, "unavailable; skipped") {
+				t.Fatal("request lost the authored text or included a warning")
+			}
+			for _, canary := range []string{"PROJECT_RESOURCE_CANARY", "PROJECT_SKILL_BODY"} {
+				if strings.Contains(body, canary) != allow || !allow && strings.Contains(q.raw.String(), canary) {
+					t.Fatalf("project consent %v not respected for %s", allow, canary)
+				}
+			}
 		})
 	}
 }

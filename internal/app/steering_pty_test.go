@@ -82,33 +82,28 @@ func TestActualAppSteeringWhileRunning(t *testing.T) {
 	followSkill := filepath.Join(agentDir, "skills", "qfollow", "SKILL.md")
 	writeAppFile(t, steerSkill, "---\nname: qsteer\ndescription: Queued steering skill\n---\nQSTEER_BODY\n")
 	writeAppFile(t, followSkill, "---\nname: qfollow\ndescription: Queued follow-up skill\n---\nQFOLLOW_BODY\n")
+	const steerText = "steer-args (/skill:qsteer), /skill:missing"
+	const followText = "/skill:qfollow follow-args"
 	wantSteerSkill := "<skill name=\"qsteer\" location=\"" + steerSkill + "\">\n" +
-		"References are relative to " + filepath.Dir(steerSkill) + ".\n\nQSTEER_BODY\n</skill>\n\nsteer-args"
+		"References are relative to " + filepath.Dir(steerSkill) + ".\n\nQSTEER_BODY\n</skill>"
 	wantFollowSkill := "<skill name=\"qfollow\" location=\"" + followSkill + "\">\n" +
-		"References are relative to " + filepath.Dir(followSkill) + ".\n\nQFOLLOW_BODY\n</skill>\n\nfollow-args"
+		"References are relative to " + filepath.Dir(followSkill) + ".\n\nQFOLLOW_BODY\n</skill>"
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--session", store.File())
 	q.prompt()
 	q.write("ASK_UX\r")
 	q.waitScreen("**FIRST_REPLY")
-	// An unknown busy skill restores the draft without queue, store, or provider
-	// effects; editor deletion, not Ctrl+C, clears it.
-	q.write("/skill:missing nope\r")
-	q.waitScreen("skill \"missing\" not found")
-	q.waitScreen("/skill:missing nope")
-	if requests.Load() != 1 {
-		t.Fatalf("unknown busy skill reached the provider: %d requests", requests.Load())
-	}
-	q.write(strings.Repeat("\x7f", len("/skill:missing nope")))
 	// Queue ordinary steering, ordinary follow-up, skill steering, then skill
 	// follow-up while response one waits.
 	q.write("STEER_ME\r")
 	q.wait("Steering: STEER_ME")
 	q.write("FOLLOW_ME\x1b\r")
 	q.wait("Follow-up: FOLLOW_ME")
-	q.write("/skill:qsteer steer-args\r")
-	q.waitScreen("Steering: <skill name=\"qsteer\"")
-	q.write("/skill:qfollow follow-args\x1b\r")
-	q.waitScreen("Follow-up: <skill name=\"qfollow\"")
+	q.write(steerText + "\r")
+	q.wait(`Skill "missing" unavailable; skipped.`)
+	q.waitScreen("Steering: " + steerText)
+	q.write(followText + "\x1b\r")
+	q.wait("Follow-up: " + followText)
+	writeAppFile(t, steerSkill, "---\nname: qsteer\ndescription: Changed after queueing\n---\nCHANGED_STEER_BODY\n")
 	// Admission is proven by all four pending rows; only then release the run.
 	release()
 	waitScreenState(q, "five settled turns", func(screen *testutil.VTModel) bool {
@@ -116,9 +111,9 @@ func TestActualAppSteeringWhileRunning(t *testing.T) {
 	})
 	checkTranscriptOrder(t, transcriptText(q.screen),
 		"**FIRST_REPLY", "› STEER_ME", "AFTER_STEER**",
-		"[skill] qsteer (ctrl+o to expand)", "› steer-args", "AFTER_SKILL_STEER",
+		"› "+steerText, "[skill] qsteer (ctrl+o to expand)", "AFTER_SKILL_STEER",
 		"› FOLLOW_ME", "AFTER_FOLLOWUP",
-		"[skill] qfollow (ctrl+o to expand)", "› follow-args", "AFTER_SKILL_FOLLOWUP",
+		"› "+followText, "[skill] qfollow (ctrl+o to expand)", "AFTER_SKILL_FOLLOWUP",
 	)
 	if strings.Contains(q.screen.Text(), "Steering:") || strings.Contains(q.screen.Text(), "Follow-up:") {
 		t.Fatalf("delivered queued rows were not cleared: %q", q.screen.Text())
@@ -160,7 +155,7 @@ func TestActualAppSteeringWhileRunning(t *testing.T) {
 		}
 		return ""
 	}
-	for i, want := range []string{"seedASK_UX", "STEER_ME", wantSteerSkill, "FOLLOW_ME", wantFollowSkill} {
+	for i, want := range []string{"seedASK_UX", "STEER_ME", steerText + wantSteerSkill, "FOLLOW_ME", followText + wantFollowSkill} {
 		// Adjacent user messages merge on the wire, so the seeded turn and the
 		// first ask share one provider message.
 		if got := lastUser(gotBodies[i]); got != want {
@@ -192,31 +187,26 @@ func TestActualAppSteeringWhileRunning(t *testing.T) {
 		if entry.Kind != "message" || entry.Message == nil || entry.Message.Message.User == nil {
 			continue
 		}
-		content, _ := entry.Message.Message.User.Content.(string)
-		wantInvocation := ""
-		switch content {
-		case wantSteerSkill:
-			wantInvocation = "/skill:qsteer steer-args"
-		case wantFollowSkill:
-			wantInvocation = "/skill:qfollow follow-args"
+		user := entry.Message.Message.User
+		wantBlock := ""
+		switch user.Content {
+		case steerText:
+			wantBlock = wantSteerSkill
+		case followText:
+			wantBlock = wantFollowSkill
 		default:
 			continue
 		}
+		if len(user.SkillBlocks) != 1 || user.SkillBlocks[0] != wantBlock {
+			t.Fatalf("stored skill snapshots = %q, want %q", user.SkillBlocks, wantBlock)
+		}
 		storedSkills++
-		if got := provenance[entry.ID()]; got != wantInvocation {
-			t.Fatalf("stored provenance = %q, want %q", got, wantInvocation)
+		if got := provenance[entry.ID()]; got != user.Content {
+			t.Fatalf("stored provenance = %q, want %q", got, user.Content)
 		}
 	}
 	if storedSkills != 2 {
 		t.Fatalf("stored skill users = %d, want steering and follow-up", storedSkills)
-	}
-	for _, entry := range s.Entries() {
-		if entry.Kind == "message" && entry.Message != nil && entry.Message.Message.User != nil {
-			content, _ := entry.Message.Message.User.Content.(string)
-			if strings.Contains(content, "/skill:missing") {
-				t.Fatalf("refused busy skill was stored: %q", content)
-			}
-		}
 	}
 }
 
@@ -276,11 +266,11 @@ func TestActualAppCancelRestoresQueuedMessagesToEditor(t *testing.T) {
 	q.write("CANCEL_STEER\r")
 	q.wait("Steering: CANCEL_STEER")
 	q.write("/skill:cskill steer-args\r")
-	q.waitScreen("Steering: <skill name=\"cskill\"")
+	q.waitScreen("Steering: /skill:cskill")
 	q.write("CANCEL_FOLLOWUP\x1b\r")
 	q.wait("Follow-up: CANCEL_FOLLOWUP")
 	q.write("/skill:cfollow follow-args\x1b\r")
-	q.waitScreen("Follow-up: <skill name=\"cfollow\"")
+	q.waitScreen("Follow-up: /skill:cfollow")
 	q.write("CANCEL_DRAFT")
 	q.waitScreen("CANCEL_DRAFT")
 	q.write("\x1b")

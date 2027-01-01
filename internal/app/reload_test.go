@@ -451,7 +451,10 @@ func TestReloadInputRecovery(t *testing.T) {
 		t.Run("skill/"+name, func(t *testing.T) {
 			const invoke = "/skill:demo do this"
 			p := newReloadProvider()
-			p.later.Responses = []*provider.Response{{Text: "SKILL_RETRY_REPLY", StopReason: "stop"}}
+			p.later.Responses = []*provider.Response{
+				{Text: "SKILL_RETRY_REPLY", StopReason: "stop"},
+				{Text: "FRESH_REPLY", StopReason: "stop"},
+			}
 			r, store := compactCleanFinishRuntime(t, p, t.TempDir())
 			r.state = StateIdle
 			skill := filepath.Join(r.agentDir, "skills", "demo", "SKILL.md")
@@ -480,11 +483,15 @@ func TestReloadInputRecovery(t *testing.T) {
 				waitBumpOutput(t, out, "#"+invoke)
 				send("\x03")
 			} else {
+				waitBumpSettlement(t, p.settled) // interrupted attempt
 				waitBumpOutput(t, out, "SKILL_RETRY_REPLY")
+				waitBumpSettlement(t, p.settled)
+				send(invoke + "\r")
+				waitBumpOutput(t, out, "FRESH_REPLY")
 			}
 			send("/quit\r")
 			finish()
-			want := int32(2)
+			want := int32(3)
 			if fail {
 				want = 1
 			}
@@ -493,8 +500,11 @@ func TestReloadInputRecovery(t *testing.T) {
 			}
 			if !fail {
 				text := rpcLastUserText(t, p.later.Requests()[0])
-				if text != rpcLastUserText(t, p.original) || !strings.Contains(text, "OLD_SKILL_BODY") || strings.Contains(text, "CHANGED_SKILL_BODY") {
-					t.Fatal("retry did not use the original skill expansion")
+				if text != rpcLastUserText(t, p.original) || strings.Count(text, "OLD_SKILL_BODY") != 1 || strings.Contains(text, "CHANGED_SKILL_BODY") {
+					t.Fatal("retry did not use the original skill expansion exactly once")
+				}
+				if fresh := rpcLastUserText(t, p.later.Requests()[1]); !strings.Contains(fresh, "CHANGED_SKILL_BODY") || strings.Contains(fresh, "OLD_SKILL_BODY") {
+					t.Fatal("fresh prompt did not load the changed skill")
 				}
 			}
 			provenance := 0
@@ -626,20 +636,43 @@ func TestListLoopPausedInputSources(t *testing.T) {
 				snap := freshBridgeState(t, f, "paused")
 				f.inject <- &pibridgepb.PhiToPi{Payload: &pibridgepb.PhiToPi_AttachmentPromptRequest{AttachmentPromptRequest: &pibridgepb.AttachmentPromptRequest{
 					RequestId: "1", ExpectedSessionId: snap.GetSessionId(), ExpectedLeafId: snap.GetLeafId(), ExpectedModel: snap.GetModel(),
-					Text: "inspect", Attachments: []*pibridgepb.AttachmentRef{attachmentImageRef("a.png", data)},
+					Text: "inspect (/skill:demo) /skill:missing", Attachments: []*pibridgepb.AttachmentRef{attachmentImageRef("a.png", data)},
 				}}}
 				if ack := attachmentAck(t, f, "1"); ack.GetOutcome() != pibridgepb.AttachmentPromptOutcome_ATTACHMENT_PROMPT_OUTCOME_DISPATCHED {
 					t.Fatalf("attachment refused: %s", ack.GetReason())
 				}
+				waitBumpOutput(t, out, `Skill "missing" unavailable; skipped.`)
 			}
 			waitBumpSettlement(t, settled)
-			send("THE_ANSWER\r")
+			const answer = "THE_ANSWER (/skill:demo)"
+			send(answer + "\r")
 			waitBumpOutput(t, out, "List loop stopped after 10 replies")
 			send("/quit\r")
 			finish()
 			reqs := p.Requests()
-			if len(reqs) != 2 || strings.Contains(reqs[0].System, "<loop>") || !strings.Contains(reqs[1].System, "Review alpha") || rpcLastUserText(t, reqs[1]) != "THE_ANSWER" || userMessages(store) != 3 {
+			if len(reqs) != 2 || strings.Contains(reqs[0].System, "<loop>") || !strings.Contains(reqs[1].System, "Review alpha") || userMessages(store) != 3 {
 				t.Fatalf("non-editor input consumed the pause or budget: requests=%d", len(reqs))
+			}
+			if got := rpcLastUserText(t, reqs[1]); !strings.Contains(got, "SKILL_BODY") {
+				t.Fatalf("clarification lost its skill: %q", got)
+			}
+			if users := rpcStoredUserTexts(store); users[len(users)-1] != answer || source == "native skill" && users[len(users)-2] != "/skill:demo" {
+				t.Fatalf("saved prompts were changed: %q", users)
+			}
+			if source == "bridge attachment" {
+				var users []provider.Message
+				for _, message := range reqs[0].Messages {
+					if message.Role == "user" {
+						users = append(users, message)
+					}
+				}
+				if len(users) < 2 {
+					t.Fatal("attachment request is missing the prompt group")
+				}
+				prompt, block := users[len(users)-2].Content, users[len(users)-1].Content
+				if len(prompt) != 2 || prompt[0].Text != "inspect (/skill:demo) /skill:missing" || prompt[1].Type != "image" || len(block) != 1 || !strings.Contains(block[0].Text, "SKILL_BODY") {
+					t.Fatalf("attachment request lost ordered prompt, image or skill: %v %v", prompt, block)
+				}
 			}
 			for _, tool := range reqs[0].Tools {
 				if loop.IsTool(tool.Name) {

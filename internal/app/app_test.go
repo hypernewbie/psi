@@ -1006,12 +1006,12 @@ func TestActualAppPTYWorkflow(t *testing.T) {
 	waitEditor()
 	skillRequest := <-requests
 	skillPath := filepath.Join(agentDir, "skills", "doer", "SKILL.md")
-	wantSkill := "<skill name=\"doer\" location=\"" + skillPath + "\">\n" +
-		"References are relative to " + filepath.Dir(skillPath) + ".\n\nSKILL_BODY\n</skill>\n\nrun-it"
+	wantSkill := "/skill:doer run-it<skill name=\"doer\" location=\"" + skillPath + "\">\n" +
+		"References are relative to " + filepath.Dir(skillPath) + ".\n\nSKILL_BODY\n</skill>"
 	if got := lastUserContent(skillRequest); got != wantSkill {
 		t.Fatalf("skill provider content = %q, want %q", got, wantSkill)
 	}
-	view := waitScreen("[skill] doer (ctrl+o to expand)", "› run-it")
+	view := waitScreen("[skill] doer (ctrl+o to expand)", "› /skill:doer run-it")
 	if strings.Contains(view, "SKILL_BODY") {
 		t.Fatalf("collapsed skill was visible by default: %q", view)
 	}
@@ -1048,19 +1048,25 @@ func TestActualAppPTYWorkflow(t *testing.T) {
 		t.Fatalf("Ctrl+O wrote settings:\nbefore %q\nafter  %q", settingsBefore, settingsAfter)
 	}
 	write("\x15")
-	// Idle refusals restore the captured draft instead of submitting text.
+	// Unavailable skills warn without dropping the authored request.
 	write("/skill:nope nope-draft\r")
-	wait("skill \"nope\" not found")
-	waitScreen("/skill:nope nope-draft")
-	write("\x15")
+	wait(`Skill "nope" unavailable; skipped.`)
+	wait("APP_OK")
+	waitEditor()
+	if got := lastUserContent(<-requests); got != "/skill:nope nope-draft" {
+		t.Fatalf("unknown skill prompt = %q", got)
+	}
 	if err := os.Remove(skillPath); err != nil {
 		t.Fatal(err)
 	}
 	write("/skill:doer gone\r")
-	wait("skill \"doer\" unreadable")
-	waitScreen("/skill:doer gone")
-	write("\x15")
-	writeAppFile(t, skillPath, "---\nname: doer\ndescription: >\n  Do important work.\n---\nSKILL_BODY\n")
+	wait(`Skill "doer" unavailable; skipped.`)
+	wait("APP_OK")
+	waitEditor()
+	if got := lastUserContent(<-requests); got != "/skill:doer gone" {
+		t.Fatalf("removed skill prompt = %q", got)
+	}
+	writeAppFile(t, skillPath, "---\nname: doer\ndescription: >\n  Do important work.\n---\nCHANGED_ON_DISK\n")
 	write("/new\r")
 	wait("New session started")
 	write("fresh-session\r")
@@ -1081,6 +1087,13 @@ func TestActualAppPTYWorkflow(t *testing.T) {
 	write("\x1b[B\r")
 	wait("resumed ")
 	waitEditor()
+	waitScreen("› /skill:doer run-it", "[skill] doer (ctrl+o to expand)")
+	write("\x0f")
+	if view := waitScreen("Shell, skill and web output: expanded", "SKILL_BODY"); strings.Contains(view, "CHANGED_ON_DISK") {
+		t.Fatalf("replay read the changed skill file: %q", view)
+	}
+	write("\x0f")
+	waitScreen("Shell, skill and web output: collapsed")
 	write("resumed-session\r")
 	wait("APP_OK")
 	waitEditor()
@@ -1224,13 +1237,13 @@ func TestActualAppPTYWorkflow(t *testing.T) {
 				if entry.Kind != "message" || entry.Message == nil || entry.Message.Message.User == nil {
 					continue
 				}
-				content, _ := entry.Message.Message.User.Content.(string)
-				if !strings.HasPrefix(content, "<skill name=\"doer\"") {
+				user := entry.Message.Message.User
+				if len(user.SkillBlocks) == 0 {
 					continue
 				}
 				skillUsers++
-				if content != wantSkill {
-					t.Fatalf("stored skill content = %q, want %q", content, wantSkill)
+				if user.Content != "/skill:doer run-it" || len(user.SkillBlocks) != 1 || "/skill:doer run-it"+user.SkillBlocks[0] != wantSkill {
+					t.Fatalf("stored skill group = %+v", user)
 				}
 				p, ok := provenance[entry.ID()]
 				if !ok || p.invocation != "/skill:doer run-it" || p.source != "skill" {

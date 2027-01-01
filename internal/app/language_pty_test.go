@@ -164,6 +164,7 @@ func TestActualAppLanguageMVP(t *testing.T) {
 		"PROJECT_CONTEXT_MARKER",
 		"APPEND_SYSTEM_MARKER",
 		"Demo skill for prompt shape",
+		"若没有该技能的指令块，使用 read 工具加载其文件。",
 		"<available_skills>",
 		"<cwd>",
 	} {

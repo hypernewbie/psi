@@ -28,10 +28,10 @@ uses the same preview rules. `Ctrl+T` collapses it to one `Thinking...` label.
 Reasoning stays in the session file either way, so you can reveal it after
 resuming the session.
 
-A `/skill:<name> [args]` submission becomes Pi's `<skill …>` block in the user
-message. The transcript keeps it collapsed as `[skill] name (ctrl+o to
-expand)` and shows the arguments as a separate user row. `Ctrl+O` expands or
-collapses shell output, skill blocks, and web cards in memory; it is not saved.
+A prompt can name one or more [skills](skills.md). Psi sends the authored
+prompt first, then each skill snapshot as a separate user message. The
+transcript shows the prompt followed by collapsed skill blocks. `Ctrl+O`
+expands or collapses shell output, skill blocks, and web cards in memory.
 
 Tool calls in one assistant response run concurrently. `write` and `edit` share
 one per-file queue so mutations serialize; `read`, `bash`, and `powershell` do not queue.
@@ -45,8 +45,8 @@ loop, and startup does not wait for them.
 
 Steering messages enter at the next turn boundary. Follow-up messages enter
 after the current run ends. Cancelling stops the run, records unstarted calls as
-`not_started`, and returns queued text to the editor; a queued skill returns as
-`/skill:name args` and rereads its file on resubmission.
+`not_started`, and returns undelivered queued text to the editor. A new
+submission reads the skill files again.
 
 ## Context
 
@@ -71,8 +71,9 @@ The system prompt is assembled from ordered sections:
 
 A custom preamble (`SYSTEM.md` or `--system-prompt`) suppresses `tools`,
 `rules`, and `docs`. The other sections still apply. Skill bodies are not in
-the `skills` prompt section; a `/skill:` invocation adds the body to that user
-message, and discovery still advertises names, descriptions, and paths only.
+the `skills` prompt section. Psi stores the authored prompt and its skill
+snapshots in the same user entry. Context projection sends them in order and
+compaction cuts at entry boundaries, not between a prompt and its snapshots.
 
 Each section is stored in the session as a named entry. When configuration
 changes, psi appends section values and null values for removals.

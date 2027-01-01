@@ -160,6 +160,21 @@ func EntryToContextMessages(e *Entry) []AgentMessage {
 	switch e.Kind {
 	case "message":
 		m := e.Message.Message
+		if m.User != nil && len(m.User.SkillBlocks) > 0 {
+			prompt := *m.User
+			prompt.SkillBlocks, prompt.Raw = nil, nil
+			if prompt.Content == nil {
+				prompt.Content = []UserContentBlock{}
+			}
+			out := make([]AgentMessage, 1, 1+len(m.User.SkillBlocks))
+			out[0] = AgentMessage{Role: "user", User: &prompt}
+			for _, block := range m.User.SkillBlocks {
+				out = append(out, AgentMessage{Role: "user", User: &UserMessage{
+					Role: "user", Content: block, Timestamp: prompt.Timestamp,
+				}})
+			}
+			return out
+		}
 		// Normalize legacy null content (old sessions / hand-edited files).
 		switch {
 		case m.System != nil && m.System.Content == nil:
@@ -334,6 +349,13 @@ func applyEdit(msgs []AgentMessage, edit *ContextEditEntry) ([]AgentMessage, Con
 		Content json.RawMessage `json:"content"`
 	}
 	if err := json.Unmarshal(edit.Replacement, &rep); err != nil {
+		return msgs, ContextEditIgnored
+	}
+	if first := msgs[0]; first.User != nil && len(msgs) > 1 {
+		// Replacing the authored text makes its captured instructions obsolete.
+		if replaced, ok := replaceContent(first, rep.Content); ok {
+			return []AgentMessage{replaced}, ContextEditReplaced
+		}
 		return msgs, ContextEditIgnored
 	}
 	var asString string
