@@ -196,7 +196,20 @@ case "$HEAD" in
   ''|*[!0-9a-f]*) fail "unexpected HEAD: $HEAD" ;;
 esac
 
-# The tag must equal the single anchored version declaration in main.go.
+# The release workflow runs the current verifier against tagged source.
+# Older tags still put the main package at the module root.
+MAIN_SOURCE=cmd/psi/main.go
+BUILD_TARGET=./cmd/psi
+MODULE_PATH=github.com/hypernewbie/psi
+PACKAGE_PATH=$MODULE_PATH/cmd/psi
+if [ ! -e "$MAIN_SOURCE" ] && [ ! -L "$MAIN_SOURCE" ]; then
+  MAIN_SOURCE=main.go
+  BUILD_TARGET=.
+  PACKAGE_PATH=$MODULE_PATH
+fi
+[ -f "$MAIN_SOURCE" ] && [ ! -L "$MAIN_SOURCE" ] || fail "expected a regular $MAIN_SOURCE"
+
+# The tag must equal the single anchored version declaration.
 MAIN_VERSION=$(awk '
   /^var version = "[0-9]+\.[0-9]+\.[0-9]+"$/ {
     count++
@@ -210,9 +223,9 @@ MAIN_VERSION=$(awk '
     }
     print version
   }
-' main.go) || fail "main.go must declare exactly one version line"
+' "$MAIN_SOURCE") || fail "$MAIN_SOURCE must declare exactly one version line"
 if [ "$TAG" != "v$MAIN_VERSION" ]; then
-  fail "tag $TAG does not match main.go version $MAIN_VERSION"
+  fail "tag $TAG does not match $MAIN_SOURCE version $MAIN_VERSION"
 fi
 VERSION=$MAIN_VERSION
 
@@ -238,12 +251,12 @@ build_target() {
     exe_suffix=.exe
   fi
   # The default executable keeps native symbols but omits DWARF.
-  if ! with_go_env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -ldflags=-w -o "$RUN/stage/$stem$exe_suffix" .; then
+  if ! with_go_env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -ldflags=-w -o "$RUN/stage/$stem$exe_suffix" "$BUILD_TARGET"; then
     printf 'release-proof: build failed for %s (production)\n' "$target" >&2
     return 1
   fi
   # Only the archive of the full-symbol build is a release asset.
-  if ! with_go_env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -o "$WORK/${stem}_debug$exe_suffix" .; then
+  if ! with_go_env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -buildvcs=true -o "$WORK/${stem}_debug$exe_suffix" "$BUILD_TARGET"; then
     printf 'release-proof: build failed for %s (debug)\n' "$target" >&2
     return 1
   fi
@@ -259,7 +272,8 @@ check_metadata() {
   if ! with_go_env go version -m "$file" > "$metadata"; then
     fail "cannot read build metadata for $target ($file)"
   fi
-  if ! awk -v want_os="$os" -v want_arch="$arch" -v want_head="$HEAD" -v want_toolchain="$GO_VERSION" '
+  if ! awk -v want_path="$PACKAGE_PATH" -v want_module="$MODULE_PATH" \
+    -v want_os="$os" -v want_arch="$arch" -v want_head="$HEAD" -v want_toolchain="$GO_VERSION" '
     BEGIN {
       expected["GOOS"] = want_os
       expected["GOARCH"] = want_arch
@@ -275,12 +289,12 @@ check_metadata() {
     }
     $1 == "path" {
       path_count++
-      if (NF != 2 || $2 != "github.com/hypernewbie/psi") bad = 1
+      if (NF != 2 || $2 != want_path) bad = 1
       next
     }
     $1 == "mod" {
       mod_count++
-      if (NF < 2 || $2 != "github.com/hypernewbie/psi") bad = 1
+      if (NF < 2 || $2 != want_module) bad = 1
       next
     }
     $1 == "build" {

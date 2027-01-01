@@ -1,12 +1,15 @@
 # Quickstart (matches binary)
 
-Install with Go 1.27 or later (no Node, npm, or Pi packages). Go installation
-requires psi v0.5.0 or later:
+Install with Go 1.27 or later (no Node, npm, or Pi packages). Once the latest
+release includes `cmd/psi`, run:
 
 ```sh
-go install github.com/hypernewbie/psi@latest
+go install github.com/hypernewbie/psi/cmd/psi@latest
 psi --help
 ```
+
+For an older release with the command at the module root, use its tag with
+that path, for example `go install github.com/hypernewbie/psi@v0.6.3`.
 
 The install directory must be on `PATH`. Find it with `go env GOBIN`. If that
 prints nothing, use `bin` under the first directory from `go env GOPATH`.
@@ -14,7 +17,7 @@ prints nothing, use `bin` under the first directory from `go env GOPATH`.
 To build from a checkout instead:
 
 ```sh
-go build -o psi .
+go build -o psi ./cmd/psi
 ./psi --help
 ./psi --version
 ./psi
@@ -23,7 +26,7 @@ go build -o psi .
 On Windows, build and run as:
 
 ```sh
-go build -o psi.exe .
+go build -o psi.exe ./cmd/psi
 .\psi.exe --help
 ```
 

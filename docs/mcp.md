@@ -827,7 +827,7 @@ Run both checks against a built executable:
 
 ```sh
 mkdir -p .mcp-work
-go build -o .mcp-work/psi .
+go build -o .mcp-work/psi ./cmd/psi
 go test ./internal/app \
   -run '^TestActualAppMCPLauncherFailureDoesNotBlockChat$' -count=1 \
   -args -psi-test-binary="$PWD/.mcp-work/psi"

@@ -36,9 +36,10 @@ func TestBinarySmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read binary build info: %v", err)
 	}
-	const installPath = "github.com/hypernewbie/psi"
-	if info.Path != installPath || info.Main.Path != installPath {
-		t.Fatalf("binary package = %q, module = %q; want both %q", info.Path, info.Main.Path, installPath)
+	const modulePath = "github.com/hypernewbie/psi"
+	const installPath = modulePath + "/cmd/psi"
+	if info.Path != installPath || info.Main.Path != modulePath {
+		t.Fatalf("binary package = %q, module = %q; want %q and %q", info.Path, info.Main.Path, installPath, modulePath)
 	}
 
 	// 1. --version

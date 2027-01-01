@@ -79,9 +79,9 @@ func isNumericVersion(value string) bool {
 // readMainVersion mirrors the anchored version declaration check used by
 // scripts/release-proof.sh.
 func readMainVersion(root string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(root, "main.go"))
+	data, err := os.ReadFile(filepath.Join(root, "cmd", "psi", "main.go"))
 	if err != nil {
-		return "", errors.New("cannot read main.go version declaration")
+		return "", errors.New("cannot read cmd/psi/main.go version declaration")
 	}
 	var version string
 	count := 0
@@ -95,7 +95,7 @@ func readMainVersion(root string) (string, error) {
 		version = matches[1]
 	}
 	if count != 1 {
-		return "", errors.New("main.go must declare exactly one numeric version line")
+		return "", errors.New("cmd/psi/main.go must declare exactly one numeric version line")
 	}
 	return version, nil
 }
@@ -220,7 +220,7 @@ func checkCandidateBuildInfo(info *debug.BuildInfo, target sizeTarget, revision,
 	if info.GoVersion != toolchain {
 		return errors.New("asset executable toolchain does not match the selected Go version")
 	}
-	if info.Path != modulePath || info.Main.Path != modulePath {
+	if info.Path != modulePath+"/cmd/psi" || info.Main.Path != modulePath {
 		return errors.New("asset executable package or module path does not match")
 	}
 	expected := map[string]string{
@@ -266,7 +266,7 @@ func checkCandidateBuildInfo(info *debug.BuildInfo, target sizeTarget, revision,
 
 func readCandidateAssets(assetsDir, version, revision, toolchain string, readInfo buildInfoReader) (candidateInfo, error) {
 	if !isNumericVersion(version) {
-		return candidateInfo{}, errors.New("main.go version is not numeric")
+		return candidateInfo{}, errors.New("candidate version is not numeric")
 	}
 	if !isGitRevision(revision) {
 		return candidateInfo{}, errors.New("candidate revision is invalid")

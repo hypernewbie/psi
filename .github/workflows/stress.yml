@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go build -o "$RUNNER_TEMP/psi-mcp" .
+          go build -o "$RUNNER_TEMP/psi-mcp" ./cmd/psi
           go test -tags acceptance ./internal/app -run '^TestMCPHTTPAcceptance$' -count=1 \
             -args -psi-test-binary="$RUNNER_TEMP/psi-mcp"
       - name: tagged-drain

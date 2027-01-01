@@ -42,10 +42,12 @@ locally first, then set `GOPROXY=off`. A shallow clone is sufficient.
 
 ## Run the proof
 
-Choose a strict `vX.Y.Z` tag whose version matches `var version` in `main.go`
-and an absolute run directory under an existing parent owned by the current
-user with no group or other write permission. Mode `0755` is allowed; a group-
-or other-writable parent such as `/tmp` (mode `1777`) is rejected. The parent
+Choose a strict `vX.Y.Z` tag whose version matches `var version` in
+`cmd/psi/main.go`. For older tagged source with the command at the root,
+the proof uses `main.go` instead. Choose an absolute run directory under an
+existing parent owned by the current user with no group or other write
+permission. Mode `0755` is allowed; a group- or other-writable parent such as
+`/tmp` (mode `1777`) is rejected. The parent
 must be outside the checkout, and the run directory must not exist. After
 symlinks are resolved, the path must not contain a newline.
 
@@ -83,11 +85,12 @@ Each archive contains five files: `psi` (`psi.exe` on Windows), `LICENSE`,
 The license files are byte-identical to `LICENSE`, `internal/ac/LICENSE`,
 `internal/loop/LICENSE`, and `cmd/catalog-bake/LICENSE.pi`.
 
-The script verifies every executable with `go version -m`: module path
-`github.com/hypernewbie/psi`, the selected Go toolchain, the target `GOOS`,
-`GOARCH`, `CGO_ENABLED=0`, `-trimpath=true`, `vcs.revision` equal to the
-checkout commit, a nonempty `vcs.time`, and `vcs.modified=false`. It reports
-the binary's CPU level when Go records it.
+The script verifies every executable with `go version -m`: command package
+path `github.com/hypernewbie/psi/cmd/psi` (the module path for older root
+builds), module path `github.com/hypernewbie/psi`, the selected Go toolchain,
+the target `GOOS` and `GOARCH`, `CGO_ENABLED=0`, `-trimpath=true`,
+`vcs.revision` equal to the checkout commit, a nonempty `vcs.time`, and
+`vcs.modified=false`. It reports the binary's CPU level when Go records it.
 The script ignores caller options for tar, gzip, zip, and unzip. It checks
 each archive member list before extraction, compares extracted bytes with the
 inputs, and checks that only the Unix executable is executable.
