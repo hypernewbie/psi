@@ -13,6 +13,10 @@ var loopCatalog = i18n.Catalog{
 		English: "## Loop — Item %d of %d\nTask: %s\nWhen this item is complete, call loop_next by itself. If you need clarification, call loop_pause by itself and state what you need. An ordinary reply does not advance the list.",
 		Chinese: "## 循环 — 第 %d 项，共 %d 项\n任务：%s\n完成当前项后，单独调用 loop_next。如需澄清，请单独调用 loop_pause 并说明需要哪些信息。普通回复不会推进列表。",
 	},
+	"list.safety-stop": {
+		English: "List loop stopped after %d replies. Item %d of %d is unfinished; %d unstarted. Start a new /loop to run a list again.",
+		Chinese: "列表循环在收到 %d 次回复后停止。第 %d 项（共 %d 项）尚未完成，还有 %d 项未开始。要再次运行列表，请启动新的 /loop。",
+	},
 	"list.next":                {English: "Finish the current list item. Call this tool alone, only after completing the item. An ordinary reply does not advance the list.", Chinese: "结束列表当前项。仅在完成当前项后单独调用此工具。普通回复不会推进列表。"},
 	"list.pause":               {English: "Pause the current list item for clarification. Call this tool alone with the question the user needs to answer.", Chinese: "暂停当前项以请求澄清。单独调用此工具，并提出需要用户回答的问题。"},
 	"list.reason":              {English: "What you need the user to clarify", Chinese: "需要用户澄清的内容"},

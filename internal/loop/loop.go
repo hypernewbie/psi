@@ -33,6 +33,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hypernewbie/psi/internal/config"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
 )
@@ -123,6 +124,11 @@ func (state State) ListComplete() bool {
 // ListSafetyStopped distinguishes an exhausted reply budget from a user stop.
 func (state State) ListSafetyStopped() bool {
 	return state.list != nil && state.Done && state.listReplies == maxTurnsPerItem
+}
+
+// ListSafetyNotice formats the reply-budget stop from the settled list state.
+func (state State) ListSafetyNotice(language string) string {
+	return loopText(language, "list.safety-stop", maxTurnsPerItem, state.CurrentStep+1, state.MaxSteps, state.MaxSteps-state.CurrentStep-1)
 }
 
 func (state State) ListTurn() ListTurn {
@@ -820,7 +826,7 @@ func (state *State) recordListReply() {
 	state.listReplies++
 	if state.listReplies == maxTurnsPerItem {
 		state.Active, state.Done = false, true
-		state.ReasonDone = fmt.Sprintf("List loop stopped after %d replies. Item %d of %d is unfinished; %d unstarted. Start a new /loop to run a list again.", maxTurnsPerItem, state.CurrentStep+1, state.MaxSteps, state.MaxSteps-state.CurrentStep-1)
+		state.ReasonDone = state.ListSafetyNotice(config.LanguageEnglish)
 	}
 }
 

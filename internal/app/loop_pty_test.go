@@ -175,7 +175,7 @@ data: {}
 }
 
 // Join the terminal and provider before inspecting requests or reopening the session.
-func startListPTY(t *testing.T, work string, want int, reply func(int, http.ResponseWriter, *http.Request)) (*reviewPTY, func() ([]map[string]any, *session.Store)) {
+func startListPTY(t *testing.T, work string, want int, reply func(int, http.ResponseWriter, *http.Request), args ...string) (*reviewPTY, func() ([]map[string]any, *session.Store)) {
 	t.Helper()
 	home := t.TempDir()
 	agentDir := filepath.Join(home, "agent")
@@ -202,7 +202,8 @@ func startListPTY(t *testing.T, work string, want int, reply func(int, http.Resp
 	}))
 	t.Cleanup(server.Close)
 	bumpReviewSettings(t, agentDir, server.URL)
-	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools")
+	args = append([]string{"--deny-project", "--no-tools"}, args...)
+	q := startReviewPTY(t, home, work, agentDir, args...)
 	q.prompt()
 	return q, func() ([]map[string]any, *session.Store) {
 		t.Helper()
@@ -393,6 +394,20 @@ func TestActualAppListLoopInterruptedStream(t *testing.T) {
 }
 
 func TestActualAppListLoopPause(t *testing.T) {
+	for _, tc := range []struct {
+		language, paused, stopped, prompt string
+	}{
+		{"en", "List loop paused: NEED_DETAIL_42", "List loop stopped after 10 replies", "Item 1 of 2"},
+		{"zh", "列表循环已暂停：NEED_DETAIL_42", "列表循环在收到 10 次回复后停止", "第 1 项，共 2 项"},
+	} {
+		t.Run(tc.language, func(t *testing.T) {
+			checkListLoopPause(t, tc.language, tc.paused, tc.stopped, tc.prompt)
+		})
+	}
+}
+
+func checkListLoopPause(t *testing.T, language, paused, stopped, prompt string) {
+	t.Helper()
 	q, finish := startListPTY(t, t.TempDir(), 11, func(turn int, w http.ResponseWriter, _ *http.Request) {
 		switch {
 		case turn <= 9:
@@ -402,18 +417,30 @@ func TestActualAppListLoopPause(t *testing.T) {
 		case turn == 11:
 			fmt.Fprint(w, anthropicPTYText("AFTER_CLARIFICATION"))
 		}
-	})
+	}, "--language", language)
 	q.write("/loop [alpha,beta] Review {}\r")
-	q.waitScreen("List loop paused: NEED_DETAIL_42")
+	waitNotice := func(want string) {
+		q.waitScreenMatch(want, func(screen string) bool {
+			return strings.Contains(strings.Join(strings.Fields(screen), ""), strings.Join(strings.Fields(want), ""))
+		})
+	}
+	waitNotice(paused)
 	q.waitScreen("/loop-stop")
 	q.write("\r/bump\rCLARIFICATION_42\r")
-	q.waitScreen("List loop stopped after 10 replies")
-	requests, _ := finish()
+	waitNotice(stopped)
+	requests, store := finish()
+	controller := loop.NewController(store)
+	if err := controller.Reconstruct(); err != nil {
+		t.Fatal(err)
+	}
+	if state := controller.Snapshot(); !state.ListSafetyStopped() || state.CurrentStep != 0 || state.MaxSteps != 2 {
+		t.Fatalf("reconstructed state = %+v", state)
+	}
 	system, _ := json.Marshal(requests[10]["system"])
 	messages := requests[10]["messages"].([]any)
 	last, _ := json.Marshal(messages[len(messages)-1])
 	users, _ := json.Marshal(bumpRequestUsers(requests[10]))
-	if !strings.Contains(string(system), "Review alpha") || strings.Contains(string(system), "Review beta") ||
+	if !strings.Contains(string(system), prompt) || !strings.Contains(string(system), "Review alpha") || strings.Contains(string(system), "Review beta") ||
 		!strings.Contains(string(last), "CLARIFICATION_42") || strings.Count(string(users), "CLARIFICATION_42") != 1 {
 		t.Fatalf("resumed wrong item or answer: %s, %s", system, last)
 	}
