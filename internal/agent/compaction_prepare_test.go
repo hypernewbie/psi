@@ -529,16 +529,16 @@ func overflowEditFixture(t *testing.T, bodies ...string) (store *session.Store, 
 func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 	const shortPath = "/synthetic/capture"
 	for _, tc := range []struct {
-		name, tool, path, language string
-		advertised               bool
-		wantEdit                 bool
+		name, tool, path, recordedLanguage, currentLanguage string
+		advertised                                          bool
+		wantEdit                                            bool
 	}{
-		{"notice crosses tail boundary", tools.Bash, strings.Repeat("/component", 110) + shortPath, "en", true, false},
-		{"Chinese notice crosses tail boundary", tools.Bash, strings.Repeat("/component", 110) + shortPath, "zh", true, false},
-		{"PowerShell notice crosses tail boundary", tools.PowerShell, `C:` + strings.Repeat(`\component`, 110) + `\输出\capture.txt`, "en", true, false},
-		{"notice fits in tail", tools.Bash, shortPath, "en", true, true},
-		{"Chinese notice fits in tail", tools.Bash, shortPath, "zh", true, true},
-		{"metadata without notice", tools.Bash, shortPath, "en", false, true},
+		{"English notice re-opened in Chinese", tools.Bash, strings.Repeat("/component", 110) + shortPath, "en", "zh", true, false},
+		{"Chinese notice re-opened in English", tools.Bash, strings.Repeat("/component", 110) + shortPath, "zh", "en", true, false},
+		{"PowerShell notice crosses tail boundary", tools.PowerShell, `C:` + strings.Repeat(`\component`, 110) + `\输出\capture.txt`, "en", "en", true, false},
+		{"notice fits in tail", tools.Bash, shortPath, "en", "en", true, true},
+		{"Chinese notice fits in tail", tools.Bash, shortPath, "zh", "zh", true, true},
+		{"metadata without notice", tools.Bash, shortPath, "en", "en", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, _, _, _, _ := testSetup(t)
@@ -555,7 +555,7 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			notice := tools.ShellSpillNotice(tc.path, tc.language)
+			notice := tools.ShellSpillNotice(tc.path, tc.recordedLanguage)
 			body := strings.Repeat("x", 9000)
 			if tc.advertised {
 				body += notice
@@ -572,7 +572,7 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := pruneOverflowToolResults(t.Context(), store, checkpoint, tc.language); err != nil {
+			if err := pruneOverflowToolResults(t.Context(), store, checkpoint, tc.currentLanguage); err != nil {
 				t.Fatal(err)
 			}
 			proj, err := store.Projection()
@@ -587,7 +587,7 @@ func TestOverflowPruningKeepsShellRecoveryNotice(t *testing.T) {
 					continue
 				}
 				text := msg.ToolResult.Content[0].Text.Text
-				if tc.wantEdit && tc.language == "zh" && !strings.Contains(text, "上下文超限，已省略部分工具输出") {
+				if tc.wantEdit && tc.currentLanguage == "zh" && !strings.Contains(text, "上下文超限，已省略部分工具输出") {
 					t.Fatal("overflow replacement lost the Chinese gap marker")
 				}
 				if strings.Contains(text, notice) != tc.advertised || (!tc.wantEdit && text != body) {
