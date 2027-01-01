@@ -153,10 +153,10 @@ func TestSubagentAdmissionNeedsParentRead(t *testing.T) {
 
 func TestSubagentAccountTransitionAdmission(t *testing.T) {
 	controller, _, running := subagentWaitFixture(t)
-	if _, err := controller.beginAccountChange(running.account); err == nil {
-		t.Fatal("account change admitted before its assignment settled")
+	if _, err := controller.beginAccountChange(running.account, false); err == nil || !strings.Contains(err.Error(), "before changing this account") {
+		t.Fatalf("expected an English account refusal during the assignment, got %v", err)
 	}
-	unrelated, err := controller.beginAccountChange("unrelated-fixture")
+	unrelated, err := controller.beginAccountChange("unrelated-fixture", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,9 +165,12 @@ func TestSubagentAccountTransitionAdmission(t *testing.T) {
 	}
 	unrelated()
 	controller.settle(running, true, true, subagentFrame{Status: subagentStatusCompleted, Text: "result"})
-	change, err := controller.beginAccountChange(running.account)
+	change, err := controller.beginAccountChange(running.account, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := controller.beginAccountChange("unrelated-fixture", true); err == nil || err.Error() != "请先完成当前账号操作。" {
+		t.Fatalf("unexpected Chinese refusal during account change: %v", err)
 	}
 	if ctx, run, _, err := controller.reserve(t.Context()); err == nil {
 		run.cancel()
@@ -206,8 +209,12 @@ func TestSubagentInteractiveAccountEntryPoints(t *testing.T) {
 	if !controller.accept(ctx, t.Context(), run) {
 		t.Fatal("test assignment was not accepted")
 	}
+	const refusal = "更改此账号前，请停止研究子代理或等待其完成。"
+	r.options.Language = config.LanguageChinese
 	if err := r.loginCommand(account, console); err == nil || r.login != nil {
 		t.Fatal("same-account login opened during an assignment")
+	} else if err.Error() != refusal {
+		t.Fatalf("unexpected Chinese login refusal: %v", err)
 	}
 	authPath := filepath.Join(r.agentDir, "auth.json")
 	writeAppFile(t, authPath, `{"deepseek":{"type":"api_key","key":"synthetic-logout-fixture"}}`)
@@ -220,7 +227,7 @@ func TestSubagentInteractiveAccountEntryPoints(t *testing.T) {
 	}
 	r.finishLogout(provider.StoredCredential{ProviderID: account, Kind: provider.CredentialAPIKey}, console, &output)
 	credentials, err := provider.StoredCredentials(authPath)
-	if err != nil || len(credentials) != 1 || !strings.Contains(output.String(), "before changing this account") {
+	if err != nil || len(credentials) != 1 || !strings.Contains(output.String(), refusal) {
 		t.Fatal("same-account logout was not refused after selection")
 	}
 	if err := r.loginCommand("zai", console); err != nil {

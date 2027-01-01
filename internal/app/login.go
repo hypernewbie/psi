@@ -91,7 +91,7 @@ func (r *runtime) openCodexLoginMethodSelector(console *terminal.Console) error 
 	return nil
 }
 
-func (r *runtime) logoutSelector(credentials []provider.StoredCredential, activeID string) *Selector {
+func (r *runtime) logoutSelector(credentials []provider.StoredCredential) *Selector {
 	items := make([]session.SessionInfo, 0, len(credentials))
 	kinds := make(map[string]provider.CredentialKind, len(credentials))
 	for _, credential := range credentials {
@@ -103,7 +103,7 @@ func (r *runtime) logoutSelector(credentials []provider.StoredCredential, active
 		items = append(items, session.SessionInfo{ID: credential.ProviderID, FirstMessage: spec.Name + " · " + detail})
 		kinds[credential.ProviderID] = credential.Kind
 	}
-	selector := NewSelector(items, activeID)
+	selector := NewSelector(items, r.ov.Provider)
 	selector.AuthMode = AuthLogout
 	selector.Chinese = r.chineseUI()
 	selector.CredentialKinds = kinds
@@ -165,7 +165,7 @@ func (r *runtime) loginCommand(arg string, console *terminal.Console) error {
 }
 
 func (r *runtime) startLogin(providerID, providerName string, console *terminal.Console) error {
-	releaseAccount, err := r.researchers.beginAccountChange(providerID)
+	releaseAccount, err := r.researchers.beginAccountChange(providerID, r.chineseUI())
 	if err != nil {
 		return err
 	}
@@ -287,16 +287,14 @@ func (r *runtime) finishLogin(console *terminal.Console, out io.Writer) {
 			status = r.localized("login.saved-refresh-failed", prompt.providerName, refreshErr)
 		} else {
 			r.adoptConfiguration(&candidate)
-			status = r.localized("login.saved", prompt.providerName, authPath)
 		}
 		r.publishLive()
-	} else {
-		status = r.localized("login.saved", prompt.providerName, authPath)
 	}
 
-	if status != "" {
-		printStatusText(out, status)
+	if status == "" {
+		status = r.localized("login.saved", prompt.providerName, authPath)
 	}
+	printStatusText(out, status)
 	r.restoreAuthState()
 	r.draw(console)
 }
@@ -318,7 +316,7 @@ func (r *runtime) logoutCommand(arg string, console *terminal.Console, out io.Wr
 		r.draw(console)
 		return nil
 	}
-	r.openAuthSelector(r.logoutSelector(credentials, r.ov.Provider), console)
+	r.openAuthSelector(r.logoutSelector(credentials), console)
 	return nil
 }
 
@@ -329,7 +327,7 @@ func (r *runtime) finishLogout(selected provider.StoredCredential, console *term
 	console.Editor.Clear()
 	r.restoreAuthState()
 
-	releaseAccount, err := r.researchers.beginAccountChange(selected.ProviderID)
+	releaseAccount, err := r.researchers.beginAccountChange(selected.ProviderID, r.chineseUI())
 	if err != nil {
 		printLogoutNotice(out, terminal.NoticeWarning, err.Error())
 		r.draw(console)

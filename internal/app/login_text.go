@@ -108,6 +108,14 @@ var loginCatalog = i18n.Catalog{
 		English: "Saved API key for %s. Credentials saved to %s.",
 		Chinese: "已保存 %s 的 API 密钥。凭据已保存到 %s。",
 	},
+	"login.account-in-use": {
+		English: "Stop the researcher or wait for it to finish before changing this account.",
+		Chinese: "更改此账号前，请停止研究子代理或等待其完成。",
+	},
+	"login.account-busy": {
+		English: "Finish the current account operation first.",
+		Chinese: "请先完成当前账号操作。",
+	},
 	"login.stop-loop": {
 		English: "stop the active loop before signing in",
 		Chinese: "登录前请停止活动循环",

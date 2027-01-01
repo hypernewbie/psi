@@ -111,7 +111,7 @@ data: {"type":"response.completed","response":{"id":"fixture-response","status":
 				t.Fatal("could not stop the researcher")
 			}
 			waitSubagentInteractiveEvent(t, proc.leaderDone, "researcher exit while refresh is held")
-			if _, err := controller.beginAccountChange(account); err == nil || !controller.occupied() {
+			if _, err := controller.beginAccountChange(account, false); err == nil || !controller.occupied() {
 				t.Fatal("released account or worker slot before the exchange settled")
 			}
 			finish()
