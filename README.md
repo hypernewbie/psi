@@ -25,32 +25,33 @@ if you need DWARF information for a debugger.
 
 ### Install Psi with `go install`
 
-Use Go 1.27 or later to build and install the current Psi release. Run:
+Use Go 1.27 or later. Once the latest release includes `cmd/psi`, run:
 
 ```sh
-go install github.com/hypernewbie/psi@latest
+go install github.com/hypernewbie/psi/cmd/psi@latest
 ```
+
+For an older release with the command at the module root, use its tag with
+that path, for example `go install github.com/hypernewbie/psi@v0.6.3`.
 
 Run `go env GOBIN` to find the directory that contains the binary.
 If the output is empty, use `bin` under the first directory from `go env GOPATH`.
 If the directory is not on `PATH`, add it.
 Then run `psi --help`.
 
-Psi v0.5.0 and later support this installation method.
-
 ## Build from a checkout
 
 With Go 1.27 or later, run these commands from the repository root:
 
 ```sh
-go build -o psi .
+go build -o psi ./cmd/psi
 ./psi --help
 ```
 
 On Windows, run these commands instead:
 
 ```powershell
-go build -o psi.exe .
+go build -o psi.exe ./cmd/psi
 .\psi.exe --help
 ```
 
@@ -144,12 +145,11 @@ go tool dev gen [--verify]
 - `build` creates the native `psi` or `psi.exe` binary in the checkout.
   `run` runs Psi from source. `install` installs Psi from the checkout to
   `GOBIN`. If `GOBIN` is empty, `install` uses Go's default install directory.
-- `build`, `run`, and `install` use `go build .`, `go run .`, and `go install .`,
-  respectively. Before these commands call Go, they compare the protobuf
-  bindings and contract with the stamp. If the stamp does not exist or does
-  not match, the commands regenerate the bindings. If regeneration fails,
-  the commands stop. If the files match, the commands do not need a protobuf
-  toolchain.
+- `build`, `run`, and `install` target `./cmd/psi`. Before they call Go, they
+  compare the protobuf bindings and contract with the stamp. If the stamp is
+  missing or does not match, the commands regenerate the bindings. If
+  regeneration fails, the commands stop. If the files match, the commands do
+  not need a protobuf toolchain.
 - `build`, `run`, and `install` do not generate catalogs. `bake` runs the
   catalog generator and needs network access. The [catalog guide](docs/config.md#catalog-bake-developer)
   gives the rules for the destination and fetch limits. The Go commands use

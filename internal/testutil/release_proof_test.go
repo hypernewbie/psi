@@ -115,7 +115,14 @@ type releaseProofFixture struct {
 	env     []string
 }
 
+const releaseProofMainSource = "cmd/psi/main.go"
+
 func newReleaseProofFixture(t *testing.T) releaseProofFixture {
+	t.Helper()
+	return newReleaseProofFixtureAt(t, releaseProofMainSource)
+}
+
+func newReleaseProofFixtureAt(t *testing.T, mainSource string) releaseProofFixture {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("release-proof.sh targets Unix hosts")
@@ -138,9 +145,18 @@ func newReleaseProofFixture(t *testing.T) releaseProofFixture {
 			t.Fatal(err)
 		}
 	}
-	writeReleaseProofFile(t, filepath.Join(f.repo, "main.go"), "package main\n\nvar version = \""+releaseProofTag[1:]+"\"\n", 0o644)
+	mainFile := filepath.Join(f.repo, filepath.FromSlash(mainSource))
+	if err := os.MkdirAll(filepath.Dir(mainFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeReleaseProofFile(t, mainFile, "package main\n\nvar version = \""+releaseProofTag[1:]+"\"\n", 0o644)
 	f.git(t, "init", "-q")
-	f.git(t, "add", "main.go")
+	f.git(t, "add", mainSource)
+	buildTarget := "./cmd/psi"
+	if mainSource == "main.go" {
+		buildTarget = "."
+	}
+	writeReleaseProofFile(t, filepath.Join(f.fakeBin, "build-target"), buildTarget+"\n", 0o600)
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-q", "-m", "fixture")
 
 	// One log file per command avoids concurrent appends from the two workers.
@@ -166,6 +182,8 @@ case "$*" in
       esac
       shift
     done
+    read -r want_target < "$fixtures/build-target"
+    [ "$#" -eq 3 ] && [ "$3" = "$want_target" ] || exit 1
     env > "$fixtures/../go-log/$target-$variant"
     [ ! -f "$fixtures/fail-$target-$variant" ] || exit 1
     printf '%s-%s\n' "$target" "$variant" > "$2"
@@ -174,7 +192,13 @@ case "$*" in
   'version -m '*)
     IFS=- read -r os arch variant < "$3"
     printf '%s: go1.27.5\n' "$3"
-    printf '\tpath\tgithub.com/hypernewbie/psi\n\tmod\tgithub.com/hypernewbie/psi\n'
+    read -r build_target < "$fixtures/build-target"
+    module=github.com/hypernewbie/psi
+    package=$module
+    if [ "$build_target" = ./cmd/psi ] && [ ! -f "$fixtures/report-root-package" ]; then
+      package=$module/cmd/psi
+    fi
+    printf '\tpath\t%s\n\tmod\t%s\n' "$package" "$module"
     printf '\tbuild\tGOOS=%s\n\tbuild\tGOARCH=%s\n' "$os" "$arch"
     printf '\tbuild\tCGO_ENABLED=0\n\tbuild\t-trimpath=true\n'
     printf '\tbuild\tvcs.revision=%s\n' "$(git rev-parse HEAD)"
@@ -259,7 +283,7 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 		name    string
 		wantErr string
 	}{
-		{"mismatched version", "does not match main.go version"},
+		{"mismatched version", "does not match cmd/psi/main.go version"},
 		{"group-writable parent", "must not be group- or other-writable"},
 		{"parent symlink into checkout", "must be outside the checkout"},
 		{"subdirectory of checkout", "run from the Git root"},
@@ -299,7 +323,7 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "dirty tracked file":
-				writeReleaseProofFile(t, filepath.Join(f.repo, "main.go"), "package main\n", 0o644)
+				writeReleaseProofFile(t, filepath.Join(f.repo, releaseProofMainSource), "package main\n", 0o644)
 			case "untracked source hidden by status config":
 				f.git(t, "config", "status.showUntrackedFiles", "no")
 				writeReleaseProofFile(t, filepath.Join(f.repo, "extra.go"), "package main\n", 0o644)
@@ -312,9 +336,9 @@ func TestReleaseProofRejectsInvalidInputsBeforeBuild(t *testing.T) {
 				}
 				writeReleaseProofFile(t, filepath.Join(f.repo, "extra.go"), "package main\n", 0o644)
 			case "assume-unchanged source":
-				f.git(t, "update-index", "--assume-unchanged", "main.go")
+				f.git(t, "update-index", "--assume-unchanged", releaseProofMainSource)
 			case "skip-worktree source":
-				f.git(t, "update-index", "--skip-worktree", "main.go")
+				f.git(t, "update-index", "--skip-worktree", releaseProofMainSource)
 			case "missing linked prefix reply":
 				f = f.linkedWorktree(t, "linked")
 				writeReleaseProofFile(t, filepath.Join(f.fakeBin, "git"), `#!/bin/sh
@@ -458,8 +482,8 @@ func TestReleaseProofStopsWhenToolchainUnavailable(t *testing.T) {
 	}
 }
 
-func TestReleaseProofPackagesProductionAndDebug(t *testing.T) {
-	f := newReleaseProofFixture(t)
+func (f releaseProofFixture) addLicenseFixtures(t *testing.T) {
+	t.Helper()
 	for _, tool := range []string{"tar", "zip", "unzip", "sha256sum"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("release packaging requires %s", tool)
@@ -474,6 +498,11 @@ func TestReleaseProofPackagesProductionAndDebug(t *testing.T) {
 	}
 	f.git(t, "add", ".")
 	f.git(t, "-c", "user.name=Release Proof", "-c", "user.email=release-proof@example.invalid", "commit", "-qm", "licenses")
+}
+
+func TestReleaseProofPackagesProductionAndDebug(t *testing.T) {
+	f := newReleaseProofFixture(t)
+	f.addLicenseFixtures(t)
 
 	// Like the draft workflow, invoke a copy of the proof and its helper
 	// outside the checkout while building from the checkout root.
@@ -543,6 +572,31 @@ func TestReleaseProofPackagesProductionAndDebug(t *testing.T) {
 			t.Fatalf("unexpected assets state after rejection: %v", err)
 		}
 	})
+}
+
+func TestReleaseProofAcceptsOlderTaggedSourceWithRootCommand(t *testing.T) {
+	f := newReleaseProofFixtureAt(t, "main.go")
+	f.addLicenseFixtures(t)
+	run := filepath.Join(f.parent, "legacy")
+	cmd := exec.Command("bash", f.script, releaseProofTag, run)
+	cmd.Dir, cmd.Env = f.repo, f.env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("release proof for the root command: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(run, "assets", "SHA256SUMS")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReleaseProofRejectsRootPackageMetadataForNewCommand(t *testing.T) {
+	f := newReleaseProofFixture(t)
+	f.addLicenseFixtures(t)
+	writeReleaseProofFile(t, filepath.Join(f.fakeBin, "report-root-package"), "", 0o600)
+	run := filepath.Join(f.parent, "wrong metadata")
+	f.assertFailure(t, releaseProofTag, run, "build metadata check failed")
+	if _, err := os.Lstat(filepath.Join(run, "assets")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected assets state after rejection: %v", err)
+	}
 }
 
 func TestReleaseProofIsolatesGoEnvAndStopsAfterEitherWorkerFails(t *testing.T) {

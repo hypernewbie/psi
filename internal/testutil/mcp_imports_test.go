@@ -35,7 +35,7 @@ func TestMCPSDKImportBoundaryFixtures(t *testing.T) {
 	}
 	delete(source, forbidden)
 
-	// The command lives at the module root, so root Go files need the same rule.
+	// The rule also applies to any Go source at the module root.
 	source["main.go"] = &fstest.MapFile{Data: []byte("package main\nimport \"github.com/modelcontextprotocol/go-sdk/mcp\"\n")}
 	if err := checkMCPSDKImports(source); err == nil || !strings.HasPrefix(err.Error(), "main.go imports ") {
 		t.Fatalf("root package main SDK import was not rejected: %v", err)
