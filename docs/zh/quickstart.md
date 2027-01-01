@@ -2,19 +2,21 @@
 
 [English](../quickstart.md)
 
-使用 Go 1.27 或更高版本安装。不需要 Node、npm 或 Pi 软件包。此安装方式适用于 psi v0.5.0 或更高版本：
+使用 Go 1.27 或更高版本安装。不需要 Node、npm 或 Pi 软件包。最新发行版包含 `cmd/psi` 后，运行：
 
 ```sh
-go install github.com/hypernewbie/psi@latest
+go install github.com/hypernewbie/psi/cmd/psi@latest
 psi --help
 ```
+
+若要安装命令仍位于模块根目录的旧版，请指定其版本，例如 `go install github.com/hypernewbie/psi@v0.6.3`。
 
 安装目录必须在 `PATH` 中。运行 `go env GOBIN` 查找该目录。如果没有输出，使用 `go env GOPATH` 输出的第一个目录下的 `bin`。
 
 也可以从仓库检出目录构建：
 
 ```sh
-go build -o psi .
+go build -o psi ./cmd/psi
 ./psi --help
 ./psi --version
 ./psi
@@ -23,7 +25,7 @@ go build -o psi .
 在 Windows 上，按以下方式构建和运行：
 
 ```sh
-go build -o psi.exe .
+go build -o psi.exe ./cmd/psi
 .\psi.exe --help
 ```
 
@@ -72,7 +74,7 @@ export ANTHROPIC_API_KEY="..."
 
 内联命令：`/login /logout /model /thinking /name /session /usage /context /hotkeys /clone /new /compact /minicompact /dequeue /resume /reload /quit /ac /autocompact /fast /loop /loop-stop /skill:name`。
 
-`/context` 打开本地只读快照，说明上下文窗口的用量。上键和下键选择，Enter 或右键打开，左键或 Backspace 返回，PageUp 和 PageDown 滚动，Esc 关闭面板。`/context all` 仍作为普通提示词处理。
+`/context` 打开本地只读快照，说明上下文窗口的用量。按 `Up` 和 `Down` 选择，按 `Enter` 或方向键 `Right` 打开，按 `Left` 或 `Backspace` 返回，PageUp 和 PageDown 滚动，Esc 关闭面板。`/context all` 仍作为普通提示词处理。
 
 `/name [name]` 设置或显示会话名称。`/clone` 将当前分支复制到新的会话文件。
 
@@ -134,4 +136,4 @@ MCP 服务器使用 `<agentDir>/mcp.json` 和受信任的 `.pi/mcp.json`。见 [
 
 已固定的兼容性基准见[兼容性](../../COMPATIBILITY.md)，按键优先级见[按键和命令](keyboard.md)，界面测试证据和剩余检查见[界面验收报告](../ui-acceptance.md)（英文）。
 
-初次使用？从 [psi 文档索引](../index.md)开始。二进制文件内嵌所有主题。`./psi --docs` 列出主题，`./psi --docs quickstart` 输出本页。
+初次使用？从 [psi 文档索引](../index.md)开始。本页是仓库中的中文指南。`./psi --docs` 列出二进制文件内嵌的英文主题；`./psi --docs quickstart` 输出英文版。
