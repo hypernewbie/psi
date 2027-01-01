@@ -16,6 +16,33 @@ import (
 	"github.com/hypernewbie/psi/internal/testutil"
 )
 
+func countThinkingLabelRows(text string) int {
+	count := 0
+	for row := range strings.SplitSeq(text, "\n") {
+		if strings.TrimSpace(row) == "Thinking..." {
+			count++
+		}
+	}
+	return count
+}
+
+func TestCountThinkingLabelRowsIgnoresFooter(t *testing.T) {
+	const footer = "/work/TestLiveThinking..."
+	const label = "  Thinking... \n"
+	for _, tc := range []struct {
+		screen string
+		want   int
+	}{
+		{footer, 0},
+		{label + footer, 1},
+		{label + label + footer, 2},
+	} {
+		if got := countThinkingLabelRows(tc.screen); got != tc.want {
+			t.Errorf("label count for %q = %d, want %d", tc.screen, got, tc.want)
+		}
+	}
+}
+
 // TestActualAppShowsLiveThinkingAndCollapsesItWithCtrlT is the end-to-end
 // proof: long reasoning reaches native scrollback before the answer arrives,
 // and the toggle replaces it with Pi's collapsed label mid-run.
@@ -101,7 +128,7 @@ data: {}
 	q.write("\x14")
 	waitScreenState(q, "hidden reasoning label", func(screen *testutil.VTModel) bool {
 		text := transcriptText(screen)
-		return !screen.Modes["?2026"] && strings.Count(text, "Thinking...") == 1 && !strings.Contains(text, "reason 01") && !strings.Contains(text, "unresolved") && !strings.Contains(text, "WEIGHOPTIONSMORE")
+		return !screen.Modes["?2026"] && countThinkingLabelRows(text) == 1 && !strings.Contains(text, "reason 01") && !strings.Contains(text, "unresolved") && !strings.Contains(text, "WEIGHOPTIONSMORE")
 	})
 	allowText()
 	// Raw output can match an earlier frame while the screen is mid-redraw.
@@ -113,7 +140,7 @@ data: {}
 	if strings.Contains(screen, "WEIGHOPTIONSMORE") {
 		t.Fatalf("the hidden reasoning stayed on the screen:\n%s", screen)
 	}
-	if got := strings.Count(screen, "Thinking..."); got != 1 {
+	if got := countThinkingLabelRows(screen); got != 1 {
 		t.Fatalf("label count = %d, want 1:\n%s", got, screen)
 	}
 	if !strings.Contains(screen, "ANSWER_TOKENS") {

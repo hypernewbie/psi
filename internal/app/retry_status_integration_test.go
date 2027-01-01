@@ -4,10 +4,12 @@ package app
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -98,70 +100,107 @@ func reviewRetrySettings(t *testing.T, agentDir, url string, baseDelayMs int) {
 func TestActualAppAutoRetriesDroppedStreamLikePi(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
+	const (
+		base     = "BASE **BOLD** END0"
+		back     = "BACK **BOLD** END1"
+		next     = "NEXT **BOLD** END2"
+		partial  = "PARTIAL_BEFORE_DROP"
+		followup = "followup-z73"
+	)
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		switch calls.Add(1) {
-		case 2, 3:
-			fmt.Fprint(w, anthropicPTYText("**RECOVERED_AFTER_DROP**"))
-			return
-		case 1:
-			// Drop the first response after the accepted text below.
-		default:
-			t.Error("unexpected retry request")
-			http.Error(w, "unexpected retry request", http.StatusBadRequest)
+	stop := make(chan struct{})
+	release := sync.OnceFunc(func() { close(stop) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		request := calls.Add(1)
+		body, err := io.ReadAll(req.Body)
+		marked := strings.Contains(string(body), followup)
+		if err != nil || request > 4 || marked != (request == 4) {
+			t.Errorf("unexpected retry fixture request %d (follow-up=%t, read error=%v)", request, marked, err)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"drop\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"~~~go\\nPARTIAL_BEFORE_DROP\"}}\n\n")
-		// Drop the connection after a data line but before its event separator.
-		fmt.Fprintln(w, `event: content_block_delta
-data: {"index":0,"delta":{"type":"text_delta","text":"UNFRAMED"}}`)
-		w.(http.Flusher).Flush()
-		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
-			conn.Close()
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch request {
+		case 1:
+			fmt.Fprint(w, anthropicPTYText(base))
+		case 2:
+			compactHoldPartial(w, req, "~~~go\n"+partial, stop)
+			if err := req.Context().Err(); err != nil {
+				t.Errorf("request cancelled before the drop: %v", err)
+				return
+			}
+			// Drop the connection after a data line but before its event separator.
+			if _, err := fmt.Fprintln(w, `event: content_block_delta
+data: {"index":0,"delta":{"type":"text_delta","text":"UNFRAMED"}}`); err != nil {
+				t.Errorf("write unframed event: %v", err)
+				return
+			}
+			response := http.NewResponseController(w)
+			if err := response.Flush(); err != nil {
+				t.Errorf("flush unframed event: %v", err)
+				return
+			}
+			conn, _, err := response.Hijack()
+			if err != nil {
+				t.Errorf("hijack connection: %v", err)
+				return
+			}
+			if err := conn.Close(); err != nil {
+				t.Errorf("close dropped connection: %v", err)
+			}
+		case 3:
+			fmt.Fprint(w, anthropicPTYText(back))
+		case 4:
+			fmt.Fprint(w, anthropicPTYText(next))
 		}
 	}))
 	defer server.Close()
+	defer release()
 	reviewRetrySettings(t, agentDir, server.URL, 300)
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--no-session")
-	q.prompt()
-	waitRecovered := func(count int) {
-		t.Helper()
-		waitScreenState(q, fmt.Sprintf("%d settled recoveries", count), func(screen *testutil.VTModel) bool {
-			return settledEditor(screen) && strings.Count(transcriptText(screen), "RECOVERED_AFTER_DROP") == count
-		})
-		text := transcriptText(q.screen)
-		if strings.Contains(text, "UNFRAMED") {
-			t.Fatalf("unfinished event reached the transcript: %q", text)
+	defer func() {
+		if t.Failed() {
+			t.Logf("requests=%d transcript=%q", calls.Load(), q.diagnostic(q.raw.String()))
 		}
-		if strings.Contains(text, "**RECOVERED_AFTER_DROP**") {
-			t.Fatalf("the interrupted fence swallowed the next answer: %q", text)
-		}
-		if strings.Count(text, "PARTIAL_BEFORE_DROP") != 1 || strings.Index(text, "PARTIAL_BEFORE_DROP") > strings.Index(text, "RECOVERED_AFTER_DROP") {
-			t.Fatalf("partial reply missing, duplicated or reordered: %q", text)
-		}
-	}
+	}()
+	waitScreenState(q, "initial editor", settledEditor)
+	styled := newReplayVT(t)
+	q.write("clean reply\r")
+	baseline := styled.waitStyledReply(q, "END0", base)
 	q.write("drop and retry\r")
-	waitRecovered(1)
-	raw := q.raw.String()
-	if calls.Load() != 2 {
-		t.Fatalf("dropped stream calls=%d, want the failed request and one retry: %s", calls.Load(), raw)
+	waitScreenState(q, partial, func(screen *testutil.VTModel) bool {
+		return !screen.Modes["?2026"] && strings.Contains(screen.Text(), partial)
+	})
+	release()
+	styled.waitStyledReply(q, "END1", back).check(t, "END1", baseline)
+	if calls.Load() != 3 {
+		t.Fatalf("dropped stream calls=%d, want the clean request, failed request and one retry", calls.Load())
 	}
-	partial, cause, indicator := strings.Index(raw, "PARTIAL_BEFORE_DROP"), strings.Index(raw, "Error: provider stream interrupted: unexpected EOF"), strings.Index(raw, "Retrying (1/3) in 1s... (escape to cancel)")
-	if partial < 0 || cause < partial || indicator < cause {
-		t.Fatalf("partial text, cause, and retry indicator are missing or out of order (%d, %d, %d): %s", partial, cause, indicator, raw)
+	if text := transcriptText(q.screen); strings.Contains(text, "UNFRAMED") {
+		t.Fatalf("unfinished event reached the recovered transcript: %q", text)
+	}
+	q.write("after retry " + followup + "\r")
+	styled.waitStyledReply(q, "END2", next).check(t, "END2", baseline)
+	styled.styledReply(q, "END0", base).check(t, "END0", baseline)
+	styled.styledReply(q, "END1", back).check(t, "END1", baseline)
+	text := transcriptText(q.screen)
+	checkTranscriptOrder(t, text, "BASE", partial, "BACK", "NEXT")
+	if strings.Contains(text, "UNFRAMED") {
+		t.Fatalf("unfinished event reached the transcript: %q", text)
+	}
+	raw := q.raw.String()
+	partialRow, cause, indicator := strings.Index(raw, partial), strings.Index(raw, "Error: provider stream interrupted: unexpected EOF"), strings.Index(raw, "Retrying (1/3)")
+	if partialRow < 0 || cause < partialRow || indicator < cause {
+		t.Fatalf("partial text, cause, and retry indicator are missing or out of order (%d, %d, %d)", partialRow, cause, indicator)
 	}
 	if strings.Contains(raw, "Retry failed after") || strings.Contains(raw, "The run was interrupted") {
-		t.Fatalf("a recovered retry reported a failure: %s", raw)
-	}
-	// The next prompt still works.
-	q.write("after retry\r")
-	waitRecovered(2)
-	if calls.Load() != 3 {
-		t.Fatalf("prompt after the retry calls=%d, want one more request", calls.Load())
+		t.Fatal("a recovered retry reported a failure")
 	}
 	q.write("/quit\r")
 	q.finish()
+	if calls.Load() != 4 {
+		t.Fatalf("final request count=%d, want 4", calls.Load())
+	}
 }
 
 // Pi's Escape binding aborts a retry that is waiting: the run reports

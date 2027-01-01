@@ -26,6 +26,36 @@ jobs:
         run: >-
           go test -tags localperf -run '^$' -fuzz '^FuzzLiveMarkdown$'
           -fuzztime=2000x -fuzzminimizetime=100x -parallel=1 ./internal/terminal
+      - name: Rapid Markdown properties
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+        run: |
+          set -euo pipefail
+          seed=${GITHUB_RUN_ID:-}
+          if [[ ! $seed =~ ^[1-9][0-9]*$ ]]; then
+            echo 'Expected a positive decimal GITHUB_RUN_ID for the Rapid seed.' >&2
+            exit 1
+          fi
+          if [[ -e internal/terminal/testdata/rapid || -L internal/terminal/testdata/rapid ]]; then
+            echo 'Refusing to replay an existing Rapid failure file.' >&2
+            exit 1
+          fi
+          printf 'Rapid seed: %s\n' "$seed"
+          go version
+          # Isolate each property's log so one property cannot satisfy another's gate.
+          for test_name in TestRapidLayout TestRapidDecode; do
+            log=$(mktemp "${RUNNER_TEMP:?}/markdown-rapid.${test_name}.XXXXXXXX")
+            go test -mod=readonly -count=1 -v -tags rapidtrial -run "^${test_name}$" ./internal/terminal \
+              -args -rapid.seed="$seed" -rapid.checks=100 -rapid.failfile= -rapid.nofailfile 2>&1 | tee "$log"
+            if ! grep -Eq "^--- PASS: ${test_name} [(]" "$log" ||
+               [[ $(grep -Fc '[rapid] OK, passed 100 tests (' "$log") != 1 ]]; then
+              printf 'Expected %s to pass all 100 checks.\n' "$test_name" >&2
+              exit 1
+            fi
+          done
 
   profiles:
     # Windows has no cgo, so the tagged profiles are Unix-only.

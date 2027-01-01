@@ -645,25 +645,32 @@ func TestStartupHeaderUsesPiCompactHints(t *testing.T) {
 func TestActualCancelInsidePartialFenceKeepsTextAndNextPrompt(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
-	const partial = "```go\nfunc main() {\n  println(\"partial\")\n"
-	const next = "**AFTER_ESCAPE**"
+	const (
+		base          = "BASE **BOLD** END0"
+		partial       = "```go\nfunc main() {\n  println(\"partial\")\n"
+		partialMarker = "func main()"
+		next          = "NEXT **BOLD** END2"
+		followup      = "followup-z73"
+	)
 	var requests atomic.Int32
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		if requests.Add(1) > 1 {
-			fmt.Fprint(w, anthropicPTYText(next))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		request := requests.Add(1)
+		body, err := io.ReadAll(req.Body)
+		marked := strings.Contains(string(body), followup)
+		if err != nil || request > 3 || marked != (request == 3) {
+			t.Errorf("unexpected Escape fixture request %d (follow-up=%t, read error=%v)", request, marked, err)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		fmt.Fprint(w, "event: message_start\ndata: {\"message\":{\"id\":\"synthetic\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
-		fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%q}}\n\n", partial)
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		select {
-		case <-release:
-		case <-r.Context().Done():
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch request {
+		case 1:
+			fmt.Fprint(w, anthropicPTYText(base))
+		case 2:
+			compactHoldPartial(w, req, partial, release)
+		case 3:
+			fmt.Fprint(w, anthropicPTYText(next))
 		}
 	}))
 	defer server.Close()
@@ -677,35 +684,43 @@ func TestActualCancelInsidePartialFenceKeepsTextAndNextPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--session", store.File())
-	q.prompt()
+	defer func() {
+		if t.Failed() {
+			t.Logf("requests=%d transcript=%q", requests.Load(), q.diagnostic(q.raw.String()))
+		}
+	}()
+	waitScreenState(q, "initial editor", settledEditor)
+	styled := newReplayVT(t)
+	q.write("clean reply\r")
+	baseline := styled.waitStyledReply(q, "END0", base)
 	q.write("partial fence\r")
-	q.wait("func main()")
+	waitScreenState(q, partialMarker, func(screen *testutil.VTModel) bool {
+		return !screen.Modes["?2026"] && strings.Contains(screen.Text(), partialMarker)
+	})
 	q.write("\x1b") // Pi's Escape binding cancels the active run.
-	q.wait("interrupted")
-	q.prompt()
-	screen := q.screen.Text()
-	if !strings.Contains(screen, "func main()") {
-		t.Fatalf("cancelling inside a partial fence lost the visible text: %q", screen)
-	}
-	if !strings.Contains(screen, "interrupted") {
-		t.Fatalf("cancelled run did not state its interrupted outcome: %q", screen)
-	}
-	if strings.Contains(screen, "\x1b[") {
+	waitScreenState(q, "interrupted reply and ready editor", func(screen *testutil.VTModel) bool {
+		text := screen.Text()
+		return settledEditor(screen) && strings.Contains(text, "interrupted") && strings.Contains(text, partialMarker)
+	})
+	if screen := q.screen.Text(); strings.Contains(screen, "\x1b[") {
 		t.Fatalf("cancelled run leaked a style escape into the screen: %q", screen)
 	}
-	// A leaked fence would render the next answer's emphasis markers literally.
-	q.write("next answer\r")
-	waitScreenState(q, "settled answer after Escape", func(screen *testutil.VTModel) bool {
-		return settledEditor(screen) && strings.Contains(screen.Text(), "AFTER_ESCAPE")
-	})
-	text := transcriptText(q.screen)
-	checkTranscriptOrder(t, text, "func main()", "AFTER_ESCAPE")
-	if requests.Load() != 2 || strings.Contains(text, next) {
-		t.Fatalf("expected a fresh Markdown answer after Escape, requests=%d: %q", requests.Load(), text)
+	if requests.Load() != 2 {
+		t.Fatalf("cancelled stream requests=%d, want the clean request and the cancelled request", requests.Load())
+	}
+	q.write("next answer " + followup + "\r")
+	styled.waitStyledReply(q, "END2", next).check(t, "END2", baseline)
+	styled.styledReply(q, "END0", base).check(t, "END0", baseline)
+	checkTranscriptOrder(t, transcriptText(q.screen), "BASE", partialMarker, "NEXT")
+	if strings.Contains(q.raw.String(), "Retrying (") {
+		t.Fatal("cancelled run reported a retry")
 	}
 	q.write("/quit\r")
 	q.finish()
-	checkSavedAnswers(t, store.File(), work, partial, next)
+	if requests.Load() != 3 {
+		t.Fatalf("final request count=%d, want 3", requests.Load())
+	}
+	checkSavedAnswers(t, store.File(), work, base, partial, next)
 }
 
 // Pi keeps the active tool row above the editor, and the settled line
