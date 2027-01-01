@@ -264,10 +264,11 @@ func (s *SystemMessage) IsMCPAttributionUpdate() bool {
 }
 
 type UserMessage struct {
-	Role      string          `json:"role"`
-	Content   any             `json:"content"` // string or []UserContentBlock
-	Timestamp int64           `json:"timestamp"`
-	Raw       json.RawMessage `json:"-"`
+	Role        string          `json:"role"`
+	Content     any             `json:"content"` // string or []UserContentBlock
+	Timestamp   int64           `json:"timestamp"`
+	SkillBlocks []string        `json:"psiSkills,omitempty"`
+	Raw         json.RawMessage `json:"-"`
 }
 
 type AssistantMessage struct {
@@ -425,6 +426,15 @@ func (m *AgentMessage) UnmarshalJSON(data []byte) error {
 		var u UserMessage
 		if err := decodeExactObject(obj, &u); err != nil {
 			return err
+		}
+		if raw, exists := obj["psiSkills"]; exists && isJSONNull(raw) {
+			return fmt.Errorf("psiSkills must be an array of non-empty strings")
+		}
+		for _, block := range u.SkillBlocks {
+			// JSON null decoded into a string also leaves an empty string.
+			if block == "" {
+				return fmt.Errorf("psiSkills must be an array of non-empty strings")
+			}
 		}
 		u.Raw = raw
 		m.User = &u

@@ -427,7 +427,7 @@ Pi-compatible options:
   --theme <path>             Load a theme (repeatable)
   --use-theme <name>         Select a theme
   --no-themes                Disable theme loading
-  --no-skills, -ns           Disable skills
+  --no-skills, -ns           Disable skill discovery and instruction loading
   --no-context-files, -nc    Disable AGENTS.md and CLAUDE.md
   --mode text|rpc            Select interactive text or headless JSONL RPC mode (worker is internal)
   --tui-mode regular         Select the inline terminal mode
@@ -446,6 +446,8 @@ Session storage (Unix): new directories and missing parents use mode 0700. Exist
 Psi-only options:
   --language <en|zh>         Language for built-in prompts, tool descriptions, and supported interface text
   Option errors use the saved user language or English if parsing fails before a valid --language takes effect.
+
+Prompts can include /skill:<name> at the start or within the text. Psi sends the original prompt, then each available skill's instructions. An unavailable skill produces a warning and does not block the prompt. See --docs skills.
 
 Positional messages are sent in order after the terminal starts. A paused list holds them. If you switch sessions, psi discards unsent positional messages. Options can appear before or after messages. A required flag value cannot be -- or another registered option; use the inline form for those values, for example --name=--version.
 Interactive Enter submits; an empty Enter retries an unfinished turn when idle, while /b and /bump request another response from the current context. A bump refused during a shell command returns to the draft. Other refused bumps stay silent, busy bumps are discarded, and started runs report failures normally.
@@ -570,7 +572,7 @@ Pi 兼容选项：
   --theme <path>             加载主题（可重复）
   --use-theme <name>         选择主题
   --no-themes                禁止加载主题
-  --no-skills, -ns           禁用技能
+  --no-skills, -ns           禁用技能发现和指令加载
   --no-context-files, -nc    禁用 AGENTS.md 和 CLAUDE.md
   --mode text|rpc            选择交互文本模式或无界面的 JSONL RPC 模式（worker 为内部模式）
   --tui-mode regular         选择内联终端模式
@@ -589,6 +591,8 @@ Pi 兼容选项：
 Psi 专用选项：
   --language <en|zh>         设置内置提示词、工具描述和受支持界面文本的语言
   若解析选项时出错且有效的 --language 尚未生效，则使用已保存的用户语言，没有有效设置时使用英文。
+
+提示可在开头或正文中引用 /skill:<name>。Psi 先发送原始提示，再发送各项可用技能的指令。技能不可用时发出警告，不阻止提示提交。参见 --docs skills。
 
 终端启动后按顺序发送位置参数中的消息。列表暂停时暂不发送。切换会话会丢弃尚未发送的位置参数消息。选项可出现在消息之前或之后。需要值的选项不能将 -- 或其他已注册选项作为独立的值；请使用 --name=--version 这样的内联形式。
 交互模式下按 Enter 提交；空闲时直接按 Enter 可重试未完成的轮次。/b 和 /bump 请求根据当前上下文再次回复。运行 shell 命令时，拒绝的请求退回草稿。其他拒绝不显示通知；忙碌时丢弃这类请求；已经启动的运行照常报告失败。
@@ -2388,6 +2392,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 	// Capability requests are served on this loop so mutation stays
 	// single-owner; the bridge client only carries them.
 	bridge := newBridgeHandler(r, console)
+	bridge.warn = func(text string) { notice(terminal.NoticeWarning, text) }
 	signals := r.signals
 	if signals == nil {
 		signals = make(chan os.Signal, 8)
@@ -3071,6 +3076,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 		thinkingStream.Close()
 		stream.Close()
 	}
+	appendUserGroup := func(text string, blocks []string) {
+		console.EnsureTranscriptGap()
+		_ = out.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentUser, Text: text})
+		for _, block := range blocks {
+			_ = out.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentUser, Text: block})
+		}
+	}
 	applyEvent := func(ev event.Event) {
 		if ev.Generation != 0 && ev.Generation != r.generation {
 			return
@@ -3175,8 +3187,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			closeStreams()
 			showQueuedMessages()
-			console.EnsureTranscriptGap()
-			_ = out.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentUser, Text: ev.Text})
+			appendUserGroup(ev.Text, ev.SkillBlocks)
 		case event.RunEnd:
 			console.SetThinking(false)
 			runOutcome = ev.Outcome
@@ -3367,8 +3378,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 					display = input.Text()
 				}
 			}
-			console.EnsureTranscriptGap()
-			_ = out.AppendDocumentBlock(terminal.DocumentBlock{Kind: terminal.DocumentUser, Text: display})
+			appendUserGroup(display, input.SkillBlocks)
 		}
 		runOutcome, visibleRunText, retryFailure = "", false, ""
 		ctx, stop := context.WithCancel(context.Background())
@@ -3641,12 +3651,8 @@ func (r *runtime) repl(console *terminal.Console) error {
 				done <- loop.Compact(ctx, cfg, focus)
 			case bump:
 				done <- loop.Bump(ctx, cfg)
-			case input.Structured():
-				done <- loop.SubmitContent(ctx, input, cfg)
-			case input.Invocation != "":
-				done <- loop.SubmitWithProvenance(ctx, input.Text(), input.Invocation, input.Source, cfg)
 			default:
-				done <- loop.Submit(ctx, input.Text(), cfg)
+				done <- loop.SubmitContent(ctx, input, cfg)
 			}
 		}()
 		return true, ""
@@ -3670,6 +3676,18 @@ func (r *runtime) repl(console *terminal.Console) error {
 		console.RefreshCompletion()
 		r.draw(console)
 	}
+	startAuthored := func(text string, mode inputMode) {
+		input, warnings := prepareSkillAnnotations(context.Background(), r.skills, text, agent.UserInput{Content: text, Display: text})
+		if admitted, _ := startInputMode(input, "", mode, false); !admitted {
+			console.Editor.RestoreDraft(submittedDraft, submittedCursor)
+			console.RefreshCompletion()
+			r.draw(console)
+			return
+		}
+		for _, warning := range warnings {
+			notice(terminal.NoticeWarning, warning)
+		}
+	}
 	// A shell can settle after the model. It must not release a startup
 	// prompt after a list pause or an interrupted checkpoint edit.
 	stopAutoDispatch := r.listPaused()
@@ -3679,7 +3697,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 		}
 		message := r.initialMessages[0]
 		r.initialMessages = r.initialMessages[1:]
-		start(message, message, "", "", "", false)
+		startAuthored(message, inputPrompt)
 	}
 	// startOAuthLogin admits one interactive OAuth sign-in from the idle
 	// dispatch. No active loop, run, queued input, compaction, bridge
@@ -3733,42 +3751,6 @@ func (r *runtime) repl(console *terminal.Console) error {
 		return startOAuthLogin("openai-codex", "OpenAI Codex", false, &codexLoginPanel{}, r.activateCodexLogin, func(ctx context.Context, updates chan<- oauthLoginUpdate) oauthLoginResult {
 			return runCodexDeviceLogin(ctx, req, updates)
 		})
-	}
-	// submitNativeSkill is the one expansion path for idle and busy /skill:
-	// submissions. Busy Enter steers, busy Alt+Enter queues a follow-up, and
-	// any refusal restores the captured draft without starting or queueing.
-	submitNativeSkill := func(cmd *terminal.Command, text string, followUp bool) {
-		name := strings.TrimPrefix(cmd.Name, "skill:")
-		invocation := "/skill:" + name
-		if strings.TrimSpace(cmd.Arg) != "" {
-			invocation += " " + cmd.Arg
-		}
-		if busy && r.busySkillRefused(activeLoop, cancel, exiting) {
-			console.Editor.RestoreDraft(submittedDraft, submittedCursor)
-			console.RefreshCompletion()
-			r.draw(console)
-			return
-		}
-		expanded, err := skills.Invoke(r.skills, name, cmd.Arg)
-		if err != nil {
-			print("error: " + err.Error())
-			console.Editor.RestoreDraft(submittedDraft, submittedCursor)
-			console.RefreshCompletion()
-			r.draw(console)
-			return
-		}
-		if busy {
-			if followUp {
-				activeLoop.FollowUpWithProvenance(expanded, invocation, "skill")
-			} else {
-				activeLoop.SteerWithProvenance(expanded, invocation, "skill")
-			}
-			showQueuedMessages()
-			r.bumpContextRev()
-			r.draw(console)
-			return
-		}
-		start(expanded, text, "", invocation, "skill", false)
 	}
 	compactionInProgress := errors.New("compaction is already running")
 	startManualCompactWorker := func() error {
@@ -5698,10 +5680,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 				continue
 			}
 			if busy {
-				// Pi's editor stays live while a run is active. Native skill
-				// commands dispatch before the generic busy slash fallback.
-				if cmd, ok := terminal.ParseCommand(text); ok && strings.HasPrefix(cmd.Name, "skill:") {
-					submitNativeSkill(cmd, text, input.FollowUp)
+				// Treat /skill: text as a prompt, not as a slash command. Keep
+				// the existing refusal guard for a leading skill reference.
+				skillText := strings.HasPrefix(trimmed, "/skill:")
+				if skillText && skills.LeadingAnnotation(text) && r.busySkillRefused(activeLoop, cancel, exiting) {
+					console.Editor.RestoreDraft(submittedDraft, submittedCursor)
+					console.RefreshCompletion()
+					r.draw(console)
 					continue
 				}
 				// /dequeue takes the queued messages back to the editor, like
@@ -5713,7 +5698,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 				}
 				// AC policy commands update session-local policy; /ac compact
 				// reserves a compaction and cancels this run before summarizing.
-				if strings.HasPrefix(strings.TrimSpace(text), "/") {
+				if !skillText && strings.HasPrefix(trimmed, "/") {
 					// /quit releases the terminal first and settles behind it.
 					// The remaining unsafe operations stay refused (restored).
 					if cmd, ok := terminal.ParseCommand(text); ok && cmd.Name == "quit" {
@@ -5839,10 +5824,14 @@ func (r *runtime) repl(console *terminal.Console) error {
 					}
 				}
 				if activeLoop != nil {
+					prepared, warnings := prepareSkillAnnotations(context.Background(), r.skills, text, agent.UserInput{Content: text, Display: text})
 					if input.FollowUp {
-						activeLoop.FollowUp(text)
+						activeLoop.FollowUpContent(prepared)
 					} else {
-						activeLoop.Steer(text)
+						activeLoop.SteerContent(prepared)
+					}
+					for _, warning := range warnings {
+						notice(terminal.NoticeWarning, warning)
 					}
 					if activeLoop.Compacting() {
 						console.Status("Queued message for after compaction")
@@ -5915,7 +5904,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 					continue
 				}
 				if strings.HasPrefix(cmd.Name, "skill:") {
-					submitNativeSkill(cmd, text, false)
+					mode := inputPrompt
+					if !skills.LeadingAnnotation(text) && r.listPaused() {
+						mode = inputListClarification
+					}
+					startAuthored(text, mode)
 					continue
 				}
 				if cmd.Name == "ac" || cmd.Name == "autocompact" {
@@ -6004,16 +5997,11 @@ func (r *runtime) repl(console *terminal.Console) error {
 				r.draw(console)
 				continue
 			}
+			mode := inputPrompt
 			if r.listPaused() {
-				input := agent.UserInput{Content: text, Display: text}
-				if admitted, _ := startInputMode(input, "", inputListClarification, false); !admitted {
-					console.Editor.RestoreDraft(submittedDraft, submittedCursor)
-					console.RefreshCompletion()
-					r.draw(console)
-				}
-				continue
+				mode = inputListClarification
 			}
-			start(text, text, "", "", "", false)
+			startAuthored(text, mode)
 		}
 	}
 }

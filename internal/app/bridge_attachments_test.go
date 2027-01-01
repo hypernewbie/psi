@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/hypernewbie/psi/internal/agent"
 	pibridgepb "github.com/hypernewbie/psi/internal/pibridge/pb"
 	"github.com/hypernewbie/psi/internal/session"
+	"github.com/hypernewbie/psi/internal/skills"
 )
 
 var attachmentPNG = []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2, 3}
@@ -137,7 +139,12 @@ func TestAttachmentIdleDispatchLaunchesOneImage(t *testing.T) {
 		return true, ""
 	}
 
-	f.inject <- attachmentPrompt(r, "7", "look", attachmentImageRef("a.png", data))
+	r.skills = []skills.Skill{bridgeSkill(t, "demo", "demo", "BRIDGE_SKILL_BODY")}
+	var warnings []string
+	h.warn = func(text string) { warnings = append(warnings, text) }
+	const prompt = "/skill:missing look (/skill:demo)"
+	msg := attachmentPrompt(r, "7", prompt, attachmentImageRef("a.png", data))
+	f.inject <- msg
 	h.handle(nextRequest(t, r.bridge), false)
 	if h.prep == nil {
 		t.Fatal("admitted attachment did not occupy the preparation slot")
@@ -160,8 +167,19 @@ func TestAttachmentIdleDispatchLaunchesOneImage(t *testing.T) {
 	if err != nil || string(decoded) != string(data) {
 		t.Fatalf("launched bytes = %q, %v; want the verified file bytes", decoded, err)
 	}
-	if launched.Display == "" || launched.ImageBytes != uint64(len(data)) {
-		t.Fatalf("display = %q, bytes = %d", launched.Display, launched.ImageBytes)
+	if launched.Display != prompt || launched.Invocation != prompt || launched.ImageBytes != uint64(len(data)) || blocks[0].Text == nil || blocks[0].Text.Text != prompt {
+		t.Fatalf("input = %+v, want intact prompt and verified bytes", launched)
+	}
+	if len(launched.SkillBlocks) != 1 || !strings.Contains(launched.SkillBlocks[0], "BRIDGE_SKILL_BODY") {
+		t.Fatalf("skill snapshots = %q", launched.SkillBlocks)
+	}
+	f.inject <- msg
+	h.handle(nextRequest(t, r.bridge), false)
+	if ack := nthAttachmentAck(t, f, "7", 2); ack.GetOutcome() != pibridgepb.AttachmentPromptOutcome_ATTACHMENT_PROMPT_OUTCOME_REFUSED || ack.GetReason() != "unavailable" {
+		t.Fatalf("duplicate ack = %v %q", ack.GetOutcome(), ack.GetReason())
+	}
+	if launches != 1 || !slices.Equal(warnings, []string{`Skill "missing" unavailable; skipped.`}) {
+		t.Fatalf("launches = %d, warnings = %q; want one dispatch and one host warning", launches, warnings)
 	}
 }
 
@@ -351,7 +369,9 @@ func TestAttachmentSteersIntoTheRunningTurn(t *testing.T) {
 	// Earlier steering must stay ahead of the image in FIFO order.
 	loop.Steer("earlier text")
 
-	f.inject <- attachmentPrompt(r, "13", "look", attachmentImageRef("a.png", data))
+	r.skills = []skills.Skill{bridgeSkill(t, "demo", "demo", "BUSY_SKILL_BODY")}
+	const prompt = "look (/skill:demo)"
+	f.inject <- attachmentPrompt(r, "13", prompt, attachmentImageRef("a.png", data))
 	h.handle(nextRequest(t, r.bridge), true)
 	if h.prep == nil {
 		t.Fatal("steering attachment did not occupy the preparation slot")
@@ -377,8 +397,11 @@ func TestAttachmentSteersIntoTheRunningTurn(t *testing.T) {
 		t.Fatalf("steering = %+v, want earlier text then one structured input", taken)
 	}
 	blocks, ok := taken[1].Content.([]session.UserContentBlock)
-	if !ok || len(blocks) != 2 || blocks[1].Image == nil || blocks[1].Image.MimeType != "image/png" {
+	if !ok || len(blocks) != 2 || blocks[0].Text == nil || blocks[0].Text.Text != prompt || blocks[1].Image == nil || blocks[1].Image.MimeType != "image/png" {
 		t.Fatalf("steering content = %#v, want prompt text and one image", taken[1].Content)
+	}
+	if len(taken[1].SkillBlocks) != 1 || !strings.Contains(taken[1].SkillBlocks[0], "BUSY_SKILL_BODY") {
+		t.Fatalf("steering snapshots = %q", taken[1].SkillBlocks)
 	}
 }
 
@@ -514,6 +537,7 @@ func TestAttachmentDispatchRechecksIdentityAndRoot(t *testing.T) {
 		// Age the admission record, not the live generation: bumping the
 		// runtime would rotate the client and drop this very ack on
 		// reconnect, by design. An old record pins the same stale fence.
+		{name: "cancelled preparation", mutate: func(h *bridgeHandler, _ string) { h.prep.attach.cancel() }, reason: "unavailable"},
 		{name: "generation moved", mutate: func(h *bridgeHandler, _ string) { h.prep.gen-- }, reason: "stale"},
 		{name: "root removed", mutate: func(_ *bridgeHandler, root string) {
 			if err := os.RemoveAll(root); err != nil {
@@ -549,6 +573,37 @@ func TestAttachmentDispatchRechecksIdentityAndRoot(t *testing.T) {
 				t.Fatalf("ack = %v %q, want REFUSED %q", ack.GetOutcome(), ack.GetReason(), tc.reason)
 			}
 		})
+	}
+}
+
+func TestAttachmentSkillPromptDisconnectDiscardsPreparation(t *testing.T) {
+	r := testRuntime(t)
+	r.state = StateIdle
+	r.cfg.Model.InputImage = true
+	r.skills = []skills.Skill{bridgeSkill(t, "demo", "demo", "DISCONNECTED_BODY")}
+	root := t.TempDir()
+	data := writeAttachmentPNG(t, root)
+	t.Setenv("PHI_PI_ATTACHMENT_ROOT", root)
+	f, h := startBridgeRuntime(t, r)
+	h.startInput = func(agent.UserInput, string, bool) (bool, string) {
+		t.Error("disconnected attachment launched a prompt")
+		return false, "unavailable"
+	}
+	h.warn = func(string) { t.Error("disconnected attachment published a warning") }
+	before := countEntries(t, r)
+	f.inject <- attachmentPrompt(r, "41", "look /skill:demo /skill:missing", attachmentImageRef("a.png", data))
+	req := nextRequest(t, r.bridge)
+	h.handle(req, false)
+	waitPreparation(t, h)
+	r.bridge.Close()
+	select {
+	case <-req.Context().Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("request context did not end after disconnect")
+	}
+	h.finishPreparation(false)
+	if got := countEntries(t, r); got != before {
+		t.Fatalf("disconnected attachment changed the store: %d entries, want %d", got, before)
 	}
 }
 

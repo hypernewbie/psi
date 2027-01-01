@@ -191,7 +191,10 @@ still requires an idle pane. A `pi.compact.v2` bridge peer can compact an active
 run or queued input; a v1 peer keeps the idle-only rule. RPC model and thinking
 changes still require an idle session; RPC `compact` can interrupt an active
 run.
-An unknown, unreadable, or oversized `/skill:` invocation is refused rather than sent as prompt text.
+An unknown, unreadable, or oversized skill reference in a prompt warns and
+skips that skill, not the prompt. The structured Phi skill action still
+refuses unavailable skills. Skill snapshots count toward model context and
+do not guarantee provider cache hits. See [Skills](skills.md).
 
 Context-limit recovery permits at most one compaction and retry before visible partial output.
 

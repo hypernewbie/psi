@@ -46,10 +46,10 @@ thirteen otherwise.
   apply is refused.
 - `pi.history.v1`: read editor recall, newest first.
 - `pi.context.v1`: token/window/percent telemetry, present only when known.
-- `pi.skills.v1`: list session skills and dispatch one through the native
-  `/skill:` path, including during an active run. An active run queues the
-  expanded Pi block with invocation provenance; the transcript renders it
-  collapsed. Unknown names and unreadable files are refused.
+- `pi.skills.v1`: list session skills and dispatch one through a structured
+  request. An active run queues the expanded Pi block with invocation
+  provenance. The transcript shows it collapsed. Unknown names and unreadable
+  files are refused. Text prompts use separate [skill reference rules](skills.md).
 - `pi.transcript-search.v2`: bounded visible-text search of the active
   branch, paginated by anchor and index.
 - `pi.compact.v1`: readiness reporting and one admitted native compaction
@@ -132,6 +132,12 @@ Readiness (`attachmentReadiness`) is published only with a usable root. It
 reports idle, pending messages, active compaction, bridge work, and optional
 image availability. Image availability is present only when the live model is
 known.
+
+Psi scans only the attachment prompt text for [skill references](skills.md).
+It does not scan generated file labels or image blocks. A valid leading
+`/skill:name` is prompt text, not a command. Other leading slash and bang
+commands are refused. Missing or unreadable skills warn in the host transcript
+and do not change the acknowledgment or the verified attachments.
 
 **Acknowledgments.** `REFUSED` is sent only before dispatch, with one of Phi's
 fixed reasons (`unavailable`, `stale`, `busy`, `queued`, `compaction-active`,

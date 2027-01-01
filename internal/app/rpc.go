@@ -29,7 +29,6 @@ import (
 	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/session"
-	"github.com/hypernewbie/psi/internal/skills"
 )
 
 // rpcScannerBuffer is the longest accepted stdin line: a 10 MiB JSONL bound.
@@ -441,19 +440,13 @@ func (s *rpcRunner) userMessage(text string) {
 	s.emit(map[string]any{"type": "message_end", "message": body})
 }
 
-// expandSkill expands a /skill:name invocation into Pi's skill block.
-// Non-skill text passes through unchanged. Expansion failures are returned so
-// the prompt is refused before any user event, queue, store, or provider call.
-func (s *rpcRunner) expandSkill(text string) (string, error) {
-	if !strings.HasPrefix(text, "/skill:") {
-		return text, nil
+func rpcPromptAccepted(id *string, disposition string, warnings []string) *rpcResponse {
+	data := map[string]any{"disposition": disposition}
+	if len(warnings) != 0 {
+		data["warnings"] = warnings
 	}
-	rest := strings.TrimSpace(strings.TrimPrefix(text, "/skill:"))
-	name, args := rest, ""
-	if i := strings.IndexAny(rest, " \t"); i >= 0 {
-		name, args = rest[:i], strings.TrimSpace(rest[i+1:])
-	}
-	return skills.Invoke(s.r.skills, name, args)
+	out := rpcOK(id, "prompt", data)
+	return &out
 }
 
 // handle runs one command. Prompt is the one async exception: its response
@@ -527,11 +520,7 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 		out := rpcErr(cmd.ID, "prompt", "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.")
 		return &out
 	}
-	text, err := s.expandSkill(cmd.Message)
-	if err != nil {
-		out := rpcErr(cmd.ID, "prompt", err.Error())
-		return &out
-	}
+	text := cmd.Message
 	if strings.TrimSpace(text) == "" {
 		out := rpcErr(cmd.ID, "prompt", "empty submission rejected")
 		return &out
@@ -547,19 +536,21 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 			out := rpcErr(cmd.ID, "prompt", "Agent is starting or settling; retry the prompt.")
 			return &out
 		}
-		switch cmd.StreamingBehavior {
-		case "followUp":
-			s.loop.FollowUp(text)
-		case "steer":
-			s.loop.Steer(text)
-		case "":
+		if cmd.StreamingBehavior == "" {
 			out := rpcErr(cmd.ID, "prompt", "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.")
 			return &out
-		default:
-			s.loop.Steer(text)
 		}
-		out := rpcOK(cmd.ID, "prompt", map[string]any{"disposition": "queued"})
-		return &out
+		prepared, warnings := prepareSkillAnnotations(context.Background(), s.r.skills, text, agent.UserInput{Content: text, Display: text})
+		if !s.loop.Running() {
+			out := rpcErr(cmd.ID, "prompt", "Agent is starting or settling; retry the prompt.")
+			return &out
+		}
+		if cmd.StreamingBehavior == "followUp" {
+			s.loop.FollowUpContent(prepared)
+		} else {
+			s.loop.SteerContent(prepared)
+		}
+		return rpcPromptAccepted(cmd.ID, "queued", warnings)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg := s.runConfig()
@@ -593,10 +584,11 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 	s.run, s.running = worker, true
 	s.mu.Unlock()
 	s.shellStateMu.Unlock()
+	prepared, warnings := prepareSkillAnnotations(ctx, s.r.skills, text, agent.UserInput{Content: text, Display: text})
 	s.userMessage(text)
 	go func() {
 		if ctx.Err() == nil {
-			err := s.loop.Submit(ctx, text, cfg)
+			err := s.loop.SubmitContent(ctx, prepared, cfg)
 			s.sweepDurable()
 			s.reportRunError(err, ctx.Err() != nil)
 		}
@@ -613,8 +605,7 @@ func (s *rpcRunner) prompt(cmd rpcCommand) *rpcResponse {
 		s.mu.Unlock()
 		s.shellStateMu.Unlock()
 	}()
-	out := rpcOK(cmd.ID, "prompt", map[string]any{"disposition": "started"})
-	return &out
+	return rpcPromptAccepted(cmd.ID, "started", warnings)
 }
 
 func (s *rpcRunner) isCompacting() bool {

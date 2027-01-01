@@ -403,13 +403,21 @@ func TestAutoRetryOmitsFailedAttemptFromProjectionAndKeepsHistory(t *testing.T) 
 			rec := &retryRecorder{}
 			loop := New(store, tools.NewRegistry(dir), fake, rec.record)
 			cfg := Config{Model: provider.ModelMeta{ID: "m", ContextWindow: 100000, MaxTokens: 4096}, RetryAttempts: 3, RetryBaseDelayMs: 1, RetryMaxAgentDelayMs: 60000}
-			if err := loop.Submit(context.Background(), "Test", cfg); err != nil {
+			const prompt = "Test /skill:demo"
+			block := skillInvocationText("demo", "SAVED_SKILL", "")
+			if err := loop.SubmitContent(context.Background(), UserInput{Content: prompt, Display: prompt, SkillBlocks: []string{block}}, cfg); err != nil {
 				t.Fatal(err)
 			}
 			rec.wantLabels(t, "start:1", "end:success=true")
-			// The retried request carries the same model context as the failed one.
-			if len(requests) != 2 || requestText(requests[0]) != "Test\n" || requestText(requests[1]) != "Test\n" {
-				t.Fatalf("model context of the failed and retried requests = %q and %q, want the user prompt only", requestText(requests[0]), requestText(requests[1]))
+			// Retry the same group, never reopen a skill or duplicate a block.
+			wantContext := prompt + "\n" + block + "\n"
+			if len(requests) != 2 {
+				t.Fatalf("requests = %d, want 2", len(requests))
+			}
+			for _, request := range requests {
+				if got := requestText(request); got != wantContext {
+					t.Fatalf("request context = %q, want %q", got, wantContext)
+				}
 			}
 			var failedID string
 			failed, edits := 0, 0
@@ -441,13 +449,17 @@ func TestAutoRetryOmitsFailedAttemptFromProjectionAndKeepsHistory(t *testing.T) 
 			if failed != 1 || edits != 1 {
 				t.Fatalf("failed attempts = %d, omission edits = %d, want one of each in raw history", failed, edits)
 			}
-			wantProjectedTurns(t, store, "Test", "Success")
-			// The omission is durable: a reopened session projects the same context.
+			// Reopening and bumping must retain the group and omit the failed attempt.
 			reopened, err := session.OpenFile(store.File(), dir, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantProjectedTurns(t, reopened, "Test", "Success")
+			if err := New(reopened, tools.NewRegistry(dir), fake, nil).Bump(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			if got := requestText(requests[2]); got != wantContext+"Success\n" {
+				t.Fatalf("bump context = %q, want one saved group and the successful reply", got)
+			}
 		})
 	}
 }

@@ -85,7 +85,13 @@ func TestActualAppReloadCompact(t *testing.T) {
 			}
 			// Keep the cut at a user boundary so this test expects one
 			// summary request, not both halves of a split turn.
-			appendBumpUser(t, store, "retained user turn "+strings.Repeat("context ", 40))
+			const retainedPrompt = "retained user turn (/skill:retained)"
+			const retainedBody = "RETAINED_SKILL_BODY"
+			retained := agentMessageUser(retainedPrompt)
+			retained.User.SkillBlocks = []string{replayedSkillText("retained", retainedBody+" "+strings.Repeat("context ", 40), "")}
+			if _, err := store.AppendMessage(retained); err != nil {
+				t.Fatal(err)
+			}
 			writeAppFile(t, filepath.Join(agentDir, "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Test skill\n---\nSKILL_BODY\n")
 			f := startBridgePhi(t)
 			q := startReviewProcessEnv(t, home, work, agentDir, *reviewBinary, "", []string{
@@ -103,8 +109,8 @@ func TestActualAppReloadCompact(t *testing.T) {
 			const requestID, focus = "17", "RELOAD_COMPACT_FOCUS"
 			f.inject <- compactRequestV2(requestID, snap.GetSessionId(), snap.GetLeafId(), snap.GetModel().GetProvider(), snap.GetModel().GetModel(), snap.GetReloadReadiness().GetRunId(), focus)
 			original := compactRequestText(t, compactWaitBody(t, bodies))
-			if !strings.Contains(original, focus) {
-				t.Fatal("compaction request did not carry focus")
+			if !strings.Contains(original, focus) || strings.Contains(original, retainedPrompt) || strings.Contains(original, retainedBody) {
+				t.Fatal("compaction request lost focus or summarized part of the retained group")
 			}
 			if _, _, checkpoints := compactTranscript(t, store.File()); checkpoints != 0 {
 				t.Fatal("checkpoint committed before the summary response")
@@ -114,15 +120,15 @@ func TestActualAppReloadCompact(t *testing.T) {
 				q.waitScreen("Steering: POST_CHECKPOINT_STEER")
 				close(complete)
 				text := compactRequestText(t, compactWaitBody(t, bodies))
-				if !strings.HasSuffix(text, "POST_CHECKPOINT_STEER\n") {
-					t.Fatal("the saved checkpoint did not continue with the queued turn")
+				if prompt, skill := strings.Index(text, retainedPrompt), strings.Index(text, retainedBody); prompt < 0 || skill <= prompt || !strings.HasSuffix(text, "POST_CHECKPOINT_STEER\n") {
+					t.Fatal("checkpoint did not keep the authored prompt and skill together before steering")
 				}
 				q.wait("POST_CHECKPOINT_PARTIAL")
 			} else {
 				q.write("FIRST_STEER\r")
 				q.waitScreen("Steering: FIRST_STEER")
 				q.write("/skill:demo second\r")
-				q.waitScreen(`Steering: <skill name="demo"`)
+				q.waitScreen("Steering: /skill:demo second")
 			}
 			q.write("/reload\r")
 			q.wait("Reloaded themes")
