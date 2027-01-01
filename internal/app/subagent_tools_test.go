@@ -29,21 +29,21 @@ func TestSubagentParentGuidanceIsBoundedAndLocalized(t *testing.T) {
 		views = append(views, subagentView{ID: fmt.Sprintf("fixture-%02d", i), Status: status, Report: strings.Repeat(report, 512), Answer: strings.Repeat(answer, 512)})
 	}
 	for _, tc := range []struct {
-		name, language, marker, fileMarker string
-		files                              bool
-		parentTools, allowed               []string
+		name, language, marker, fileMarker, readOnlyMarker string
+		files                                              bool
+		parentTools, allowed                               []string
 	}{
-		{"english read-only", config.LanguageEnglish, "Researcher status", "File mode is enabled", false, nil, nil},
-		{"chinese read-only", config.LanguageChinese, "研究任务状态", "文件模式已启用", false, nil, nil},
-		{"english file mode", config.LanguageEnglish, "Researcher status", "File mode is enabled", true, []string{tools.Read, tools.Edit}, []string{tools.Read, tools.Edit}},
-		{"chinese file mode", config.LanguageChinese, "研究任务状态", "文件模式已启用", true, []string{tools.Read, tools.Edit}, []string{tools.Read, tools.Edit}},
+		{"english read-only", config.LanguageEnglish, "Researcher status", "File mode is enabled", "read-only research", false, nil, nil},
+		{"chinese read-only", config.LanguageChinese, "研究任务状态", "文件模式已启用", "只读研究", false, nil, nil},
+		{"english file mode", config.LanguageEnglish, "Researcher status", "File mode is enabled", "read-only research", true, []string{tools.Read, tools.Edit}, []string{tools.Read, tools.Edit}},
+		{"chinese file mode", config.LanguageChinese, "研究任务状态", "文件模式已启用", "只读研究", true, []string{tools.Read, tools.Write}, []string{tools.Read, tools.Write}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			section, defs := subagentParentTools(tc.language, views, tc.files, tc.parentTools)
 			if !strings.Contains(section.Body, tc.marker) || strings.Contains(section.Body, report) || strings.Contains(section.Body, answer) {
 				t.Fatalf("unexpected researcher context for %s", tc.language)
 			}
-			if tc.files != strings.Contains(section.Body, tc.fileMarker) {
+			if tc.files != strings.Contains(section.Body, tc.fileMarker) || tc.files != strings.Contains(section.Body, "finish_reason") {
 				t.Fatalf("file guidance presence = %v for %s", tc.files, tc.name)
 			}
 			for _, view := range views {
@@ -59,6 +59,12 @@ func TestSubagentParentGuidanceIsBoundedAndLocalized(t *testing.T) {
 			spawn := slices.IndexFunc(defs, func(def provider.ToolDef) bool { return def.Name == subagentSpawnTool })
 			if spawn < 0 {
 				t.Fatal("parent tools lack agent_spawn")
+			}
+			if got := strings.Contains(section.Body, tc.readOnlyMarker); got != !tc.files {
+				t.Errorf("read-only guidance present = %v, want %v", got, !tc.files)
+			}
+			if got := strings.Contains(defs[spawn].Description, tc.readOnlyMarker); got != !tc.files {
+				t.Errorf("read-only spawn description present = %v, want %v", got, !tc.files)
 			}
 			properties, _ := defs[spawn].Schema["properties"].(map[string]any)
 			toolsProperty, hasTools := properties["tools"]

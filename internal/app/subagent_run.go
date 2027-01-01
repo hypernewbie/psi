@@ -42,8 +42,9 @@ type subagentView struct {
 }
 
 type subagentWriterGrant struct {
-	ID    string
-	Tools []string
+	ID                 string
+	Tools              []string
+	cleanupUnconfirmed bool
 }
 
 type subagentModeChange struct {
@@ -59,6 +60,9 @@ func (change subagentModeChange) writerWarning() string {
 	warning.WriteString("\nAccepted file writers keep their grants until they finish or are stopped:")
 	for _, writer := range change.writers {
 		warning.WriteString("\n- " + writer.ID + ": " + strings.Join(writer.Tools, ", "))
+		if writer.cleanupUnconfirmed {
+			warning.WriteString(" (cleanup unconfirmed; slot cannot be reused. Check files before retrying.)")
+		}
 	}
 	return warning.String()
 }
@@ -125,8 +129,12 @@ func (c *subagentController) setModeLocked(limit int, files bool, allowed []stri
 			continue
 		}
 		if run.published {
-			// A published run stays active after unconfirmed cleanup and keeps its grant.
-			change.writers = append(change.writers, subagentWriterGrant{ID: run.view.ID, Tools: cloneSubagentGrant(run.view.Tools)})
+			// Clean settlement removes the run from active, so a terminal run
+			// here still has unconfirmed cleanup.
+			change.writers = append(change.writers, subagentWriterGrant{
+				ID: run.view.ID, Tools: cloneSubagentGrant(run.view.Tools),
+				cleanupUnconfirmed: subagentTerminal(run.view.Status),
+			})
 			continue
 		}
 		if run.view.Status == subagentStarting {

@@ -512,6 +512,7 @@ MCP login requires a terminal and honors project disables. A project override ca
 MCP logout removes the local grant first, then attempts remote revocation when supported and credentials are available.
 Set MCP OAuth deadlines in user settings.json under timeouts.mcpOAuth.
 Interactive only and off by default: /agents on enables one researcher; /agents on parallel enables up to eight. Add files (/agents on files or /agents on parallel files) for explicit per-assignment read, edit, or write grants; the parent needs read and edit or write. Each assignment can incur model charges and has a five-minute deadline. File tools are not a workspace sandbox: paths can escape the workspace, edits can disclose content, and interrupted writes can leave partial files. Assign disjoint paths or serialize changes, and check files before retrying. /agents off [finish|cancel] blocks new assignments; cancel requests stops for all active assignments. Leaving file mode keeps accepted writers' grants until they finish or are stopped. Use /agents <id> to inspect a result; Psi retains the last eight cleanly settled results until you switch sessions or quit.
+Chat Completions responses that call a worker's granted edit or write tool require finish_reason. Without it, the worker does not run any calls in that response.
 Interactive editor: !command runs a local shell command with live output and shell recall; !!command also excludes its saved command and output from model context. Ctrl+O expands retained output. A running shell may overlap one ordinary model run; completed results append at the model boundary.
 RPC reports write failures during checkpoint edits or their interruption as extension_error before agent_settled, even after abort.
 RPC mode: bash streams bash_execution_update frames and returns one bounded result; abort_bash cancels active direct shells; abort stays model-only. Up to eight direct shells may be outstanding. Keep draining stdout; a stalled stream write stops RPC after 10 seconds.
@@ -658,6 +659,7 @@ MCP 登录需要终端，并遵守项目禁用设置。项目配置不能启用�
 MCP 退出登录先删除本地授权。如果支持远程撤销且有可用凭据，再尝试撤销。
 在用户 settings.json 的 timeouts.mcpOAuth 中设置 MCP OAuth 超时。
 仅限交互模式，默认关闭：/agents on 启用一个研究任务，/agents on parallel 同时启用最多八个。加上 files（/agents on files 或 /agents on parallel files）可按任务授予明确的 read、edit 或 write 工具；父代理需要 read 以及 edit 或 write。每个任务最长五分钟，模型请求可能收费。文件工具不是工作区沙箱：路径可指向工作区外，编辑可能披露内容，中断的写入可能留下不完整文件。请分配互不相交的路径或串行修改，并在重试前检查文件。/agents off [finish|cancel] 禁止新任务；cancel 请求取消所有活动任务。离开文件模式后，已接受写入者的授权保留到任务结束或被停止。用 /agents <ID> 查看结果；Psi 保留最近八个已完成清理的结果，直到切换会话或退出。
+对于 Chat Completions，调用子代理已获授权的 edit 或 write 的响应必须包含 finish_reason，否则子代理不会执行该响应中的任何工具调用。
 交互式编辑器：!command 运行本地 shell 命令，实时显示输出并支持召回命令。!!command 还会将保存的命令和输出排除在模型上下文之外。Ctrl+O 展开保留的输出。shell 命令可与一次普通模型运行重叠；完成的结果在模型运行边界追加。
 RPC 模式下，compaction_end 成功只表示已保存检查点，不表示工具输出已全部更新。若更新工具输出或记录中断时写入失败，RPC 会在 agent_settled 之前发送 extension_error，即使已收到 abort 也会报告。
 RPC 模式：bash 流式发送 bash_execution_update 帧并返回一个大小受限的结果。abort_bash 取消活动的直接 shell 命令；abort 仍只取消模型运行。最多可同时有八个未完成的直接 shell 请求。请持续读取 stdout；流写入阻塞达 10 秒时，RPC 停止。
