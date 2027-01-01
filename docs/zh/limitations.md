@@ -4,11 +4,11 @@
 
 ## 产品边界
 
-psi 是内联终端智能体，不是 Pi 的视觉复刻。没有全屏模式、小部件、面板、会话树界面或 Pi TUI API。没有扩展运行时、codemode、工具搜索、子智能体、公共 SDK 或 Pi JSON 事件模式。不支持打印模式、HTML 导出、分享、故障上传、托管服务、遥测或自动更新。
+psi 是内联终端智能体，不是 Pi 的视觉复刻。没有全屏模式、小部件、面板、会话树界面或 Pi TUI API。没有扩展运行时、codemode、工具搜索、公共 SDK 或 Pi JSON 事件模式。可选的交互式研究助手通过 `/agents on` 接纳一项任务，或通过 `/agents on parallel` 最多接纳八项。任务不能使用 shell、写入工具、网页、MCP、技能、图像读取或再次委派，也没有持久历史或自动恢复。公共 RPC 不提供研究助手控制；`--mode worker` 是内部传输，不是公共 API。不支持打印模式、HTML 导出、分享、故障上传、托管服务、遥测或自动更新。
 
 MCP 客户端仅支持 stdio 和 Streamable HTTP 上的工具。拒绝旧版 SSE；不运行 MCP Apps、JavaScript、codemode、`tool_search`、提示词、资源、订阅、采样、用户询问、根或任务，也不转发提供商令牌。工具结果可带内嵌资源，但 psi 不抓取其 URI。用户 HTTP 服务器的 OAuth 范围见 [MCP 服务器](mcp.md)。
 
-[提供商](providers.md)列出可用的提供商和协议；不受支持的配对及兼容性功能不可用。没有云凭据发现、路由、虚拟模型、自动刷新目录、后台提供商作业、缓存预热、分类模型或媒体生成。未包括 Google Vertex 和 OAuth、Kimi For Coding OAuth、OpenCode Zen、MiniMax 中国和 Z.AI 中国端点。尚未完成真实提供商验收。没有剪贴板、图像粘贴、外部编辑器、提示词模板或浏览器自动化。`read` 可以读取受支持的图像文件。
+[提供商](providers.md)列出可用的提供商和协议；不受支持的配对及兼容性功能不可用。没有云凭据发现、路由、虚拟模型、自动刷新目录、后台提供商作业、缓存预热、分类模型或媒体生成。未包括 Google Vertex 和 OAuth、Kimi For Coding OAuth、OpenCode Zen、MiniMax 中国和 Z.AI 中国端点。尚未完成真实提供商验收。没有剪贴板、图像粘贴、外部编辑器、提示词模板或浏览器自动化。`read` 可以读取受支持的图像文件。`read_many` 将多个文件读取为一个限长文本块，对图像只返回摘要，不含图像数据。
 
 工具使用当前系统用户权限。项目信任和工作区路径不提供沙箱。没有逐工具审批、权限策略语言或自动 Git 操作。shell 工具和交互式 `!command` 有意继承 psi 的环境和权限；回归测试的 shell 则使用隔离环境。
 
@@ -26,7 +26,7 @@ Unix 上使用继承的 `SHELL`，再查找 `sh`，而不是像 Pi 优先 Bash�
 
 两点有意不同于 Pi：
 
-1. 内部调用（`loop_next`、`loop_done`、`loop_approve`、`read_session`、`syncboard` 及网页工具）彼此按调用顺序串行，因为循环状态和继续消息依赖顺序。同批其他不相关的内置调用仍并行；一个网页调用内部仍可并行抓取最多三个页面。
+1. 内部调用（`loop_next`、`loop_pause`、`loop_done`、`loop_approve`、`read_session`、`syncboard` 及网页工具）彼此按调用顺序串行。列表控制在整个批次的结果均已结算后生效。同批其他不相关的内置调用仍并行；一个网页调用内部仍可并行抓取最多三个页面。
 2. 终端成功行只在对应结果持久保存后提交。Pi 在工作线程完成时发出工具完成事件，此时结果可能还未进入上下文。
 
 取消后不接纳新调用，等待所有已开始的工作线程，为没有开始的调用记录 `not_started`，不会将已开始的调用记成未开始。存储失败停止批次但不回滚已完成的修改；未保存的结果不进入后续请求。
@@ -71,13 +71,13 @@ Linux、WSL2 和 SSH 会话仍需完整的平台矩阵验证。历史查看隐�
 
 智能体核对权威最终文本，保留可见的中断文本。拒绝互相矛盾的最终结果，不执行其工具。取消时记录已知未开始的调用，不执行。存储失败会拦截后续写入，直到操作员打开另一个已检查的会话或创建新会话。
 
-运行中 `Enter` 提交引导，`Alt+Enter` 排到运行结束。`steeringMode` 和 `followUpMode` 支持默认 `one-at-a-time`（每轮一条）和 `all`；请编辑 `settings.json`，`/settings` 不列这两项。`/ac`、`/autocompact`、`/fast`、`/compact`、`/minicompact`、`/dequeue`、`/reload`、`/loop-stop` 和 `/skill:<name>` 有运行中处理。`/model`、`/thinking` 和 `/settings` 也能在运行中使用，请求设置从下一请求生效。`/session`、`/hotkeys` 和 `/name` 立即执行，不取消运行。`/quit` 先释放终端，再结算退出。单独的 `quit` 和 `exit` 在主编辑器先要求确认，再走忙碌时的 `/quit` 路径；`quit now` 等仍是提示词。选择器、秘密输入、桥接和 RPC 不受影响。未知斜杠文本按普通提示词排队；无运行中处理的已识别命令和单个 `/` 返回草稿。未知、不可读或超限的 `/skill:` 不作为提示词发送。
+运行中 `Enter` 提交引导，`Alt+Enter` 排到运行结束。`steeringMode` 和 `followUpMode` 支持默认 `one-at-a-time`（每轮一条）和 `all`；请编辑 `settings.json`，`/settings` 不列这两项。`/ac`、`/autocompact`、`/fast`、`/compact`、`/minicompact`、`/dequeue`、`/reload`、`/loop-stop` 和 `/skill:<name>` 有运行中处理。`/model`、`/thinking` 和 `/settings` 也能在运行中使用，请求设置从下一请求生效。`/session`、`/hotkeys` 和 `/name` 立即执行，不取消运行。`/quit` 先释放终端，再结算退出。单独的 `quit` 和 `exit` 在主编辑器先要求确认，再走忙碌时的 `/quit` 路径；`quit now` 等仍是提示词。选择器、秘密输入、桥接和 RPC 不受影响。未知斜杠文本按普通提示词排队；无运行中处理的已识别命令和单个 `/` 返回草稿。提示词引用未知、不可读或超限的技能时，psi 发出警告并跳过该技能，仍发送原始提示词和可用技能的快照。
 
 Phi 也能在运行中切换模型或思考级别。桥接重载仍要求空闲；`pi.compact.v2` 可以压缩活跃运行或有排队输入的会话，v1 只允许空闲时压缩。RPC 模型和思考切换仍要求空闲；RPC `compact` 可中断活跃运行。
 
 上下文超限只允许在出现可见部分输出之前压缩并重试一次。自动重试省略每条失败响应的模型上下文。重载后显示 `[session] Context edited (model context updated, transcript preserved).`；Pi 显示原失败响应和错误，不加标记。取消重试时 Pi 显示 `Aborted after N retry attempt(s)`，psi 显示 `Retry failed after n attempts: Retry cancelled`。Phi 只显示忙碌，没有重试指示。
 
-运行期间，`/reload` 等待取消和会话写入完成后才重新加载资源。中断的提示词最多作为新一轮重试一次。中断的 `/bump` 或已收到排队输入的轮次从历史继续，不新增用户记录。若 `/reload` 中断检查点之后的工具结果编辑，psi 不重试该轮。此操作不会撤销工具的影响。再次取消会阻止重启。写入失败会阻止重新加载和重试。无法中断运行中的 shell 命令或尚未开始的压缩。
+运行期间，`/reload` 等待取消和会话写入完成后才重新加载资源。中断的提示词最多作为新一轮重试一次。中断的 `/bump` 或已收到排队输入的轮次从历史继续，不新增用户记录。若 `/reload` 在保存检查点后、继续运行前中断任务，psi 不重试该轮，即使已禁用工具结果替换。此操作不会撤销工具的影响。再次取消会阻止重启。写入失败会阻止重新加载和重试。无法中断运行中的 shell 命令或尚未开始的压缩。
 
 单份草稿上限为 256 KiB。未交付且放不下的完整消息按顺序保留在内存中，可多次使用 `/dequeue` 取回。psi 不自动发送这些消息，切换会话或退出时丢弃。
 
