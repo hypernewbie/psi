@@ -613,7 +613,7 @@ Psi 专用选项：
 只提交 quit 或 exit 会要求确认；再次提交其中任一命令即可退出。提交其他内容会取消确认。要立即退出，或终端无法显示确认提示时，请用 /quit。
 运行期间，/session、/hotkeys、/name、/dequeue、/usage 和 /context 不会取消运行。/dequeue 将完整的排队消息退回编辑器，不超过草稿容量。未知的斜杠命令会作为普通输入排队。命令和队列行为见 --docs keyboard。
 交互式 /usage [provider] 检查当前或指定的 Z.AI、DeepSeek、OpenAI Codex、MiniMax 或 Kimi For Coding 账户。账户列表位于详情下方。用上键或下键高亮账户，等选项完整显示后按 Enter 加载。Page Up 和 Page Down 滚动详情，Esc 关闭面板。当前模型和页脚不变。
-使用自定义推理端点时，每次查询都需要选择 Send once 或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。
+使用自定义推理端点时，每次查询都需要选择“仅发送一次”或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。
 用 /agents on 启用一个后台研究子代理，或用 /agents on parallel 同时启用最多八个。用 /agents [<ID>] 查看，/agents [<ID>] send <文本> 更正，重复 /agents [<ID>] stop 确认取消。只有一个活动任务时，取消或更正才可省略 ID。文本读取接受绝对路径，不受沙箱限制。
 若无法确认子代理已完成清理，所有任务结束后仍可退出，但该名额不能复用。父代理可用 agent_wait 等待一至八个已知 ID 中的任一个或全部；多个 ID 只返回状态。见 --docs cli。
 交互式 /context 打开本地只读上下文快照。它显示概要和估算依据、各类开销（包括有用的零开销记录和窄终端的纵向布局）、提示词组成、工具定义（各 MCP 服务器和工具的开销）、消息类别和图像、原生自动压缩的预留量、阈值与余量、编辑内容以及隐藏或未发送的条数。上键和下键选择；Enter 或右键打开类别、组或条目；左键或 Backspace 返回；Page Up 和 Page Down 滚动；Esc、Ctrl+C 或 Ctrl+D 仅关闭面板。面板不会向提供商或 MCP 发出请求、写入会话条目或打断运行及 shell 命令。关闭后重新打开即可刷新。/context <text> 仍作为普通提示词处理。
@@ -4040,13 +4040,13 @@ func (r *runtime) repl(console *terminal.Console) error {
 		if pending := view.confirmation; pending != nil {
 			view.confirmation = nil
 			if refusal != "" || !pending.matches(capture) {
-				view.setDetail("", []usageRow{{text: "Usage canceled. Account configuration changed.", token: terminal.TokenWarning}})
+				view.setDetail("", []usageRow{{text: usageText(view.chinese, "consent.changed"), token: terminal.TokenWarning}})
 				r.draw(console)
 				return
 			}
 			capture.consent = true
 		} else if refusal == "" && capture.routes.custom {
-			view.confirmation = newUsageConfirmation(capture, fromPicker)
+			view.confirmation = newUsageConfirmation(capture, fromPicker, view.chinese)
 			r.draw(console)
 			return
 		}

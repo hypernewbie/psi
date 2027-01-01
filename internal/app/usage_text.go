@@ -79,6 +79,13 @@ var usageCatalog = i18n.Catalog{
 	"syntax":                           {English: "Usage: use /usage [provider].", Chinese: "用法：/usage [provider]。"},
 	"ambiguous-provider":               {English: "Usage: provider name is ambiguous.", Chinese: "无法确定提供方：名称不唯一。"},
 	"unknown-provider":                 {English: "Usage: unknown provider.", Chinese: "未知提供方。"},
+	"consent.title":                    {English: usageConsentTitle, Chinese: "自定义推理端点"},
+	"consent.warning":                  {English: "Send this credential directly to %s, not the gateway?", Chinese: "要将此凭据直接发送给 %s，而不是网关吗？"},
+	"consent.hint":                     {English: "↑↓ select · Enter confirm · Esc cancel", Chinese: "↑↓ 选择 · Enter 确认 · Esc 取消"},
+	"consent.cancel":                   {English: "Cancel", Chinese: "取消"},
+	"consent.send-once":                {English: "Send once", Chinese: "仅发送一次"},
+	"consent.clipped":                  {English: "Usage canceled. Enlarge the terminal and try again.", Chinese: "已取消查询。请放大终端后重试。"},
+	"consent.changed":                  {English: "Usage canceled. Account configuration changed.", Chinese: "已取消查询。账户配置已变更。"},
 	"busy":                             {English: "Usage request already in progress.", Chinese: "正在查询用量。"},
 }
 
