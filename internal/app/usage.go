@@ -22,7 +22,7 @@ import (
 const usageLookupTimeout = 10 * time.Second
 
 // usageProviders lists the supported lookups in Accounts order.
-var usageProviders = []string{"zai", "deepseek", "openai-codex", "minimax"}
+var usageProviders = []string{"zai", "deepseek", "openai-codex", "minimax", "kimi-coding"}
 
 func usageSupported(providerID string) bool {
 	for _, id := range usageProviders {
@@ -130,7 +130,7 @@ func (report usageReport) readingRows() []usageRow {
 		rows = append(rows, usageWindowRow("5 hour", report.plan.FiveHour), usageWindowRow("Weekly", report.plan.Weekly))
 	case "openai-codex":
 		return codexUsageRows(report.codex)
-	case "minimax":
+	case "minimax", "kimi-coding":
 		return usageDetailRows(report.detail)
 	case "deepseek":
 		rows = append(rows, deepSeekBalanceRows(report.balance)...)
@@ -639,6 +639,8 @@ func lookupUsage(ctx context.Context, capture usageCapture, notBefore time.Time)
 		result = check(ctx, key, notBefore)
 	case "minimax":
 		result = provider.FetchMiniMaxUsage(ctx, key, notBefore, capture.detailTransport)
+	case "kimi-coding":
+		result = provider.FetchKimiUsage(ctx, key, notBefore, capture.detailTransport)
 	case "zai":
 		if capture.checkPlan != nil {
 			result = capture.checkPlan(ctx, capture.providerID, key, notBefore)

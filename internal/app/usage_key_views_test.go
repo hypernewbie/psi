@@ -151,3 +151,10 @@ func TestUsageMiniMaxThroughREPL(t *testing.T) {
 		`{"name":"MiniMax","status":"ok","lowestModel":true,"windows":[{"name":"five_hour","remainingPercent":27.5},{"name":"weekly","unlimited":true}]}`,
 		"MiniMax (lowest model)", "5 hour   27% left", "Weekly unlimited")
 }
+
+func TestUsageKimiThroughREPL(t *testing.T) {
+	assertKeyUsageViews(t, "kimi-coding", "kimi-for-coding", "https://api.kimi.com/coding/v1/usages",
+		`{"usages":{"limit_5h":{"used_ratio":0.93},"limit_7d":{"used_ratio":"0.07"},"limit_month_total":{"used_ratio":0.25}}}`,
+		`{"name":"Kimi For Coding","status":"ok","windows":[{"name":"five_hour","remainingPercent":7},{"name":"weekly","remainingPercent":93},{"name":"monthly","remainingPercent":75}]}`,
+		"5 hour   7% left", "Weekly   93% left", "Monthly  75% left")
+}

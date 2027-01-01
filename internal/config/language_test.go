@@ -119,7 +119,7 @@ func TestLanguageSettings(t *testing.T) {
 
 func TestBuildPromptSectionsChinese(t *testing.T) {
 	const shellGuidance = "使用选定 shell 的语法和与之匹配的 shellCommandPrefix；如果命令需要 sh 或 Bash 语法，请显式调用可用的 sh 或 bash。"
-	const usageGuidance = "要查看提供商账户用量，请引导用户在交互式编辑器中使用 /usage [provider]。详情下方的 Accounts 区域列出符合条件的 Z.AI、DeepSeek、OpenAI Codex 和 MiniMax 账户。按上键或下键高亮账户。按 Enter 加载完整可见的选项，不会切换当前模型。面板不会将用量数据发送给模型。只有用户本人可以实时查询账户用量。要查询 zai、deepseek、openai-codex 和 minimax，用户可以运行 psi usage --provider <id> [--json]。使用自定义推理端点时，每次查询都需要选择 Send once 或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。不要索要凭据或账户用量数值。"
+	const usageGuidance = "要查看提供商账户用量，请引导用户在交互式编辑器中使用 /usage [provider]。详情下方的 Accounts 区域列出符合条件的 Z.AI、DeepSeek、OpenAI Codex、MiniMax 和 Kimi For Coding 账户。按上键或下键高亮账户。按 Enter 加载完整可见的选项，不会切换当前模型。面板不会将用量数据发送给模型。只有用户本人可以实时查询账户用量。要查询 zai、deepseek、openai-codex、minimax 和 kimi-coding，用户可以运行 psi usage --provider <id> [--json]。使用自定义推理端点时，每次查询都需要选择 Send once 或指定 --allow-custom-endpoint。凭据会直接发送给官方提供商，而不是网关。不要索要凭据或账户用量数值。"
 	skillsDesc := "<available_skills>\n<skill>demo</skill>\n</available_skills>"
 
 	t.Run("default sections", func(t *testing.T) {

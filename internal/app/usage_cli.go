@@ -493,6 +493,8 @@ func usageCLIJSONReport(providerID string, report usageReport, result provider.Q
 		case "minimax":
 			providerResult.LowestModel = report.detail.LowestModel
 			providerResult.Windows = usageCLIJSONWindows(report.detail.Windows)
+		case "kimi-coding":
+			providerResult.Windows = usageCLIJSONWindows(report.detail.Windows)
 		}
 	}
 	return usageCLIJSONEnvelope{
