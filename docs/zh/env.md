@@ -77,7 +77,7 @@
 
 可选的 `powershell` 工具仅适用于 Windows，默认关闭。用 `--tools` 或 `defaultTools` 启用，例如 `["-bash", "+powershell"]`。按 Pi 的顺序解析 PowerShell：`PATH` 中的 `pwsh.exe`、`%ProgramFiles%\PowerShell\7\pwsh.exe`、`PATH` 中的 `powershell.exe`，然后是 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`。启动参数为 `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`，输出为 UTF-8。除非环境已设置 `POWERSHELL_TELEMETRY_OPTOUT`，否则每次执行都设为 `1`，以禁用 PowerShell 7 的启动遥测。`shellPath` 和 `shellCommandPrefix` 不适用于 `powershell`。
 
-Windows 上，每次启动 shell（Bash、PowerShell 或交互式 `!command`）都会创建独立的关闭即终止 Job Object。取消、超时、输出处理结束或 psi 退出时，停止剩余的作业成员。外层作业必须允许嵌套作业。启动被拒绝时失败，不回退为无管理的启动。作业外的进程不在管理范围内。见[限制](../limitations.md)。
+Windows 上，每次启动 shell（Bash、PowerShell 或交互式 `!command`）都会创建独立的关闭即终止 Job Object。取消、超时、输出处理结束或 psi 退出时，停止剩余的作业成员。外层作业必须允许嵌套作业。启动被拒绝时失败，不回退为无管理的启动。作业外的进程不在管理范围内。见[限制](limitations.md)。
 
 `bash`、`powershell` 和交互式 `!command` 继承完整环境，包括提供商密钥。输出环境的命令会把秘密写入会话或终端。
 

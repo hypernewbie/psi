@@ -174,4 +174,4 @@ psi 直接抓取，使用独立的 HTTP 传输，忽略代理环境变量，并�
 
 ## 不支持的功能
 
-`answer` 和 `extract` 模式、PDF 解析、图像、视频、克隆 GitHub 仓库、完整的提供商顺序配置、Firecrawl 等托管抓取提供商、浏览器 Cookie、将响应缓存到磁盘，以及 `source_check` 工具。见[限制](../limitations.md)。
+`answer` 和 `extract` 模式、PDF 解析、图像、视频、克隆 GitHub 仓库、完整的提供商顺序配置、Firecrawl 等托管抓取提供商、浏览器 Cookie、将响应缓存到磁盘，以及 `source_check` 工具。见[限制](limitations.md)。

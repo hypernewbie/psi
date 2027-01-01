@@ -51,7 +51,7 @@ psi --version
 
 网页工具读取 `web-search.json`，而不是 `settings.json`。设置键、启用方式和限制见[网页访问](web.md)。
 
-`retry.enabled` 和 `retry.maxRetries` 设置三层重试的预算。提供商层重试开始接收回复流之前发生的限流和传输失败；智能体重试因临时错误失败的回复；压缩重试临时失败的总结。默认预算为 3。回复和总结的退避使用 `retry.baseDelayMs`（默认 2000）和 `retry.maxAgentDelayMs`（默认 60000）。不重试配额、计费或账户限制错误。见[恢复](../recovery.md)。
+`retry.enabled` 和 `retry.maxRetries` 设置三层重试的预算。提供商层重试开始接收回复流之前发生的限流和传输失败；智能体重试因临时错误失败的回复；压缩重试临时失败的总结。默认预算为 3。回复和总结的退避使用 `retry.baseDelayMs`（默认 2000）和 `retry.maxAgentDelayMs`（默认 60000）。不重试配额、计费或账户限制错误。见[恢复](recovery.md)。
 
 模型专用压缩预留量使用精确的 `provider/model` 键。示例：
 

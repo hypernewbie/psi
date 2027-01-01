@@ -118,7 +118,7 @@ psi --session ~/.pi/agent/sessions/--work-proj--/0193f2b1-7c4a-7d1e-9f0a-3b6c8d2
 - `--no-session` 将对话保存在内存中，不写文件；不会在[性能分析版本](#性能分析版本)中关闭执行跟踪。
 - `-n` 或 `--name <name>` 设置会话显示名称。
 
-不支持分叉和会话导出。使用 `/clone` 复制会话。见[会话](../sessions.md)。
+不支持分叉和会话导出。使用 `/clone` 复制会话。见[会话](sessions.md)。
 
 ## 工具
 
