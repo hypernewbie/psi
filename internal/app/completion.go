@@ -9,13 +9,14 @@ import (
 // editor matches or inserts commands. Skill descriptions are passed through.
 func (r *runtime) refreshCompletion(console *terminal.Console) {
 	language := effectivePromptLanguage(r.options, r.settings)
-	console.CompletionDescriptions = terminal.CommandDescriptionsForLanguage(language)
+	descriptions := terminal.CommandDescriptionsForLanguage(language)
 	for _, command := range []string{"help", "status", "compact", "threshold", "end-turn", "end-turn-delay", "compactor", "enable", "disable"} {
-		console.CompletionDescriptions[command] = startupText(language, i18n.Key("completion."+command))
+		descriptions[command] = startupText(language, i18n.Key("completion."+command))
 	}
-	console.Skills = console.Skills[:0]
-	for _, skill := range r.skills {
-		console.Skills = append(console.Skills, skill.Name)
-		console.CompletionDescriptions["/skill:"+skill.Name] = skill.Description
+	names := make([]string, len(r.skills))
+	for i, skill := range r.skills {
+		names[i] = skill.Name
+		descriptions["/skill:"+skill.Name] = skill.Description
 	}
+	console.SetCompletionCatalog(names, descriptions)
 }

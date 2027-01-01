@@ -1,9 +1,6 @@
 package app
 
-import (
-	"github.com/hypernewbie/psi/internal/config"
-	"github.com/hypernewbie/psi/internal/i18n"
-)
+import "github.com/hypernewbie/psi/internal/i18n"
 
 // settingsCatalog keeps the settings picker's English and Simplified Chinese
 // text together. Row keys use the stable settings item ID, for example
@@ -75,31 +72,10 @@ var settingsCatalog = i18n.Catalog{
 		English: "Override the default thinking level for specific models",
 		Chinese: "覆盖特定模型的默认思考级别",
 	},
-	"settings.picker.hint":       {English: "Enter/Space change · Esc close", Chinese: "Enter/空格 更改 · Esc 关闭"},
-	"settings.picker.short-hint": {English: "Enter change · Esc", Chinese: "Enter 更改 · Esc"},
-	"settings.value.off":         {English: "off", Chinese: "关"},
-	"settings.value.on":          {English: "on", Chinese: "开"},
-	"settings.value.percent":     {English: "percent", Chinese: "百分比"},
-	"settings.value.tokens":      {English: "tokens", Chinese: "Token 数"},
-	"settings.value.none":        {English: "none", Chinese: "未设置"},
-	"settings.value.configured":  {English: "%d configured", Chinese: "已配置 %d 项"},
-}
-
-func settingsText(language string, key i18n.Key) string {
-	return settingsCatalog.Text(language == config.LanguageChinese, key)
-}
-
-func settingsLabel(language, id string) string {
-	return settingsText(language, i18n.Key("settings."+id+".label"))
-}
-
-func settingsDescription(language, id string) string {
-	return settingsText(language, i18n.Key("settings."+id+".description"))
-}
-
-func settingsBoolText(language string, value bool) string {
-	if value {
-		return settingsText(language, "settings.value.on")
-	}
-	return settingsText(language, "settings.value.off")
+	"settings.value.off":        {English: "off", Chinese: "关"},
+	"settings.value.on":         {English: "on", Chinese: "开"},
+	"settings.value.percent":    {English: "percent", Chinese: "百分比"},
+	"settings.value.tokens":     {English: "tokens", Chinese: "Token 数"},
+	"settings.value.none":       {English: "none", Chinese: "未设置"},
+	"settings.value.configured": {English: "%d configured", Chinese: "已配置 %d 项"},
 }

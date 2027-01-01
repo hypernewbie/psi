@@ -282,10 +282,13 @@ func TestActualAppSettingsOpenDuringARun(t *testing.T) {
 			t.Errorf("race detector report in app subprocess:\n%s", output)
 		}
 	})
-	q.prompt()
+	// Unblock the handler before server.Close if a picker assertion fails.
+	defer close(release)
+	waitLanguageEditorReady(t, q)
 	q.write("read fixture.txt\r")
 	first := liveWaitBody(t, bodies)
 	assertPromptLanguage(t, anthropicSystemText(t, first), config.LanguageEnglish)
+	assertReadDescription(t, first, "Read a file.")
 	openLanguageRow(t, q, config.LanguageEnglish)
 	if strings.Contains(q.raw.String(), "Finish or cancel the run before changing settings") {
 		t.Fatalf("settings was refused during a run:\n%s", q.raw.String())
@@ -311,7 +314,7 @@ func TestActualAppSettingsOpenDuringARun(t *testing.T) {
 	// Wait for the picker to close before quitting; /quit is ignored while
 	// the picker captures input.
 	waitLanguageScreenGone(t, q, selected)
-	q.prompt()
+	waitLanguageEditorReady(t, q)
 	q.write("/quit\r")
 	q.finish()
 	liveAssertOneUserTranscript(t, ws, agentDir)
