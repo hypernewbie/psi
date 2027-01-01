@@ -210,6 +210,10 @@ func TestSubagentSlotSettlement(t *testing.T) {
 		if len(downgrade.writers) != 1 || downgrade.writers[0].ID != id || !slices.Equal(downgrade.writers[0].Tools, []string{tools.Edit}) {
 			t.Fatalf("unconfirmed writer missing from downgrade warning: %+v", downgrade.writers)
 		}
+		warning := downgrade.writerWarning()
+		if !strings.Contains(warning, "cleanup unconfirmed") || !strings.Contains(warning, "slot cannot be reused") {
+			t.Fatalf("downgrade warning does not explain the unconfirmed writer's slot: %q", warning)
+		}
 	})
 	t.Run("file mode downgrade after acceptance", func(t *testing.T) {
 		controller := newSubagentToolController(tools.Read, tools.Edit, tools.Write)
@@ -228,6 +232,9 @@ func TestSubagentSlotSettlement(t *testing.T) {
 		downgrade := controller.enable(subagentParallelLimit)
 		if len(downgrade.writers) != 1 || downgrade.writers[0].ID != id || !slices.Equal(downgrade.writers[0].Tools, grant) {
 			t.Fatalf("downgrade warning did not identify the accepted writer: %+v", downgrade.writers)
+		}
+		if warning := downgrade.writerWarning(); strings.Contains(warning, "cleanup unconfirmed") {
+			t.Fatalf("downgrade warning misidentified a running writer: %q", warning)
 		}
 		if ctx.Err() != nil {
 			t.Fatal("downgrade cancelled an accepted writer")

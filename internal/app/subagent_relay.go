@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/hypernewbie/psi/internal/provider"
+	"github.com/hypernewbie/psi/internal/tools"
 )
 
 const (
@@ -83,10 +85,34 @@ func relaySubagentInference(ctx context.Context, client provider.Provider, req p
 		if errors.As(err, &interrupted) && interrupted.KnownUsage() {
 			frame.Usage = &interrupted.Partial.Usage
 		}
+	} else if subagentUnconfirmedFileChange(req, response) {
+		frame.Failure = true
+		if response.Usage != (provider.Usage{}) {
+			frame.Usage = &response.Usage
+		}
 	} else {
 		frame.Response = response
 	}
 	return write(frame)
+}
+
+// Chat Completions compatibility can treat EOF as success without a finish
+// reason. A valid tool argument object does not prove the turn finished.
+func subagentUnconfirmedFileChange(req provider.Request, response *provider.Response) bool {
+	if req.Model.API != "openai-completions" || response.RawStopReason != "" {
+		return false
+	}
+	calls := response.ToolCalls
+	if len(response.Content) != 0 {
+		calls = response.Content // The agent loop treats Content as authoritative.
+	}
+	for _, call := range calls {
+		if call.Type == "toolCall" && (call.Name == tools.Edit || call.Name == tools.Write) &&
+			slices.ContainsFunc(req.Tools, func(tool provider.ToolDef) bool { return tool.Name == call.Name }) {
+			return true
+		}
+	}
+	return false
 }
 
 // subagentPipeProvider belongs to the child. The input reader delivers replies

@@ -19,10 +19,10 @@ permits up to eight. `/agents on files` and `/agents on parallel files` enable
 the same limits with explicit per-assignment file grants. The parent must have
 built-in `read` and a usable model; file mode also requires parent `read` and at
 least one of `edit` or `write`. Each assignment uses the selected model, has a
-five-minute deadline, and can make billable requests. Lowering the limit or
-leaving file mode does not stop existing work. Leaving file mode stops
-unpublished writers and keeps accepted writers' grants until they finish or are
-stopped; the warning lists those IDs and grants.
+five-minute deadline, and can make billable requests. Lowering only the slot
+limit does not stop existing work. Leaving file mode stops unpublished writers
+and keeps accepted writers' grants until they finish or are stopped; the warning
+lists those IDs and grants.
 
 By default a worker may use text `read` only when the parent has that tool.
 In file mode `agent_spawn` accepts an optional `tools` array of distinct names
@@ -34,7 +34,10 @@ paths can escape the workspace, an edit can disclose file content without a
 separate read, and an interrupted write can leave a directory, an empty file,
 or a partial file. Assign disjoint paths or serialize changes across workers,
 and check files before retrying. Stop does not roll back completed file
-changes.
+changes. For Chat Completions models, a response that calls a granted `edit`
+or `write` tool must include `finish_reason`, even if the model is configured
+to accept streams without it. Without it, the assignment fails and none of the
+calls in that response run.
 
 - `/agents` lists runs and their status. Use `/agents <id>` for the latest
   report, answer, correction state, and retained grant of a specific run; an

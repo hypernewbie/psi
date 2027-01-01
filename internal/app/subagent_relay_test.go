@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/synctest"
 
 	"github.com/hypernewbie/psi/internal/provider"
+	"github.com/hypernewbie/psi/internal/tools"
 )
 
 type subagentBenchmarkProvider struct{}
@@ -126,6 +129,62 @@ func TestSubagentRelayPartialUsage(t *testing.T) {
 	})
 	if err != nil || len(replies) != 1 || !replies[0].Failure || replies[0].Usage == nil || replies[0].Usage.Input != 31 || replies[0].Response != nil {
 		t.Fatalf("relay did not retain exactly the known usage: %v", err)
+	}
+}
+
+func TestSubagentRelayRequiresCompletionsFinishForFileChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, call, arguments string
+		grants                []string
+		finished, reject      bool
+	}{
+		{"interrupted edit", tools.Edit, `{"path":"note.txt","edits":[{"oldText":"alpha","newText":"beta"}]}`, []string{tools.Edit}, false, true},
+		{"interrupted write", tools.Write, `{"path":"note.txt","content":"beta"}`, []string{tools.Write}, false, true},
+		{"finished edit", tools.Edit, `{"path":"note.txt","edits":[{"oldText":"alpha","newText":"beta"}]}`, []string{tools.Edit}, true, false},
+		{"read in file mode", tools.Read, `{"path":"note.txt"}`, []string{tools.Read, tools.Edit}, false, false},
+		{"ungranted edit", tools.Edit, `{"path":"note.txt","edits":[{"oldText":"alpha","newText":"beta"}]}`, []string{tools.Read}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := subagentToolCallRawSSE(t, "call-1", tc.call, tc.arguments)
+			if !tc.finished {
+				stream = strings.SplitN(stream, "\n\n", 2)[0] + "\n\n"
+			}
+			client := provider.NewCompletionsClient("https://model.example.test/v1", "synthetic-key", 0, 0)
+			defer client.CloseIdle()
+			calls := 0
+			client.HTTP.Transport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return &http.Response{
+					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+					Body: io.NopCloser(strings.NewReader(stream)),
+				}, nil
+			})
+			request := provider.Request{
+				Model: provider.ModelMeta{
+					Provider: "synthetic", API: "openai-completions", ID: "fixture", Custom: true, MaxTokens: 256,
+					Compat: map[string]json.RawMessage{"supportsFinishReason": json.RawMessage(`false`)},
+				},
+				Tools: tools.Definitions(tc.grants),
+			}
+			var replies []subagentInferenceReply
+			err := relaySubagentInference(t.Context(), client, request, "researcher-1", 1, func(reply subagentInferenceReply) error {
+				replies = append(replies, reply)
+				return nil
+			})
+			if err != nil || calls != 1 || len(replies) != 1 {
+				t.Fatalf("relay sent %d requests and %d frames, error: %v", calls, len(replies), err)
+			}
+			reply := replies[0]
+			if tc.reject {
+				if !reply.Failure || reply.Response != nil {
+					t.Fatalf("relay forwarded an unconfirmed file change: %+v", reply)
+				}
+				return
+			}
+			if reply.Failure || reply.Response == nil || len(reply.Response.ToolCalls) != 1 || reply.Response.ToolCalls[0].Name != tc.call {
+				t.Fatalf("relay did not forward the allowed response: %+v", reply)
+			}
+		})
 	}
 }
 
@@ -251,9 +310,13 @@ func TestSubagentPreservesToolArgumentNumbers(t *testing.T) {
 
 func BenchmarkSubagentRelay(b *testing.B) {
 	var wire bytes.Buffer
+	request := provider.Request{
+		Model: provider.ModelMeta{API: "openai-completions"},
+		Tools: tools.Definitions([]string{tools.Read, tools.Edit}),
+	}
 	for b.Loop() {
 		wire.Reset()
-		if err := relaySubagentInference(b.Context(), subagentBenchmarkProvider{}, provider.Request{}, "researcher-1", 1, func(frame subagentInferenceReply) error {
+		if err := relaySubagentInference(b.Context(), subagentBenchmarkProvider{}, request, "researcher-1", 1, func(frame subagentInferenceReply) error {
 			data, err := encodeSubagentFrame(frame)
 			if err != nil {
 				return err
