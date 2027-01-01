@@ -427,11 +427,11 @@ func subagentWorkerTools(start subagentStart) []provider.ToolDef {
 	return append(tools.DefinitionsForLanguage(start.Policy.Tools, start.Language), subagentAgentReportDefinition(start.Language))
 }
 
-func subagentWorkerPolicy(language string, read bool) string {
+func subagentWorkerPolicy(language string, grant []string) string {
 	if language == config.LanguageChinese {
 		files := "你没有文件工具。"
-		if read {
-			files = "只用 read 读取完成任务所需的文本文件。"
+		if len(grant) != 0 {
+			files = "你只能使用获准的文件工具：" + strings.Join(grant, ", ") + "。未列出的文件工具不可用。"
 		}
 		return `你是运行在隔离 Psi 进程中的 worker 子代理。
 - 本次对话中的宿主任务是你唯一的任务。请自主完成它。
@@ -441,8 +441,8 @@ func subagentWorkerPolicy(language string, read bool) string {
 - 不要泄露秘密或凭据。如果无法完成任务，请在最终回答中说明原因。`
 	}
 	files := "You have no file tools."
-	if read {
-		files = "Use read only on text files needed for your assignment."
+	if len(grant) != 0 {
+		files = "You may use only these granted file tools: " + strings.Join(grant, ", ") + ". Unlisted file tools are unavailable."
 	}
 	return `You are a worker subagent running inside an isolated Psi process.
 - The host task in this conversation is your only assignment. Work autonomously on it.
@@ -457,7 +457,7 @@ func subagentWorkerSections(cwd string, start subagentStart) []config.PromptSect
 	for _, file := range start.Context {
 		instructions = append(instructions, config.InstructionFile{Path: file.Path, Content: file.Content, Kind: file.Kind})
 	}
-	sections := config.BuildPromptSections(cwd, instructions, nil, nil, subagentWorkerPolicy(start.Language, len(start.Policy.Tools) != 0), true, nil, start.Language)
+	sections := config.BuildPromptSections(cwd, instructions, nil, nil, subagentWorkerPolicy(start.Language, start.Policy.Tools), true, nil, start.Language)
 	role := config.PromptSection{
 		Name: "role",
 		Body: "<role name=\"" + start.Role.Name + "\">\n" + strings.TrimSpace(start.Role.Instructions) + "\n</role>",

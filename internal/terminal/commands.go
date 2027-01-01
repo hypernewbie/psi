@@ -37,7 +37,7 @@ var commandSpecs = append([]CommandSpec{
 	{Name: "session"},
 	{Name: "usage", ArgumentHint: "[provider]"},
 	{Name: "context"},
-	{Name: "agents", ArgumentHint: "[on [parallel]|off [finish|cancel]|[<id>] [stop|send <text>]]"},
+	{Name: "agents", ArgumentHint: "[on [parallel] [files]|off [finish|cancel]|[<id>] [stop|send <text>]]"},
 	{Name: "hotkeys"},
 	{Name: "clone"},
 	{Name: "trust"},

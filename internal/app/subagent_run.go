@@ -35,9 +35,37 @@ const (
 type subagentView struct {
 	ID         string                  `json:"run_id"`
 	Status     string                  `json:"status"`
+	Tools      []string                `json:"tools,omitzero"`
 	Report     string                  `json:"untrusted_report,omitempty"`
 	Answer     string                  `json:"untrusted_answer,omitempty"`
 	Correction *subagentCorrectionView `json:"correction,omitempty"`
+}
+
+type subagentWriterGrant struct {
+	ID    string
+	Tools []string
+}
+
+type subagentModeChange struct {
+	allowed []string
+	writers []subagentWriterGrant
+}
+
+func (change subagentModeChange) writerWarning() string {
+	if len(change.writers) == 0 {
+		return ""
+	}
+	var warning strings.Builder
+	warning.WriteString("\nAccepted file writers keep their grants until they finish or are stopped:")
+	for _, writer := range change.writers {
+		warning.WriteString("\n- " + writer.ID + ": " + strings.Join(writer.Tools, ", "))
+	}
+	return warning.String()
+}
+
+type subagentGrantRequest struct {
+	present bool
+	tools   []string
 }
 
 type subagentRun struct {
@@ -54,6 +82,7 @@ type subagentRun struct {
 type subagentController struct {
 	mu             sync.Mutex
 	limit          int
+	files          bool
 	switching      bool
 	authTransition string
 	active         []*subagentRun
@@ -67,16 +96,50 @@ func newSubagentController(live *liveConfig) *subagentController {
 	return &subagentController{live: live, updates: make(chan struct{}, 1)}
 }
 
-func (c *subagentController) enable(limit int) {
+func (c *subagentController) enable(limit int) subagentModeChange {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.limit = limit
+	return c.setModeLocked(limit, false, nil)
 }
 
-func (c *subagentController) disable(cancelActive bool) bool {
+func (c *subagentController) enableFiles(limit int) (subagentModeChange, bool) {
+	if c.live == nil {
+		return subagentModeChange{}, false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.limit = 0
+	selection := c.live.subagentSelection()
+	if !selection.hasTool(tools.Read) || !subagentGrantMutates(selection.tools) {
+		return subagentModeChange{}, false
+	}
+	change := c.setModeLocked(limit, true, subagentFileTools(selection.tools))
+	return change, true
+}
+
+func (c *subagentController) setModeLocked(limit int, files bool, allowed []string) subagentModeChange {
+	c.limit = limit
+	c.files = files
+	change := subagentModeChange{allowed: allowed}
+	for _, run := range c.active {
+		if files || !subagentGrantMutates(run.view.Tools) {
+			continue
+		}
+		if run.published {
+			// A published run stays active after unconfirmed cleanup and keeps its grant.
+			change.writers = append(change.writers, subagentWriterGrant{ID: run.view.ID, Tools: cloneSubagentGrant(run.view.Tools)})
+			continue
+		}
+		if run.view.Status == subagentStarting {
+			c.stopLocked(run)
+		}
+	}
+	return change
+}
+
+func (c *subagentController) disable(cancelActive bool) (bool, subagentModeChange) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	change := c.setModeLocked(0, false, nil)
 	active := false
 	for _, run := range c.active {
 		if !subagentTerminal(run.view.Status) {
@@ -86,7 +149,7 @@ func (c *subagentController) disable(cancelActive bool) bool {
 			}
 		}
 	}
-	return active
+	return active, change
 }
 
 func (c *subagentController) occupied() bool {
@@ -123,6 +186,7 @@ func (c *subagentController) beginSessionChange() (func(bool), error) {
 		defer c.mu.Unlock()
 		if changed {
 			c.limit = 0
+			c.files = false
 			c.history = nil
 			c.notify()
 		}
@@ -153,12 +217,19 @@ func (c *subagentController) beginAccountChange(account string, chinese bool) (f
 }
 
 func (c *subagentController) available() bool {
-	if c.live == nil || !c.live.subagentSelection().read {
+	if c.live == nil {
+		return false
+	}
+	selection := c.live.subagentSelection()
+	if !selection.hasTool(tools.Read) {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.limit != 0
+	if c.limit == 0 {
+		return false
+	}
+	return !c.files || subagentGrantMutates(selection.tools)
 }
 
 func subagentTerminal(status string) bool {
@@ -167,7 +238,7 @@ func subagentTerminal(status string) bool {
 
 // snapshot lists published reservations in admission order, followed by
 // retained outcomes, most recent first.
-func (c *subagentController) snapshot() ([]subagentView, int) {
+func (c *subagentController) snapshot() ([]subagentView, int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	views := make([]subagentView, 0, len(c.active)+len(c.history))
@@ -179,7 +250,7 @@ func (c *subagentController) snapshot() ([]subagentView, int) {
 	for i := len(c.history) - 1; i >= 0; i-- {
 		views = append(views, c.history[i])
 	}
-	return views, c.limit
+	return views, c.limit, c.files
 }
 
 func (c *subagentController) view(id string) subagentView {
@@ -231,6 +302,7 @@ func (c *subagentController) stopLocked(run *subagentRun) bool {
 func (c *subagentController) close() {
 	c.mu.Lock()
 	c.limit = 0
+	c.files = false
 	runs := slices.Clone(c.active)
 	for _, run := range runs {
 		c.stopLocked(run)
@@ -248,15 +320,33 @@ func (c *subagentController) notify() {
 	}
 }
 
-func (c *subagentController) reserve(caller context.Context) (context.Context, *subagentRun, subagentSelection, error) {
+func (c *subagentController) reserve(caller context.Context, request subagentGrantRequest) (context.Context, *subagentRun, subagentSelection, error) {
 	if c.live == nil {
 		return nil, nil, subagentSelection{}, errors.New("Researcher is unavailable.")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	selection := c.live.subagentSelection()
-	if c.limit == 0 || c.switching || !selection.read || selection.live.AuthErr != nil || selection.live.Provider == nil || caller.Err() != nil {
+	if c.limit == 0 || c.switching || !selection.hasTool(tools.Read) || selection.live.AuthErr != nil || selection.live.Provider == nil || caller.Err() != nil {
 		return nil, nil, subagentSelection{}, errors.New("Researcher is disabled or the required read tool or model is unavailable.")
+	}
+	if c.files && !subagentGrantMutates(selection.tools) {
+		return nil, nil, subagentSelection{}, errors.New("Researcher file tools are unavailable.")
+	}
+	if request.present && !c.files {
+		return nil, nil, subagentSelection{}, errors.New("Researcher tools require file mode.")
+	}
+	grant := []string{tools.Read}
+	if request.present {
+		if err := validateSubagentGrant(request.tools); err != nil {
+			return nil, nil, subagentSelection{}, errors.New("Researcher tools must be a non-null list of distinct read, edit, or write names.")
+		}
+		for _, name := range request.tools {
+			if !selection.hasTool(name) {
+				return nil, nil, subagentSelection{}, errors.New("Requested researcher tools are not available to the parent.")
+			}
+		}
+		grant = cloneSubagentGrant(request.tools)
 	}
 	if len(c.active) >= c.limit {
 		if c.limit == 1 {
@@ -273,17 +363,50 @@ func (c *subagentController) reserve(caller context.Context) (context.Context, *
 		return nil, nil, subagentSelection{}, errors.New("Researcher cannot start during a change to this account.")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), subagentMaxDeadline)
-	run := &subagentRun{view: subagentView{ID: rand.Text(), Status: subagentStarting}, cancel: cancel, done: make(chan struct{}), account: account}
+	run := &subagentRun{view: subagentView{ID: rand.Text(), Status: subagentStarting, Tools: grant}, cancel: cancel, done: make(chan struct{}), account: account}
 	c.active = append(c.active, run)
 	return ctx, run, selection, nil
 }
 
+func parseSubagentGrantRequest(args map[string]any) (subagentGrantRequest, error) {
+	raw, present := args["tools"]
+	if !present {
+		if len(args) != 1 {
+			return subagentGrantRequest{}, errors.New("Researcher accepts only task and optional tools.")
+		}
+		return subagentGrantRequest{}, nil
+	}
+	if len(args) != 2 {
+		return subagentGrantRequest{}, errors.New("Researcher accepts only task and optional tools.")
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return subagentGrantRequest{}, errors.New("Researcher tools must be a non-null list of distinct read, edit, or write names.")
+	}
+	names := make([]string, len(items))
+	for i, item := range items {
+		name, ok := item.(string)
+		if !ok {
+			return subagentGrantRequest{}, errors.New("Researcher tools must be a non-null list of distinct read, edit, or write names.")
+		}
+		names[i] = name
+	}
+	if err := validateSubagentGrant(names); err != nil {
+		return subagentGrantRequest{}, errors.New("Researcher tools must be a non-null list of distinct read, edit, or write names.")
+	}
+	return subagentGrantRequest{present: true, tools: names}, nil
+}
+
 func (c *subagentController) spawn(caller context.Context, invocation tools.Invocation) tools.Result {
 	task, ok := invocation.Arguments["task"].(string)
-	if !ok || len(invocation.Arguments) != 1 || strings.TrimSpace(task) == "" {
-		return subagentToolError("Researcher requires a nonblank task with paths to inspect.")
+	if !ok || strings.TrimSpace(task) == "" {
+		return subagentToolError("Researcher requires a nonblank task.")
 	}
-	ctx, run, selection, err := c.reserve(caller)
+	request, err := parseSubagentGrantRequest(invocation.Arguments)
+	if err != nil {
+		return subagentToolError(err.Error())
+	}
+	ctx, run, selection, err := c.reserve(caller, request)
 	if err != nil {
 		return subagentToolError(err.Error())
 	}
@@ -378,6 +501,16 @@ func (c *subagentController) settle(run *subagentRun, settled bool, final subage
 	c.notify()
 }
 
+func subagentStartRole(grant []string) subagentRole {
+	if subagentGrantMutates(grant) {
+		return subagentRole{Name: "executor", Instructions: "Carry out the assigned file changes and report the paths you changed in your findings."}
+	}
+	if slices.Contains(grant, tools.Read) {
+		return subagentRole{Name: "researcher", Instructions: "Inspect the named files and cite their paths in your findings."}
+	}
+	return subagentRole{Name: "researcher", Instructions: "Complete the assignment from the supplied task and context without file tools."}
+}
+
 func (c *subagentController) execute(ctx, caller context.Context, run *subagentRun, selection subagentSelection, task string, admission chan<- bool) {
 	settled := true
 	final := subagentFrame{Status: subagentStatusFailed}
@@ -392,12 +525,13 @@ func (c *subagentController) execute(ctx, caller context.Context, run *subagentR
 		return
 	}
 	defer client.CloseIdle()
+	grant := cloneSubagentGrant(run.view.Tools)
 	start := subagentStart{
 		Type: subagentFrameStart, Version: subagentProtocolVersion, ID: run.view.ID,
-		Task: task, Role: subagentRole{Name: "researcher", Instructions: "Inspect the named files and cite their paths in your findings."},
+		Task: task, Role: subagentStartRole(grant),
 		DeadlineMs: subagentMaxDeadline.Milliseconds(), Language: selection.language,
 		Thinking: request.Thinking, Model: subagentStartModelFrom(request.Model),
-		Context: selection.context, Policy: subagentPolicy{Tools: []string{"read"}},
+		Context: selection.context, Policy: subagentPolicy{Tools: grant},
 	}
 	request.System = config.RenderSections(subagentWorkerSections(selection.cwd, start))
 	request.Tools = subagentWorkerTools(start)

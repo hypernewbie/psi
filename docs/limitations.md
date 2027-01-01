@@ -6,9 +6,11 @@ psi is an inline terminal agent, not a visual Pi clone.
 It has no fullscreen mode, widgets, panels, session-tree interface, or Pi TUI API.
 It has no extension runtime, codemode, tool search, public SDK, or Pi JSON event mode.
 The optional interactive researcher permits one assignment with `/agents on`
-or up to eight with `/agents on parallel`. Assignments have no shell,
-write tools, web, MCP, skills, image reads, nested delegation, persistent
-history, or automatic resume. Public RPC does not expose researcher controls.
+or up to eight with `/agents on parallel`. `/agents on files` and
+`/agents on parallel files` enable explicit per-assignment `read`, `edit`, or
+`write` grants for workers when the parent has those tools. Assignments have no
+shell, web, MCP, skills, image reads, nested delegation, persistent history, or
+automatic resume. Public RPC does not expose researcher controls.
 `--mode worker` is a private transport, not a public API.
 Print mode, HTML export, sharing, bug uploads, hosted services, telemetry, and automatic updates are excluded.
 

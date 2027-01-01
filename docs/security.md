@@ -107,15 +107,22 @@ untrusted or unattended work.
 ## Interactive researcher
 
 Researchers are off by default. `/agents on` permits one assignment and
-`/agents on parallel` permits up to eight. Each worker may use text `read` only
-if the parent has that tool, and can send progress reports. The grant is not a
-filesystem sandbox: `read` accepts absolute paths and uses the same OS account.
-Do not delegate work that would expose sensitive local data. The parent sends
-approved instruction files and the assignment, not its conversation. The
-parent holds credentials and makes
+`/agents on parallel` permits up to eight. By default each worker may use text
+`read` only if the parent has that tool, and can send progress reports.
+`/agents on files` and `/agents on parallel files` enable explicit
+per-assignment `read`, `edit`, or `write` grants from the parent's available
+tools; the parent needs `read` and at least one of `edit` or `write`.
+Omitted `tools` grants `read`, while `[]` grants no file tools. The grant is not
+a filesystem sandbox: `read`, `edit`, and `write` accept absolute paths and
+use the same OS account, edits can disclose file content without a separate
+read, interrupted writes can leave partial files, and stop does not roll back
+completed changes. Do not delegate work that would expose sensitive local
+data. Assign disjoint paths or serialize changes across workers, and check
+files before retrying. The parent sends approved instruction files and the
+assignment, not its conversation. The parent holds credentials and makes
 model requests, including requests that contain worker tool results. A separate
 worker process does not receive credentials or open a profile. The researcher
-cannot use shell, write, image reads, web, MCP, skills, or nested delegation.
+cannot use shell, image reads, web, MCP, skills, or nested delegation.
 Once a token refresh starts, the host gives the bounded exchange and save a
 chance to finish before releasing the run. This does not protect against host
 crashes or changes to the profile by another process. An account cannot be

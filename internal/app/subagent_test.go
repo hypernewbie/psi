@@ -96,6 +96,25 @@ func TestSubagentStartValidation(t *testing.T) {
 			t.Errorf("valid ID and read grant rejected: %v", err)
 		}
 	}
+	for _, tc := range []struct {
+		name  string
+		role  string
+		grant []string
+	}{
+		{"researcher no tools", "researcher", []string{}},
+		{"executor edit", "executor", []string{"edit"}},
+		{"executor write", "executor", []string{"write"}},
+		{"executor mixed", "executor", []string{"read", "write", "edit"}},
+	} {
+		t.Run("valid "+tc.name, func(t *testing.T) {
+			candidate := valid
+			candidate.Role.Name = tc.role
+			candidate.Policy.Tools = tc.grant
+			if _, err := validateSubagentStart(candidate); err != nil {
+				t.Fatalf("valid role and grant rejected: %v", err)
+			}
+		})
+	}
 	cases := []struct {
 		name   string
 		mutate func(*subagentStart)
@@ -111,7 +130,18 @@ func TestSubagentStartValidation(t *testing.T) {
 		{"excess deadline", func(s *subagentStart) { s.DeadlineMs = subagentMaxDeadline.Milliseconds() + 1 }},
 		{"role name", func(s *subagentStart) { s.Role.Name = "bad role" }},
 		{"empty role", func(s *subagentStart) { s.Role.Instructions = "" }},
-		{"tool grant", func(s *subagentStart) { s.Policy.Tools = []string{"write"} }},
+		{"executor read only", func(s *subagentStart) {
+			s.Role.Name = "executor"
+			s.Policy.Tools = []string{"read"}
+		}},
+		{"executor empty grant", func(s *subagentStart) {
+			s.Role.Name = "executor"
+			s.Policy.Tools = []string{}
+		}},
+		{"researcher edit", func(s *subagentStart) { s.Policy.Tools = []string{"edit"} }},
+		{"researcher write", func(s *subagentStart) { s.Policy.Tools = []string{"write"} }},
+		{"unsupported grant", func(s *subagentStart) { s.Policy.Tools = []string{"bash"} }},
+		{"grant modifier", func(s *subagentStart) { s.Policy.Tools = []string{"+edit"} }},
 		{"duplicate grant", func(s *subagentStart) { s.Policy.Tools = []string{"read", "read"} }},
 		{"missing tool policy", func(s *subagentStart) { s.Policy.Tools = nil }},
 		{"context kind", func(s *subagentStart) { s.Context[0].Kind = "system" }},

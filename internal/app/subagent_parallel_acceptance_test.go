@@ -24,6 +24,27 @@ type parallelModelRequest struct {
 	worker   bool
 	users    []string
 	messages []subagentAcceptanceMessage
+	tools    []string
+	spawn    *parallelToolParameters
+}
+
+func (r parallelModelRequest) toolNames() []string {
+	return r.tools
+}
+
+type parallelToolParameters struct {
+	Type                 string                          `json:"type"`
+	Required             []string                        `json:"required"`
+	AdditionalProperties bool                            `json:"additionalProperties"`
+	Properties           map[string]parallelToolProperty `json:"properties"`
+}
+
+type parallelToolProperty struct {
+	Type     string                `json:"type"`
+	Enum     []string              `json:"enum"`
+	Items    *parallelToolProperty `json:"items"`
+	MinItems int                   `json:"minItems"`
+	MaxItems int                   `json:"maxItems"`
 }
 
 func (r parallelModelRequest) last() subagentAcceptanceMessage {
@@ -36,7 +57,7 @@ func parallelModelFail(t *testing.T, w http.ResponseWriter, reason string) {
 	http.Error(w, "unexpected request", http.StatusBadRequest)
 }
 
-func startParallelFixture(t *testing.T, dirs subagentAcceptanceDirs, release func(), serve func(http.ResponseWriter, *http.Request, parallelModelRequest)) subagentInteractivePTY {
+func startParallelFixture(t *testing.T, dirs subagentAcceptanceDirs, release func(), serve func(http.ResponseWriter, *http.Request, parallelModelRequest), ptyArgs ...string) subagentInteractivePTY {
 	t.Helper()
 	var mu sync.Mutex
 	type requestKey struct {
@@ -51,12 +72,10 @@ func startParallelFixture(t *testing.T, dirs subagentAcceptanceDirs, release fun
 			Messages []subagentAcceptanceMessage
 			Tools    []struct {
 				Function struct {
-					Name       string
-					Parameters struct {
-						Properties map[string]struct{ MinItems, MaxItems int }
-					}
-				}
-			}
+					Name       string                 `json:"name"`
+					Parameters parallelToolParameters `json:"parameters"`
+				} `json:"function"`
+			} `json:"tools"`
 		}
 		if err != nil || json.Unmarshal(body, &request) != nil || r.Header.Get("Authorization") != "Bearer synthetic-host-secret" {
 			parallelModelFail(t, w, "invalid model request")
@@ -65,9 +84,13 @@ func startParallelFixture(t *testing.T, dirs subagentAcceptanceDirs, release fun
 		model := parallelModelRequest{messages: request.Messages}
 		var waitAdvertised bool
 		for _, tool := range request.Tools {
+			model.tools = append(model.tools, tool.Function.Name)
 			switch tool.Function.Name {
 			case "agent_report":
 				model.worker = true
+			case "agent_spawn":
+				parameters := tool.Function.Parameters
+				model.spawn = &parameters
 			case "agent_wait":
 				ids := tool.Function.Parameters.Properties["run_ids"]
 				if ids.MinItems != 1 || ids.MaxItems != 8 {
@@ -108,7 +131,9 @@ func startParallelFixture(t *testing.T, dirs subagentAcceptanceDirs, release fun
 	})
 	t.Cleanup(release)
 	subagentInteractiveProfile(t, dirs, server.URL)
-	q := startSubagentInteractivePTY(t, subagentAcceptanceBinary(t), dirs, "--session-dir", dirs.session, "--deny-project", "--no-context-files", "--no-skills", "--no-mcp")
+	args := []string{"--session-dir", dirs.session, "--deny-project", "--no-context-files", "--no-skills", "--no-mcp"}
+	args = append(args, ptyArgs...)
+	q := startSubagentInteractivePTY(t, subagentAcceptanceBinary(t), dirs, args...)
 	q.prompt()
 	return q
 }

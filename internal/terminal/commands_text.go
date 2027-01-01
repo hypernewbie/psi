@@ -10,7 +10,7 @@ var commandCatalog = i18n.Catalog{
 	"session":     {English: "Show session info and stats", Chinese: "显示会话信息和统计数据"},
 	"usage":       {English: "Show provider usage with account choices", Chinese: "选择账户并查看提供方用量"},
 	"context":     {English: "Show what is using the context window", Chinese: "查看上下文窗口的用量构成"},
-	"agents":      {English: "Manage session researchers", Chinese: "管理本会话的研究助手"},
+	"agents":      {English: "Manage session researchers and file grants", Chinese: "管理本会话的研究助手和文件授权"},
 	"hotkeys":     {English: "Show all keyboard shortcuts", Chinese: "显示所有快捷键"},
 	"clone":       {English: "Duplicate the current session at the current position", Chinese: "从当前位置复制当前会话"},
 	"trust":       {English: "Save project trust decision for future sessions", Chinese: "保存项目信任决定，供后续会话使用"},
