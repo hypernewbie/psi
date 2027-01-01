@@ -101,7 +101,7 @@ func TestActiveEntryLifecycle(t *testing.T) {
 	store := newHistoryStore(t)
 	defer store.Unlock()
 	hidden := appendHistoryUser(t, store, "hidden")
-	if page := store.PageHistory(hidden, 0, 500); !page.OK {
+	if page := store.PageHistory(hidden, 0, 500, "en"); !page.OK {
 		t.Fatal(page.Error)
 	}
 	kept := appendHistoryUser(t, store, "kept")
@@ -127,7 +127,7 @@ func TestActiveEntryLifecycle(t *testing.T) {
 		t.Fatalf("after appends: active IDs = %v, want %v", store.activeIDs, want)
 	}
 	for id, text := range map[string]string{hidden: "hidden", kept: "kept", summary: "summary"} {
-		page := store.PageHistory(id, 0, DefaultHistoryReadTokens)
+		page := store.PageHistory(id, 0, DefaultHistoryReadTokens, "en")
 		_, payload, ok := strings.Cut(page.Text, "\n\n")
 		if !page.OK || !ok || payload != text {
 			t.Fatalf("raw page for %q = %q, want payload %q", id, page.Text, text)
@@ -174,7 +174,7 @@ func TestActiveEntryRejectsBrokenChain(t *testing.T) {
 	store.rebuildIndex()
 	// The first failed walk must not publish the leaf as a valid ancestor.
 	for attempt := range 2 {
-		page := store.PageHistory(leaf.ID(), 0, 500)
+		page := store.PageHistory(leaf.ID(), 0, 500, "en")
 		if page.OK || page.Page != nil || page.Action != HistoryActionPage || page.Error != "the active session branch is unavailable" {
 			t.Fatalf("lookup %d: expected a branch error, got %+v", attempt+1, page)
 		}
@@ -200,7 +200,7 @@ func TestHistoryListNewestFirstAndSkipsStateOnlyEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := ListHistory(path, 0)
+	result := ListHistory(path, 0, "en")
 	if !result.OK || len(result.ReturnedIDs) != 4 {
 		t.Fatalf("list result = %+v", result)
 	}
@@ -239,17 +239,17 @@ func TestHistorySearchFindsEntriesHiddenByCompaction(t *testing.T) {
 		t.Fatal("projection unexpectedly kept the compacted detail")
 	}
 
-	result := SearchHistory(path, "needle-42", 0)
+	result := SearchHistory(path, "needle-42", 0, "en")
 	if !result.OK || len(result.ReturnedIDs) != 1 {
 		t.Fatalf("search result = %+v", result)
 	}
 	if !strings.Contains(result.Text, "NEEDLE-42") || !strings.Contains(result.Text, "matches for") {
 		t.Fatalf("search text = %q", result.Text)
 	}
-	if result := SearchHistory(path, "  ", 0); result.OK || !strings.Contains(result.Text, "non-empty query") {
+	if result := SearchHistory(path, "  ", 0, "en"); result.OK || !strings.Contains(result.Text, "non-empty query") {
 		t.Fatalf("blank search = %+v", result)
 	}
-	if result := SearchHistory(path, "absent-needle", 0); !result.OK || !strings.Contains(result.Text, "No raw session entries match") {
+	if result := SearchHistory(path, "absent-needle", 0, "en"); !result.OK || !strings.Contains(result.Text, "No raw session entries match") {
 		t.Fatalf("miss search = %+v", result)
 	}
 }
@@ -286,7 +286,7 @@ func TestHistoryReadExpandsToolPairsAndBoundsOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Asking for the call alone must return its result too, bounded.
-	read := ReadHistory(path, path[1].ID(), path[1].ID(), 1_000)
+	read := ReadHistory(path, path[1].ID(), path[1].ID(), 1_000, "en")
 	if !read.OK {
 		t.Fatalf("read result = %+v", read)
 	}
@@ -353,13 +353,13 @@ func TestHistoryPageSources(t *testing.T) {
 	}
 	for _, s := range []*Store{store, reopened} {
 		for id, expected := range want {
-			got := s.PageHistory(id, 0, 500)
+			got := s.PageHistory(id, 0, 500, "en")
 			_, payload, ok := strings.Cut(got.Text, "\n\n")
 			if !got.OK || !ok || got.MoreAvailable || payload != expected || got.Page.Total != utf8.RuneCountInString(expected) {
 				t.Errorf("page %s: %q, want %q", id, got.Text, expected)
 			}
 		}
-		if got := s.PageHistory(unsupported, 0, 500); got.OK || strings.Contains(got.Text, "custom-only") {
+		if got := s.PageHistory(unsupported, 0, 500, "en"); got.OK || strings.Contains(got.Text, "custom-only") {
 			t.Error("exposed unsupported record")
 		}
 	}
@@ -373,11 +373,11 @@ func TestHistoryPageExactFitAtCursorBoundary(t *testing.T) {
 	const budget = MinHistoryReadTokens * 4
 	page.EntryID = strings.Repeat("x", budget-len(page.Header())-len(first))
 	text := first + strings.Repeat("a", page.Total-1)
-	got := historyPageText(page.EntryID, text, 0, MinHistoryReadTokens)
+	got := historyPageText(page.EntryID, text, 0, MinHistoryReadTokens, "en")
 	if !got.OK || got.Text != page.Header()+first {
 		t.Fatalf("exact fit: got %d bytes, error %q", len(got.Text), got.Error)
 	}
-	if got := historyPageText(page.EntryID+"x", text, 0, MinHistoryReadTokens); got.OK || got.Page != nil {
+	if got := historyPageText(page.EntryID+"x", text, 0, MinHistoryReadTokens, "en"); got.OK || got.Page != nil {
 		t.Fatal("returned a page when the first character could not fit")
 	}
 }
@@ -392,7 +392,7 @@ func TestHistoryPageRoundTrip(t *testing.T) {
 			if pages > len(runes) {
 				t.Fatal("unbounded pagination")
 			}
-			result := historyPageText(id, source, offset, tc.requested)
+			result := historyPageText(id, source, offset, tc.requested, "en")
 			header, payload, ok := strings.Cut(result.Text, "\n\n")
 			if !result.OK || !ok || !utf8.ValidString(result.Text) || len(result.Text) > tc.limit*4 || result.EstimatedTokens != (len(result.Text)+3)/4 {
 				t.Fatalf("invalid page at %d, budget %d: %s", offset, tc.limit, result.Error)
@@ -431,19 +431,19 @@ func TestHistoryPageRoundTrip(t *testing.T) {
 			offset = end
 		}
 	}
-	final := historyPageText(id, source, len(runes), 500)
+	final := historyPageText(id, source, len(runes), 500, "en")
 	if !final.OK || final.MoreAvailable || !strings.HasSuffix(final.Text, "\n\n") || final.Page.NextOffset != nil {
 		t.Fatal("exact end must succeed without payload")
 	}
 	// JSON escapes each quote as two bytes. Leave just enough space for a
 	// short continuation, then exceed the budget with the escaped header.
-	if got := historyPageText(strings.Repeat(`"`, 960), source, 0, 500); !got.OK || !got.MoreAvailable || len(got.Text) > 2000 {
+	if got := historyPageText(strings.Repeat(`"`, 960), source, 0, 500, "en"); !got.OK || !got.MoreAvailable || len(got.Text) > 2000 {
 		t.Fatal("escaped ID does not fit")
 	}
-	if got := historyPageText(strings.Repeat(`"`, 1000), source, 0, 500); got.OK || got.Page != nil || len(got.Text) > 160 {
+	if got := historyPageText(strings.Repeat(`"`, 1000), source, 0, 500, "en"); got.OK || got.Page != nil || len(got.Text) > 160 {
 		t.Fatal("oversized header must fail safely")
 	}
-	if historyPageText(id, "bad\xff", 0, 500).OK {
+	if historyPageText(id, "bad\xff", 0, 500, "en").OK {
 		t.Fatal("invalid UTF-8 accepted")
 	}
 }
@@ -470,7 +470,7 @@ func TestHistoryReadRejectsBadRanges(t *testing.T) {
 		{"reversed", path[1].ID(), path[0].ID(), "must come before"},
 	}
 	for _, tc := range cases {
-		result := ReadHistory(path, tc.start, tc.end, 0)
+		result := ReadHistory(path, tc.start, tc.end, 0, "en")
 		if result.OK || !strings.Contains(result.Text, tc.want) {
 			t.Fatalf("%s read = %+v", tc.name, result)
 		}

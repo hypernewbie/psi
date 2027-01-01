@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -401,6 +402,17 @@ func TestActualEmptyCompactIsOfflineNoOpWithoutIndicator(t *testing.T) {
 // then settles with a committed summary. The provider request must be a real
 // summary request, not a credential refresh.
 func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
+	checkCompactionIndicatorAndSettlement(t, "en", `Compacting context.*\(escape to cancel\)`,
+		`\[compaction\] Compacted from`, "context summarization assistant")
+}
+
+func TestActualChineseCompactionShowsIndicatorAndSettles(t *testing.T) {
+	checkCompactionIndicatorAndSettlement(t, "zh", `正\s*在\s*压\s*缩\s*上\s*下\s*文.*Esc\s*取\s*消`,
+		`\[压\s*缩\s*\]\s*已\s*压\s*缩`, "上下文摘要助手")
+}
+
+func checkCompactionIndicatorAndSettlement(t *testing.T, language, activity, settled, systemMarker string) {
+	t.Helper()
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	releaseSummary := make(chan struct{})
@@ -450,15 +462,15 @@ func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	lastAssistantID := initialPath[len(initialPath)-1].ID()
-	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--session", store.File())
+	q := startReviewPTY(t, home, work, agentDir, "--deny-project", "--no-tools", "--session", store.File(), "--language", language)
 	q.prompt()
 	q.write("/compact\r")
-	q.waitScreen("Compacting context... (escape to cancel)")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(activity))
 	select {
 	case body := <-requests:
 		release()
 		system := anthropicSystemText(t, body)
-		if !strings.Contains(system, "context summarization assistant") {
+		if !strings.Contains(system, systemMarker) {
 			t.Fatal("compaction did not send the summary system instructions")
 		}
 		serialized, err := json.Marshal(body)
@@ -475,11 +487,8 @@ func TestActualCompactionShowsPiIndicatorAndSettles(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("compaction did not reach the provider")
 	}
-	q.wait("Compacted from")
+	waitLanguageScreenMatch(t, q, regexp.MustCompile(settled))
 	q.prompt()
-	if !strings.Contains(q.screen.Text(), "[compaction]") || !strings.Contains(q.screen.Text(), "Compacted from") {
-		t.Fatalf("compaction did not settle: %q", q.screen.Text())
-	}
 	after, err := os.ReadFile(store.File())
 	if err != nil {
 		t.Fatal(err)
