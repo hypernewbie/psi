@@ -46,7 +46,7 @@ go build -o psi.exe ./cmd/psi
 
 psi 将与 Pi 兼容的 API 密钥条目保存到 `<agentDir>/auth.json`。登录不会向提供商验证密钥。如果会话处于离线状态且提供商有默认模型，psi 选择该模型并保存默认设置。
 
-登录支持 16 个内置 API 密钥提供商，不包括 Anthropic。对于 Anthropic，请设置 `ANTHROPIC_API_KEY`，或在 `auth.json` 或 `models.json` 中配置 API 密钥。OpenAI Codex 使用自己的 OAuth 登录，不使用 API 密钥。登录支持的提供商和凭据优先级见[提供商](../providers.md)。
+登录支持 16 个内置 API 密钥提供商，不包括 Anthropic。对于 Anthropic，请设置 `ANTHROPIC_API_KEY`，或在 `auth.json` 或 `models.json` 中配置 API 密钥。OpenAI Codex 使用自己的 OAuth 登录，不使用 API 密钥。登录支持的提供商和凭据优先级见[提供商](providers.md)。
 
 API 密钥提供商也接受各自的环境变量。示例：
 
@@ -61,7 +61,7 @@ export ANTHROPIC_API_KEY="..."
 
 模型列表来自内置的公开快照和 Pi 的本地缓存。Psi 不从网络抓取模型目录。OpenCode Go 按模型选择 API 和端点。
 
-启动时可以选择主题，例如 `./psi --use-theme dark` 或 `./psi --theme /path/to/theme.json`。在 `~/.pi/agent/settings.json` 中设置 `theme` 和可选的 `themes` 路径。使用 `/reload` 应用受支持的显示和主题更改。只有授权项目资源后才加载项目主题。设置和资源规则见[配置](../config.md)。
+启动时可以选择主题，例如 `./psi --use-theme dark` 或 `./psi --theme /path/to/theme.json`。在 `~/.pi/agent/settings.json` 中设置 `theme` 和可选的 `themes` 路径。使用 `/reload` 应用受支持的显示和主题更改。只有授权项目资源后才加载项目主题。设置和资源规则见[配置](config.md)。
 
 继续会话（每种方式都在下一条提示词之前显示当前视图的历史）：
 
