@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"math/bits"
 	"net/http"
 	"time"
 )
@@ -35,16 +36,22 @@ func parseMiniMaxUsageDetail(body []byte) *UsageDetail {
 	var selected *UsageDetail
 	bestUsed := -1.0 // any limited window outranks an unlimited-only row
 	for _, row := range rows {
-		detail, general, highestUsed := miniMaxDetailRow(row)
+		detail, general := miniMaxDetailRow(row)
 		if !detail.Usable() {
 			continue
 		}
 		if general {
 			return detail
 		}
-		if selected == nil || highestUsed > bestUsed {
-			detail.LowestModel = true
-			selected, bestUsed = detail, highestUsed
+		detail.LowestModel = true
+		// Keep the first usable fallback unless a more depleted window wins.
+		if selected == nil {
+			selected = detail
+		}
+		for _, window := range detail.Windows {
+			if window.Used != nil && *window.Used > bestUsed {
+				selected, bestUsed = detail, *window.Used
+			}
 		}
 	}
 	return selected
@@ -52,7 +59,7 @@ func parseMiniMaxUsageDetail(body []byte) *UsageDetail {
 
 const miniMaxUnlimited = 3 // MiniMax quota window status for unlimited use
 
-func miniMaxDetailRow(raw json.RawMessage) (*UsageDetail, bool, float64) {
+func miniMaxDetailRow(raw json.RawMessage) (*UsageDetail, bool) {
 	fields := usageObject(raw)
 	defer releaseRawEntries(fields)
 	interval := miniMaxDetailWindow(fields, "current_interval_", UsageWindowFiveHour)
@@ -62,50 +69,48 @@ func miniMaxDetailRow(raw json.RawMessage) (*UsageDetail, bool, float64) {
 		weeklyTotal, weeklyOK := usageInteger(fields["current_weekly_total_count"])
 		// Two unlimited statuses with explicit zero totals mean not in plan.
 		if intervalOK && weeklyOK && intervalTotal == 0 && weeklyTotal == 0 {
-			return nil, false, 0
+			return nil, false
 		}
 	}
 	var model string
 	_ = json.Unmarshal(fields["model_name"], &model)
-	windows := []UsageWindow{interval, weekly}
-	highestUsed := -1.0
-	for _, window := range windows {
-		if window.Used != nil {
-			highestUsed = max(highestUsed, *window.Used)
-		}
-	}
-	return &UsageDetail{Windows: windows}, model == "general", highestUsed
+	return &UsageDetail{Windows: []UsageWindow{interval, weekly}}, model == "general"
 }
 
 func miniMaxDetailWindow(fields map[string]json.RawMessage, prefix string, kind UsageWindowKind) UsageWindow {
-	window := UsageWindow{Kind: kind}
 	if status, ok := usageInteger(fields[prefix+"status"]); ok && status == miniMaxUnlimited {
-		window.Unlimited = true
-	} else if remaining, ok := usageBoundedDecimal(fields[prefix+"remaining_percent"], 100); ok {
-		used := usageUsedWithRemaining(100-remaining, remaining > 0)
-		window.Used = &used
-	} else {
-		total, totalOK := usageInteger(fields[prefix+"total_count"])
-		// MiniMax calls the remaining count usage_count.
-		remaining, remainingOK := usageInteger(fields[prefix+"usage_count"])
-		if totalOK && remainingOK && total > 0 && remaining >= 0 && remaining <= total {
-			used := 100 * float64(total-remaining) / float64(total)
-			used = usageUsedWithRemaining(used, remaining > 0)
-			window.Used = &used
-		}
+		return UsageWindow{Kind: kind, Unlimited: true}
 	}
-	return window
+	if remaining, ok := usageBoundedDecimal(fields[prefix+"remaining_percent"], 100); ok {
+		used := miniMaxUsedPercent(math.Modf(remaining))
+		return UsageWindow{Kind: kind, Used: &used}
+	}
+
+	// MiniMax calls the remaining count usage_count.
+	total, totalOK := usageInteger(fields[prefix+"total_count"])
+	remaining, remainingOK := usageInteger(fields[prefix+"usage_count"])
+	if !totalOK || !remainingOK || total <= 0 || remaining < 0 || remaining > total {
+		return UsageWindow{Kind: kind}
+	}
+	// Split at the exact whole percent before converting to float64.
+	// Scaling an int64 count by 100 can overflow a single word.
+	hi, lo := bits.Mul64(uint64(remaining), 100)
+	whole, remainder := bits.Div64(hi, lo, uint64(total))
+	used := miniMaxUsedPercent(float64(whole), float64(remainder)/float64(total))
+	return UsageWindow{Kind: kind, Used: &used}
 }
 
-// usageUsedWithRemaining preserves the distinction between a tiny remainder
-// and exhaustion when converting a MiniMax balance into used quota.
-func usageUsedWithRemaining(used float64, hasRemaining bool) float64 {
-	if !hasRemaining {
-		// Scaling large counts can round an exhausted window to either side of 100.
-		return 100
+// miniMaxUsedPercent converts the whole and fractional parts of a remaining
+// percentage. Keep fractional readings strictly between adjacent integers so
+// subtraction cannot turn <1% into 1% or make it tie with an exhausted model.
+func miniMaxUsedPercent(whole, fraction float64) float64 {
+	upper := 100 - whole
+	used := upper - fraction
+	if fraction > 0 && used == upper {
+		return math.Nextafter(upper, 0)
 	}
-	if used >= 100 {
-		return math.Nextafter(100, 0)
+	if used == upper-1 {
+		return math.Nextafter(used, upper)
 	}
 	return used
 }

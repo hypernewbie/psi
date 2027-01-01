@@ -20,6 +20,8 @@ import (
 const usageCLICommand = "psi usage --provider <id> [--json] [--allow-custom-endpoint] [--help]"
 const usageCLISyntax = "Usage: " + usageCLICommand
 
+var usageCLIProviderIDs = strings.Join(usageProviders, ", ")
+
 var usageCLIHelp = usageCLISyntax + `
 
 Read one configured provider's usage without starting the interactive terminal.
@@ -31,7 +33,7 @@ output failure, 2 invalid arguments.
 With a custom inference endpoint, --allow-custom-endpoint sends the credential
 directly to the official provider, not the gateway, for this lookup only.
 
-Providers: ` + strings.Join(usageProviders, ", ") + "\n"
+Providers: ` + usageCLIProviderIDs + "\n"
 
 type usageCLIOptions struct {
 	allowCustom bool
