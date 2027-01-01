@@ -53,7 +53,7 @@ func TestUsageDetailReporting(t *testing.T) {
 		if !report.usable() || report.detail == nil || report.reason != "" {
 			t.Fatalf("usable detail was not preserved: %+v", report)
 		}
-		rows := usageDetailRows(report.detail)
+		rows := usageDetailRows(false, report.detail)
 		want := []string{"Rolling  unavailable", "Weekly   1% left", "Monthly  87% left", "Limit reached"}
 		if len(rows) != len(want) {
 			t.Fatalf("rows = %+v, want %q", rows, want)
@@ -96,7 +96,7 @@ func TestUsageDetailReporting(t *testing.T) {
 			if !report.usable() || report.detail == nil || report.reason != "" {
 				t.Fatalf("usable detail was not preserved: %+v", report)
 			}
-			if rows := usageDetailRows(report.detail); len(rows) != 1 || rows[0].text != tc.text {
+			if rows := usageDetailRows(false, report.detail); len(rows) != 1 || rows[0].text != tc.text {
 				t.Errorf("rows = %+v, want only %q", rows, tc.text)
 			}
 			windows := usageCLIJSONWindows(report.detail.Windows)
@@ -160,6 +160,30 @@ func TestUsageDetailReporting(t *testing.T) {
 	})
 }
 
+func TestUsageCodexChinesePanel(t *testing.T) {
+	const plan = "Fixture-Plan"
+	allowed := true
+	fiveHours := int64(5 * 60 * 60)
+	report := usageReport{providerID: "openai-codex", codex: &provider.CodexUsageDetail{
+		Plan: plan,
+		RateLimit: &provider.CodexUsageRateLimit{
+			Allowed: &allowed,
+			Windows: []provider.CodexUsageWindow{{Name: "primary", UsedPercent: 25, WindowSeconds: &fiveHours}},
+		},
+	}}
+	rows := report.panelRows(true)
+	var text strings.Builder
+	for _, row := range rows {
+		text.WriteString(row.text)
+		text.WriteByte('\n')
+	}
+	for _, want := range []string{"计划：" + plan, "5 小时", "剩余 75%"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("Chinese Codex panel missing %q: %q", want, text.String())
+		}
+	}
+}
+
 func TestUsageCodexThroughREPL(t *testing.T) {
 	for _, tc := range codexUsageCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,7 +217,7 @@ func TestUsageCodexThroughREPL(t *testing.T) {
 			waitAppOutput(t, out, tc.rows[0])
 			if tc.name == "full" {
 				// One key per detail row reaches the last page even at minimum height.
-				writeUsageKeys(t, input, strings.Repeat("\x1b[6~", len(report.panelRows())))
+				writeUsageKeys(t, input, strings.Repeat("\x1b[6~", len(report.panelRows(false))))
 			}
 			waitAppOutput(t, out, tc.rows[len(tc.rows)-1])
 			stopDetailTestREPL(t, input, result)

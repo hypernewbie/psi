@@ -13,6 +13,7 @@ import (
 
 	"github.com/hypernewbie/psi/internal/argv"
 	"github.com/hypernewbie/psi/internal/config"
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/provider"
 	"github.com/hypernewbie/psi/internal/terminal"
 )
@@ -208,7 +209,8 @@ func writeUsageCLIText(w io.Writer, report usageReport) error {
 	if _, err := fmt.Fprintln(w, report.title()); err != nil {
 		return err
 	}
-	for _, row := range report.readingRows() {
+	// The standalone command does not load the interactive language setting.
+	for _, row := range report.readingRows(false) {
 		if _, err := fmt.Fprintln(w, "  "+row.text); err != nil {
 			return err
 		}
@@ -216,101 +218,101 @@ func writeUsageCLIText(w io.Writer, report usageReport) error {
 	return nil
 }
 
-func codexUsageRows(detail *provider.CodexUsageDetail) []usageRow {
+func codexUsageRows(chinese bool, detail *provider.CodexUsageDetail) []usageRow {
 	var rows []usageRow
 	add := func(text string) { rows = append(rows, usageRow{text: text, token: terminal.TokenText}) }
 	if detail.Plan != "" {
-		add("Plan: " + detail.Plan)
+		add(usageText(chinese, "codex.plan", detail.Plan))
 	}
-	rows = append(rows, codexRateRows("Rate limit", detail.RateLimit)...)
+	rows = append(rows, codexRateRows(chinese, usageText(chinese, "codex.rate"), false, detail.RateLimit)...)
 	if credits := detail.Credits; credits != nil {
 		if credits.HasCredits != nil {
 			if *credits.HasCredits {
-				add("Credits: available")
+				add(usageText(chinese, "codex.credits-available"))
 			} else {
-				add("Credits: none")
+				add(usageText(chinese, "codex.credits-none"))
 			}
 		}
 		if credits.Unlimited != nil {
 			if *credits.Unlimited {
-				add("Credits: unlimited")
+				add(usageText(chinese, "codex.credits-unlimited"))
 			} else {
-				add("Credits unlimited: no")
+				add(usageText(chinese, "codex.credits-not-unlimited"))
 			}
 		}
 		if credits.Balance != "" {
-			add("Credits: " + credits.Balance)
+			add(usageText(chinese, "codex.credits-balance", credits.Balance))
 		}
 	}
 	if control := detail.SpendControl; control != nil {
 		if control.Reached != nil {
-			add("Spend control: " + usageReachedLabel(*control.Reached))
+			add(usageText(chinese, "codex.spend", usageReachedLabel(chinese, *control.Reached)))
 		}
 		if limit := control.IndividualLimit; limit != nil {
 			if limit.Limit != "" {
-				add("Individual limit: " + limit.Limit)
+				add(usageText(chinese, "codex.individual", limit.Limit))
 			}
 			if limit.Used != "" {
-				add("Individual limit used: " + limit.Used)
+				add(usageText(chinese, "codex.individual-used", limit.Used))
 			}
 			if limit.UsedPercent != nil {
-				add(fmt.Sprintf("Individual limit used: %d%%", *limit.UsedPercent))
+				add(usageText(chinese, "codex.individual-used", fmt.Sprintf("%d%%", *limit.UsedPercent)))
 			}
 			if limit.Remaining != "" {
-				add("Individual limit remaining: " + limit.Remaining)
+				add(usageText(chinese, "codex.individual-remaining", limit.Remaining))
 			}
 			if limit.RemainingPercent != nil {
-				add(fmt.Sprintf("Individual limit remaining: %d%%", *limit.RemainingPercent))
+				add(usageText(chinese, "codex.individual-remaining", fmt.Sprintf("%d%%", *limit.RemainingPercent)))
 			}
-			if reset := codexResetLabel("Individual limit", limit.ResetAt, limit.ResetAfterSeconds); reset != "" {
+			if reset := codexResetLabel(chinese, usageText(chinese, "codex.individual-label"), limit.ResetAt, limit.ResetAfterSeconds); reset != "" {
 				add(reset)
 			}
 		}
 	}
 	for i, extra := range detail.AdditionalRateLimits {
-		rows = append(rows, codexRateRows(fmt.Sprintf("Additional limit %d", i+1), extra)...)
+		rows = append(rows, codexRateRows(chinese, usageText(chinese, "codex.additional", i+1), true, extra)...)
 	}
 	if detail.RateLimitReachedType != "" {
-		add(codexReachedTypePhrase(detail.RateLimitReachedType))
+		add(codexReachedTypePhrase(chinese, detail.RateLimitReachedType))
 	}
 	return rows
 }
 
-func usageReachedLabel(reached bool) string {
+func usageReachedLabel(chinese, reached bool) string {
 	if reached {
-		return "reached"
+		return usageText(chinese, "codex.reached")
 	}
-	return "not reached"
+	return usageText(chinese, "codex.not-reached")
 }
 
-func codexRateRows(label string, rate *provider.CodexUsageRateLimit) []usageRow {
+func codexRateRows(chinese bool, label string, showLabelWithoutState bool, rate *provider.CodexUsageRateLimit) []usageRow {
 	if rate == nil {
 		return nil
 	}
 	var rows []usageRow
 	if rate.Allowed != nil {
-		state := "allowed"
+		key := i18n.Key("codex.allowed")
 		if !*rate.Allowed {
-			state = "blocked"
+			key = "codex.blocked"
 		}
-		rows = append(rows, usageRow{text: label + ": " + state, token: terminal.TokenText})
-	} else if label != "Rate limit" {
+		rows = append(rows, usageRow{text: usageText(chinese, key, label), token: terminal.TokenText})
+	} else if showLabelWithoutState {
 		rows = append(rows, usageRow{text: label, token: terminal.TokenText})
 	}
 	if rate.LimitReached != nil {
-		rows = append(rows, usageRow{text: "Limit " + usageReachedLabel(*rate.LimitReached), token: terminal.TokenText})
+		rows = append(rows, usageRow{text: usageText(chinese, "codex.limit-state", usageReachedLabel(chinese, *rate.LimitReached)), token: terminal.TokenText})
 	}
 	for _, slot := range rate.Unavailable {
-		rows = append(rows, usageWindowRow(codexUsageWindowLabel(provider.CodexUsageWindow{Name: slot}), nil))
+		rows = append(rows, usageWindowRow(chinese, usageText(chinese, codexUsageWindowKey(provider.CodexUsageWindow{Name: slot})), nil))
 	}
-	sameLabel := len(rate.Windows) == 2 && codexUsageWindowLabel(rate.Windows[0]) == codexUsageWindowLabel(rate.Windows[1])
+	sameLabel := len(rate.Windows) == 2 && codexUsageWindowKey(rate.Windows[0]) == codexUsageWindowKey(rate.Windows[1])
 	for _, window := range rate.Windows {
-		name := codexUsageWindowLabel(window)
+		name := usageText(chinese, codexUsageWindowKey(window))
 		if sameLabel {
 			name += " (" + window.Name + ")"
 		}
-		rows = append(rows, usageWindowRow(name, usageDetailDisplayUsed(&window.UsedPercent)))
-		if reset := codexResetLabel(name, window.ResetAt, window.ResetAfterSeconds); reset != "" {
+		rows = append(rows, usageWindowRow(chinese, name, usageDetailDisplayUsed(&window.UsedPercent)))
+		if reset := codexResetLabel(chinese, name, window.ResetAt, window.ResetAfterSeconds); reset != "" {
 			rows = append(rows, usageRow{text: reset, token: terminal.TokenMuted})
 		}
 	}
@@ -322,43 +324,43 @@ const (
 	codexWeeklyWindowSeconds   int64 = 7 * 24 * 60 * 60
 )
 
-func codexUsageWindowLabel(window provider.CodexUsageWindow) string {
+func codexUsageWindowKey(window provider.CodexUsageWindow) i18n.Key {
 	switch {
 	case window.WindowSeconds != nil && *window.WindowSeconds == codexFiveHourWindowSeconds:
-		return "5 hour"
+		return "window.five-hour"
 	case window.WindowSeconds != nil && *window.WindowSeconds == codexWeeklyWindowSeconds:
-		return "Weekly"
+		return "window.weekly"
 	case window.Name == "primary":
-		return "Primary"
+		return "codex.primary"
 	default:
-		return "Secondary"
+		return "codex.secondary"
 	}
 }
 
-func codexResetLabel(label string, resetAt *time.Time, resetAfter *int64) string {
+func codexResetLabel(chinese bool, label string, resetAt *time.Time, resetAfter *int64) string {
 	if resetAt != nil {
-		return label + " reset " + resetAt.UTC().Format(time.RFC3339)
+		return usageText(chinese, "codex.reset-at", label, resetAt.UTC().Format(time.RFC3339))
 	}
 	if resetAfter != nil {
-		return fmt.Sprintf("%s reset in %d seconds", label, *resetAfter)
+		return usageText(chinese, "codex.reset-after", label, *resetAfter)
 	}
 	return ""
 }
 
-func codexReachedTypePhrase(kind string) string {
+func codexReachedTypePhrase(chinese bool, kind string) string {
 	switch kind {
 	case "rate_limit_reached":
-		return "Rate limit reached"
+		return usageText(chinese, "codex.reason-rate")
 	case "workspace_owner_credits_depleted":
-		return "Workspace owner credits depleted"
+		return usageText(chinese, "codex.reason-owner-credits")
 	case "workspace_member_credits_depleted":
-		return "Workspace member credits depleted"
+		return usageText(chinese, "codex.reason-member-credits")
 	case "workspace_owner_usage_limit_reached":
-		return "Workspace owner usage limit reached"
+		return usageText(chinese, "codex.reason-owner-limit")
 	case "workspace_member_usage_limit_reached":
-		return "Workspace member usage limit reached"
+		return usageText(chinese, "codex.reason-member-limit")
 	default:
-		return "Rate limit reason unknown"
+		return usageText(chinese, "codex.reason-unknown")
 	}
 }
 

@@ -112,6 +112,7 @@ func discoverUsageAccounts(ctx context.Context, candidates []usageCapture) ([]st
 type usageView struct {
 	confirmation *usageConfirmation
 	usagePanel
+	chinese      bool
 	providerID   string
 	picker       *terminal.ChoicePicker
 	accounts     []string
@@ -133,11 +134,11 @@ func (v *usageView) setDetail(id string, rows []usageRow) {
 }
 
 func (v *usageView) showReport(report usageReport) {
-	v.setDetail(report.providerID, report.panelRows())
+	v.setDetail(report.providerID, report.panelRows(v.chinese))
 }
 
 func (v *usageView) showAccountStatus(text string, token terminal.ThemeToken) {
-	v.accountRow = usageRow{text: "Accounts: " + text, token: token}
+	v.accountRow = usageRow{text: usageText(v.chinese, "accounts.status", text), token: token}
 }
 
 func (v *usageView) showAccounts(ids []string) {
@@ -151,10 +152,13 @@ func (v *usageView) showAccounts(ids []string) {
 		}
 	}
 	if len(v.accounts) == 0 {
-		v.showAccountStatus("no eligible accounts · Esc close", terminal.TokenMuted)
+		v.showAccountStatus(usageText(v.chinese, "accounts.empty"), terminal.TokenMuted)
 		return
 	}
-	v.picker = &terminal.ChoicePicker{Title: "Accounts", Hint: "↑↓ highlight · Enter load · PgUp/PgDn scroll · Esc close"}
+	v.picker = &terminal.ChoicePicker{
+		Title: usageText(v.chinese, "accounts"),
+		Hint:  usageText(v.chinese, "accounts.hint"),
+	}
 	for _, id := range v.accounts {
 		v.picker.Options = append(v.picker.Options, terminal.ChoiceOption{Label: usageProviderName(id), Current: id == v.providerID})
 	}
@@ -198,8 +202,8 @@ func (v *usageView) view(width, budget int, noColor bool, palette *theme.Theme) 
 			return rows
 		}
 		// A later resize cannot restore approval for an unseen warning.
-		*v = usageView{}
-		v.setDetail("", []usageRow{{text: "Usage canceled. Enlarge the terminal and try again.", token: terminal.TokenWarning}})
+		*v = usageView{chinese: v.chinese}
+		v.setDetail("", []usageRow{{text: usageText(v.chinese, "consent.clipped"), token: terminal.TokenWarning}})
 	}
 	if v.picker != nil {
 		if budget == 1 && v.oneRowDetail {
