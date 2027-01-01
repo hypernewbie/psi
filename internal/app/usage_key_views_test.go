@@ -144,3 +144,10 @@ func assertUsageConsent(t *testing.T, r *runtime, endpoint, body string) {
 		t.Fatalf("custom route sent %d requests", calls)
 	}
 }
+
+func TestUsageMiniMaxThroughREPL(t *testing.T) {
+	assertKeyUsageViews(t, "minimax", "MiniMax-M2.7", "https://api.minimax.io/v1/token_plan/remains",
+		`{"model_remains":[{"model_name":"private-model","current_interval_remaining_percent":27.5,"current_weekly_status":3}]}`,
+		`{"name":"MiniMax","status":"ok","lowestModel":true,"windows":[{"name":"five_hour","remainingPercent":27.5},{"name":"weekly","unlimited":true}]}`,
+		"MiniMax (lowest model)", "5 hour   27% left", "Weekly unlimited")
+}
