@@ -36,7 +36,7 @@ reset time, and is not retried.
 ## Provider usage
 
 `/usage [provider]` and `psi usage --provider <id> [--json] [--allow-custom-endpoint]`
-both support Z.AI, DeepSeek, OpenAI Codex, and MiniMax. Each manual lookup sends at most one GET:
+both support Z.AI, DeepSeek, OpenAI Codex, MiniMax, and Kimi For Coding. Each manual lookup sends at most one GET:
 
 | ID | Usage endpoint | Local credential |
 |---|---|---|
@@ -44,6 +44,7 @@ both support Z.AI, DeepSeek, OpenAI Codex, and MiniMax. Each manual lookup sends
 | `deepseek` | `https://api.deepseek.com/user/balance` | API key from the normal stored/configured/environment precedence |
 | `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | Current, unexpired local Codex OAuth entry only; no API-key fallback |
 | `minimax` | `https://api.minimax.io/v1/token_plan/remains` | Global M Plan API key |
+| `kimi-coding` | `https://api.kimi.com/coding/v1/usages` | Kimi For Coding API key |
 
 A custom inference URL requires a separate confirmation for each lookup.
 The credential goes to the official endpoint, not the gateway.
