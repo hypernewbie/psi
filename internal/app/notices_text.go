@@ -78,10 +78,6 @@ var noticesCatalog = i18n.Catalog{
 		English: "unsupported login provider: %s",
 		Chinese: "不支持的登录提供方：%s",
 	},
-	"notice.use-settings": {
-		English: "use /settings",
-		Chinese: "使用 /settings",
-	},
 	"notice.reloaded-resources": {
 		English: "Reloaded themes, display settings, prompt inputs, skills, and queue modes",
 		Chinese: "已重新加载主题、显示设置、提示词输入、技能和队列模式",

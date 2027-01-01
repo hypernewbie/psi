@@ -37,9 +37,9 @@ func (r *runtime) currentServiceTier() string {
 func (r *runtime) setServiceTier(tier string) {
 	if r.live == nil {
 		r.live = newLiveConfig()
+		r.publishLive()
 	}
 	r.live.setServiceTier(tier)
-	r.publishLive()
 }
 
 // displayModelName is the active model as the user reads it: the model ID,
