@@ -3,6 +3,7 @@ package terminal
 import (
 	"bytes"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 )
@@ -20,7 +21,7 @@ func Graphemes(s string) []string {
 func GraphemeWidth(s string) int {
 	// UTS #51 keycap sequences occupy two terminal cells. uniseg v0.4.7
 	// measures their ASCII base as one cell, even with emoji presentation.
-	if strings.HasSuffix(s, "\u20e3") && len(s) > 0 && strings.ContainsRune("#*0123456789", rune(s[0])) {
+	if isKeycapCluster(s) {
 		return 2
 	}
 	return uniseg.StringWidth(s)
@@ -37,19 +38,49 @@ func secretGraphemeWidth(cluster []byte, width int) int {
 	return width
 }
 
+func isKeycapCluster(cluster string) bool {
+	// U+20E3 COMBINING ENCLOSING KEYCAP follows the ASCII base.
+	return len(cluster) > 0 && isKeycapBase(cluster[0]) && strings.HasSuffix(cluster, "\u20e3")
+}
+
+func graphemeCellWidth(cluster string, measured int) int {
+	if isKeycapCluster(cluster) {
+		return 2
+	}
+	return measured
+}
+
 func isKeycapBase(b byte) bool {
 	return b == '#' || b == '*' || (b >= '0' && b <= '9')
 }
 
 func CellWidth(s string) int {
 	cells := 0
-	gr := uniseg.NewGraphemes(s)
-	for gr.Next() {
-		if gr.Str() == "\t" {
+	state := -1
+	for len(s) > 0 {
+		ascii := 0
+		for ascii < len(s) && printableASCII(s[ascii]) {
+			ascii++
+		}
+		if ascii == len(s) {
+			return cells + ascii
+		}
+		// A non-ASCII mark can join the last printable ASCII base.
+		if ascii > 0 && s[ascii] >= utf8.RuneSelf {
+			ascii--
+		}
+		if ascii > 0 {
+			cells += ascii
+			s = s[ascii:]
+			state = -1 // Start the Unicode walk at the next known boundary.
+		}
+		cluster, rest, width, next := uniseg.FirstGraphemeClusterInString(s, state)
+		if cluster == "\t" {
 			cells += 8 - cells%8
 		} else {
-			cells += GraphemeWidth(gr.Str())
+			cells += graphemeCellWidth(cluster, width)
 		}
+		s, state = rest, next
 	}
 	return cells
 }

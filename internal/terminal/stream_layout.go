@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 
 	pitheme "github.com/hypernewbie/psi/internal/theme"
-	"github.com/rivo/uniseg"
 	"github.com/yuin/goldmark/ast"
 )
 
@@ -99,7 +98,7 @@ func (m *MarkdownStream) previewWindow(height int) []string {
 		rows := m.DisplayTail()
 		return rows[max(0, len(rows)-height):]
 	}
-	if m.fallback || m.fenceByte != 0 || len(m.pending) == 0 || m.sourceSplit < 0 || m.width < 8 {
+	if m.fallback || m.fenceByte != 0 || (!m.deferredLine && len(m.pending) == 0) || m.sourceSplit < 0 || m.width < 8 {
 		return cold()
 	}
 	indent := m.display.transcriptIndent()
@@ -201,8 +200,7 @@ func (l *literalLayout) advance(text string, limit int) {
 	l.lines = l.lines[:l.safe]
 	state := -1 // uniseg starts a walk at a known grapheme boundary.
 	for l.cursor.pos < len(text) {
-		cluster, rest, width, next := uniseg.FirstGraphemeClusterInString(text[l.cursor.pos:], state)
-		width = mdGraphemeWidth(cluster, width)
+		cluster, rest, width, next := nextMarkdownCluster(text[l.cursor.pos:], state)
 		if rest == "" {
 			l.safe = len(l.lines)
 			preview := l.cursor

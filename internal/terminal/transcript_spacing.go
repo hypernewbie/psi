@@ -34,7 +34,7 @@ func (s *transcriptSpacing) gap() string {
 func (c *Console) EnsureTranscriptGap() error {
 	spacing := c.transcriptSpacing
 	if c.frameDepth > 0 {
-		spacing.observe(c.pendingAppend.String())
+		spacing.observe(c.batchedAppend())
 	}
 	if gap := spacing.gap(); gap != "" {
 		c.recordDocumentBlock(DocumentBlock{Kind: DocumentGap})

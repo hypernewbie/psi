@@ -44,6 +44,39 @@ func (w *faultWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestStreamerWriteFailure(t *testing.T) {
+	w := &faultWriter{mode: "epipe"}
+	s := NewStreamer(w, true)
+	s.Delta("abcd")
+	failed := s.pending
+	s.Flush()
+	for _, b := range failed {
+		if b != 0 {
+			t.Fatal("a retired stream byte survived the write failure")
+		}
+	}
+	firstErr := s.err
+	if firstErr == nil {
+		t.Fatal("flush did not save the write error")
+	}
+
+	s.Delta("next")
+	suppressed := s.pending
+	s.Flush()
+	for _, b := range suppressed {
+		if b != 0 {
+			t.Fatal("a retired stream byte survived the suppressed write")
+		}
+	}
+	s.Close()
+	if string(w.buf) != "ab" || w.calls != 1 {
+		t.Fatalf("writer accepted %q in %d calls, want ab in one call", w.buf, w.calls)
+	}
+	if s.Pending() || s.err != firstErr {
+		t.Fatalf("after close: pending=%t, err=%v, want no pending bytes and %v", s.Pending(), s.err, firstErr)
+	}
+}
+
 type frameWriteFault struct {
 	accepted bytes.Buffer
 	left     int

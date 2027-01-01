@@ -59,6 +59,7 @@ type MarkdownStream struct {
 	candidateEnd     int
 	nextInspection   int
 
+	deferredLine      bool // the first printable ASCII line still lives only in source
 	fallback          bool
 	fallbackLine      fallbackBuffer
 	fallbackLineStart []byte
@@ -94,14 +95,50 @@ func (m *MarkdownStream) SetStyle(style mdStyle) {
 // borrowed plain preview. A stream used through this private path must never
 // call Feed: the two paths keep different preview state.
 func (m *MarkdownStream) feedStable(chunk string) []string {
+	text := m.normalizeNewlines(m.filter.Feed(chunk))
+	m.source.WriteString(text)
+	return m.consumeStable([]byte(text))
+}
+
+// feedStableBytes borrows a console batch until it returns. Only clean ASCII
+// with no decoder state can skip sanitation and newline normalization.
+func (m *MarkdownStream) feedStableBytes(p []byte) []string {
+	if m.filter.state != 0 || m.filter.pendingUTF8 != "" || m.pendingCR || !previewASCII(p) {
+		m.materializeFirstLine()
+		return m.feedStable(string(p))
+	}
+	if len(p) > 0 && (m.deferredLine || m.source.Len() == 0) &&
+		len(p) <= maxMarkdownActiveSource-m.source.Len() && bytes.IndexByte(p, '\n') < 0 {
+		m.source.Write(p)
+		m.deferredLine = true
+		m.finishedSource = ""
+		m.finishedOutput = false
+		m.sourceSplit = 0
+		return nil
+	}
+	m.materializeFirstLine()
+	m.source.Write(p)
+	return m.consumeStable(p)
+}
+
+func (m *MarkdownStream) materializeFirstLine() {
+	if !m.deferredLine {
+		return
+	}
+	m.deferredLine = false
+	// The prior ledger fits the active limit and contains no LF. Replaying
+	// it restores pending at source offset zero without settling any rows.
+	var stable []string
+	m.consume([]byte(m.Source()), &stable)
+}
+
+func (m *MarkdownStream) consumeStable(text []byte) []string {
 	m.finishedSource = ""
 	m.finishedOutput = false
 	var stable []string
-	text := m.normalizeNewlines(m.filter.Feed(chunk))
 	hadPending := len(m.pending) > 0 && !m.fallback
 	generation := m.blockGeneration
-	m.source.WriteString(text)
-	m.consume([]byte(text), &stable)
+	m.consume(text, &stable)
 	if !m.fallback {
 		source := m.Source()
 		start := len(source) - len(m.pending)
@@ -152,6 +189,7 @@ func (m *MarkdownStream) Feed(chunk string) (stable, tail []string) {
 // Finish commits the remaining active block and resets the stream for the next
 // assistant message or tool-separated response segment.
 func (m *MarkdownStream) Finish() []string {
+	m.materializeFirstLine()
 	var rows []string
 	if m.pendingCR {
 		m.pendingCR = false
@@ -209,6 +247,9 @@ func (m *MarkdownStream) SetWidth(width int) []string {
 }
 
 func (m *MarkdownStream) BufferedBytes() int {
+	if m.deferredLine {
+		return m.source.Len()
+	}
 	return len(m.pending) + m.fallbackLine.size + len(m.fallbackLineStart)
 }
 
@@ -253,7 +294,7 @@ func (m *MarkdownStream) Tail() []string { return append([]string(nil), m.tailRo
 // not repeatedly parse the growing block.
 func (m *MarkdownStream) DisplayTail() []string {
 	first, second := m.previewParts()
-	if len(first)+len(second) == 0 {
+	if !m.deferredLine && len(first)+len(second) == 0 {
 		return nil
 	}
 	// The live tail is addressed by logical row, so it stays hard-wrapped.
@@ -268,7 +309,13 @@ func (m *MarkdownStream) DisplayTail() []string {
 	case m.fenceByte != 0:
 		rows = m.renderCodeRows(first, display)
 	default:
-		rows = renderMarkdownCoreWithStyle(joinPreviewSpans(first, second), m.width, m.noColor, display, m.style, m.palette)
+		var text string
+		if m.sourceSplit >= 0 {
+			text = m.Source()[m.sourceSplit:]
+		} else {
+			text = joinPreviewSpans(first, second)
+		}
+		rows = renderMarkdownCoreWithStyle(text, m.width, m.noColor, display, m.style, m.palette)
 	}
 	if m.needsSeparator && len(rows) > 0 {
 		rows = append([]string{""}, rows...)
@@ -547,16 +594,64 @@ func (m *MarkdownStream) commitBlock(source []byte, stable *[]string) {
 	m.commitParsedBlock(doc, input, stable)
 }
 
+// plainParagraph returns the parser input only when inline rendering would
+// leave the whole body unchanged. Input is already normalized for the parser.
+func plainParagraph(doc ast.Node, input []byte) []byte {
+	paragraph, ok := doc.FirstChild().(*ast.Paragraph)
+	if !ok || paragraph.NextSibling() != nil {
+		return nil
+	}
+	body := bytes.TrimSuffix(input, []byte{'\n'})
+	if len(body) == 0 {
+		return nil
+	}
+	for _, b := range body {
+		// Backslash escapes punctuation, ampersand can introduce an entity,
+		// and the inline renderer handles tilde strikethrough after parsing.
+		if !printableASCII(b) || b == '\\' || b == '&' || b == '~' {
+			return nil
+		}
+	}
+	offset := 0
+	for child := paragraph.FirstChild(); child != nil; child = child.NextSibling() {
+		text, ok := child.(*ast.Text)
+		if !ok || text.SoftLineBreak() || text.HardLineBreak() {
+			return nil
+		}
+		segment := text.Segment
+		if segment.Start != offset || segment.Stop <= offset || segment.Stop > len(body) || segment.Padding != 0 || segment.ForceNewline {
+			return nil
+		}
+		offset = segment.Stop
+	}
+	if offset != len(body) {
+		return nil
+	}
+	return body
+}
+
 func (m *MarkdownStream) commitParsedBlock(doc ast.Node, input []byte, stable *[]string) {
-	rows := renderParsedMarkdownRows(doc, input, m.width, m.style, m.display, m.display.transcriptIndent())
-	if len(rows) == 0 {
+	indent := m.display.transcriptIndent()
+	var plain []byte
+	if m.noColor && m.display.SoftWrap {
+		plain = plainParagraph(doc, input)
+	}
+	var rows []StyledRow
+	if plain == nil {
+		rows = renderParsedMarkdownRows(doc, input, m.width, m.style, m.display, indent)
+	}
+	if plain == nil && len(rows) == 0 {
 		return
 	}
 	// A transformed table can lose the preceding blank flag.
 	if m.needsSeparator && (!m.gapRequiresBlank || doc.FirstChild().HasBlankPreviousLines()) {
 		*stable = append(*stable, "")
 	}
-	*stable = append(*stable, serializeMarkdownRows(rows, m.palette, m.noColor)...)
+	if plain != nil {
+		*stable = append(*stable, indent+string(plain))
+	} else {
+		*stable = append(*stable, serializeMarkdownRows(rows, m.palette, m.noColor)...)
+	}
 	m.gapRequiresBlank = !markdownAddsSpacingAfter(doc.LastChild(), nil)
 	m.needsSeparator = true
 	m.seenOutput = true
@@ -966,6 +1061,7 @@ func (m *MarkdownStream) appendPreviewASCII(text []byte) {
 }
 
 func (m *MarkdownStream) renderTail() {
+	m.materializeFirstLine()
 	clear(m.tailRows)
 	m.tailRows = m.tailRows[:0]
 	m.tailCells = 0
@@ -1003,6 +1099,7 @@ func (m *MarkdownStream) reset() {
 }
 
 func (m *MarkdownStream) clearPending() {
+	m.deferredLine = false
 	m.layout = nil
 	if len(m.pending) > 0 {
 		m.blockGeneration++

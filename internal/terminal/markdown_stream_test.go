@@ -28,6 +28,135 @@ func renderMarkdownChunks(chunks []string, width int) ([]string, int, *MarkdownS
 	return rows, maxBuffered, stream
 }
 
+func TestMarkdownStreamSoftSettlementMatchesRenderer(t *testing.T) {
+	display := DefaultDisplaySettings()
+	display.SoftWrap = true
+	for _, fragments := range [][]string{
+		{"plain paragraph"}, {"plain paragraph\n"}, {`an escaped \*`},
+		{"a &amp; b"}, {"a **bold** word"}, {"before ~~old~~ after"},
+		{"a  \nb"}, {"first\n\n", "second"},
+	} {
+		source := strings.Join(fragments, "")
+		t.Run(source, func(t *testing.T) {
+			m := NewMarkdownStream(12, true)
+			m.SetDisplay(display)
+			want := renderMarkdownCoreWithStyle(Sanitize(source), m.width, true, display, m.style)
+			var rows []string
+			for _, fragment := range fragments {
+				rows = append(rows, m.feedStableBytes([]byte(fragment))...)
+			}
+			rows = append(rows, m.Finish()...)
+			if !slices.Equal(rows, want) {
+				t.Fatalf("settled rows = %q, want %q", rows, want)
+			}
+		})
+	}
+}
+
+func TestMarkdownStreamDisplayTailUsesUnsettledSuffix(t *testing.T) {
+	const tail = "**second paragraph wraps**"
+	m := NewMarkdownStream(12, true)
+	display := DefaultDisplaySettings()
+	display.SoftWrap = true
+	m.SetDisplay(display)
+	stable := m.feedStableBytes([]byte("first\n\n"))
+	stable = append(stable, m.feedStableBytes([]byte(tail))...)
+	if want := []string{display.transcriptIndent() + "first"}; !slices.Equal(stable, want) || m.CommittedSource() != "first\n\n" {
+		t.Fatalf("first paragraph not settled: rows=%q, committed=%q", stable, m.CommittedSource())
+	}
+	display.SoftWrap = false
+	want := append([]string{""}, renderMarkdownCoreWithStyle(tail, m.width, m.noColor, display, m.style, m.palette)...)
+	if got := m.DisplayTail(); !slices.Equal(got, want) {
+		t.Fatalf("display tail = %q, want %q", got, want)
+	}
+}
+
+func TestMarkdownStreamByteIngestion(t *testing.T) {
+	const runeText = "界"
+	t.Run("split_controls_and_rune", func(t *testing.T) {
+		checkMarkdownByteIngestion(t, []string{"A", "\x1b]", "CONTROL_PAYLOAD", "\a", "B\r", "\nC", runeText[:1], runeText[1:]}, "AB\nC界")
+	})
+	t.Run("interrupted_rune", func(t *testing.T) {
+		checkMarkdownByteIngestion(t, []string{runeText[:1], "plain", runeText[1:]}, "plain")
+	})
+	t.Run("late_bold_closure", func(t *testing.T) {
+		checkMarkdownByteIngestion(t, []string{"**late ", "bold", "**"}, "**late bold**")
+	})
+	t.Run("whitespace", func(t *testing.T) {
+		checkMarkdownByteIngestion(t, []string{"   ", "  ", "\u00a0"}, "     \u00a0")
+	})
+}
+
+func TestMarkdownStreamRebuildAfterBytePreview(t *testing.T) {
+	candidate, control := NewMarkdownStream(38, true), NewMarkdownStream(38, true)
+	candidate.feedStableBytes([]byte("Plain first line"))
+	control.feedStable("Plain first line")
+	checkMarkdownBytePreview(t, candidate, control)
+	const narrowWidth = 7
+	if rows := candidate.rebuildSettled(narrowWidth); len(rows) != 0 {
+		t.Fatalf("rebuild settled an unfinished line: %q", rows)
+	}
+	// Resize the reference without replaying its source. Calling
+	// rebuildSettled on both could hide a missed width change.
+	control.SetWidth(narrowWidth)
+	checkMarkdownBytePreview(t, candidate, control)
+	candidate.feedStableBytes([]byte(" continued"))
+	control.feedStable(" continued")
+	checkMarkdownBytePreview(t, candidate, control)
+	got, want := candidate.Finish(), control.Finish()
+	if !slices.Equal(got, want) || candidate.TakeFinishedSource() != "Plain first line continued" {
+		t.Fatalf("settlement after rebuild = %q, want %q with the complete source", got, want)
+	}
+}
+
+func checkMarkdownBytePreview(t *testing.T, candidate, control *MarkdownStream) {
+	t.Helper()
+	if candidate.Source() != control.Source() || candidate.CommittedSource() != control.CommittedSource() || candidate.BufferedBytes() != control.BufferedBytes() {
+		t.Fatal("byte ingestion changed source, committed prefix or buffered byte count")
+	}
+	cold := control.DisplayTail()
+	if got := candidate.DisplayTail(); !slices.Equal(got, cold) {
+		t.Fatalf("display tail %q, want %q", got, cold)
+	}
+	checkPreviewSuffix(t, candidate, 5, cold)
+}
+
+func checkMarkdownByteIngestion(t *testing.T, fragments []string, wantSource string) {
+	t.Helper()
+	candidate, control := NewMarkdownStream(38, true), NewMarkdownStream(38, true)
+	display := DefaultDisplaySettings()
+	display.SoftWrap = true
+	candidate.SetDisplay(display)
+	control.SetDisplay(display)
+	feed := func(fragment string) {
+		t.Helper()
+		p := []byte(fragment)
+		rows := candidate.feedStableBytes(p)
+		clear(p) // The caller may reuse the entire borrowed batch immediately.
+		wantRows := control.feedStable(fragment)
+		if !slices.Equal(rows, wantRows) {
+			t.Fatalf("after %q: stable rows %q, want %q", fragment, rows, wantRows)
+		}
+		checkMarkdownBytePreview(t, candidate, control)
+	}
+	finish := func(wantSource string) {
+		t.Helper()
+		rows, wantRows := candidate.Finish(), control.Finish()
+		if !slices.Equal(rows, wantRows) || candidate.HasOutput() != control.HasOutput() {
+			t.Fatalf("at finish: rows %q, want %q, or output state differs", rows, wantRows)
+		}
+		if got, reference := candidate.TakeFinishedSource(), control.TakeFinishedSource(); got != wantSource || reference != wantSource {
+			t.Fatalf("at finish: byte source %q and string source %q, want %q", got, reference, wantSource)
+		}
+	}
+	for _, fragment := range fragments {
+		feed(fragment)
+	}
+	finish(wantSource)
+	feed("Fresh reply")
+	finish("Fresh reply")
+}
+
 func TestMarkdownStreamChunkIndependentAcrossMarkdownBoundaries(t *testing.T) {
 	source := "# Heading\n\nA **bold** phrase with `inline code` and [a link](https://example.test).\n\n- one\n- two\n\n> quote\n> continuation\n\n```go\nfmt.Println(\"ok\")\n```\n\nAfter the fence."
 	want := RenderMarkdown(source, 42, true)
