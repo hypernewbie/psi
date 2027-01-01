@@ -109,6 +109,7 @@ type Console struct {
 	thinkingBlockIndex  int
 	dirty               bool
 	frameDepth          int
+	firstFrameAppend    string
 	pendingAppend       strings.Builder
 	transcriptSpacing   transcriptSpacing
 	documentBlocks      []DocumentBlock
@@ -1245,7 +1246,7 @@ func (c *Console) MarkdownWrite(p []byte) (int, error) {
 		c.streamDocumentIndex = len(c.documentBlocks) - 1
 		c.streamDocumentLive = true
 	}
-	stable := c.markdownStream.feedStable(string(p))
+	stable := c.markdownStream.feedStableBytes(p)
 	c.documentBlocks[c.streamDocumentIndex].Text = c.markdownStream.CommittedSource()
 	c.refreshAssistantPreview(width, height)
 	// The blank row belongs to the visible text: whitespace-only rows keep
@@ -1301,7 +1302,7 @@ func (c *Console) ThinkingWrite(p []byte) (int, error) {
 		c.thinkingStream.SetStyle(thinkingStyle())
 	}
 	// The stream's sanitizer retains incomplete UTF-8 and control sequences.
-	stable := c.thinkingStream.feedStable(string(p))
+	stable := c.thinkingStream.feedStableBytes(p)
 	appendText := ""
 	if !c.thinkingLive {
 		// Whitespace-only reasoning never becomes a visible block, but it stays
@@ -1439,6 +1440,13 @@ func (c *Console) documentRedrawn() {
 
 func (c *Console) BeginFrame() { c.frameDepth++ }
 
+func (c *Console) batchedAppend() string {
+	if c.firstFrameAppend != "" {
+		return c.firstFrameAppend
+	}
+	return c.pendingAppend.String()
+}
+
 // EndFrame emits one combined append-and-tail update for the current batch.
 func (c *Console) EndFrame() error {
 	if c.frameDepth == 0 {
@@ -1448,7 +1456,8 @@ func (c *Console) EndFrame() error {
 	if c.frameDepth > 0 {
 		return c.err
 	}
-	appendText := c.pendingAppend.String()
+	appendText := c.batchedAppend()
+	c.firstFrameAppend = ""
 	c.pendingAppend.Reset()
 	if !c.dirty && appendText == "" {
 		return c.err
@@ -1487,7 +1496,15 @@ func (c *Console) emitComposed(appendText string) error {
 		return err
 	}
 	if c.frameDepth > 0 {
-		if appendText != "" {
+		switch {
+		case appendText == "":
+		case c.pendingAppend.Len() > 0:
+			c.pendingAppend.WriteString(appendText)
+		case c.firstFrameAppend == "":
+			c.firstFrameAppend = appendText
+		default:
+			c.pendingAppend.WriteString(c.firstFrameAppend)
+			c.firstFrameAppend = ""
 			c.pendingAppend.WriteString(appendText)
 		}
 		c.dirty = true
@@ -1528,7 +1545,11 @@ func (c *Console) emitComposed(appendText string) error {
 		fragmentRows = append(append([]string(nil), c.steeringRows...), fragmentRows...)
 	}
 	if len(c.thinkingRows) > 0 {
-		fragmentRows = append(append([]string(nil), c.thinkingRows...), fragmentRows...)
+		if len(fragmentRows) == 0 {
+			fragmentRows = slices.Clip(c.thinkingRows)
+		} else {
+			fragmentRows = append(append([]string(nil), c.thinkingRows...), fragmentRows...)
+		}
 	}
 	if c.thinking {
 		fragmentRows = append(append([]string(nil), fragmentRows...), FormatThinkingRow(width, c.presentation.NoColor, c.presentation.Display, c.presentation.Theme))

@@ -33,13 +33,20 @@ func TestScheduledFrameBatchCombinesAppendAndStatus(t *testing.T) {
 	c.SetPresentation(PresentationSnapshot{WorkingDirectory: "/work", Model: "model", NoColor: true})
 	_, before, _, _ := c.writer.Stats()
 	c.BeginFrame()
-	if _, err := c.MarkdownWrite([]byte("First stable paragraph.\n\nActive tail")); err != nil {
+	if _, err := c.MarkdownWrite([]byte("First stable paragraph.\n\nS")); err != nil {
+		t.Fatal(err)
+	}
+	c.BeginFrame()
+	if _, err := c.MarkdownWrite([]byte("econd stable paragraph.\n\nActive tail")); err != nil {
 		t.Fatal(err)
 	}
 	c.Status("Working…")
+	if err := c.EndFrame(); err != nil {
+		t.Fatal(err)
+	}
 	_, during, _, _ := c.writer.Stats()
 	if during != before {
-		t.Fatalf("batched updates emitted early: before=%d during=%d", before, during)
+		t.Fatalf("inner EndFrame emitted early: before=%d during=%d", before, during)
 	}
 	if err := c.EndFrame(); err != nil {
 		t.Fatal(err)
@@ -48,11 +55,25 @@ func TestScheduledFrameBatchCombinesAppendAndStatus(t *testing.T) {
 	if after-before != 1 {
 		t.Fatalf("append, active tail, and status used %d frames, want one", after-before)
 	}
-	visible := strings.Join(vt.Scrollback, "\n") + "\n" + vt.Text()
-	for _, text := range []string{"First stable paragraph.", "Active tail", "Working…", "model"} {
+	checkParagraphs := func() string {
+		t.Helper()
+		visible := strings.Join(vt.Scrollback, "\n") + "\n" + vt.Text()
+		const first, second = "First stable paragraph.", "Second stable paragraph."
+		if strings.Count(visible, first) != 1 || strings.Count(visible, second) != 1 || strings.Index(visible, first) >= strings.Index(visible, second) {
+			t.Fatalf("settled paragraphs missing, repeated or out of order: %q", visible)
+		}
+		return visible
+	}
+	visible := checkParagraphs()
+	for _, text := range []string{"Active tail", "Working…", "model"} {
 		if !strings.Contains(visible, text) {
 			t.Fatalf("combined frame lost %q: %q", text, visible)
 		}
+	}
+	c.Editor.Insert("draft after batch")
+	c.Draw()
+	if visible := checkParagraphs(); !strings.Contains(visible, "draft after batch") {
+		t.Fatalf("draft edit did not reach the terminal: %q", visible)
 	}
 }
 
@@ -219,6 +240,26 @@ func TestWriteBoundedPreservesEveryShortWriteByte(t *testing.T) {
 	w := &shortWriter{limit: 0}
 	if err := WriteBounded(w, []byte("x")); err != io.ErrShortWrite {
 		t.Fatal(err)
+	}
+}
+
+func TestStreamerSplitRune(t *testing.T) {
+	w := &shortWriter{limit: 3}
+	s := NewStreamer(w, true)
+	text := strings.Repeat("a", maxWriteUnit-1) + "界"
+	s.Delta(text)
+	rest := s.pending
+	if len(rest) != len("界")-1 {
+		t.Fatal("the automatic flush did not leave the rest of the split rune")
+	}
+	s.Close()
+	for _, b := range rest {
+		if b != 0 {
+			t.Fatal("a retired stream byte survived the successful write")
+		}
+	}
+	if s.err != nil || w.data.String() != text+"\n" {
+		t.Fatalf("split rune or final newline changed: wrote %d bytes, err=%v", w.data.Len(), s.err)
 	}
 }
 

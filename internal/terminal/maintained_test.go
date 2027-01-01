@@ -340,6 +340,9 @@ func TestLivePromotionUsesUpdatedWidthWithoutWrite(t *testing.T) {
 		t.Fatal("width metadata update wrote to the terminal")
 	}
 	frame.Append = "same\r\nsame\r\n"
+	// The caller can reuse both input slices after the unchanged frame.
+	frame.Tail[0] = "changed"
+	frame.TailCellWidth[0] = 20
 	frame.Tail, frame.TailCellWidth = frame.Tail[2:], frame.TailCellWidth[2:]
 	frame.CursorRow = 0
 	if err := writer.Emit(frame); err != nil {
