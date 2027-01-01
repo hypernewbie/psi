@@ -92,15 +92,18 @@ func TestMarkdownStreamRebuildAfterBytePreview(t *testing.T) {
 	candidate.feedStableBytes([]byte("Plain first line"))
 	control.feedStable("Plain first line")
 	checkMarkdownBytePreview(t, candidate, control)
-	got, want := candidate.rebuildSettled(7), control.rebuildSettled(7)
-	if !slices.Equal(got, want) {
-		t.Fatalf("rebuild settled rows %q, want %q", got, want)
+	const narrowWidth = 7
+	if rows := candidate.rebuildSettled(narrowWidth); len(rows) != 0 {
+		t.Fatalf("rebuild settled an unfinished line: %q", rows)
 	}
+	// Resize the reference without replaying its source. Calling
+	// rebuildSettled on both could hide a missed width change.
+	control.SetWidth(narrowWidth)
 	checkMarkdownBytePreview(t, candidate, control)
 	candidate.feedStableBytes([]byte(" continued"))
 	control.feedStable(" continued")
 	checkMarkdownBytePreview(t, candidate, control)
-	got, want = candidate.Finish(), control.Finish()
+	got, want := candidate.Finish(), control.Finish()
 	if !slices.Equal(got, want) || candidate.TakeFinishedSource() != "Plain first line continued" {
 		t.Fatalf("settlement after rebuild = %q, want %q with the complete source", got, want)
 	}
