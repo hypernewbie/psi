@@ -440,6 +440,7 @@ Pi-compatible options:
   --tui-mode regular         Select the inline terminal mode
   --offline                  No-op; psi does not refresh Pi's model cache
   --list-models [search]     List cached, bundled, and models.json models without network access (no credential filter)
+  Model list labels follow --language or your user settings. Provider and model IDs stay unchanged.
   --docs [topic]             Print psi documentation (no topic prints the list)
   --help, -h                 Show this help
   --version, -v              Show version, commit, and build
@@ -587,6 +588,7 @@ Pi 兼容选项：
   --tui-mode regular         选择内联终端模式
   --offline                  不改变行为；psi 不刷新 Pi 的模型缓存
   --list-models [search]     离线列出缓存、内置和 models.json 中的模型（不按凭据筛选）
+  模型列表的标签使用 --language 或用户设置指定的语言，提供方和模型 ID 保持不变。
   --docs [topic]             输出 psi 文档；省略主题时列出主题
   --help, -h                 显示此帮助
   --version, -v              显示版本、提交和构建信息
@@ -3245,7 +3247,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			display := presentationDisplay(r.settings)
 			r.syncLiveTool(console)
 			console.Draw()
-			setActivity("Working")
+			setWorking()
 			status.UpdateSummary(ev.ToolName, ev.ToolCallID, ev.Summary, "running", display, r.theme, noColorEnvironment())
 		case event.ToolEnd:
 			for i, active := range r.activeTools {
@@ -3293,7 +3295,7 @@ func (r *runtime) repl(console *terminal.Console) error {
 			}
 			if r.state != StateCancelling {
 				r.state = StateWaiting
-				setActivity("Working")
+				setWorking()
 			}
 			r.syncBridge()
 		}

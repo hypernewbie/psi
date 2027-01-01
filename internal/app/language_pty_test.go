@@ -578,7 +578,7 @@ func TestActualAppLanguageSettings(t *testing.T) {
 
 // TestChineseCommandErrorNotice proves that a command usage error is rendered
 // in Simplified Chinese when the language setting is zh. The test also runs
-// against a real binary through -reviewBinary.
+// against a real binary through -psi-test-binary.
 func TestChineseCommandErrorNotice(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	agentDir := filepath.Join(home, "agent")

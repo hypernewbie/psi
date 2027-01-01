@@ -1431,7 +1431,7 @@ func (c *Console) redrawDocument(width, height int) []string {
 			rows := c.thinkingStream.rebuildSettled(width)
 			c.refreshThinkingPreview(width, height)
 			if c.presentation.Display.HideThinking {
-				return FormatThinkingLabel(width, c.presentation.NoColor, c.presentation.Display, c.presentation.Theme), true
+				return formatThinkingLabel(width, c.presentation.NoColor, c.presentation.Display, c.presentation.Language, c.presentation.Theme), true
 			}
 			return rows, true
 		default:
