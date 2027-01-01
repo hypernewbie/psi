@@ -34,8 +34,10 @@ request starts a new measurement.
   before the first visible chunk. A missing count or duration leaves no rate.
 
 Tool execution, retry delays and compaction do not count. The last completed
-rate stays visible during tools and while idle. Starting another request,
-switching sessions or models, or changing the requested speed tier clears it.
+rate stays visible during tools, while idle, and while the next request waits
+for output. A new live estimate replaces it during streaming, and a stalled
+estimate reverts to the last completed rate. Switching sessions or models, or
+changing the requested speed tier clears both.
 The rate is local to the interactive footer. It is not saved in session history
 and does not tell you which service tier the provider used.
 

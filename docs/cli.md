@@ -73,7 +73,8 @@ keep their existing prompt-data contract.
 
 When space remains, the interactive footer shows [output speed](usage.md#read-output-speed).
 `~87 tok/s` is a live estimate. A final rate such as `92 tok/s` uses the
-provider's reported output count. No setting or extra request is needed.
+provider's reported output count and stays visible while idle and while the
+next request waits for output. No setting or extra request is needed.
 
 For eligible built-in `openai-codex`, `zai`, and `opencode-go` models, the
 interactive footer periodically shows best-effort remaining quota when space
@@ -347,9 +348,9 @@ psi --no-tools
 
 These flags apply only to the tools listed under `--tools`. `powershell` is an
 optional Windows-only shell tool that is off by default; select it with `--tools`
-or `defaultTools` (for example `["-bash", "+powershell"]`). `read_many` is an
-optional multi-file read tool that is off by default and needs `read`; a
-selection without `read` drops it. One `read_many` call reads 1 to 26 files in
+or `defaultTools` (for example `["-bash", "+powershell"]`). `read_many` needs
+`read`; a selection without `read` drops it. One
+`read_many` call reads 1 to 26 files in
 the listed order, with per-file `offset` and `limit`, and returns one text block
 that shares read's 2000-line / 50 KiB limit across the files. An image file is
 summarized in text without its payload, and a failed file is reported inside the
