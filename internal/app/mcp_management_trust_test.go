@@ -12,7 +12,7 @@ func TestMCPManagementPathRefusesProjectDirectoryRedirect(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(root, ".pi")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, err := mcpManagementPath("project", root, filepath.Join(root, "agent")); err == nil {
+	if _, err := mcpManagementPath("en", "project", root, filepath.Join(root, "agent")); err == nil {
 		t.Fatal("redirected project .pi directory was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(target, "mcp.json")); !os.IsNotExist(err) {

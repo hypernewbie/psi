@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/hypernewbie/psi/internal/i18n"
 	"github.com/hypernewbie/psi/internal/mcp"
 	"github.com/hypernewbie/psi/internal/terminal"
 )
@@ -44,131 +45,93 @@ func mcpScopeName(scope string) string {
 	}
 }
 
-func mcpConfigDisabledReason(status mcp.ServerStatus) string {
-	return "disabled in the " + mcpScopeName(status.EnabledSource) + " mcp.json"
+func mcpConfigDisabledReason(language string, status mcp.ServerStatus) string {
+	return mcpText(language, "status.config-disabled", mcpScopeName(status.EnabledSource))
 }
 
-func mcpFailureReason(class string) string {
-	switch class {
-	case "permission":
-		return "blocked by policy; the project is untrusted or project commands are disabled"
-	case "auth":
-		return "the server rejected authentication"
-	case "login-required":
-		return "OAuth sign-in required; use /mcp login <name>"
-	case "certificate":
-		return "TLS certificate verification failed"
-	case "timeout":
-		return "setup timed out"
-	case "cancelled":
-		return "setup was cancelled; retry the connection"
-	case "missing-env":
-		return "a required environment variable is not set"
-	case "config":
-		return "the server definition is invalid"
-	case "json":
-		return "the MCP config is invalid"
-	case "io":
-		return "the MCP config could not be read"
-	case "command":
-		return "a !command interpolation failed"
-	case "limit":
-		return "a size limit was exceeded"
-	case "catalog":
-		return "the server returned an invalid tool catalog"
-	case "schema":
-		return "the server returned an invalid tool schema"
-	case "listener":
-		return "the server rejected the notification listener"
-	case "connection", "session-lost":
-		return "the connection was lost; retry or reload"
-	case "rate-limit":
-		return "the server rate-limited the request; retry later"
-	case "server":
-		return "the server reported an error"
-	case "unsupported":
-		return "the server selected an unsupported protocol"
-	case "tool-name-collision":
-		return "tool names collide with another server; colliding routes are withheld"
-	default:
-		return "setup failed"
+func mcpFailureReason(language, class string) string {
+	if class == "session-lost" {
+		class = "connection"
 	}
+	key := i18n.Key("failure." + class)
+	if _, ok := mcpCatalog[key]; !ok {
+		key = "failure.other"
+	}
+	return mcpText(language, key)
 }
 
 // mcpServerReason returns the short explanation shown beside an inactive row.
-func mcpServerReason(status mcp.ServerStatus) string {
+func mcpServerReason(language string, status mcp.ServerStatus) string {
 	if !status.ConfigEnabled {
-		return mcpConfigDisabledReason(status)
+		return mcpConfigDisabledReason(language, status)
 	}
 	if status.ProjectDisabled {
-		return "disabled for this project"
+		return mcpText(language, "status.project-disabled")
 	}
 	switch status.State {
 	case "connecting", "reconnecting":
-		return "setup in progress"
+		return mcpText(language, "status.connecting")
 	case "disabled":
-		return "disabled"
+		return mcpText(language, "status.disabled")
 	case "failed":
-		return mcpFailureReason(status.ErrorClass)
+		return mcpFailureReason(language, status.ErrorClass)
 	}
 	if status.ErrorClass == "tool-name-collision" {
-		return mcpFailureReason("tool-name-collision")
+		return mcpFailureReason(language, status.ErrorClass)
 	}
 	if status.State == "ready" {
 		if status.Discovered == 0 {
-			return "connected; the server reports no tools"
+			return mcpText(language, "status.no-tools")
 		}
 		if status.Exposed == 0 && status.Deferred+status.Hidden > 0 {
-			return "all tools are withheld by exposure rules"
+			return mcpText(language, "status.all-withheld")
 		}
 	}
 	return ""
 }
 
-func mcpServerRowLabel(status mcp.ServerStatus) string {
+func mcpServerRowLabel(language string, status mcp.ServerStatus) string {
 	label := status.Name + " · " + status.State
-	if reason := mcpServerReason(status); reason != "" {
+	if reason := mcpServerReason(language, status); reason != "" {
 		label += " · " + reason
 	}
 	return terminal.SanitizeStatusRow(label)
 }
 
-func mcpServerRowDescription(status mcp.ServerStatus) string {
-	description := fmt.Sprintf("%s · %d exposed / %d discovered", mcpScopeName(status.Source), status.Exposed, status.Discovered)
-	return terminal.SanitizeStatusRow(description)
+func mcpServerRowDescription(language string, status mcp.ServerStatus) string {
+	return terminal.SanitizeStatusRow(mcpText(language, "status.row-counts", mcpScopeName(status.Source), status.Exposed, status.Discovered))
 }
 
-func mcpServerDetailLines(detail mcp.ServerDetail) []string {
+func mcpServerDetailLines(language string, detail mcp.ServerDetail) []string {
 	status := detail.Status
 	lines := make([]string, 0, 10)
-	if reason := mcpServerReason(status); reason != "" {
+	if reason := mcpServerReason(language, status); reason != "" {
 		lines = append(lines, terminal.SanitizeStatusRow(reason))
 	}
-	lines = append(lines, terminal.SanitizeStatusRow("definition: "+mcpScopeName(status.Source)+" mcp.json"))
-	enabled := "no"
+	lines = append(lines, mcpText(language, "status.definition", mcpScopeName(status.Source)))
+	enabled := mcpText(language, "status.no")
 	if status.ConfigEnabled {
-		enabled = "yes"
+		enabled = mcpText(language, "status.yes")
 	}
-	lines = append(lines, terminal.SanitizeStatusRow("enabled: "+enabled+" · enabled key: "+mcpScopeName(status.EnabledSource)))
-	preference := "enabled"
+	lines = append(lines, mcpText(language, "status.enabled-in", enabled, mcpScopeName(status.EnabledSource)))
+	preference := mcpText(language, "status.enabled")
 	if status.ProjectDisabled {
-		preference = "disabled"
+		preference = mcpText(language, "status.disabled")
 	}
-	lines = append(lines, terminal.SanitizeStatusRow("project preference: "+preference))
-	lines = append(lines, terminal.SanitizeStatusRow(fmt.Sprintf("tools: %d discovered · %d exposed · %d deferred · %d hidden",
-		status.Discovered, status.Exposed, status.Deferred, status.Hidden)))
-	lines = append(lines, terminal.SanitizeStatusRow("state: "+status.State))
+	lines = append(lines, mcpText(language, "status.preference", preference))
+	lines = append(lines, mcpText(language, "status.tools", status.Discovered, status.Exposed, status.Deferred, status.Hidden))
+	lines = append(lines, terminal.SanitizeStatusRow(mcpText(language, "status.state", status.State)))
 	if status.Auth != "" {
-		lines = append(lines, "auth: "+status.Auth)
+		lines = append(lines, mcpText(language, "status.auth", status.Auth))
 	}
 	if status.ErrorDetail != "" {
-		lines = append(lines, terminal.SanitizeStatusRow("detail: "+status.ErrorDetail))
+		lines = append(lines, terminal.SanitizeStatusRow(mcpText(language, "status.detail", status.ErrorDetail)))
 	}
 	if status.RefreshWarning != "" {
-		lines = append(lines, terminal.SanitizeStatusRow("refresh: failed ("+status.RefreshWarning+")"))
+		lines = append(lines, terminal.SanitizeStatusRow(mcpText(language, "status.refresh-failed", status.RefreshWarning)))
 	}
 	if status.NotificationsUnavailable {
-		lines = append(lines, terminal.SanitizeStatusRow("notifications: listener unavailable"))
+		lines = append(lines, mcpText(language, "status.listener-unavailable"))
 	}
 	return lines
 }
@@ -187,19 +150,19 @@ func (r *runtime) mcpProjectConfigPresent() bool {
 func (r *runtime) mcpGlobalNotes(snapshot *mcp.Snapshot, projectPresent bool) []string {
 	notes := make([]string, 0, 8)
 	if r != nil && r.mcpPreferenceWarning != "" {
-		notes = append(notes, r.mcpPreferenceWarning)
+		notes = append(notes, r.mcpUI("status.preference-read"))
 	}
 	if r != nil && projectPresent && !r.projectTrust.allowsResources() {
 		if r.projectTrust.skipped {
-			notes = append(notes, ".pi/mcp.json is present, but this project was not approved at startup; approve the project and restart psi to load it")
+			notes = append(notes, r.mcpUI("status.project-skipped"))
 		} else {
-			notes = append(notes, ".pi/mcp.json is present, but project MCP servers are not trusted in this session; approve the project and restart psi to load it")
+			notes = append(notes, r.mcpUI("status.project-untrusted"))
 		}
 	}
 	if snapshot != nil {
 		notes = append(notes, snapshot.Warnings...)
 		if snapshot.ReloadError != "" {
-			line := "reload error (" + snapshot.ReloadError + ")"
+			line := r.mcpUI("status.reload-error", snapshot.ReloadError)
 			if snapshot.ReloadDetail != "" {
 				line += ": " + snapshot.ReloadDetail
 			}
@@ -207,16 +170,16 @@ func (r *runtime) mcpGlobalNotes(snapshot *mcp.Snapshot, projectPresent bool) []
 		}
 	}
 	if snapshot != nil && len(snapshot.Tools) > 0 {
-		notes = append(notes, "MCP tools become available to the model on the next request")
+		notes = append(notes, r.mcpUI("status.next-request"))
 	}
-	notes = append(notes, "Use /mcp add to add a server")
-	notes = append(notes, "Run /reload to apply external mcp.json edits")
+	notes = append(notes, r.mcpUI("status.add-hint"))
+	notes = append(notes, r.mcpUI("status.reload-hint"))
 	return notes
 }
 
 func (r *runtime) printMCPGlobalNotes(print func(string), notes []string) {
 	for _, note := range notes {
-		print("mcp: " + terminal.SanitizeStatusRow(note))
+		print(r.mcpUI("status.prefix", terminal.SanitizeStatusRow(note)))
 	}
 }
 
@@ -225,13 +188,13 @@ func (r *runtime) printMCPGlobalNotes(print func(string), notes []string) {
 func (r *runtime) printMCPStatus(out io.Writer) {
 	print := func(s string) { fmt.Fprintln(out, terminal.Sanitize(s)) }
 	if r.options.NoMCP {
-		print("mcp: disabled by --no-mcp")
+		print(r.mcpUI("panel.disabled"))
 		return
 	}
 	projectPresent := r.mcpProjectConfigPresent()
 	manager := r.mcpManager()
 	if manager == nil {
-		print("mcp: not started")
+		print(r.mcpUI("status.not-started"))
 		r.printMCPGlobalNotes(print, r.mcpGlobalNotes(nil, projectPresent))
 		return
 	}
@@ -239,34 +202,34 @@ func (r *runtime) printMCPStatus(out io.Writer) {
 	if snapshot == nil || len(snapshot.Servers) == 0 {
 		switch {
 		case snapshot == nil || !snapshot.ConfigLoaded:
-			print("mcp: loading configuration")
+			print(r.mcpUI("status.loading"))
 		case snapshot.ReloadError == "":
-			print("mcp: no servers configured")
+			print(r.mcpUI("list.empty"))
 		}
 		r.printMCPGlobalNotes(print, r.mcpGlobalNotes(snapshot, projectPresent))
 		return
 	}
 	print("mcp:")
 	for _, server := range snapshot.Servers {
-		line := fmt.Sprintf("  %-8s %-20s %-6s %-12s %d discovered, %d exposed", mcpScopeName(server.Source), server.Name, server.Transport, server.State, server.Discovered, server.Exposed)
+		line := fmt.Sprintf("  %-8s %-20s %-6s %-12s %s", mcpScopeName(server.Source), server.Name, server.Transport, server.State, r.mcpUI("status.counts", server.Discovered, server.Exposed))
 		if server.ErrorClass != "" {
 			line += " (" + server.ErrorClass + ")"
 		}
 		if server.Auth != "" {
-			line += " [auth: " + server.Auth + "]"
+			line += r.mcpUI("list.auth", server.Auth)
 		}
 		if server.RefreshWarning != "" {
-			line += " [refresh: " + server.RefreshWarning + "]"
+			line += r.mcpUI("list.refresh", server.RefreshWarning)
 		}
 		if server.NotificationsUnavailable {
-			line += " [notifications unavailable]"
+			line += r.mcpUI("list.no-notifications")
 		}
 		print(line)
-		if reason := mcpServerReason(server); reason != "" {
-			print("    reason: " + terminal.SanitizeStatusRow(reason))
+		if reason := mcpServerReason(r.mcpLanguage(), server); reason != "" {
+			print(r.mcpUI("list.reason", terminal.SanitizeStatusRow(reason)))
 		}
 		if server.ErrorDetail != "" {
-			print("    detail: " + terminal.SanitizeStatusRow(server.ErrorDetail))
+			print("    " + r.mcpUI("status.detail", terminal.SanitizeStatusRow(server.ErrorDetail)))
 		}
 	}
 	r.printMCPGlobalNotes(print, r.mcpGlobalNotes(snapshot, projectPresent))
@@ -304,38 +267,38 @@ func mcpActionEligible(action string, manager *mcp.Manager, name string, status 
 
 func (r *runtime) reconnectMCPTarget(name string) string {
 	if r == nil || r.mcpEditPending {
-		return mcpPendingEditNotice
+		return r.mcpUI("panel.edit-pending")
 	}
 	manager := r.mcpManager()
 	if manager == nil || r.store == nil {
-		return "mcp: not started"
+		return r.mcpUI("status.not-started")
 	}
 	if manager.Retry(name, r.mcpInput()) {
-		return mcpRetryScheduledNotice
+		return r.mcpUI("status.retry-scheduled")
 	}
 	status, ok := mcpFindStatus(manager.Snapshot(), name)
 	if !ok {
-		return "unknown MCP server"
+		return r.mcpUI("status.unknown-server")
 	}
 	if !status.ConfigEnabled {
-		return mcpConfigDisabledReason(status)
+		return mcpConfigDisabledReason(r.mcpLanguage(), status)
 	}
 	if status.ProjectDisabled {
-		return "disabled for this project"
+		return r.mcpUI("status.project-disabled")
 	}
-	return "MCP server is not retryable"
+	return r.mcpUI("status.not-retryable")
 }
 
 func (r *runtime) reconnectMCPAll() string {
 	if r == nil || r.mcpEditPending {
-		return mcpPendingEditNotice
+		return r.mcpUI("panel.edit-pending")
 	}
 	manager := r.mcpManager()
 	if manager == nil || r.store == nil {
-		return "mcp: not started"
+		return r.mcpUI("status.not-started")
 	}
 	manager.Reload(r.mcpInput())
-	return mcpReloadScheduledNotice
+	return r.mcpUI("status.reload-scheduled")
 }
 
 // mcpPanelStatusMatches verifies that a displayed choice still names the same
@@ -365,37 +328,37 @@ func mcpPanelActionAllowed(snapshot *mcp.Snapshot, chosen mcpPanelChoice, action
 // to the same manager. It returns a fixed or preference-state notice.
 func (r *runtime) setMCPProjectDisabled(name string, disabled bool) string {
 	if r == nil || r.mcpEditPending {
-		return mcpPendingEditNotice
+		return r.mcpUI("panel.edit-pending")
 	}
 	manager := r.mcpManager()
 	if manager == nil || r.store == nil {
-		return "mcp: not started"
+		return r.mcpUI("status.not-started")
 	}
 	if r.agentDir == "" {
-		return mcpPreferenceWriteError
+		return r.mcpUI("status.preference-write")
 	}
 	snapshot := manager.Snapshot()
 	status, ok := mcpFindStatus(snapshot, name)
 	if !ok {
-		return "unknown MCP server"
+		return r.mcpUI("status.unknown-server")
 	}
 	if !status.ConfigEnabled {
-		return mcpConfigDisabledReason(status)
+		return mcpConfigDisabledReason(r.mcpLanguage(), status)
 	}
 	cwd := r.store.Cwd()
 	sessionID := r.store.Header().ID
 	store := newMCPDisabledStore(r.agentDir)
 	if err := store.set(cwd, name, disabled); err != nil {
-		return mcpPreferenceWriteError
+		return r.mcpUI("status.preference-write")
 	}
 	if r.mcpManager() != manager || r.store == nil || r.store.Cwd() != cwd || r.store.Header().ID != sessionID {
-		return mcpSavedNotAppliedNotice
+		return r.mcpUI("status.preference-not-applied")
 	}
 	if !manager.SetProjectDisabled(name, disabled) {
-		return mcpSavedNotAppliedNotice
+		return r.mcpUI("status.preference-not-applied")
 	}
 	if disabled {
-		return "disabled for this project"
+		return r.mcpUI("status.project-disabled")
 	}
-	return "enabled for this project"
+	return r.mcpUI("status.project-enabled")
 }

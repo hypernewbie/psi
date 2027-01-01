@@ -495,6 +495,7 @@ When space permits, the footer shows output speed after the input and output tok
 Eligible built-in openai-codex and zai models show remaining quota with a track the same width as the context bar; opencode-go shows rolling (R), weekly (W), and monthly (M) percentages as text. Codex shows primary ChatGPT quota; Z.AI shows the five-hour plan quota. If the minimum track does not fit, complete text labels remain without tracks. Reads are best effort and back off after failures.
 MCP tools appear from <agentDir>/mcp.json (normally ~/.pi/agent/mcp.json) and trusted .pi/mcp.json; this layer supports stdio and streamable HTTP. --no-mcp disables MCP.
 MCP list: psi mcp or psi mcp list starts permitted servers to check health and shows scope and transport.
+Standalone psi mcp uses the saved user language for its output; /mcp uses the session language.
 Untrusted project servers are listed without starting them. Servers disabled for this project are not checked.
 MCP management: psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
                 psi mcp add --scope user|project --transport http <name> <url>
@@ -641,6 +642,7 @@ OpenAI 可使用 /login openai（在 psi 中登录 ChatGPT 订阅）、已保存
 符合条件的内置 openai-codex 和 zai 模型用轨道显示剩余配额，轨道与上下文条等宽；opencode-go 以文本显示滚动（R）、每周（W）和每月（M）百分比。Codex 显示 ChatGPT 主配额；Z.AI 显示五小时计划配额。最小轨道放不下时，保留完整文本标签，不画轨道。读取不保证成功，失败后会延长重试间隔。
 MCP 工具来自 <agentDir>/mcp.json（通常为 ~/.pi/agent/mcp.json）以及受信任的 .pi/mcp.json。MCP 支持 stdio 和可流式传输的 HTTP。--no-mcp 禁用 MCP。
 MCP 列表：psi mcp 或 psi mcp list 启动获准的服务器以检查状态，并显示作用域和传输方式。
+独立运行 psi mcp 时，输出使用用户保存的语言；/mcp 使用会话语言。
 不启动不受信任的项目服务器，但会列出它们。不检查已在本项目中禁用的服务器。
 MCP 管理：psi mcp add --scope user|project --transport stdio <name> -- <command> [args...]
           psi mcp add --scope user|project --transport http <name> <url>
