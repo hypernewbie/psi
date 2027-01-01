@@ -152,14 +152,16 @@ func TestSoftWrapMetadataIsOneRow(t *testing.T) {
 }
 
 func TestSoftWrapNoticeBreaksOnlyOnSourceNewlines(t *testing.T) {
-	display := softDisplay()
-	rows := formatNoticeWithDisplay(NoticeWarning, "first line\nsecond line", 12, true, display)
+	block := DocumentBlock{Kind: DocumentNotice, NoticeKind: NoticeWarning, Text: "first line\nsecond line"}
+	presentation := PresentationSnapshot{Display: softDisplay(), Language: "en", NoColor: true}
+	rows := FormatDocumentBlock(block, 12, presentation)
 	want := []string{" Warning: first line", " second line"}
 	if strings.Join(rows, "|") != strings.Join(want, "|") {
 		t.Fatalf("soft notice rows = %q", rows)
 	}
 
-	hard := formatNoticeWithDisplay(NoticeWarning, "first line\nsecond line", 12, true, DefaultDisplaySettings())
+	presentation.Display = DefaultDisplaySettings()
+	hard := FormatDocumentBlock(block, 12, presentation)
 	if len(hard) <= 2 {
 		t.Fatalf("hard notice stopped wrapping: %q", hard)
 	}

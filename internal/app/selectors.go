@@ -195,11 +195,11 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 		label = startupCatalog.Text(s.Chinese, "selector.thinking")
 		noMatch = startupCatalog.Text(s.Chinese, "selector.no-commands")
 	} else if s.AuthMode == AuthLogin {
-		label, noMatch = "Providers", "  No matching providers"
+		label, noMatch = noticeText(s.Chinese, "login.providers-label"), noticeText(s.Chinese, "login.no-providers")
 	} else if s.AuthMode == AuthLogout {
-		label, noMatch = "Stored credentials", "  No matching credentials"
+		label, noMatch = noticeText(s.Chinese, "login.credentials-label"), noticeText(s.Chinese, "login.no-credentials")
 	} else if s.AuthMode == AuthCodexMethods {
-		label = "Select OpenAI Codex login method:"
+		label = noticeText(s.Chinese, "login.codex-method-label")
 	}
 	var rows []string
 	appendRow := func(text string, token terminal.ThemeToken) {
@@ -324,7 +324,7 @@ func (s *Selector) RenderPickerRows(width, rowBudget int, noColor bool, palette 
 		if s.Thinking && !s.ModelThinkingLevel {
 			hint = thinkingPickerHelpText(width, s.Chinese)
 		} else if s.AuthMode == AuthCodexMethods {
-			hint = terminal.FitHint(width, "↑↓ navigate · Enter select · Esc cancel", "↑↓ · Enter · Esc", "Enter Esc")
+			hint = terminal.FitHint(width, noticeText(s.Chinese, "login.codex-method-hint"), "↑↓ · Enter · Esc", "Enter Esc")
 		}
 		appendRow(hint, terminal.TokenMuted)
 	}

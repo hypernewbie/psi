@@ -123,17 +123,17 @@ func (c *subagentController) beginSessionChange() (func(bool), error) {
 	}, nil
 }
 
-func (c *subagentController) beginAccountChange(account string) (func(), error) {
+func (c *subagentController) beginAccountChange(account string, chinese bool) (func(), error) {
 	if c == nil {
 		return func() {}, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.active != nil && c.active.account == account {
-		return nil, errors.New("Stop the researcher or wait for it to finish before changing this account.")
+		return nil, errors.New(noticeText(chinese, "login.account-in-use"))
 	}
 	if c.authTransition != "" {
-		return nil, errors.New("Finish the current account operation first.")
+		return nil, errors.New(noticeText(chinese, "login.account-busy"))
 	}
 	c.authTransition = account
 	return func() {
