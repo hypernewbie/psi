@@ -144,6 +144,28 @@ func TestLiveCorpus(t *testing.T) {
 	}
 	t.Logf("%d historical comparisons (6082 + 8192 + 25200), %d failed", count, failures)
 	t.Run("generated and mutated", testGeneratedLiveMarkdown)
+	t.Run("byte_ingestion_at_cap", testMarkdownByteIngestionAtCap)
+}
+
+func testMarkdownByteIngestionAtCap(t *testing.T) {
+	short := strings.Repeat("a", maxMarkdownActiveSource-1)
+	full := short + "a"
+	const runeText = "界"
+	for _, tc := range []struct {
+		name      string
+		fragments []string
+		want      string
+	}{
+		{"below", []string{short}, short},
+		{"at", []string{full}, full},
+		{"over", []string{full, "x"}, full + "x"},
+		{"newline", []string{full, "\n"}, full + "\n"},
+		{"split_rune", []string{short, runeText[:1], runeText[1:]}, short + runeText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkMarkdownByteIngestion(t, tc.fragments, tc.want)
+		})
+	}
 }
 
 const maxCorpusSource = 2048

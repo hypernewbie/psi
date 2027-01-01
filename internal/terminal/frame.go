@@ -146,7 +146,7 @@ func (w *Writer) Emit(f Frame) error {
 	if !w.invalidTail && f.Append == "" && f.Width == w.prevWidth && f.Height == w.prevHeight &&
 		slices.Equal(w.prevTail, f.Tail) && f.CursorRow == w.prevCursorRow && f.CursorCol == w.prevCursorCol && !f.HideCursor && !f.ShowCursor {
 		if !slices.Equal(w.prevTailCellWidth, f.TailCellWidth) {
-			w.prevTailCellWidth = slices.Clone(f.TailCellWidth)
+			w.rememberTailWidths(f)
 		}
 		w.unchanged++
 		return nil
@@ -316,10 +316,28 @@ func (w *Writer) Emit(f Frame) error {
 }
 
 func (w *Writer) rememberTail(f Frame) {
-	w.prevTail = slices.Clone(f.Tail)
-	w.prevTailCellWidth = slices.Clone(f.TailCellWidth)
+	// Drop storage from a much larger viewport. Subtract before comparing
+	// so a positive height need not fit twice in an int.
+	if f.Height <= 0 || cap(w.prevTail)-f.Height > f.Height {
+		w.prevTail = slices.Clone(f.Tail)
+	} else {
+		oldLen := len(w.prevTail)
+		w.prevTail = append(w.prevTail[:0], f.Tail...)
+		if len(w.prevTail) < oldLen {
+			clear(w.prevTail[len(w.prevTail):oldLen])
+		}
+	}
+	w.rememberTailWidths(f)
 	w.prevCursorRow, w.prevCursorCol = f.CursorRow, f.CursorCol
 	w.prevWidth, w.prevHeight = f.Width, f.Height
+}
+
+func (w *Writer) rememberTailWidths(f Frame) {
+	if f.Height <= 0 || cap(w.prevTailCellWidth)-f.Height > f.Height {
+		w.prevTailCellWidth = slices.Clone(f.TailCellWidth)
+		return
+	}
+	w.prevTailCellWidth = append(w.prevTailCellWidth[:0], f.TailCellWidth...)
 }
 
 func (w *Writer) emitFullDocument(f Frame) error {

@@ -26,12 +26,49 @@ func liveLayoutTheme(t *testing.T) *pitheme.Theme {
 
 func checkPreviewSuffix(t *testing.T, m *MarkdownStream, height int, cold []string) []string {
 	t.Helper()
-	rows := m.previewWindow(height)
-	got, want := rows[max(0, len(rows)-height):], cold[max(0, len(cold)-height):]
+	got := m.previewWindow(height)
+	want := cold[max(0, len(cold)-height):]
 	if !slices.Equal(got, want) {
 		t.Fatalf("source=%q width=%d height=%d: preview=%q cold=%q", m.Source(), m.width, height, got, want)
 	}
 	return got
+}
+
+func TestStackTraversal(t *testing.T) {
+	for _, text := range []string{
+		"", "plain ASCII", "a\u0301bc", "key 1️⃣ end", "👩🏽‍🚀 then 🇺🇸", "⌚︎✈️",
+		"\xff\x80abcd\u0301\xfe", "12345678\tx\t世界", "a\r\nb", "界abc\u0301de",
+	} {
+		t.Run(fmt.Sprintf("%q", text), func(t *testing.T) {
+			cells := 0
+			gr := uniseg.NewGraphemes(text)
+			for gr.Next() {
+				if gr.Str() == "\t" {
+					cells += 8 - cells%8
+				} else {
+					cells += literalTestWidth(gr.Str(), uniseg.StringWidth(gr.Str()))
+				}
+			}
+			if got := CellWidth(text); got != cells {
+				t.Fatalf("CellWidth(%q) = %d, want %d", text, got, cells)
+			}
+			gr = uniseg.NewGraphemes(text)
+			rest, state := text, -1
+			for rest != "" {
+				cluster, next, width, nextState := nextMarkdownCluster(rest, state)
+				if len(next) >= len(rest) || len(cluster)+len(next) != len(rest) || rest[len(cluster):] != next {
+					t.Fatalf("invalid cluster boundary: stepped from %q to %q with cluster %q", rest, next, cluster)
+				}
+				if !gr.Next() || cluster != gr.Str() || width != literalTestWidth(gr.Str(), gr.Width()) {
+					t.Fatalf("cluster %q (%d cells), want %q (%d cells)", cluster, width, gr.Str(), literalTestWidth(gr.Str(), gr.Width()))
+				}
+				rest, state = next, nextState
+			}
+			if gr.Next() {
+				t.Fatalf("traversal left cluster %q unprocessed", gr.Str())
+			}
+		})
+	}
 }
 
 func TestStreamWindowMatchesFullTail(t *testing.T) {

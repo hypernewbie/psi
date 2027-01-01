@@ -338,14 +338,6 @@ type mdTextBuffer struct {
 	width      int
 }
 
-func mdGraphemeWidth(cluster string, width int) int {
-	// U+20E3 COMBINING ENCLOSING KEYCAP makes the ASCII base occupy two cells.
-	if len(cluster) > 0 && isKeycapBase(cluster[0]) && strings.HasSuffix(cluster, "\u20e3") {
-		return 2
-	}
-	return width
-}
-
 func sameMarkdownStyle(a, b StyledSpan) bool {
 	return a.Token == b.Token && a.Background == b.Background && a.Bold == b.Bold && a.Italic == b.Italic && a.Underline == b.Underline && a.Strikethrough == b.Strikethrough
 }
@@ -595,6 +587,16 @@ func wrapMarkdown(spans []StyledSpan, width int, firstPrefix, continuationPrefix
 	return wrapMarkdownWithOptions(spans, width, firstPrefix, continuationPrefix, false)
 }
 
+// nextMarkdownCluster starts at a known boundary in nonempty text. Two
+// printable ASCII bytes make the first a complete one-cell cluster.
+func nextMarkdownCluster(text string, state int) (cluster, rest string, cells, nextState int) {
+	if len(text) > 1 && printableASCII(text[0]) && printableASCII(text[1]) {
+		return text[:1], text[1:], 1, -1
+	}
+	cluster, rest, cells, nextState = uniseg.FirstGraphemeClusterInString(text, state)
+	return cluster, rest, graphemeCellWidth(cluster, cells), nextState
+}
+
 // wrapMarkdownWithOptions wraps inline spans. keepLeadingSpace keeps the
 // leading whitespace of the content, like Pi's raw block rendering.
 func wrapMarkdownWithOptions(spans []StyledSpan, width int, firstPrefix, continuationPrefix []StyledSpan, keepLeadingSpace bool) []StyledRow {
@@ -677,10 +679,9 @@ func wrapMarkdownWithOptions(spans []StyledSpan, width int, firstPrefix, continu
 			return
 		}
 		buffer.each(func(text []byte, style StyledSpan) {
-			gr := uniseg.NewGraphemes(string(text))
-			for gr.Next() {
-				cluster := gr.Str()
-				cells := mdGraphemeWidth(cluster, gr.Width())
+			for rest, state := string(text), -1; rest != ""; {
+				cluster, next, cells, nextState := nextMarkdownCluster(rest, state)
+				rest, state = next, nextState
 				if cells > width {
 					cluster, cells = "?", 1
 				}
@@ -715,11 +716,11 @@ func wrapMarkdownWithOptions(spans []StyledSpan, width int, firstPrefix, continu
 		word.reset()
 	}
 	for _, span := range spans {
-		gr := uniseg.NewGraphemes(Sanitize(span.Text))
 		style := span
 		style.Text = ""
-		for gr.Next() {
-			cluster := gr.Str()
+		for rest, state := Sanitize(span.Text), -1; rest != ""; {
+			cluster, next, cells, nextState := nextMarkdownCluster(rest, state)
+			rest, state = next, nextState
 			if cluster == "\n" {
 				commitWord()
 				spaces.reset()
@@ -734,10 +735,10 @@ func wrapMarkdownWithOptions(spans []StyledSpan, width int, firstPrefix, continu
 					spaces.write(" ", style, 1)
 					continue
 				}
-				spaces.write(cluster, style, mdGraphemeWidth(cluster, gr.Width()))
+				spaces.write(cluster, style, cells)
 				continue
 			}
-			word.write(cluster, style, mdGraphemeWidth(cluster, gr.Width()))
+			word.write(cluster, style, cells)
 		}
 	}
 	commitWord()

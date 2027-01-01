@@ -3,9 +3,9 @@ package terminal
 import (
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/hypernewbie/psi/internal/event"
+	"github.com/hypernewbie/psi/internal/secretmem"
 	pitheme "github.com/hypernewbie/psi/internal/theme"
 )
 
@@ -157,7 +157,7 @@ type Streamer struct {
 	w       io.Writer
 	needsNL bool
 	filter  Sanitizer
-	pending strings.Builder
+	pending []byte
 	err     error
 }
 
@@ -171,27 +171,33 @@ func (s *Streamer) PrintUser(text string) {
 func (s *Streamer) Delta(t string) {
 	text := s.filter.Feed(t)
 	for len(text) > 0 {
-		n := min(len(text), maxWriteUnit-s.pending.Len())
-		s.pending.WriteString(text[:n])
+		n := min(len(text), maxWriteUnit-len(s.pending))
+		s.pending = appendOwnedBytes(s.pending, []byte(text[:n]))
 		text = text[n:]
-		if s.pending.Len() == maxWriteUnit {
+		if len(s.pending) == maxWriteUnit {
 			s.Flush()
 		}
 	}
 }
 
-func (s *Streamer) Pending() bool { return s.pending.Len() > 0 }
+func (s *Streamer) Pending() bool { return len(s.pending) > 0 }
 
 func (s *Streamer) Flush() {
-	if s.pending.Len() == 0 {
+	if !s.Pending() {
 		return
 	}
-	text := s.pending.String()
+	s.needsNL = s.pending[len(s.pending)-1] != '\n'
 	if s.err == nil {
-		s.err = WriteBounded(s.w, []byte(text))
+		s.err = WriteBounded(s.w, s.pending)
 	}
-	s.needsNL = !strings.HasSuffix(text, "\n")
-	s.pending.Reset()
+	// Growth can overshoot the write limit. Do not pin that allocation.
+	if cap(s.pending) > maxWriteUnit {
+		secretmem.Wipe(s.pending[:cap(s.pending)])
+		s.pending = nil
+	} else {
+		secretmem.Wipe(s.pending)
+		s.pending = s.pending[:0]
+	}
 }
 
 func (s *Streamer) Close() {
